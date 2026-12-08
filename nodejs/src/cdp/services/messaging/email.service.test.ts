@@ -9,10 +9,12 @@ import { readFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import { Pool } from 'pg'
+import { Pool, QueryConfig } from 'pg'
 import { register } from 'prom-client'
 import supertest from 'supertest'
 import { v5 as uuidv5 } from 'uuid'
+
+import { VMState } from '@posthog/hogvm'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
 import {
@@ -26,7 +28,7 @@ import {
     uploadAttachment,
 } from '~/cdp/_tests/email-delivery-fakes'
 import { FakePostHog, startFakePostHog } from '~/cdp/_tests/fake-posthog'
-import { FakeSes, FakeSesAttachment, FakeSesFault, startFakeSes } from '~/cdp/_tests/fake-ses'
+import { FakeSes, FakeSesAttachment, FakeSesFault, FakeSesMessage, startFakeSes } from '~/cdp/_tests/fake-ses'
 import { createExampleInvocation, insertIntegration } from '~/cdp/_tests/fixtures'
 import { postgresThatDropsConnections } from '~/cdp/_tests/postgres-that-drops-connections'
 import { CdpApi } from '~/cdp/cdp-api'
@@ -89,6 +91,8 @@ import {
 } from './email.service'
 import { MailDevAPI, mailDevWebUrl } from './helpers/maildev'
 import { SesWebhookHandler } from './helpers/ses'
+import { SesDeliveryNotice, parseSesDeliveryNotice } from './helpers/ses-delivery-notice'
+import { SesEventRecord } from './helpers/ses-events'
 import { EmailTrackingCodeSigner, MESSAGE_CREATED_HEADER_NAME } from './helpers/tracking-code'
 import { InFlightRegistry } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
@@ -2058,6 +2062,14 @@ describe('EmailService', () => {
                     { status: 400, type: 'MessageRejected', message: 'Rejected' },
                     1,
                 ],
+                [
+                    'the second email that one Hog program sends',
+                    (sent) => {
+                        sent.state.vmState = { ...sent.state.vmState, asyncSteps: 2 } as VMState
+                    },
+                    null,
+                    2,
+                ],
             ])('sends %s', async (_, nextSend, firstFault, accepted) => {
                 invocation.state.globals.event.event = TRANSACTIONAL_EMAIL_EVENT
                 invocation.state.actionId = 'email-1'
@@ -2075,6 +2087,43 @@ describe('EmailService', () => {
                     finished: true,
                     error: undefined,
                     accepted,
+                })
+            })
+
+            const mayHaveSent = 'SES may have sent this email on an earlier attempt, so it is not sent again'
+            it.each<[string, boolean, FakeSesFault | null, string | undefined]>([
+                ['an email SES accepted', false, null, undefined],
+                [
+                    'an email SES may have sent',
+                    false,
+                    { acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } },
+                    mayHaveSent,
+                ],
+                ['a workflow email step SES accepted', true, null, undefined],
+                [
+                    'a workflow email step SES may have sent',
+                    true,
+                    { acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } },
+                    mayHaveSent,
+                ],
+            ])('does not send again when a rerun recovers %s', async (_, workflowStep, firstFault, error) => {
+                if (workflowStep) {
+                    invocation.state.actionId = 'email-1'
+                    invocation.state.actionStepCount = 1
+                }
+                if (firstFault) {
+                    ses.failOnce(firstFault)
+                }
+                const sender = recording('enforce')
+
+                await sender.executeSendEmail(invocation)
+                invocation.state.rerunAttempts = 1
+                const recovered = await sender.executeSendEmail(invocation)
+
+                expect({ finished: recovered.finished, error: recovered.error, sent: ses.sent.length }).toEqual({
+                    finished: true,
+                    error,
+                    sent: 1,
                 })
             })
 
@@ -2152,39 +2201,94 @@ describe('EmailService', () => {
                 })
             })
 
-            it('reports what SES answered in shadow mode, even when the record reads the send as reconciled', async () => {
+            const noticeOf = (sent: FakeSesMessage): SesDeliveryNotice | null =>
+                parseSesDeliveryNotice(
+                    {
+                        eventType: 'Send',
+                        mail: {
+                            messageId: sent.messageId,
+                            timestamp: new Date().toISOString(),
+                            tags: Object.fromEntries(Object.entries(sent.tags).map(([name, value]) => [name, [value]])),
+                        },
+                    } as unknown as SesEventRecord,
+                    `${team.id}`
+                )
+
+            it('reports what SES answered in shadow mode, even when the notice of its send reconciled the record first', async () => {
                 const sesFailure = {
                     acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' },
                 }
                 ses.failOnce(sesFailure)
                 const unfenced = await createService().executeSendEmail(invocation)
                 ses.failOnce(sesFailure)
-                const record = deliveryOn()
-                const reconciling: Pick<MessageDelivery, 'deliverOnce'> = {
-                    deliverOnce: (attempt, call) =>
-                        record.deliverOnce(attempt, async (deadline, attemptToken) => {
-                            const sent = await call(deadline, attemptToken)
-                            await record.reconcileSesNotice({
-                                messageId: attempt.messageId,
-                                attemptToken,
-                                teamId: attempt.teamId,
-                                providerMessageId: 'ses-from-a-notice',
-                                mailTimestamp: new Date(),
-                                eventType: 'Send',
-                            })
-                            return sent
-                        }),
-                }
+                const notices = deliveryOn()
+                const pool = poolOn(SCHEMA)
+                pools.push(pool)
+                const query = pool.query.bind(pool) as (config: QueryConfig) => Promise<unknown>
+                let notice: SesDeliveryNotice | null = null
+                Object.assign(pool, {
+                    query: async (config: QueryConfig): Promise<unknown> => {
+                        if (config.text.includes('SET state = $3') && !notice) {
+                            notice = noticeOf(ses.sent.at(-1)!)
+                            await notices.reconcileSesNotice(notice!)
+                        }
+                        return query(config)
+                    },
+                })
 
                 const shadowed = await createService(
                     { deliveryShadowTeams: `${team.id}` },
                     {},
-                    { messageDelivery: reconciling }
+                    { messageDelivery: new MessageDelivery({ pool }) }
                 ).executeSendEmail(invocation)
 
                 expect([shadowed.finished, shadowed.error]).toEqual([unfenced.finished, unfenced.error])
                 expect(shadowed.error).toBeDefined()
-                expect((await rowOf(invocation))?.provider_message_id).toBe('ses-from-a-notice')
+                expect((await rowOf(invocation))?.provider_message_id).toBe(ses.sent.at(-1)!.messageId)
+            })
+
+            it('sends a shadow email with files straight to SES without a delivery record, and counts it', async () => {
+                const bucket = await BucketProxy.start()
+                try {
+                    const pdf = await uploadAttachment(team.id, {
+                        filename: 'report.pdf',
+                        contentType: 'application/pdf',
+                    })
+                    invocation.queueParameters = createEmailParams({
+                        from: { integrationId: 1 },
+                        to: { email: `${randomUUID()}@example.com`, name: 'Test User' },
+                        attachments: [pdf.metadata],
+                    })
+                    const sender = createService(
+                        { deliveryShadowTeams: `${team.id}` },
+                        {},
+                        { attachmentStore: bucket.store(), messageDelivery: deliveryOn() }
+                    )
+                    const before = await fenceCount('shadow', 'skipped_files')
+                    const admission = new InFlightRegistry({
+                        budgetBytes: Number.MAX_SAFE_INTEGER,
+                        heapLimitBytes: Number.MAX_SAFE_INTEGER,
+                        maxInFlight: 1,
+                    }).tryStart([pdf.metadata], () => sender.executeSendEmail(invocation))
+
+                    const result = await (admission as Extract<typeof admission, { started: unknown }>).started
+
+                    expect({
+                        error: result.error,
+                        files: ses.sent.map((sent) => sent.attachments.map((file) => file.filename)),
+                        token: ses.sent[0]?.tags.ph_tok,
+                        row: await rowOf(invocation),
+                        counted: (await fenceCount('shadow', 'skipped_files')) - before,
+                    }).toEqual({
+                        error: undefined,
+                        files: [['report.pdf']],
+                        token: undefined,
+                        row: undefined,
+                        counted: 1,
+                    })
+                } finally {
+                    await bucket.close()
+                }
             })
 
             it.each<[string, () => Promise<unknown>, string]>([

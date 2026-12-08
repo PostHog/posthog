@@ -301,21 +301,45 @@ describe('MessageDelivery', () => {
         expect(await rowOf(messageId)).toMatchObject({ state: 'unknown' })
     })
 
-    it('sends a proven not_sent again until the attempt cap stops it', async () => {
+    it.each<[string, SesSendOutcome, DeliveryResult, number]>([
+        ['a refusal', REFUSED, { kind: 'attempted', outcome: ACCEPTED }, 2],
+        ['a send', ACCEPTED, { kind: 'already_sent', providerMessageId: 'ses-message-1' }, 1],
+        ['an unknown answer', UNKNOWN, { kind: 'already_settled', state: 'unknown' }, 1],
+    ])('lets a rerun send again only after %s', async (_, outcome, next, calls) => {
+        const messageId = uuidv4()
+        const ses = provider(outcome, ACCEPTED)
+
+        await delivery().deliverOnce(attemptOf(messageId, await runningJob()), ses.call)
+        const rerun = await delivery().deliverOnce(
+            { ...attemptOf(messageId, await runningJob()), rerun: true },
+            ses.call
+        )
+
+        expect(rerun).toEqual(next)
+        expect(ses.calls).toHaveLength(calls)
+    })
+
+    it('sends a proven not_sent again until the attempt cap stops it, and a rerun then sends it', async () => {
         const messageId = uuidv4()
         const job = await runningJob()
-        const ses = provider(THROTTLED)
+        const ses = provider(THROTTLED, THROTTLED, ACCEPTED)
         const capped = delivery({ maxProviderAttempts: 2 })
 
         const results = []
         for (let round = 0; round < 3; round++) {
             results.push(await capped.deliverOnce(attemptOf(messageId, job), ses.call))
         }
+        const cappedRow = await rowOf(messageId)
+        const retry = await capped.deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
+        const rerun = await capped.deliverOnce({ ...attemptOf(messageId, await runningJob()), rerun: true }, ses.call)
 
         expect(results.map((result) => result.kind)).toEqual(['attempted', 'attempted', 'not_attempted'])
         expect(results[2]).toEqual({ kind: 'not_attempted', reason: 'attempt_cap' })
-        expect(ses.calls).toHaveLength(2)
-        expect(await rowOf(messageId)).toMatchObject({ state: 'not_sent', attempts: 2 })
+        expect(cappedRow).toMatchObject({ state: 'failed', failed_reason: 'attempt_cap', attempts: 2 })
+        expect(retry).toEqual({ kind: 'already_settled', state: 'failed', reason: 'attempt_cap' })
+        expect(rerun).toEqual({ kind: 'attempted', outcome: ACCEPTED })
+        expect(ses.calls).toHaveLength(3)
+        expect(await rowOf(messageId)).toMatchObject({ state: 'sent', attempts: 1 })
     })
 
     it.each<[string, (job: Job) => Promise<unknown>]>([
@@ -490,7 +514,7 @@ describe('MessageDelivery', () => {
             expect(next).toEqual({ kind: 'attempted', outcome: THROTTLED, carry: NO_CARRY })
             expect(capped).toEqual({ kind: 'not_attempted', reason: 'attempt_cap' })
             expect(ses.calls).toHaveLength(1)
-            expect(await rowOf(messageId)).toMatchObject({ state: 'not_sent', attempts: 1 })
+            expect(await rowOf(messageId)).toMatchObject({ state: 'failed', failed_reason: 'attempt_cap', attempts: 1 })
         })
 
         it.each<[string, Partial<MessageDeliveryOptions>, DeliveryResult, SesSendOutcome[], Partial<Row>]>([
@@ -499,7 +523,7 @@ describe('MessageDelivery', () => {
                 { maxProviderAttempts: 1 },
                 { kind: 'not_attempted', reason: 'attempt_cap' },
                 [THROTTLED],
-                { state: 'not_sent', attempts: 1 },
+                { state: 'failed', failed_reason: 'attempt_cap', attempts: 1 },
             ],
             [
                 'records it at the carry limit',
@@ -1178,8 +1202,8 @@ describe('MessageDelivery', () => {
         it('skips the follow-up read when the deadline passes while its update waits', async () => {
             const messageId = await settledWith(UNKNOWN)
             const notice = await noticeFor(messageId, { providerMessageId: 'ses-2' })
-            const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1_000 })
-            tappedPools.push(pool)
+            const issued: string[] = []
+            const pool = tappedPool({ before: (config) => issued.push(config.text) }, { statement_timeout: undefined })
             const patient = delivery({
                 pool,
                 attemptTimeoutMs: 1_000,
@@ -1190,6 +1214,7 @@ describe('MessageDelivery', () => {
             const before = await countsByLabel()
             const holder = await db.connect()
             let call: Promise<void> = Promise.resolve()
+            let blocked = false
             try {
                 await holder.query('BEGIN')
                 await holder.query(
@@ -1198,16 +1223,7 @@ describe('MessageDelivery', () => {
                     [messageId]
                 )
                 call = patient.reconcileSesNotice(notice, deadline.signal)
-                const holderPid = await pidOf(holder)
-                for (let tries = 0; tries < 2_000; tries++) {
-                    const { rows } = await db.query<{ waiting: number }>(
-                        'SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))',
-                        [holderPid]
-                    )
-                    if (rows[0].waiting > 0) {
-                        break
-                    }
-                }
+                blocked = await someoneWaitsOn(await pidOf(holder))
                 deadline.abort()
                 await holder.query('COMMIT')
             } finally {
@@ -1216,7 +1232,56 @@ describe('MessageDelivery', () => {
             }
 
             await call
+            expect(blocked).toBe(true)
             expect(await outcomesSince(before)).toEqual(['skipped Send'])
+            expect(issued.filter((text) => text.trimStart().startsWith('SELECT'))).toEqual([])
+        })
+
+        it('skips a notice whose deadline passes while it waits for a statement slot, and sends it no SQL', async () => {
+            const blockedId = await settledWith(UNKNOWN)
+            const waitingId = await settledWith(UNKNOWN)
+            const blockedNotice = await noticeFor(blockedId, { providerMessageId: 'ses-2' })
+            const waitingNotice = await noticeFor(waitingId)
+            const issuedFor: unknown[] = []
+            const pool = tappedPool(
+                { before: (config) => issuedFor.push(config.values?.[0]) },
+                { statement_timeout: undefined }
+            )
+            const oneSlot = delivery({
+                pool,
+                statementSlots: 1,
+                attemptTimeoutMs: 1_000,
+                statementTimeoutMs: 5_000,
+                observerMarginMs: 10_000,
+            })
+            const deadline = new AbortController()
+            const before = await countsByLabel()
+            const holder = await db.connect()
+            const calls: Promise<void>[] = []
+            let blocked = false
+            try {
+                await holder.query('BEGIN')
+                await holder.query(
+                    `UPDATE cyclotron_email_deliveries SET state = 'sent', provider_message_id = 'ses-1'
+                      WHERE message_id = $1`,
+                    [blockedId]
+                )
+                calls.push(oneSlot.reconcileSesNotice(blockedNotice))
+                blocked = await someoneWaitsOn(await pidOf(holder))
+                calls.push(oneSlot.reconcileSesNotice(waitingNotice, deadline.signal))
+                deadline.abort()
+                await calls[1]
+                await holder.query('COMMIT')
+            } finally {
+                holder.release(true)
+                await Promise.allSettled(calls)
+            }
+
+            await Promise.all(calls)
+            expect(blocked).toBe(true)
+            expect(await outcomesSince(before)).toEqual(['conflict Send', 'skipped Send'])
+            expect(issuedFor.filter((id) => id === waitingId)).toEqual([])
+            expect(await stateOf(waitingId)).toMatchObject({ state: 'unknown' })
         })
 
         it('answers a repeated notice as a duplicate and leaves the row as the first notice left it', async () => {
@@ -1259,7 +1324,7 @@ describe('MessageDelivery', () => {
             expect(errors).toEqual([
                 expect.objectContaining({
                     msg: expect.stringContaining('An SES notice contradicts the recorded email delivery'),
-                    messageId,
+                    deliveryKey: messageId,
                     teamId: TEAM_ID,
                     state: 'sent',
                     existingProviderMessageId: 'ses-1',
@@ -1324,7 +1389,7 @@ describe('MessageDelivery', () => {
             expect(await stateOf(messageId)).toEqual(before)
             expect(errors).toEqual([
                 expect.objectContaining({
-                    messageId,
+                    deliveryKey: messageId,
                     eventType: 'Delivery',
                     state: before.state,
                     incomingProviderMessageId: 'ses-message-1',

@@ -33,7 +33,13 @@ import {
     AttachmentStoreUnavailableError,
     LoadedAttachment,
 } from './attachment-store'
-import { DeliveryFence, DeliveryHeldError, deliveryProgressOf, withDeliveryProgress } from './delivery-fence'
+import {
+    DeliveryFence,
+    DeliveryHeldError,
+    FencedAttempt,
+    deliveryProgressOf,
+    withDeliveryProgress,
+} from './delivery-fence'
 import { getEmailQueuePriorityClass } from './email-priority'
 import { selectEmailSenderIntegrationId } from './email-sender-selection'
 import {
@@ -84,7 +90,7 @@ import {
 import { MessageAssetsService } from './message-assets.service'
 import { MessageDelivery } from './message-delivery'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
-import { deliveryKeyOf, messageIdOf } from './message-id'
+import { messageIdOf } from './message-id'
 import {
     PreferencesTokenSource,
     RecipientTokensService,
@@ -1964,17 +1970,18 @@ export class EmailService {
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
 
-        const sendFor = (attemptToken: string | null, fenceDeadline: AbortSignal | null): SesSend => {
-            const email = attemptToken
+        const sendFor = (attempt: FencedAttempt | null): SesSend => {
+            const email = attempt
                 ? {
                       ...sendEmailParams,
                       EmailTags: [
                           ...emailTags,
-                          { Name: SES_DELIVERY_KEY_TAG, Value: deliveryKeyOf(result.invocation) },
-                          { Name: SES_ATTEMPT_TOKEN_TAG, Value: attemptToken },
+                          { Name: SES_DELIVERY_KEY_TAG, Value: attempt.deliveryKey },
+                          { Name: SES_ATTEMPT_TOKEN_TAG, Value: attempt.attemptToken },
                       ],
                   }
                 : sendEmailParams
+            const fenceDeadline = attempt?.deadline
             if (deadline) {
                 return { email, files, deadline: fenceDeadline ? AbortSignal.any([deadline, fenceDeadline]) : deadline }
             }
@@ -1983,13 +1990,13 @@ export class EmailService {
             }
             return { email, mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled' }
         }
-        let mode = sesClientMode(sendFor(null, null))
+        let mode = sesClientMode(sendFor(null))
         const fenced = await this.deliveryFence.send(
             result.invocation,
             storedDelivery,
             { isTest, withFiles: files.length > 0 },
-            async (attemptToken, fenceDeadline) => {
-                const send = sendFor(attemptToken, fenceDeadline)
+            async (attempt) => {
+                const send = sendFor(attempt)
                 mode = sesClientMode(send)
                 const sent = await sesTransport.send(send)
                 if (!isTest && (sent.kind === 'accepted' || sent.kind === 'unknown')) {

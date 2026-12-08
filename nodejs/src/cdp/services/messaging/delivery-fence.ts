@@ -4,7 +4,7 @@ import { logger } from '~/common/utils/logger'
 import type { ValueMatcher } from '~/types'
 
 import { CyclotronJobInvocationHogFunction } from '../../types'
-import { DeliveryCarry, DeliveryResult, MessageDelivery } from './message-delivery'
+import { DeliveryAttempt, DeliveryCarry, DeliveryResult, MessageDelivery } from './message-delivery'
 import { deliveryKeyOf } from './message-id'
 import { SesSendOutcome } from './ses-transport'
 
@@ -12,9 +12,11 @@ export type DeliveryFenceMode = 'off' | 'shadow' | 'enforce'
 
 export type DeliveryFenceTeams = { shadowTeams?: string; enforceTeams?: string }
 
-export type FencedProviderCall = (attemptToken: string | null, deadline: AbortSignal | null) => Promise<SesSendOutcome>
+export type FencedAttempt = { deliveryKey: string; attemptToken: string; deadline: AbortSignal | null }
 
-export type DeliveryProgress = DeliveryCarry & { messageId: string; retries: number }
+export type FencedProviderCall = (attempt: FencedAttempt | null) => Promise<SesSendOutcome>
+
+export type DeliveryProgress = DeliveryCarry & { deliveryKey: string; retries: number }
 
 export type FencedSend =
     | { kind: 'outcome'; outcome: SesSendOutcome; progress?: DeliveryProgress }
@@ -26,7 +28,7 @@ const TEAM_ID = /^[1-9][0-9]*$/
 
 const deliveryFenceTotal = new Counter({
     name: 'cdp_email_delivery_fence_total',
-    help: 'Email sends that went through the delivery record, by mode (shadow or enforce) and result. In shadow mode every result other than attempted_* and skipped_files is a send that enforce mode would have held back or stopped. claim_failed is a record failure, error is a send that threw, and skipped_files is a shadow send with files that skipped the record so it keeps its whole attachment deadline.',
+    help: 'Email sends that went through the delivery record, by mode (shadow or enforce) and result. In shadow mode every result other than attempted_* and skipped_files is a send that enforce mode would have held back or stopped. claim_failed is a record failure, error is a throw from the record or the send, and skipped_files is a shadow send with files that skipped the record so it keeps its whole attachment deadline.',
     labelNames: ['mode', 'result'],
 })
 
@@ -82,21 +84,21 @@ export function parseDeliveryFenceTeams(name: string, value: string | undefined)
 const isTokenList = (value: unknown): value is string[] =>
     Array.isArray(value) && value.every((token) => typeof token === 'string')
 
-function progressFor(stored: unknown, messageId: string): DeliveryProgress {
-    const fresh: DeliveryProgress = { messageId, retries: 0, uncalledTokens: [], unsentTokens: [] }
+function progressFor(stored: unknown, deliveryKey: string): DeliveryProgress {
+    const fresh: DeliveryProgress = { deliveryKey, retries: 0, uncalledTokens: [], unsentTokens: [] }
     if (stored === undefined || stored === null) {
         return fresh
     }
-    const { messageId: storedId, retries, uncalledTokens, unsentTokens } = stored as Record<string, unknown>
+    const { deliveryKey: storedKey, retries, uncalledTokens, unsentTokens } = stored as Record<string, unknown>
     if (
-        typeof storedId !== 'string' ||
+        typeof storedKey !== 'string' ||
         !Number.isSafeInteger(retries) ||
         !isTokenList(uncalledTokens) ||
         !isTokenList(unsentTokens)
     ) {
         throw new Error('The stored email delivery progress of this job is malformed, so the email was not sent')
     }
-    return storedId === messageId ? { messageId, retries: retries as number, uncalledTokens, unsentTokens } : fresh
+    return storedKey === deliveryKey ? { deliveryKey, retries: retries as number, uncalledTokens, unsentTokens } : fresh
 }
 
 function resultLabelOf(result: DeliveryResult): string {
@@ -151,73 +153,71 @@ export class DeliveryFence {
     ): Promise<FencedSend> {
         const mode = this.modeFor(invocation.teamId, isTest)
         if (mode === 'off' || !this.delivery) {
-            return { kind: 'outcome', outcome: await call(null, null) }
+            return { kind: 'outcome', outcome: await call(null) }
         }
         if (mode === 'shadow' && withFiles) {
             deliveryFenceTotal.inc({ mode, result: 'skipped_files' })
-            return { kind: 'outcome', outcome: await call(null, null) }
+            return { kind: 'outcome', outcome: await call(null) }
+        }
+        const attempt: DeliveryAttempt = {
+            messageId: deliveryKeyOf(invocation),
+            teamId: invocation.teamId,
+            job: jobOf(invocation),
+            rerun: (invocation.state.rerunAttempts ?? 0) > 0,
         }
         return mode === 'shadow'
-            ? this.shadow(this.delivery, invocation, call)
-            : this.enforce(this.delivery, invocation, storedProgress, call)
+            ? this.shadow(this.delivery, invocation, attempt, call)
+            : this.enforce(this.delivery, invocation, attempt, storedProgress, call)
     }
 
     private async shadow(
         delivery: Pick<MessageDelivery, 'deliverOnce'>,
         invocation: CyclotronJobInvocationHogFunction,
+        attempt: DeliveryAttempt,
         call: FencedProviderCall
     ): Promise<FencedSend> {
-        const messageId = deliveryKeyOf(invocation)
         let called = false
         let sent: SesSendOutcome | undefined
         let result: DeliveryResult
         try {
-            result = await delivery.deliverOnce(
-                { messageId, teamId: invocation.teamId, job: jobOf(invocation) },
-                async (_deadline, attemptToken) => {
-                    called = true
-                    sent = await call(attemptToken, null)
-                    return sent
-                }
-            )
+            result = await delivery.deliverOnce(attempt, async (_deadline, attemptToken) => {
+                called = true
+                sent = await call({ deliveryKey: attempt.messageId, attemptToken, deadline: null })
+                return sent
+            })
         } catch (error) {
             deliveryFenceTotal.inc({ mode: 'shadow', result: 'error' })
             if (called) {
                 throw error
             }
-            logResult('error', 'shadow', invocation, messageId, 'error', error)
-            return { kind: 'outcome', outcome: await call(null, null) }
+            logResult('error', 'shadow', invocation, attempt.messageId, 'error', error)
+            return { kind: 'outcome', outcome: await call(null) }
         }
         const label = resultLabelOf(result)
         deliveryFenceTotal.inc({ mode: 'shadow', result: label })
         if (sent) {
             return { kind: 'outcome', outcome: sent }
         }
-        logResult('warn', 'shadow', invocation, messageId, label)
-        return { kind: 'outcome', outcome: await call(null, null) }
+        logResult('warn', 'shadow', invocation, attempt.messageId, label)
+        return { kind: 'outcome', outcome: await call(null) }
     }
 
     private async enforce(
         delivery: Pick<MessageDelivery, 'deliverOnce'>,
         invocation: CyclotronJobInvocationHogFunction,
+        attempt: DeliveryAttempt,
         storedProgress: unknown,
         call: FencedProviderCall
     ): Promise<FencedSend> {
-        const messageId = deliveryKeyOf(invocation)
-        const progress = progressFor(storedProgress, messageId)
+        const progress = progressFor(storedProgress, attempt.messageId)
         const result = await delivery.deliverOnce(
-            {
-                messageId,
-                teamId: invocation.teamId,
-                job: jobOf(invocation),
-                carry: { uncalledTokens: progress.uncalledTokens, unsentTokens: progress.unsentTokens },
-            },
-            (deadline, attemptToken) => call(attemptToken, deadline)
+            { ...attempt, carry: { uncalledTokens: progress.uncalledTokens, unsentTokens: progress.unsentTokens } },
+            (deadline, attemptToken) => call({ deliveryKey: attempt.messageId, attemptToken, deadline })
         )
         const label = resultLabelOf(result)
         deliveryFenceTotal.inc({ mode: 'enforce', result: label })
         if (result.kind !== 'attempted') {
-            logResult(result.kind === 'already_sent' ? 'info' : 'warn', 'enforce', invocation, messageId, label)
+            logResult(result.kind === 'already_sent' ? 'info' : 'warn', 'enforce', invocation, attempt.messageId, label)
         }
         switch (result.kind) {
             case 'attempted': {
@@ -274,7 +274,7 @@ function logResult(
     level: 'info' | 'warn' | 'error',
     mode: Exclude<DeliveryFenceMode, 'off'>,
     invocation: CyclotronJobInvocationHogFunction,
-    messageId: string,
+    deliveryKey: string,
     result: string,
     error?: unknown
 ): void {
@@ -284,7 +284,7 @@ function logResult(
         teamId: invocation.teamId,
         workflowId: invocation.functionId,
         actionId: invocation.state?.actionId,
-        deliveryKey: messageId,
+        deliveryKey,
         ...(error === undefined ? {} : { error: String(error) }),
     })
 }

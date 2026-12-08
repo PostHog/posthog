@@ -1,6 +1,6 @@
 import { keyedRunId } from '../../intake/run-intake'
 import { CyclotronJobInvocationHogFunction } from '../../types'
-import { workflowStepDispatchKeyFromInvocation } from '../../utils/workflow-step-dispatch-key'
+import { buildWorkflowStepDispatchKey } from '../../utils/workflow-step-dispatch-key'
 import { isTransactionalEmailSend } from './email-status.service'
 
 const MESSAGE_ID_SCOPE = 'email'
@@ -16,9 +16,11 @@ export const messageIdOf = (invocation: CyclotronJobInvocationHogFunction): stri
         : keyedRunId(invocation.teamId, MESSAGE_ID_SCOPE, workflowStep)
 }
 
-export const deliveryKeyOf = (invocation: CyclotronJobInvocationHogFunction): string =>
-    keyedRunId(
-        invocation.teamId,
-        DELIVERY_KEY_SCOPE,
-        workflowStepDispatchKeyFromInvocation(invocation) ?? `${invocation.id}.r${invocation.state.rerunAttempts ?? 0}`
-    )
+export const deliveryKeyOf = (invocation: CyclotronJobInvocationHogFunction): string => {
+    const { actionId, actionStepCount, vmState } = invocation.state
+    const step =
+        actionId && actionStepCount !== undefined
+            ? buildWorkflowStepDispatchKey(invocation.id, actionId, actionStepCount)
+            : invocation.id
+    return keyedRunId(invocation.teamId, DELIVERY_KEY_SCOPE, `${step}#${vmState?.asyncSteps ?? 0}`)
+}
