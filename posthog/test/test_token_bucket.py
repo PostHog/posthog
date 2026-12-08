@@ -174,7 +174,7 @@ class TestTokenBucket(SimpleTestCase):
         assert probe.remaining == 7
         assert script.call_count == 3
 
-    def test_a_full_local_store_drops_refilled_then_least_recently_used_buckets_and_never_shares_one(self) -> None:
+    def test_a_full_local_store_drops_refilled_buckets_and_never_resets_or_shares_a_spent_one(self) -> None:
         buckets = LocalBuckets(max_keys=2)
         one = Budget(burst=1, per_hour=1)
         fast = Budget(burst=1, per_hour=3600)
@@ -185,11 +185,13 @@ class TestTokenBucket(SimpleTestCase):
             # The refilled pace bucket goes first, so the spent sender bucket survives.
             buckets.consume("sender:2:a", one)
             kept = buckets.consume("sender:1:a", one)
-            # Projects 8 and 66 used to land in the same shared bucket once the store was full.
-            newcomers = [buckets.consume(key, one) for key in ("sender:8:a", "sender:66:a")]
+            newcomer = buckets.consume("sender:8:a", one)
+            # Making room for a new key used to drop the longest idle spent bucket, so its next call had a full burst.
+            still_spent = buckets.consume("sender:2:a", one)
 
         assert not kept.allowed
-        assert [d.allowed for d in newcomers] == [True, True]
+        assert not newcomer.allowed
+        assert not still_spent.allowed
 
     @parameterized.expand(
         [

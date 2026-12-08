@@ -242,8 +242,9 @@ class LocalBuckets:
             if key not in self._buckets and len(self._buckets) >= self._max_keys:
                 self._evict_full(now)
                 if len(self._buckets) >= self._max_keys:
-                    # Every bucket is still spent, so the one idle longest starts over rather than sharing a bucket.
-                    self._buckets.popitem(last=False)
+                    # Every bucket is still spent. Dropping one would hand its key a fresh burst, so the new key waits.
+                    wait = max(1, math.ceil(self._next_full_at - now))
+                    return BucketDecision(allowed=False, remaining=0, limit=budget.burst, retry_after=wait, reset=wait)
             tokens, updated_at, _full_at = self._buckets.get(key, (float(budget.burst), now, now))
             now = max(now, updated_at)
             tokens = min(float(budget.burst), tokens + max(0.0, now - updated_at) * budget.refill_per_second)
@@ -276,7 +277,7 @@ class LocalBuckets:
 
 _local_buckets = LocalBuckets()
 
-# consume_or_local reads Redis inside requests that a stalled Redis would otherwise hold for the default 20 seconds.
+# consume_within_deadline reads Redis inside requests that a stalled Redis would otherwise hold for the default 20 seconds.
 REDIS_DEADLINE_SECONDS = 0.25
 # After a failure, requests use the local buckets this long before one request tries Redis again.
 REDIS_BREAKER_SECONDS = 10
@@ -310,22 +311,19 @@ def _record_redis(ok: bool, now: float) -> None:
         _redis_retry_at = 0.0 if ok else now + REDIS_BREAKER_SECONDS
 
 
-def consume_or_local(key: str, budget: Budget, *, fallback: Budget) -> BucketDecision:
-    """Charge the Redis bucket, or a per-process ``fallback`` bucket when Redis can't answer.
-
-    For limits that should stay open through a Redis outage without becoming unlimited.
-    """
+def consume_within_deadline(key: str, budget: Budget) -> BucketDecision | BucketUnavailable:
+    """Charge the Redis bucket, or report it unavailable after a short deadline or while a recent failure holds."""
     now = time.time()
     if not _may_try_redis(now):
-        return _local_buckets.consume(key, fallback)
+        return BucketUnavailable(error="Redis failed recently")
     try:
         allowed, remaining, retry_after_ms, reset_ms = _deadline_consume_script()(
             keys=[key], args=[budget.burst, budget.refill_per_second, 1, int(now * 1000)]
         )
     except RedisError as e:
-        logger.warning("token_bucket_unavailable", key=key, operation="consume_or_local", error=str(e))
+        logger.warning("token_bucket_unavailable", key=key, operation="consume_within_deadline", error=str(e))
         _record_redis(False, now)
-        return _local_buckets.consume(key, fallback)
+        return BucketUnavailable(error=str(e))
     _record_redis(True, now)
     return BucketDecision(
         allowed=bool(allowed),
@@ -334,6 +332,17 @@ def consume_or_local(key: str, budget: Budget, *, fallback: Budget) -> BucketDec
         retry_after=math.ceil(retry_after_ms / 1000),
         reset=math.ceil(reset_ms / 1000),
     )
+
+
+def consume_or_local(key: str, budget: Budget, *, fallback: Budget) -> BucketDecision:
+    """Charge the Redis bucket, or a per-process ``fallback`` bucket when Redis can't answer.
+
+    For limits that should stay open through a Redis outage without becoming unlimited.
+    """
+    decision = consume_within_deadline(key, budget)
+    if isinstance(decision, BucketUnavailable):
+        return _local_buckets.consume(key, fallback)
+    return decision
 
 
 def TEST_reset_scripts() -> None:

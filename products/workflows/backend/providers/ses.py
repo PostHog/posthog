@@ -22,7 +22,7 @@ from rest_framework import exceptions
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.integration.email import EmailProviderBusy
-from posthog.token_bucket import Budget, consume_or_local
+from posthog.token_bucket import REDIS_BREAKER_SECONDS, BucketUnavailable, Budget, consume_within_deadline
 
 from products.workflows.backend.facade.contracts import (
     EmailDomainCheck,
@@ -426,8 +426,6 @@ def _raise_if_domain_setup_denied(error: ClientError, domain: str) -> None:
 
 
 SES_DOMAIN_VERIFY_PACE = Budget(burst=1, per_hour=3600)
-# Each worker's own pace while Redis is down.
-SES_DOMAIN_VERIFY_FALLBACK_PACE = Budget(burst=1, per_hour=720)
 
 
 class SESProvider:
@@ -937,11 +935,10 @@ class SESProvider:
     def _pace_domain_verification(self) -> None:
         if not settings.SES_DOMAIN_VERIFY_PACED:
             return
-        pace = consume_or_local(
-            f"ses_domain_verify_pace:{self._ses_region}",
-            SES_DOMAIN_VERIFY_PACE,
-            fallback=SES_DOMAIN_VERIFY_FALLBACK_PACE,
-        )
+        pace = consume_within_deadline(f"ses_domain_verify_pace:{self._ses_region}", SES_DOMAIN_VERIFY_PACE)
+        if isinstance(pace, BucketUnavailable):
+            # The limit is for the whole SES account, which workers counting on their own would pass together.
+            raise EmailProviderBusy(REDIS_BREAKER_SECONDS)
         if not pace.allowed:
             raise EmailProviderBusy(pace.retry_after)
 

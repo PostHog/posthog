@@ -233,6 +233,21 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         assert allowed.status_code == status.HTTP_200_OK
         assert self.world.ses.writes.count("verify_domain_identity") == 2
 
+    @override_settings(SES_DOMAIN_VERIFY_PACED=True)
+    def test_with_redis_down_domain_verification_waits_instead_of_each_worker_pacing_itself(self) -> None:
+        broken = MagicMock()
+        broken.register_script.return_value.side_effect = RedisConnectionError("down")
+        TEST_reset_scripts()
+        self.addCleanup(TEST_reset_scripts)
+        body = {"kind": "email", "config": {"email": f"hello@{DOMAIN}", "name": "Example", "provider": "ses"}}
+
+        with patch("posthog.token_bucket.get_client", return_value=broken):
+            response = self.client.post(f"/api/projects/{self.team.id}/integrations", body, format="json")
+
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS, response.json()
+        assert "Our email provider is busy" in response.json()["detail"]
+        assert self.world.ses.writes.count("verify_domain_identity") == 0
+
     @parameterized.expand(
         [
             ("write_scope_records_it", ["integration:write"], status.HTTP_200_OK, True, ["agent"]),
