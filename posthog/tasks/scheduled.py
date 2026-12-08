@@ -640,9 +640,6 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         expires_seconds=10 * 60,
     )
 
-    # Auth token cache verification - every 6 hours at minute 40
-    # Verifies per-token auth cache entries against the database,
-    # deleting stale entries that signal-based invalidation may have missed.
     # Every REFRESH_INTERVAL_SECONDS in posthog/workload_identity/custom_issuer.py, which the docs promise.
     add_periodic_task_with_expiry(
         sender,
@@ -651,6 +648,10 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         name="refresh workload custom oidc issuers",
         expires_seconds=5 * 60,
     )
+
+    # Auth token cache verification - every 6 hours at minute 40
+    # Verifies per-token auth cache entries against the database,
+    # deleting stale entries that signal-based invalidation may have missed.
     add_periodic_task_with_expiry(
         sender,
         crontab(hour="*/6", minute="40"),
