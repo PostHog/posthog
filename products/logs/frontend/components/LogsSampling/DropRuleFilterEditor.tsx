@@ -172,11 +172,7 @@ function DropRuleFilterSearch({
     )
 }
 
-function DropRuleAppliedFilters({
-    operatorAllowlist,
-}: {
-    operatorAllowlist?: PropertyOperator[]
-}): JSX.Element | null {
+function DropRuleAppliedFilters({ operatorAllowlist }: { operatorAllowlist?: PropertyOperator[] }): JSX.Element | null {
     const { filterGroup } = useValues(universalFiltersLogic)
     const { replaceGroupValue, removeGroupValue } = useActions(universalFiltersLogic)
     // Chips present on mount came from stored or seeded filters and already hold a complete
