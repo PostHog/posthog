@@ -159,8 +159,10 @@ export interface sidepanelTicketsLogicActions {
     logout: (
         preserveLocation?: any,
         nextUrl?: string | undefined,
-        reason?: string | undefined
+        reason?: string | undefined,
+        allAccounts?: any
     ) => {
+        allAccounts: any
         nextUrl: string | undefined
         preserveLocation: any
         reason: string | undefined
