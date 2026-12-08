@@ -18,6 +18,7 @@ from rest_framework import exceptions, serializers
 from posthog.schema import ExecutionTarget, HogQLQuery
 
 from posthog.hogql import ast
+from posthog.hogql.cohort_access import reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     MODELS_NAMESPACE_QUERY_ERROR,
@@ -1053,7 +1054,11 @@ class DataWarehouseSavedQuerySerializer(
         incremental = isinstance(config, dict) and bool(config.get("enabled"))
 
         compiled = getattr(self, "_compiled_query_context", None)
-        if compiled is not None and self._changes_what_materializes(attrs, incremental):
+        if (
+            compiled is not None
+            and reads_hidden_cohort(compiled)
+            and (self._changes_what_materializes(attrs, incremental) or self._feeds_a_materialized_view(attrs))
+        ):
             # A materialization run compiles the query with no user, so its table holds every cohort's members.
             assert_reads_no_hidden_cohort(compiled)
 
@@ -1132,6 +1137,21 @@ class DataWarehouseSavedQuerySerializer(
         if incremental or attrs.get("sync_frequency") not in (None, "never"):
             return True
         return "query" in attrs and self.instance is not None and bool(self.instance.is_materialized)
+
+    def _feeds_a_materialized_view(self, attrs: dict[str, Any]) -> bool:
+        """Whether this write changes the query of a view that a materialized view reads. A run of the
+        materialized view inlines the query of each upstream view that is not materialized."""
+        if "query" not in attrs or self.instance is None:
+            return False
+        downstream_ids = modeling_api.downstream_saved_query_ids(self.instance.team_id, self.instance.id)
+        return (
+            bool(downstream_ids)
+            and DataWarehouseSavedQuery.objects.filter(
+                team_id=self.instance.team_id, id__in=downstream_ids, is_materialized=True
+            )
+            .exclude(deleted=True)
+            .exists()
+        )
 
     def validate_is_test(self, is_test):
         if is_test and not self.context["request"].user.is_staff:

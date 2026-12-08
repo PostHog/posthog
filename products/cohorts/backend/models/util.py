@@ -1229,11 +1229,11 @@ def get_all_cohort_ids_by_person_uuid(uuid: str, team: Team, *, user: User) -> l
     return [*cohort_ids, *static_cohort_ids]
 
 
-def get_nested_cohort_ids(cohort: Cohort) -> set[int]:
-    """Extract cohort IDs referenced in a cohort's property filters."""
+def get_nested_cohort_ids(cohort: Cohort, types: frozenset[str] = frozenset({"cohort"})) -> set[int]:
+    """Extract the cohort IDs that the cohort's property filters of the given types reference."""
     ids: set[int] = set()
     for prop in cohort.properties.flat:
-        if prop.type == "cohort" and not isinstance(prop.value, list):
+        if prop.type in types and not isinstance(prop.value, list):
             try:
                 ids.add(int(prop.value))
             except (ValueError, TypeError):

@@ -18,11 +18,14 @@ from posthog.constants import AvailableFeature
 from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
+from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.models.access_control import AccessControl
+from products.cohorts.backend.models.cohort import Cohort
 from products.data_modeling.backend.facade.models import (
     DAG,
     DataModelingJob,
@@ -1657,6 +1660,41 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         data = response.json()
         assert data["can_materialize"] is False
         assert "substring" in data["reason"]
+
+    @parameterized.expand([("hidden", True, status.HTTP_403_FORBIDDEN), ("readable", False, status.HTTP_200_OK)])
+    def test_enabling_materialization_needs_access_to_the_cohorts_the_query_reads(
+        self, _name: str, hidden: bool, expected_status: int
+    ):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        cohort = Cohort.objects.create(team=self.team, name="Members", is_static=True)
+        if hidden:
+            AccessControl.objects.create(
+                team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none"
+            )
+        self.client.post(
+            f"/api/environments/{self.team.id}/endpoints/",
+            {
+                "name": "cohort-members",
+                "query": {
+                    "kind": "HogQLQuery",
+                    "query": f"SELECT person_id FROM static_cohort_people WHERE cohort_id = {cohort.pk}",
+                },
+            },
+            format="json",
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/cohort-members/", {"is_materialized": True}, format="json"
+        )
+
+        assert response.status_code == expected_status, response.json()
+        version = EndpointVersion.objects.get(endpoint__name="cohort-members", endpoint__team=self.team, version=1)
+        assert (version.saved_query is not None) == (expected_status == status.HTTP_200_OK)
 
     def test_create_does_not_auto_materialize(self):
         endpoint_data = self._create_endpoint_with_variables("no-auto-mat")

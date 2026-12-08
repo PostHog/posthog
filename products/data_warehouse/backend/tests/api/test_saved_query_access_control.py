@@ -583,10 +583,14 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
         assert not view.is_materialized
 
     @parameterized.expand(
-        [("materialized", True, status.HTTP_403_FORBIDDEN), ("not_materialized", False, status.HTTP_200_OK)]
+        [
+            ("materialized", True, {}, status.HTTP_403_FORBIDDEN),
+            ("not_materialized", False, {}, status.HTTP_200_OK),
+            ("edit_sets_a_cadence", False, {"sync_frequency": "24hour"}, status.HTTP_403_FORBIDDEN),
+        ]
     )
-    def test_query_edit_reading_a_hidden_cohort_is_denied_only_on_a_materialized_view(
-        self, _name, is_materialized, expected_status
+    def test_query_edit_reading_a_hidden_cohort_is_denied_when_it_builds_a_materialized_table(
+        self, _name, is_materialized, extra_body, expected_status
     ):
         view = self._view("SELECT 1 AS one", is_materialized=is_materialized)
         sql = self._hidden_read("membership_table")
@@ -597,6 +601,7 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
                 "query": {"kind": "HogQLQuery", "query": sql},
                 "types": [["person_id", "UUID"]],
                 "edited_history_id": str(view.query_revision),
+                **extra_body,
             },
             format="json",
         )
@@ -604,6 +609,42 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
         assert response.status_code == expected_status, response.content
         view.refresh_from_db()
         assert (view.query["query"] == sql) == (expected_status == status.HTTP_200_OK)
+
+    def test_query_edit_reading_a_hidden_cohort_is_denied_on_a_view_a_materialized_view_reads(self):
+        upstream = self._view("SELECT 1 AS person_id")
+        downstream = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="downstream_view",
+            query={"kind": "HogQLQuery", "query": "SELECT person_id FROM cohort_view"},
+            created_by=self.user,
+            is_materialized=True,
+        )
+        dag = DAG.objects.create(team=self.team, name="Default")
+        Edge.objects.create(
+            team=self.team,
+            dag=dag,
+            source=Node.objects.create(
+                team=self.team, dag=dag, name=upstream.name, saved_query=upstream, type=NodeType.VIEW
+            ),
+            target=Node.objects.create(
+                team=self.team, dag=dag, name=downstream.name, saved_query=downstream, type=NodeType.MAT_VIEW
+            ),
+        )
+        sql = self._hidden_read("membership_table")
+
+        response = self.client.patch(
+            f"{self._url(upstream)}/",
+            {
+                "query": {"kind": "HogQLQuery", "query": sql},
+                "types": [["person_id", "UUID"]],
+                "edited_history_id": str(upstream.query_revision),
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        upstream.refresh_from_db()
+        assert upstream.query["query"] != sql
 
     def test_materialize_is_allowed_when_no_cohort_is_hidden(self):
         AccessControl.objects.filter(team=self.team, resource="cohort").delete()

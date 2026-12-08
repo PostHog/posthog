@@ -24,6 +24,7 @@ from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_st
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
 from products.cohorts.backend.models.util import (
     hidden_reads_in_cohort_query as _hidden_reads_in_cohort_query,
+    get_nested_cohort_ids,
     list_cohort_member_ids,
     remove_static_cohort_members,
 )
@@ -88,41 +89,24 @@ class InlineCohortReads:
     stored: frozenset[int]
 
 
-# HogQLCohortQuery resolves these by the referenced cohort's type.
-_COHORT_REFERENCE_TYPES = frozenset({"cohort", "precalculated-cohort"})
+# Inlining expands a dynamic cohort that one of these references into the cohort's own filters.
+_COHORT_REFERENCE_TYPES = frozenset({"cohort"})
 # HogQLCohortQuery reads the stored members of these, whatever the referenced cohort's type.
-_STORED_MEMBERSHIP_REFERENCE_TYPES = frozenset({"static-cohort", "dynamic-cohort"})
-
-
-def _cohort_references(cohort: Cohort) -> tuple[set[int], set[int]]:
-    """The ids that the cohort's filters reference, split into references that resolve by the referenced cohort's type
-    and references that read stored members."""
-    by_type: set[int] = set()
-    stored: set[int] = set()
-    for prop in cohort.properties.flat:
-        if prop.type in _COHORT_REFERENCE_TYPES:
-            target = by_type
-        elif prop.type in _STORED_MEMBERSHIP_REFERENCE_TYPES:
-            target = stored
-        else:
-            continue
-        if isinstance(prop.value, list):
-            continue
-        try:
-            target.add(int(prop.value))
-        except (ValueError, TypeError):
-            continue
-    return by_type, stored
+_STORED_MEMBERSHIP_REFERENCE_TYPES = frozenset({"static-cohort", "dynamic-cohort", "precalculated-cohort"})
 
 
 def cohort_ids_read_inline(*, project_id: int, cohort_id: int) -> InlineCohortReads:
     """The cohorts that the cohort's inlined definition reads, at any depth. Inlining expands each dynamic cohort that
-    the definition references by a `cohort` or `precalculated-cohort` filter into its own filters. It reads the stored
-    members of a static cohort and of any cohort that a `static-cohort` or `dynamic-cohort` filter references, so
+    the definition references by a `cohort` filter into its own filters. It reads the stored members of a static
+    cohort and of any cohort that a `static-cohort`, `dynamic-cohort` or `precalculated-cohort` filter references, so
     the references of those cohorts are not followed."""
     seen = {cohort_id}
     root = Cohort.objects.filter(team__project_id=project_id, id=cohort_id).first()
-    pending, stored = _cohort_references(root) if root is not None else (set(), set())
+    pending: set[int] = set()
+    stored: set[int] = set()
+    if root is not None:
+        pending = get_nested_cohort_ids(root, _COHORT_REFERENCE_TYPES)
+        stored = get_nested_cohort_ids(root, _STORED_MEMBERSHIP_REFERENCE_TYPES)
     pending -= seen
     expanded: set[int] = set()
     while pending:
@@ -133,9 +117,8 @@ def cohort_ids_read_inline(*, project_id: int, cohort_id: int) -> InlineCohortRe
         expanded.update(c.pk for c in dynamic)
         pending = set()
         for c in dynamic:
-            by_type, stored_reads = _cohort_references(c)
-            pending |= by_type
-            stored |= stored_reads
+            pending |= get_nested_cohort_ids(c, _COHORT_REFERENCE_TYPES)
+            stored |= get_nested_cohort_ids(c, _STORED_MEMBERSHIP_REFERENCE_TYPES)
         pending -= seen
     return InlineCohortReads(expanded=frozenset(expanded), stored=frozenset(stored - expanded))
 

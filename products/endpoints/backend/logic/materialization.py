@@ -13,7 +13,7 @@ from typing import cast
 from django.db import DatabaseError, transaction
 
 import structlog
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.request import Request
 
 from posthog.hogql import ast
@@ -34,6 +34,7 @@ from products.data_modeling.backend.facade.api import (
     SchedulingUnavailableError,
     UnsatisfiableFrequencyError,
     UnsupportedFrequencyTargetError,
+    assert_user_can_read_saved_query,
     is_materialization_fresh,
     latest_saved_query_materialization_job,
     link_endpoint_nodes,
@@ -251,7 +252,7 @@ class EndpointMaterializationService:
                     saved_query_id=str(version.saved_query.id),
                     saved_query_name=version.saved_query.name,
                 )
-        except ValidationError:
+        except (ValidationError, PermissionDenied):
             ENDPOINT_MATERIALIZATION_EVENT_TOTAL.labels(action="enable", status="validation_error").inc()
             raise
         except (ExposedHogQLError, MaterializationNotSupportedError) as e:
@@ -302,6 +303,8 @@ class EndpointMaterializationService:
             # re-reconciling materialization) must not restart the workflow.
             newly_materialized = saved_query._state.adding
             self._configure_saved_query(saved_query, version, bucket_overrides)
+            # Materialization runs with no user. Raising here unwinds the saved query written above.
+            assert_user_can_read_saved_query(saved_query, self.user)
             version.enable_materialization(saved_query, bucket_overrides)
 
             # The DAG node must exist before scheduling: the v2 detection and the freshness-target

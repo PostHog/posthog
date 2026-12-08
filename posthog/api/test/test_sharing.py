@@ -2534,6 +2534,22 @@ class TestSharingPublishGate(APIBaseTest):
 
         assert leaves == [{"type": "cohort", "key": "id", "value": cohort_id} for cohort_id in expected_ids]
 
+    @parameterized.expand(
+        [
+            ("off", {"filterTestAccounts": False}, False),
+            ("absent", {}, False),
+            ("on", {"filterTestAccounts": True}, True),
+        ]
+    )
+    def test_test_account_filters_are_leaves_only_when_the_set_turns_them_on(
+        self, _name: str, filters: dict[str, Any], expected_included: bool
+    ):
+        test_account_leaf = {"type": "cohort", "key": "id", "value": 1}
+
+        leaves = dashboard_filter_leaves(filters, [test_account_leaf])
+
+        assert leaves == ([test_account_leaf] if expected_included else [])
+
     @parameterized.expand([("dashboard_filters",), ("tile_overrides",)])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
     def test_denied_dashboard_filters_saved_before_sharing_block_enabling(self, target: str, _flag):
@@ -3319,6 +3335,33 @@ class TestCohortPublishGate(APIBaseTest):
                     ("hidden", "static-cohort"),
                 )
             ],
+            *[
+                (
+                    f"inlined_with_{nested}_two_levels_down_by_{reference_type}",
+                    lambda t, nested=nested, reference_type=reference_type: _hogql(
+                        f"SELECT id FROM persons WHERE id IN COHORT {t._outer_cohort(t._outer_cohort(getattr(t, nested), reference_type)).pk}",
+                        inlineCohortCalculation="always",
+                    ),
+                    ["cohort"],
+                )
+                for nested, reference_type in (("hidden_dynamic", "cohort"), ("hidden", "static-cohort"))
+            ],
+            (
+                "inlined_with_hidden_behind_a_readable_precalculated_reference",
+                lambda t: _hogql(
+                    f"SELECT id FROM persons WHERE id IN COHORT {t._outer_cohort(t._outer_cohort(t.hidden_dynamic), 'precalculated-cohort').pk}",
+                    inlineCohortCalculation="always",
+                ),
+                [],
+            ),
+            (
+                "inlined_with_readable_dynamic_nested",
+                lambda t: _hogql(
+                    f"SELECT id FROM persons WHERE id IN COHORT {t._outer_cohort(t.visible_dynamic, 'dynamic-cohort').pk}",
+                    inlineCohortCalculation="always",
+                ),
+                [],
+            ),
             (
                 "too_slow_to_inline_with_hidden_static_nested",
                 lambda t: t._slow_outer_cohort_query(t.hidden),

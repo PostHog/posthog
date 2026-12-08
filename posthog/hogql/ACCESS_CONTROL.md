@@ -118,10 +118,13 @@ This counts even when the publisher's own compile reads the cohort's stored rows
 `find_cohort` and `inline_cohort_query` record the hidden cohorts in `HogQLContext.hidden_cohort_ids`, and the resolver records a membership table that the query text or the body of a view that isn't materialized names.
 Code that reads membership for a cohort reference sets `JoinExpr.cohort_reference_read` with `mark_cohort_reference_reads`, and the resolver doesn't record a marked join.
 A new membership read that code generates must be marked, or the gates refuse every query that uses it for a member with any cohort restriction.
-A dashboard's filters and tile overrides apply to every tile, so the dashboard save and share gates also deny `cohort` for a cohort property filter or a cohort breakdown in them that reads a hidden cohort (`table_blocking_property_filters` with `check_cohorts`).
+A dashboard's filters and tile overrides apply to every tile, so the dashboard save and share gates also deny `cohort` for a cohort property filter or a cohort breakdown in them that reads a hidden cohort, and for the team's test account filters when a filter set turns on `filterTestAccounts` (`table_blocking_property_filters` with `check_cohorts`).
+So a test account filter on a cohort that a member can't read stops that member from sharing an insight or dashboard that filters out test accounts.
 A materialization run compiles a view's query with no user, so its table holds the members of every cohort the query reads.
 So `assert_user_can_read_sql` (`posthog/rbac/query_access.py`), which every materialize, run and cadence request calls, refuses a query that reads a hidden cohort by the rules above.
-The saved query serializer applies the same check to a query edit on a view that is materialized or that the edit makes materialize.
+Enabling materialization on an endpoint runs the same check on the query that the endpoint's saved query stores.
+The saved query serializer applies the same check to a query edit on a view that is materialized, that the edit makes materialize, or that a materialized view reads.
+A run of a materialized view inlines the query of each upstream view that isn't materialized, so editing that upstream view changes what the table holds.
 The check runs when the request is made, and the scheduled runs that follow do not repeat it.
 A static cohort filled from a query runs that query as the cohort's creator. A static cohort filled from a feature flag needs view access to each cohort that the flag or its prerequisite flags name.
 Another member may save that query only when no access rule changes what it reads for them: it reads no hidden cohort by the rules above, no other access rule drops rows, and no system table is read.
