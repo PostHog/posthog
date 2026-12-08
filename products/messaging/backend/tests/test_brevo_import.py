@@ -286,6 +286,18 @@ class TestBrevoImport(BaseTest):
 
         assert not set(first) & set(second)
 
+    def test_an_opt_in_made_in_posthog_is_kept_and_counted_for_a_review(self) -> None:
+        MessageRecipientPreference.objects.create(
+            team_id=self.team.id,
+            identifier="blocked@example.com",
+            preferences={ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_IN"},
+        )
+
+        run = self._run(QUICK_STEPS)
+
+        assert self._opt_outs()["blocked@example.com"][ALL_MESSAGE_PREFERENCE_CATEGORY_ID] == "OPTED_IN"
+        assert run.progress["opt_outs"]["counts"]["kept_opted_in"] == 1
+
     def test_consent_groups_turned_off_skip_with_a_note_and_opt_outs_still_run(self) -> None:
         self.fake.data["consent_groups_enabled"] = False
 

@@ -214,6 +214,24 @@ def import_opt_outs_changed(team_id: int, opt_outs: Mapping[str, Iterable[str]],
     return changed
 
 
+def count_kept_opt_ins(team_id: int, opt_outs: Mapping[str, Iterable[str]]) -> int:
+    """How many of these addresses stay opted in to a category the provider opted them out of, because PostHog keeps a
+    choice it already has."""
+    wanted = {identifier: {str(category_id) for category_id in ids} for identifier, ids in opt_outs.items()}
+    identifiers = sorted(identifier for identifier, ids in wanted.items() if ids)
+    kept = 0
+    for start in range(0, len(identifiers), LOOKUP_CHUNK_SIZE):
+        rows = MessageRecipientPreference.objects.filter(
+            team_id=team_id, identifier__in=identifiers[start : start + LOOKUP_CHUNK_SIZE], deleted=False
+        ).values_list("identifier", "preferences")
+        kept += sum(
+            1
+            for identifier, preferences in rows
+            if any((preferences or {}).get(key) == PreferenceStatus.OPTED_IN.value for key in wanted[identifier])
+        )
+    return kept
+
+
 def _import_opt_out_chunk(team_id: int, patches: Mapping[str, dict[str, str]], created_by_id: int | None) -> set[str]:
     preferences = MessageRecipientPreference.objects.filter(team_id=team_id)
     with transaction.atomic():

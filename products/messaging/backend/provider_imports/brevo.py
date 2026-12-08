@@ -98,6 +98,7 @@ from products.messaging.backend.services.brevo_client import (
 from products.messaging.backend.services.imported_data import (
     ImportedCategory,
     code_email_keys,
+    count_kept_opt_ins,
     import_categories,
     import_opt_outs,
     import_suppressions,
@@ -248,6 +249,10 @@ class BrevoImportProvider(ImportProvider):
             count_labels=(
                 ("opted_out", "People with a new opt-out"),
                 ("already_present", "Already in PostHog, left as they are"),
+                (
+                    "kept_opted_in",
+                    "Opted in here but out in Brevo. PostHog kept their opt-in, so check them before you send",
+                ),
                 ("subscribed", "Still subscribed, not imported"),
                 (
                     "no_consent_choices",
@@ -753,6 +758,7 @@ def _save_opt_outs(
         counts={
             "opted_out": changed,
             "already_present": len(blocklisted) - changed,
+            "kept_opted_in": count_kept_opt_ins(context.team_id, blocklisted),
             "subscribed": len(contacts) - len(blocklisted),
             "no_consent_choices": no_choices,
         },
