@@ -16,9 +16,15 @@ import { chartMenuActions } from './chartMenuActions'
 import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
-import { calendarFromFrames, categoriesFromFrames, hasNoScatterAxis, hasSlopeEnds } from './data/frameShapes'
+import {
+    calendarFromFrames,
+    categoriesFromFrames,
+    countryValuesFromFrames,
+    hasNoScatterAxis,
+    hasSlopeEnds,
+} from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
-import { RETENTION_SAMPLE_FRAMES } from './data/sampleFrames'
+import { RETENTION_SAMPLE_FRAMES, WORLD_MAP_SAMPLE_FRAMES } from './data/sampleFrames'
 import { shownFramesOf } from './shownFrames'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
@@ -60,6 +66,8 @@ import { scatterSpec } from './viz/scatter/scatterSpec'
 import { SlopeLoading } from './viz/slope/SlopeLoading'
 import { slopeSpec } from './viz/slope/slopeSpec'
 import { tableSpec } from './viz/table/tableSpec'
+import { WorldMapLoading } from './viz/worldMap/WorldMapLoading'
+import { worldMapSpec } from './viz/worldMap/worldMapSpec'
 import { type ChartStates, type VizDefinition, defineViz } from './vizTypes'
 
 // Each kind of chart loads its drawing code the first time a tile draws it, so a page fetches only the kinds it shows.
@@ -107,6 +115,9 @@ const RetentionViz = lazyWithRetry(() =>
 )
 const FlameGraphViz = lazyWithRetry(() =>
     import('./viz/flameGraph/FlameGraphViz').then((module) => ({ default: module.FlameGraphViz }))
+)
+const WorldMapViz = lazyWithRetry(() =>
+    import('./viz/worldMap/WorldMapViz').then((module) => ({ default: module.WorldMapViz }))
 )
 const ChartEditor = lazyWithRetry(() =>
     import('./editor/ChartEditor').then((module) => ({ default: module.ChartEditor }))
@@ -163,6 +174,13 @@ export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
         Loading: RetentionLoading,
         isEmpty: hasNoCohorts,
         sampleFrames: RETENTION_SAMPLE_FRAMES,
+    }),
+    defineViz({
+        ...worldMapSpec,
+        Component: WorldMapViz,
+        Loading: WorldMapLoading,
+        isEmpty: (frames) => countryValuesFromFrames(frames).size === 0,
+        sampleFrames: WORLD_MAP_SAMPLE_FRAMES,
     }),
 ]
 

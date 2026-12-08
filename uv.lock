@@ -3388,17 +3388,17 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "hoglint"
-version = "0.3.3"
+version = "0.3.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "orjson" },
     { name = "pyyaml" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2b/85/af0b894c751b83252129d73f32675d4d48a3993ffebf4c7b46cc79226220/hoglint-0.3.3-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:ef34e591a52ad1035076f114a20fa37d77ce3400cf0b524a22e544f5916c16ce", size = 6353049, upload-time = "2026-12-03T13:27:16.671Z" },
-    { url = "https://files.pythonhosted.org/packages/bc/d2/38a27f3b54a52e4aaff71dcdb8e26f22e50d2cf40950a8f7eff53a3c1fdb/hoglint-0.3.3-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:aab71a80146548b08c96abb0517e70bfafda1a46f78e85512265835db13cc6a0", size = 6091575, upload-time = "2026-12-03T13:27:18.76Z" },
-    { url = "https://files.pythonhosted.org/packages/f3/70/ff315f9bbc890500c0b8664cd83c3e38cfb30fa5daf185365cea5b7e458a/hoglint-0.3.3-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:6054603489ec6b78b90ae8c2eefe6659cd92bdba39d68c8231ace2d13a1b9ced", size = 6159399, upload-time = "2026-12-03T13:27:20.511Z" },
-    { url = "https://files.pythonhosted.org/packages/75/73/c3b1cc96879c17cb5ef48633f437e62e6fbf8024280cb57d1cd856fd3e22/hoglint-0.3.3-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:c74b456ce24e41f9c68ea4a6eca6526e1c1a5d61e9f7a3d853423e872b03480a", size = 6556542, upload-time = "2026-12-03T13:27:22.464Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/ad/c6b4e3acbc9d4700228397f9fb84c2928b64d8a008c1f85a04493dc64992/hoglint-0.3.6-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:d6debd82fd26ce5a985640b53b612753f0cbd5910bde01a1117241cebc097bc7", size = 6451760, upload-time = "2026-12-07T22:05:26.557Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/b1/7768889c86cbf1b88c8cb27f5d92bb601c7d9e34c99f9e3e3eec056a92d6/hoglint-0.3.6-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:cf5eed4068e68660f40e7a5a1b907f89d4da0a54088b570d8258721dd41ad97a", size = 6170600, upload-time = "2026-12-07T22:05:28.181Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/32/349ddc8b2ff471efa0b6bd37c08ba4bfa2815bd0a9e343fdd862e9d33c2e/hoglint-0.3.6-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:06621d0d977115a8fc1ca42f34ae788532c69d419867195d37d43f6ac780186d", size = 6248015, upload-time = "2026-12-07T22:05:29.932Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/42/2d8143fd91b1183c8d2948cd26e2003b67f8c97ee3748a1bfd54458b0a98/hoglint-0.3.6-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f524232e92456d5787eef8c0a9285138aa94bff2fc1f0857223e70fcee4bc596", size = 6656355, upload-time = "2026-12-07T22:05:31.743Z" },
 ]
 
 [[package]]
@@ -6553,7 +6553,7 @@ dev = [
     { name = "flameprof", specifier = "~=0.4" },
     { name = "grpcio-tools", specifier = "~=1.75.1" },
     { name = "hogli", editable = "tools/hogli" },
-    { name = "hoglint", specifier = "==0.3.3" },
+    { name = "hoglint", specifier = "==0.3.6" },
     { name = "hypothesis", specifier = "~=6.151.14" },
     { name = "libcst", specifier = ">=1.9.0,<2.0.0" },
     { name = "mypy", specifier = "~=2.4.1" },

@@ -21,6 +21,7 @@ from posthog.schema import (
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import tag_queries
+from posthog.hogql_queries.query_failure_handling import is_query_failure_replay
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
@@ -80,6 +81,13 @@ def _build_metric_validated(
         return build_metric(metric_dict)
     except PydanticValidationError as e:
         raise ValidationError(str(e)) from e
+
+
+def _is_permanent_failure(error: Exception) -> bool:
+    """Whether every attempt fails the same way, as for a broken metric config or a query failure breaker replay.
+    The activity returns such a failure instead of raising it, so Temporal doesn't retry it and the worker
+    interceptor doesn't report it to error tracking."""
+    return classify_experiment_query_error(error) == "validation_error" or is_query_failure_replay(error)
 
 
 def _queued_calculation_config(
@@ -328,9 +336,7 @@ def _calculate_experiment_regular_metric_sync(
         )
 
     except Exception as e:
-        # A broken metric config fails deterministically: return it (not raise) so Temporal
-        # doesn't retry and the worker interceptor doesn't report it to error tracking.
-        is_permanent = classify_experiment_query_error(e) == "validation_error"
+        is_permanent = _is_permanent_failure(e)
 
         record_daily_metric_failure(
             experiment_id,
@@ -344,7 +350,7 @@ def _calculate_experiment_regular_metric_sync(
 
         if is_permanent:
             logger.warning(
-                "Experiment metric calculation failed due to invalid metric configuration",
+                "Experiment metric calculation failed permanently",
                 experiment_id=experiment_id,
                 metric_uuid=metric_uuid,
                 error=str(e),
@@ -635,9 +641,7 @@ def _calculate_experiment_saved_metric_sync(
         )
 
     except Exception as e:
-        # A broken metric config fails deterministically: return it (not raise) so Temporal
-        # doesn't retry and the worker interceptor doesn't report it to error tracking.
-        is_permanent = classify_experiment_query_error(e) == "validation_error"
+        is_permanent = _is_permanent_failure(e)
 
         record_daily_metric_failure(
             experiment_id,
@@ -651,7 +655,7 @@ def _calculate_experiment_saved_metric_sync(
 
         if is_permanent:
             logger.warning(
-                "Experiment saved metric calculation failed due to invalid metric configuration",
+                "Experiment saved metric calculation failed permanently",
                 experiment_id=experiment_id,
                 metric_uuid=metric_uuid,
                 error=str(e),

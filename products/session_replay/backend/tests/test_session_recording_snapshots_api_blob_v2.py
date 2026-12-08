@@ -18,7 +18,7 @@ from posthog.models import PersonalAPIKey, SharingConfiguration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 
-from products.exports.backend.models.exported_asset import ExportedAsset
+from products.exports.backend.facade.testing import create_exported_asset
 from products.session_replay.backend.facade.contracts import RecordingDeletedError
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.logic.recording_snapshots import SNAPSHOT_BLOCK_FETCH_CONCURRENCY
@@ -248,14 +248,14 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         query = ""
         viewer = f"u{self.user.pk}"
         if auth == "export_renderer":
-            asset = ExportedAsset.objects.create(
-                team=self.team,
-                created_by=self.user,
-                export_format=ExportedAsset.ExportFormat.PNG,
+            asset_id = create_exported_asset(
+                team_id=self.team.id,
+                created_by_id=self.user.id,
+                export_format="image/png",
                 export_context={"session_recording_id": session_id},
             )
             renderer_token = mint_export_renderer_token(
-                user_id=self.user.id, team_id=self.team.id, exported_asset_id=asset.id, scope="session_recording:read"
+                user_id=self.user.id, team_id=self.team.id, exported_asset_id=asset_id, scope="session_recording:read"
             )
             headers = {"authorization": f"Bearer {renderer_token}"}
             viewer = f"e{self.team.pk}"

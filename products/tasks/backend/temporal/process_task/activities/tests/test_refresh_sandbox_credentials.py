@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 from django.db import OperationalError
 
 from asgiref.sync import async_to_sync
+from modal_proto import api_pb2
 
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
@@ -258,6 +259,7 @@ class TestRefreshSandboxCredentialsActivity:
         modal_sandbox = MagicMock()
         modal_sandbox.poll.return_value = 137
         modal_sandbox.returncode = 137
+        modal_sandbox._impl.result = api_pb2.GenericResult(status=api_pb2.GenericResult.GENERIC_STATUS_TERMINATED)
         with patch.object(ModalSandbox, "_get_app_for_config", return_value=MagicMock()):
             sandbox = ModalSandbox(sandbox=modal_sandbox, config=SandboxConfig(name="sandbox-abc"))
         sandbox_class = MagicMock()
@@ -283,7 +285,7 @@ class TestRefreshSandboxCredentialsActivity:
         assert output.refreshed_kinds == []
         assert output.next_refresh_seconds == DEFAULT_REFRESH_INTERVAL_SECONDS
         assert output.sandbox_gone is True
-        assert output.sandbox_exit_reason == "killed with exit code 137, usually because it ran out of memory"
+        assert output.sandbox_exit_reason == "terminated unexpectedly"
         get_token.assert_not_called()
         modal_sandbox.exec.assert_not_called()
         increment.assert_called_once_with("github", "skipped")

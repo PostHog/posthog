@@ -870,6 +870,10 @@ export const SignalsOnboardingCompleteCreateBody = /* @__PURE__ */ zod.object({
         ),
 })
 
+export const SignalsOnboardingContinueWithoutGithubCreateBody = /* @__PURE__ */ zod.object({
+    disconnect_id: zod.uuid(),
+})
+
 export const SignalsOnboardingExposeCreateBody = /* @__PURE__ */ zod.object({
     onboarding_origin: zod
         .enum(['app', 'agent'])

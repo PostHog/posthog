@@ -329,11 +329,11 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         )
 
         base_time = (now() - relativedelta(days=1)).replace(microsecond=0)
-        session_id_one = f"test_get_session_recordings-1"
+        session_id_one = "test_get_session_recordings-1"
         self.produce_replay_summary("user_one_0", session_id_one, base_time)
         self.produce_replay_summary("user_one_1", session_id_one, base_time + relativedelta(seconds=10))
         self.produce_replay_summary("user_one_2", session_id_one, base_time + relativedelta(seconds=30))
-        session_id_two = f"test_get_session_recordings-2"
+        session_id_two = "test_get_session_recordings-2"
         self.produce_replay_summary("user2", session_id_two, base_time + relativedelta(seconds=20))
 
         response = self.client.get(f"/api/projects/{self.team.id}/session_recordings")
@@ -1571,7 +1571,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
     def test_400_when_invalid_list_query(self) -> None:
         query_params = "&".join(
             [
-                f'session_ids="invalid"',
+                'session_ids="invalid"',
                 "hogql_filtering=1",
                 "tomato=potato",
                 "version=2",
