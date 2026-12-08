@@ -81,7 +81,22 @@ export const TOOLS_MODE_USER_AGENT_FRAGMENTS = ['cursor'] as const
 // Every Anthropic product runs in CLI (single-exec) mode. Matched as normalized
 // substrings, so vendor-prefixed shapes like `Anthropic/ClaudeAI` resolve to
 // `claudeai`.
-export const ANTHROPIC_CLIENT_NAME_FRAGMENTS = ['claudecode', 'claudeai', 'cowork', 'claudedesign'] as const
+const ANTHROPIC_VENDOR = {
+    CLAUDE_CODE: 'claudecode',
+    CLAUDE_AI: 'claudeai',
+    COWORK: 'cowork',
+    CLAUDE_DESIGN: 'claudedesign',
+    CLAUDE_ARTIFACTS: 'claudeartifacts',
+} as const
+
+export const ANTHROPIC_CLIENT_NAME_FRAGMENTS = [
+    ANTHROPIC_VENDOR.CLAUDE_CODE,
+    ANTHROPIC_VENDOR.CLAUDE_AI,
+    ANTHROPIC_VENDOR.COWORK,
+    ANTHROPIC_VENDOR.CLAUDE_DESIGN,
+] as const
+
+const CLAUDE_CODE_CLIENT_NAME = 'claude-code'
 
 // Anthropic clients connect through a pooled MCP transport and usually omit the
 // `initialize` body's `clientInfo.name`, reporting their live product only in the
@@ -91,10 +106,10 @@ export const ANTHROPIC_CLIENT_NAME_FRAGMENTS = ['claudecode', 'claudeai', 'cowor
 // The analytics harness label does not depend on this map, because
 // mcp_harness.py in products/mcp_analytics reads the vendor header first.
 const VENDOR_CLIENT_TO_CLIENT_NAME: Readonly<Record<string, string>> = {
-    claudecode: 'claude-code',
-    claudeai: 'claude-ai',
-    cowork: 'cowork',
-    claudedesign: 'claude-design',
+    [ANTHROPIC_VENDOR.CLAUDE_CODE]: CLAUDE_CODE_CLIENT_NAME,
+    [ANTHROPIC_VENDOR.CLAUDE_AI]: 'claude-ai',
+    [ANTHROPIC_VENDOR.COWORK]: 'cowork',
+    [ANTHROPIC_VENDOR.CLAUDE_DESIGN]: 'claude-design',
 }
 
 /**
@@ -136,17 +151,21 @@ export const POSTHOG_AI_CONSUMER = 'posthog_ai'
 // We deliberately do NOT match `clientName` here — Anthropic pools transports, so
 // Claude Code's `clientInfo.name` is also `Anthropic/ClaudeAI`, and matching it
 // would misclassify Claude Code as a UI host.
-export const ANTHROPIC_UI_HOST_VENDOR_FRAGMENTS = ['claudeai', 'cowork'] as const
+export const ANTHROPIC_UI_HOST_VENDOR_FRAGMENTS = [ANTHROPIC_VENDOR.CLAUDE_AI, ANTHROPIC_VENDOR.COWORK] as const
 
 // Claude web/desktop never show `instructions` to the model. Cowork does, so it
 // is not a chat host even though it is a UI host.
-export const ANTHROPIC_CHAT_HOST_VENDOR_FRAGMENTS = ['claudeai'] as const
+export const ANTHROPIC_CHAT_HOST_VENDOR_FRAGMENTS = [ANTHROPIC_VENDOR.CLAUDE_AI] as const
 
 // Claude desktop chat also reports `Cowork`, so Cowork and any unlisted Anthropic product answer `maybe`.
-const ANTHROPIC_SHELL_VENDOR_FRAGMENTS = ['claudecode'] as const
-const ANTHROPIC_NO_SHELL_VENDOR_FRAGMENTS = ['claudeai', 'claudedesign', 'claudeartifacts'] as const
+const ANTHROPIC_SHELL_VENDOR_FRAGMENTS = [ANTHROPIC_VENDOR.CLAUDE_CODE] as const
+const ANTHROPIC_NO_SHELL_VENDOR_FRAGMENTS = [
+    ANTHROPIC_VENDOR.CLAUDE_AI,
+    ANTHROPIC_VENDOR.CLAUDE_DESIGN,
+    ANTHROPIC_VENDOR.CLAUDE_ARTIFACTS,
+] as const
 
-const CLAUDE_CODE_CLIENT_NAMES = ['claude-code'] as const
+const CLAUDE_CODE_CLIENT_NAMES = [CLAUDE_CODE_CLIENT_NAME] as const
 
 const CODEX_FRAGMENTS = ['codex'] as const
 
@@ -155,7 +174,7 @@ const CODEX_FRAGMENTS = ['codex'] as const
 // desktop chat reports `Cowork` and mounts an iframe only for a tool that declares
 // `_meta.ui.resourceUri` on `tools/list`, which `exec` does not. It renders through
 // `render-ui`, like `ClaudeAI`.
-export const INLINE_EXEC_UI_APP_VENDOR_FRAGMENTS = ['claudecode'] as const
+export const INLINE_EXEC_UI_APP_VENDOR_FRAGMENTS = [ANTHROPIC_VENDOR.CLAUDE_CODE] as const
 
 // User-Agent Anthropic clients send when they connect without the
 // `x-anthropic-client` header (Claude.ai web/desktop and internal Anthropic
@@ -171,7 +190,7 @@ const TERMINAL_CLAUDE_CODE_USER_AGENT = /^claude-code\/\S+ \(cli[,)]/i
 
 // Published Claude artifact pages call the MCP from page code to fill in their data, so no model
 // reads the responses.
-export const ARTIFACT_RUNTIME_VENDOR_FRAGMENTS = ['claudeartifacts'] as const
+export const ARTIFACT_RUNTIME_VENDOR_FRAGMENTS = [ANTHROPIC_VENDOR.CLAUDE_ARTIFACTS] as const
 export const ANTHROPIC_UI_HOST_USER_AGENT_FRAGMENTS = ANTHROPIC_USER_AGENT_FRAGMENTS
 
 // OpenAI clients send no vendor header, so the shared `openai-mcp` client is matched
