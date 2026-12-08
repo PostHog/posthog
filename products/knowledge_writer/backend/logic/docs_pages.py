@@ -39,10 +39,9 @@ SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
 SOURCE_FILE_HEADER = "==> {path} <=="
 SOURCE_FILE_HEADER_PATTERN = re.compile(r"^==> [^\n]+ <==$", re.MULTILINE)
 PRERELEASE_SUFFIX = r"[._~-]?(?i:alpha|beta|rc|dev|pre|preview|next|canary|nightly|snapshot|[abc])(?![A-Za-z])"
-STATED_VERSION_PATTERN = re.compile(
-    rf"\bv?(\d+\.\d+\.\d+(?:\.\d+)*+(?:{PRERELEASE_SUFFIX}(?:[.+_~-]?[0-9A-Za-z]+)*+)?)"
-)
-TWO_PART_NUMBER = r"(?<![\d.])\d+\.\d+(?!\.?\d)"
+OPTIONAL_PRERELEASE_TAIL = rf"(?:{PRERELEASE_SUFFIX}(?:[.+_~-]?[0-9A-Za-z]+)*+)?"
+STATED_VERSION_PATTERN = re.compile(rf"\bv?(\d+\.\d+\.\d+(?:\.\d+)*+{OPTIONAL_PRERELEASE_TAIL})")
+TWO_PART_NUMBER = rf"(?<![\d.])\d+\.\d+(?!\.?\d){OPTIONAL_PRERELEASE_TAIL}"
 TWO_PART_NUMBER_PATTERN = re.compile(TWO_PART_NUMBER)
 LISTED_TWO_PART_NUMBERS = rf"{TWO_PART_NUMBER}(?:\s*(?:,\s*)?(?:(?:and|or)\s+)?{TWO_PART_NUMBER})*+"
 MARKED_TWO_PART_VERSION_PATTERN = re.compile(
@@ -50,7 +49,9 @@ MARKED_TWO_PART_VERSION_PATTERN = re.compile(
     r"|(?<![A-Za-z0-9+#.])(?=[a-z0-9+#.]*[A-Z])[A-Za-z0-9+#.]++\s+|`\s+)"
     rf"({LISTED_TWO_PART_NUMBERS})|({TWO_PART_NUMBER})(?=\+(?!\d)|\s+(?:or|and)\s+(?:later|newer)\b)"
 )
-STATED_TWO_PART_NUMBER_PATTERN = re.compile(rf"(?<![\d.])(\d++\.\d++)(?:(?!\.?\d)|(?:\.\d+)++(?!{PRERELEASE_SUFFIX}))")
+STATED_TWO_PART_NUMBER_PATTERN = re.compile(
+    rf"({TWO_PART_NUMBER}|(?<![\d.])\d++\.\d++(?=(?:\.\d+)++(?!{PRERELEASE_SUFFIX})))"
+)
 HARNESS_FOLDER = ".posthog"
 START_ARGUMENT = "start"
 WRITER_QUOTES_PATH = ".git/writer-quotes.json"

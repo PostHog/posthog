@@ -185,6 +185,8 @@ UNSTATED_VERSION_LINE = "From v1.3.0, presets keep recordings for 90 days."
 STABLE_VERSION_OF_A_PRERELEASE_LINE = "Since v1.4.0, presets keep recordings for 90 days."
 STABLE_SERIES_OF_A_PRERELEASE_LINE = "Since v1.4, presets keep recordings for 90 days."
 VERSION_OF_A_SUFFIXED_TAG_LINE = "Presets need v1.6.2 on the v1.6 line and keep recordings for 90 days."
+KEPT_TWO_PART_PRERELEASE_LINE = "Canary presets need v1.8-rc.1 and keep recordings for 90 days."
+STABLE_SERIES_OF_A_TWO_PART_PRERELEASE_LINE = "Since v1.8, presets keep recordings for 90 days."
 UNSTATED_VERSION_TITLE = "title: Retention presets from v1.3.0"
 UNSTATED_TWO_PART_VERSION_LINE = "Presets need iOS 15.1 or 15.2 and keep recordings for 90 days."
 DECIMAL_LINE = "Presets keep 0.5 of recordings for 90 days."
@@ -196,6 +198,8 @@ SUPPORTED_QUOTES = {
     STABLE_VERSION_OF_A_PRERELEASE_LINE: "keep recordings for 90 days",
     STABLE_SERIES_OF_A_PRERELEASE_LINE: "keep recordings for 90 days",
     VERSION_OF_A_SUFFIXED_TAG_LINE: "keep recordings for 90 days",
+    KEPT_TWO_PART_PRERELEASE_LINE: "keep recordings for 90 days",
+    STABLE_SERIES_OF_A_TWO_PART_PRERELEASE_LINE: "keep recordings for 90 days",
     UNSTATED_TWO_PART_VERSION_LINE: "keep recordings for 90 days",
     DECIMAL_LINE: "recordings for 90 days",
 }
@@ -1312,9 +1316,16 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
         pytest.param(f"+{UNCHANGED_SOURCE_LINE_CLAIM}", (), id="against_unchanged_lines_of_touched_files"),
         pytest.param(
             "-Presets need v1.2.0.\n-Beta presets need v1.4.0.beta1.\n-Slim presets need 1.6.2-slim.\n"
-            f"+{KEPT_VERSION_LINE}\n+{UNSTATED_VERSION_LINE}\n+{STABLE_VERSION_OF_A_PRERELEASE_LINE}"
-            f"\n+{STABLE_SERIES_OF_A_PRERELEASE_LINE}\n+{VERSION_OF_A_SUFFIXED_TAG_LINE}",
-            (UNSTATED_VERSION_LINE, STABLE_VERSION_OF_A_PRERELEASE_LINE, STABLE_SERIES_OF_A_PRERELEASE_LINE),
+            f"-Canary presets need v1.8-rc.1.\n+{KEPT_VERSION_LINE}\n+{UNSTATED_VERSION_LINE}"
+            f"\n+{STABLE_VERSION_OF_A_PRERELEASE_LINE}\n+{STABLE_SERIES_OF_A_PRERELEASE_LINE}"
+            f"\n+{VERSION_OF_A_SUFFIXED_TAG_LINE}\n+{KEPT_TWO_PART_PRERELEASE_LINE}"
+            f"\n+{STABLE_SERIES_OF_A_TWO_PART_PRERELEASE_LINE}",
+            (
+                UNSTATED_VERSION_LINE,
+                STABLE_VERSION_OF_A_PRERELEASE_LINE,
+                STABLE_SERIES_OF_A_PRERELEASE_LINE,
+                STABLE_SERIES_OF_A_TWO_PART_PRERELEASE_LINE,
+            ),
             id="against_the_versions_the_source_diff_states",
         ),
         pytest.param(
