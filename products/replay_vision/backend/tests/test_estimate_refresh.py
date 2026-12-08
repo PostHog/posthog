@@ -58,7 +58,7 @@ from products.replay_vision.backend.temporal.estimates_types import (
     RefreshScannerEstimatesResult,
 )
 from products.replay_vision.backend.tests.helpers import make_scanner
-from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
+from products.session_replay.backend.facade import api as session_replay_api
 
 _STALE_HOURS = int(ESTIMATE_STALE_AFTER.total_seconds() // 3600) + 1
 _DISABLED_STALE_HOURS = int(DISABLED_ESTIMATE_STALE_AFTER.total_seconds() // 3600) + 1
@@ -102,7 +102,7 @@ def test_estimate_samples_only_positive_events_subqueries(
     recordings_query: RecordingsQuery, expect_sampled: bool
 ) -> None:
     scanner = make_scanner()
-    list_query = SessionRecordingListFromQuery(
+    list_query = session_replay_api.recordings_listing(
         team=scanner.team, query=recordings_query, events_sample_factor=_ESTIMATE_EVENTS_SAMPLE_FACTOR
     )
     built = list_query.get_query()

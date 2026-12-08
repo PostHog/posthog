@@ -2,6 +2,7 @@ import math
 import time
 from datetime import date
 from typing import Literal, Self
+from urllib.parse import urlparse
 from uuid import UUID
 
 from django.db import transaction
@@ -21,6 +22,7 @@ from posthog.egress.github.limiter import (
 from posthog.egress.github.transport import (
     GitHubEgressBudgetExhausted,
     GitHubRateLimitError,
+    github_api_path,
     github_request,
     raise_if_github_rate_limited,
 )
@@ -210,6 +212,20 @@ def _read_response(response: requests.Response, deadline: float) -> bytes:
     return bytes(body)
 
 
+def _payload_api_path(value: object) -> str | None:
+    """The lowercased API path of a URL in a GitHub payload, or None when it is not a plain URL on the
+    GitHub API host. An identity URL carries no query, path parameters or fragment, and urlparse would
+    drop the last two, so a URL with any of them is refused rather than compared without them."""
+    url = str(value)
+    parsed = urlparse(url)
+    if parsed.query or parsed.params or parsed.fragment:
+        return None
+    try:
+        return github_api_path(url).lower()
+    except ValueError:
+        return None
+
+
 def _result_items(body: object, request: GitHubReadRequest) -> list[dict[str, JsonValue]]:
     raw = (
         body.get("items")
@@ -220,7 +236,7 @@ def _result_items(body: object, request: GitHubReadRequest) -> list[dict[str, Js
         raw = [body]
     if not isinstance(raw, list) or len(raw) > request.per_page:
         raise GitHubReadError("github_invalid_response", 502)
-    root = f"https://api.github.com/repos/{request.repository}"
+    root = f"/repos/{request.repository}"
     for item in raw:
         if not isinstance(item, dict):
             raise GitHubReadError("github_invalid_response", 502)
@@ -231,20 +247,20 @@ def _result_items(body: object, request: GitHubReadRequest) -> list[dict[str, Js
                 valid = (
                     type(number) is int
                     and number > 0
-                    and str(item.get("repository_url", "")).lower() == root
+                    and _payload_api_path(item.get("repository_url")) == root
                     and isinstance(pull, dict)
-                    and str(pull.get("url", "")).lower() == f"{root}/pulls/{number}"
+                    and _payload_api_path(pull.get("url")) == f"{root}/pulls/{number}"
                 )
             case GitHubReadOperation.PULL_REQUEST_LIST | GitHubReadOperation.PULL_REQUEST_GET:
                 number = item.get("number")
                 valid = (
                     type(number) is int
                     and number > 0
-                    and str(item.get("url", "")).lower() == f"{root}/pulls/{number}"
+                    and _payload_api_path(item.get("url")) == f"{root}/pulls/{number}"
                     and (request.pull_number is None or number == request.pull_number)
                 )
             case GitHubReadOperation.PULL_REQUEST_REVIEWS:
-                valid = str(item.get("pull_request_url", "")).lower() == f"{root}/pulls/{request.pull_number}"
+                valid = _payload_api_path(item.get("pull_request_url")) == f"{root}/pulls/{request.pull_number}"
             case GitHubReadOperation.PULL_REQUEST_FILES:
                 valid = isinstance(item.get("filename"), str)
         if not valid:
@@ -253,9 +269,9 @@ def _result_items(body: object, request: GitHubReadRequest) -> list[dict[str, Js
 
 
 def _fetch_github(request: GitHubReadRequest, credential: GitHubApiReadCredential) -> object:
-    url = f"https://api.github.com{request.path()}"
+    path = request.path()
     limiter = get_outbound_rate_limiter()
-    key = github_agent_read_key(credential.installation_id, resource=classify_github_resource(url))
+    key = github_agent_read_key(credential.installation_id, resource=classify_github_resource(path))
     if not limiter.consume_sync(key, priority=Priority.BATCH, source="agent_egress_github"):
         wait = max(
             limiter.pace_seconds(key, priority=Priority.BATCH),
@@ -266,7 +282,7 @@ def _fetch_github(request: GitHubReadRequest, credential: GitHubApiReadCredentia
     try:
         with github_request(
             "GET",
-            url,
+            path,
             source="agent_egress_github",
             priority=Priority.BATCH,
             installation_id=str(credential.installation_id),
@@ -293,7 +309,7 @@ def _fetch_github(request: GitHubReadRequest, credential: GitHubApiReadCredentia
                 raise GitHubReadError("github_invalid_response", 502) from None
     except GitHubEgressBudgetExhausted:
         wait = github_installation_pace_seconds(
-            credential.installation_id, priority=Priority.BATCH, resource=classify_github_resource(url)
+            credential.installation_id, priority=Priority.BATCH, resource=classify_github_resource(path)
         )
         raise GitHubReadError("github_budget_exhausted", 429, max(1, math.ceil(wait))) from None
     except GitHubRateLimitError as error:

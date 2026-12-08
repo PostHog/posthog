@@ -1889,11 +1889,12 @@ class TestDuckLakeRegistrationTrigger:
             patch(
                 "products.managed_warehouse.backend.backfill_trino.get_feature_flag_or_none",
                 side_effect=lambda key, *args, **kwargs: key == "managed-warehouse-gigahog-imports",
-            ),
+            ) as flag_read,
         ):
             trigger_ducklake_register_data_imports(signal, "prepared/folder")
 
         assert [call.args[1].destination for call in client.start_workflow.call_args_list] == [None]
+        assert [call.kwargs["only_evaluate_locally"] for call in flag_read.call_args_list] == [True]
 
     @patch("posthog.models.Team.objects")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
