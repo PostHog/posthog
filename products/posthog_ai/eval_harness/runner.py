@@ -49,6 +49,9 @@ WORKFLOW_COMPLETION_GRACE_SECONDS = 60
 WORKFLOW_CANCELLATION_GRACE_SECONDS = 30
 CASE_FINALIZATION_RESERVE_SECONDS = 120
 SANDBOX_CHANGES_TIMEOUT_SECONDS = 30
+SANDBOX_FILES_CHANGED_LIMIT = 500
+SANDBOX_DIFF_LINE_LIMIT = 5000
+SANDBOX_DIFF_CHAR_LIMIT = 50000
 _SANDBOX_DIFF_MARKER = "__POSTHOG_EVAL_GIT_DIFF__"
 
 
@@ -407,15 +410,30 @@ def _sandbox_changes_command(repository: str) -> str:
         f"cd {shlex.quote(sandbox_repo_path(repository))}"
         " && git add --all --intent-to-add"
         f" && {_SANDBOX_DIFF_BASE}"
-        ' && git diff --name-only "$base"'
+        f' && git diff --name-only "$base" | head -n {SANDBOX_FILES_CHANGED_LIMIT + 1}'
         f" && echo {_SANDBOX_DIFF_MARKER}"
-        ' && git diff "$base"'
+        f' && git diff "$base" | head -n {SANDBOX_DIFF_LINE_LIMIT + 1}'
     )
 
 
 def _parse_sandbox_changes(stdout: str) -> tuple[list[str], str]:
     names, _, diff = stdout.partition(f"{_SANDBOX_DIFF_MARKER}\n")
-    return [name.strip() for name in names.splitlines() if name.strip()], diff
+    files_changed = [name.strip() for name in names.splitlines() if name.strip()]
+    cuts: list[str] = []
+    if len(files_changed) > SANDBOX_FILES_CHANGED_LIMIT:
+        files_changed = files_changed[:SANDBOX_FILES_CHANGED_LIMIT]
+        cuts.append(f"the file list after {SANDBOX_FILES_CHANGED_LIMIT} paths")
+    diff_lines = diff.splitlines(keepends=True)
+    if len(diff_lines) > SANDBOX_DIFF_LINE_LIMIT:
+        diff = "".join(diff_lines[:SANDBOX_DIFF_LINE_LIMIT])
+        cuts.append(f"the diff after {SANDBOX_DIFF_LINE_LIMIT} lines")
+    if len(diff) > SANDBOX_DIFF_CHAR_LIMIT:
+        diff = diff[:SANDBOX_DIFF_CHAR_LIMIT]
+        cuts.append(f"the diff after {SANDBOX_DIFF_CHAR_LIMIT} characters")
+    if cuts:
+        logger.warning("Cut the sandbox's git changes: %s", ", ".join(cuts))
+        diff = f"{diff}\n[eval harness cut {', '.join(cuts)}]\n"
+    return files_changed, diff
 
 
 def _parse_artifacts_from_log(log_content: str, duration_seconds: float, agent_finished: bool) -> AgentArtifacts:

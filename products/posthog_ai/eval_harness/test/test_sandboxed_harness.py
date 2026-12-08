@@ -667,6 +667,34 @@ class TestSandboxChanges:
         assert updated == artifacts
         read.assert_not_called()
 
+    def test_a_huge_change_is_cut_and_says_so(self) -> None:
+        names = "\n".join(f"build/file-{index}.js" for index in range(runner.SANDBOX_FILES_CHANGED_LIMIT + 1))
+        diff = "".join(f"+{index}\n" for index in range(runner.SANDBOX_DIFF_LINE_LIMIT + 1))
+
+        files_changed, git_diff = runner._parse_sandbox_changes(f"{names}\n{runner._SANDBOX_DIFF_MARKER}\n{diff}")
+
+        assert len(files_changed) == runner.SANDBOX_FILES_CHANGED_LIMIT
+        assert f"\n+{runner.SANDBOX_DIFF_LINE_LIMIT}\n" not in git_diff
+        assert git_diff.endswith(
+            f"[eval harness cut the file list after {runner.SANDBOX_FILES_CHANGED_LIMIT} paths,"
+            f" the diff after {runner.SANDBOX_DIFF_LINE_LIMIT} lines]\n"
+        )
+
+    def test_one_long_line_is_cut_by_characters(self) -> None:
+        diff = "+" + "x" * (runner.SANDBOX_DIFF_CHAR_LIMIT * 2) + "\n"
+
+        files_changed, git_diff = runner._parse_sandbox_changes(f"bundle.min.js\n{runner._SANDBOX_DIFF_MARKER}\n{diff}")
+
+        assert files_changed == ["bundle.min.js"]
+        assert len(git_diff) < runner.SANDBOX_DIFF_CHAR_LIMIT + 100
+        assert git_diff.endswith(f"[eval harness cut the diff after {runner.SANDBOX_DIFF_CHAR_LIMIT} characters]\n")
+
+    def test_the_command_caps_what_leaves_the_sandbox(self) -> None:
+        command = runner._sandbox_changes_command("posthog/hedgebox")
+
+        assert f"| head -n {runner.SANDBOX_FILES_CHANGED_LIMIT + 1}" in command
+        assert f"| head -n {runner.SANDBOX_DIFF_LINE_LIMIT + 1}" in command
+
     @parameterized.expand([("on the cloned branch", False), ("on a new branch", True)])
     def test_the_read_keeps_changes_the_agent_committed(self, _name: str, new_branch: bool) -> None:
         def git(cwd: Path, *args: str) -> None:
