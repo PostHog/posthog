@@ -181,6 +181,17 @@ class TestSettleReview(APIBaseTest):
         [
             # Jev reads the partner's own homepage, so its accept waits for staff and leaves provisioning off.
             ("accept", ReviewOutcome.ACCEPT, ProvisioningReviewStatus.NEEDS_HUMAN, False, False, False),
+            # The host shortcut runs after Jev did not accept, so staff must not read it as Jev's recommendation.
+            (
+                "host_shortcut_accept",
+                ReviewOutcome.ACCEPT,
+                ProvisioningReviewStatus.NEEDS_HUMAN,
+                False,
+                False,
+                False,
+                ProvisioningReviewStage.HOST_ALREADY_ACCEPTED,
+                "The host shortcut suggests accepting. test",
+            ),
             # Only staff block, so the pipeline's rejection leaves the partner a way to ask again.
             ("reject", ReviewOutcome.REJECT, ProvisioningReviewStatus.DECLINED, False, False, False),
             ("needs_human", ReviewOutcome.NEEDS_HUMAN, ProvisioningReviewStatus.NEEDS_HUMAN, False, False, False),
@@ -188,7 +199,15 @@ class TestSettleReview(APIBaseTest):
     )
     @time_machine.travel("2026-11-16T12:00:00Z", tick=False)
     def test_verdict_applies_to_the_partner(
-        self, _name, outcome, status, disabled_before, expected_active, expected_disabled
+        self,
+        _name,
+        outcome,
+        status,
+        disabled_before,
+        expected_active,
+        expected_disabled,
+        stage=ProvisioningReviewStage.RESEARCH,
+        expected_reason=None,
     ):
         app = _make_app(disabled=disabled_before)
         CIMDProvisioningReview.objects.create(application=app, domain="example.com")
@@ -201,9 +220,7 @@ class TestSettleReview(APIBaseTest):
             self.captureOnCommitCallbacks(execute=True),
         ):
             settled = _settle(
-                SettleReviewInputs(
-                    application_id=str(app.pk), outcome=outcome, stage=ProvisioningReviewStage.RESEARCH, reason="test"
-                )
+                SettleReviewInputs(application_id=str(app.pk), outcome=outcome, stage=stage, reason="test")
             )
 
         assert settled is True
@@ -214,7 +231,10 @@ class TestSettleReview(APIBaseTest):
         # The pipeline declines the apps it judges malicious, so a decline signs them out.
         token_survives = status != ProvisioningReviewStatus.DECLINED
         assert OAuthAccessToken.objects.filter(application=app).exists() is token_survives
-        assert CIMDProvisioningReview.objects.get(application=app).status == status
+        review = CIMDProvisioningReview.objects.get(application=app)
+        assert review.status == status
+        if expected_reason is not None:
+            assert review.reason == expected_reason
 
     def test_a_decision_staff_made_is_kept(self):
         app = _make_app()

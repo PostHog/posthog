@@ -132,7 +132,10 @@ def _research(application_id: str) -> StageResult:
     outcome = outcome_for(judgment, THRESHOLDS, unsettled=ReviewOutcome.NEEDS_HUMAN)
     if outcome == ReviewOutcome.NEEDS_HUMAN and _reuses_accepted_host(review, judgment):
         host = urlparse(review.application.client_id).hostname
-        reason = f"Another client on {host} was accepted, and Jev places this document on its own site"
+        reason = (
+            f"Another client on {host} was accepted, and Jev places this document on its own site. "
+            f"Jev alone did not settle it: {judgment.describe()}"
+        )
         append_run_log(application_id, "research", f"Jev: {judgment.describe()}. {reason}")
         return StageResult(
             outcome=ReviewOutcome.ACCEPT, stage=ProvisioningReviewStage.HOST_ALREADY_ACCEPTED, reason=reason
@@ -148,7 +151,15 @@ def _settle(inputs: SettleReviewInputs) -> bool:
     status = _STATUS_FOR_OUTCOME.get(inputs.outcome)
     if status is None:
         raise ApplicationError(f"{inputs.outcome} does not settle a review", non_retryable=True)
-    reason = f"Jev recommends accepting. {inputs.reason}" if inputs.outcome == ReviewOutcome.ACCEPT else inputs.reason
+    reason = inputs.reason
+    if inputs.outcome == ReviewOutcome.ACCEPT:
+        # The host shortcut runs only after Jev did not accept, so it must not read as Jev's recommendation.
+        source = (
+            "The host shortcut suggests"
+            if inputs.stage == ProvisioningReviewStage.HOST_ALREADY_ACCEPTED
+            else "Jev recommends"
+        )
+        reason = f"{source} accepting. {reason}"
     return settle_review(
         inputs.application_id,
         status=status,
