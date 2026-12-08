@@ -18,6 +18,7 @@ from products.batch_exports.backend.destination_tests.base import (
 )
 from products.batch_exports.backend.temporal.destinations.bigquery_batch_export import (
     BigQueryClient,
+    MissingRequiredPermissionsError,
     ServiceAccountNotFoundError,
     ServiceAccountOwnershipError,
     get_our_google_cloud_credentials,
@@ -99,9 +100,14 @@ class BigQueryImpersonateServiceAccountTestStep(DestinationTestStep):
 
         except ServiceAccountOwnershipError as err:
             return DestinationTestStepResult(status=Status.FAILED, message=str(err))
+        except MissingRequiredPermissionsError as err:
+            service_account_email = self.integration.service_account_email
+            return DestinationTestStepResult(
+                status=Status.FAILED,
+                message=f"Could not describe service account '{service_account_email}'. Have you granted PostHog's service account 'iam.serviceAcounts.get'?",
+            )
         except (NotFound, ServiceAccountNotFoundError):
             service_account_email = self.integration.service_account_email
-
             return DestinationTestStepResult(
                 status=Status.FAILED,
                 message=f"Service account '{service_account_email}' was not found and cannot be impersonated. It may not exist or we may not have sufficient permissions.",
