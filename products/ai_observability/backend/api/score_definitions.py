@@ -25,7 +25,7 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.event_usage import report_user_action
 from posthog.models.activity_logging.activity_log import Change
 from posthog.models.integer_field_bounds import INTEGER_FIELD_MAX
-from posthog.permissions import AccessControlPermission, request_subject
+from posthog.permissions import AccessControlPermission
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
 from products.ai_observability.backend.api.query import EmptyQuerySerializer, StrictQuerySerializer
@@ -573,7 +573,7 @@ class ScoreDefinitionViewSet(
             kind=definition_data["kind"],
             config=config,
             team_id=self.team_id,
-            subject=request_subject(self.request),
+            definitions=self._visible_definitions(),
         )
         tags = definition_data.pop("tags", [])
         definition_data.pop("archived", None)
@@ -780,7 +780,7 @@ class ScoreDefinitionViewSet(
             kind=definition.kind,
             config=validated_data["config"],
             team_id=self.team_id,
-            subject=request_subject(self.request),
+            definitions=self._visible_definitions(),
         )
         previous_editor_id = definition.updated_by_id
         previous_version_id = definition.current_version_id
@@ -888,7 +888,7 @@ class ScoreDefinitionViewSet(
             kind=request.validated_data["kind"],
             config=request.validated_data.get("config"),
             team_id=self.team_id,
-            subject=request_subject(self.request),
+            definitions=self._visible_definitions(),
         )
         return Response(CompositeValidationResponseSerializer({"valid": True}).data)
 

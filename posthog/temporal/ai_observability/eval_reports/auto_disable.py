@@ -51,11 +51,13 @@ def disable_undeliverable_report(report: EvaluationReport, report_run: Evaluatio
 
 
 def _notification_recipient(report: EvaluationReport) -> User | None:
+    from posthog.models import User
+
     # An evaluation creates its default report without a creator, and configuring the report does not set one.
-    recipient = report.created_by or report.evaluation.created_by
-    if recipient is None or not recipient.is_active:
+    recipient_id = report.created_by_id or report.evaluation.created_by_id
+    if recipient_id is None:
         return None
-    subject = Subject(user_id=recipient.pk)
+    subject = Subject(user_id=recipient_id)
     with authorization.authorization_session(fresh=True):
         can_access_project, can_view_evaluation = authorization.check(
             [
@@ -67,7 +69,9 @@ def _notification_recipient(report: EvaluationReport) -> User | None:
                 ),
             ]
         )
-    return recipient if can_access_project and can_view_evaluation else None
+    if not can_access_project or not can_view_evaluation:
+        return None
+    return User.objects.filter(pk=recipient_id, is_active=True).first()
 
 
 def _evaluation_path(report: EvaluationReport) -> str:

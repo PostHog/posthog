@@ -1,5 +1,6 @@
 import json
 
+import pytest
 import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -8,8 +9,11 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
+from posthog.models import OrganizationMembership, User
 from posthog.storage import object_storage
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.ai_observability.backend.dataset_export import DatasetExportError, export_dataset_jsonl
 from products.ai_observability.backend.dataset_service import (
     DatasetItemMutationResult,
@@ -19,6 +23,9 @@ from products.ai_observability.backend.dataset_service import (
     update_dataset_item,
 )
 from products.ai_observability.backend.models.datasets import Dataset, DatasetRevision
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.exports.backend.facade.api import DATASET_EXPORT_KIND, ExportedAsset, RetryableExportError
 from products.exports.backend.tasks.failure_handler import EXCEPTIONS_TO_RETRY
 
@@ -203,6 +210,41 @@ class TestDatasetExport(APIBaseTest):
             self.assertRaisesRegex(DatasetExportError, expected_error),
         ):
             export_dataset_jsonl(asset)
+
+        asset.refresh_from_db()
+        self.assertFalse(asset.has_content)
+
+    @pytest.mark.ee
+    @patch("products.ai_observability.backend.dataset_export.posthog_feature_flag_value", return_value=True)
+    def test_dataset_creator_cannot_export_after_losing_project_access(self, _feature_flag: object) -> None:
+        self.organization.available_product_features = [
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        creator = User.objects.create_and_join(self.organization, "dataset-creator@example.com", None)
+        membership = OrganizationMembership.objects.get(user=creator, organization=self.organization)
+        dataset = create_dataset(team=self.team, created_by=creator, name="Export example")
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            created_by=creator,
+            export_format=ExportedAsset.ExportFormat.JSONL,
+            export_context={"kind": DATASET_EXPORT_KIND, "dataset_id": str(dataset.pk), "dataset_revision": 1},
+        )
+
+        with authorization.authorization_session():
+            assert authorization.check(
+                resource=Resource.project(self.team.pk), action=Action.VIEW, subject=Subject(user_id=creator.pk)
+            )
+            create_access_control(
+                team_id=self.team.pk,
+                resource="project",
+                resource_id=str(self.team.pk),
+                access_level="none",
+                organization_member_id=membership.pk,
+            )
+            with self.assertRaisesRegex(DatasetExportError, "You no longer have access to this dataset."):
+                export_dataset_jsonl(asset)
 
         asset.refresh_from_db()
         self.assertFalse(asset.has_content)

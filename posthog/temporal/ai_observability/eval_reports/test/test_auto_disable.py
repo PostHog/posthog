@@ -109,3 +109,16 @@ class TestDisableUndeliverableReport(BaseTest):
         self.assertFalse(report.enabled)
         mock_create_notification.assert_not_called()
         mock_email_message.assert_not_called()
+
+    def test_deactivated_creator_with_cached_user_is_not_notified(
+        self, mock_create_notification: MagicMock, mock_email_message: MagicMock, _mock_available: MagicMock
+    ) -> None:
+        report = self._create_report(created_by=self.user)
+        User.objects.filter(pk=self.user.pk).update(is_active=False)
+
+        disable_undeliverable_report(report, self._make_report_run())
+
+        report.refresh_from_db()
+        assert not report.enabled
+        mock_create_notification.assert_not_called()
+        mock_email_message.assert_not_called()

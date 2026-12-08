@@ -16,7 +16,7 @@ from products.ai_observability.backend.dataset_queries import dataset_item_versi
 from products.ai_observability.backend.dataset_retention import DatasetUsage
 from products.ai_observability.backend.models.datasets import Dataset, DatasetItemVersion, DatasetRevision
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.exports.backend.facade.api import (
@@ -105,12 +105,14 @@ def export_dataset_jsonl(asset: ExportedAsset) -> None:
     )
     if dataset is None:
         raise DatasetExportError("The dataset is no longer available.")
-    if not authorization.check(
-        resource=resource_for_object(dataset, team=asset.team),
-        action=Action.VIEW,
-        subject=Subject(user_id=asset.created_by.pk),
-    ):
-        raise DatasetExportError("You no longer have access to this dataset.")
+    subject = Subject(user_id=asset.created_by.pk)
+    with authorization.authorization_session(fresh=True):
+        if not authorization.check(
+            resource=Resource.project(asset.team_id), action=Action.VIEW, subject=subject
+        ) or not authorization.check(
+            resource=resource_for_object(dataset, team=asset.team), action=Action.VIEW, subject=subject
+        ):
+            raise DatasetExportError("You no longer have access to this dataset.")
     feature_flag_value = posthog_feature_flag_value(
         DATASETS_FEATURE_FLAG,
         str(asset.created_by.distinct_id),

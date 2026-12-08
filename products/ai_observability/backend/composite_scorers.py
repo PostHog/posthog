@@ -18,9 +18,6 @@ from products.ai_observability.backend.models.score_definitions import (
     ScoreDefinitionInput,
     ScoreDefinitionVersion,
 )
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import ResourceType
-from products.authorization.backend.presentation.querysets import filter_queryset
 
 
 class ExperimentScoreStatus(models.TextChoices):
@@ -136,7 +133,7 @@ class CompositeScorers:
         kind: str,
         config: dict[str, Any] | None = None,
         team_id: int,
-        subject: Subject | None,
+        definitions: QuerySet[ScoreDefinition],
         scope: str = "item",
     ) -> None:
         if calculation == ScoreDefinition.Calculation.REPORTED:
@@ -149,14 +146,7 @@ class CompositeScorers:
             raise serializers.ValidationError({"composition": "Provide a formula and its input scorer versions."})
         if kind == "numeric" and config is not None and config.get("step") is not None:
             raise serializers.ValidationError({"config": "Increments apply only to reported scorers."})
-        definitions = ScoreDefinition.objects.filter(team_id=team_id)
-        if subject is not None:
-            definitions = filter_queryset(
-                definitions,
-                resource=Resource(type=ResourceType.LLM_ANALYTICS, project_id=team_id),
-                subject=subject,
-                include_all_if_admin=True,
-            )
+        definitions = definitions.filter(team_id=team_id)
         ids = {item["scorer_version_id"] for item in composition["inputs"]}
         versions = {
             str(version.id): version
