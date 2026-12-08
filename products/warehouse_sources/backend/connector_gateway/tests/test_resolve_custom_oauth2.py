@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
-from posthog.models import User
+from posthog.models import Team, User
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED
 
 from products.warehouse_sources.backend.connector_gateway.contract import (
@@ -388,6 +388,17 @@ class TestResolveCustomOAuth2(BaseTest):
 
         assert self.token_endpoint.call_count == mints
         assert [snapshot.access_token for snapshot in refreshed.custom_oauth2_integrations] == [expected]
+
+    @parameterized.expand([("named_row", None), ("unnamed_row", ["0190a1b2-0000-4000-8000-0000000000ff"])])
+    def test_refresh_drops_a_row_of_another_team(self, _name: str, integration_ids: list[str] | None) -> None:
+        row = self._row()
+        resolved = self._resolve({"manifest_json": _manifest(), "auth_oauth2_integration_id": str(row.pk)})
+        other_team = Team.objects.create(organization=self.organization)
+
+        refreshed = refresh_integrations(other_team.pk, resolved, integration_ids=integration_ids)
+
+        assert refreshed.custom_oauth2_integrations == []
+        self.token_endpoint.assert_not_called()
 
     def test_refresh_drops_a_deleted_row(self) -> None:
         row = self._row()
