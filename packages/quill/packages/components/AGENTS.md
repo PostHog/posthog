@@ -135,8 +135,9 @@ Rules:
 - Write every item with the `SearchableMenubar` parts, not the `Menubar` ones. Each menu renders its children twice: once in its popup, and once in a hidden index where the items register their label, state and handler instead of rendering. A plain `MenubarItem` never reaches the search.
 - A search lists matches from every menu, the current menu first, with the submenu and group labels before each item. Picking a result runs the item's own handler.
 - Handlers take no event, because a result picked from a search has none to give. Keep an item's render free of side effects, because the index renders it with the page, before anyone opens the menu.
+- A result keeps its item's `disabledReason`, and an item rendered as a link through `render` is a link in the results too.
 - `searchLabel` sets the text an item is found by, when its children hold more than the label.
-- A menu hides while none of its items render, so gate items, not menus.
+- A menu hides while none of its items render, so gate items, not menus. A `SearchableMenubarSeparator` hides at either end of a menu and after another separator, so a gated item never leaves one stranded.
 - `folded` puts every menu into one "Menu" as submenus. `folded="icon"` keeps only the button's icon, for a very narrow row. `PageHeaderMenus` sets it from the header's width.
 - Menu labels are unique in a bar, because they name the groups of search results.
 

@@ -15,7 +15,7 @@ import { MenuLabel } from './menu-label'
 import { RadioIndicator } from './radio-group'
 import { hasTooltipContent, withTooltip } from './with-tooltip'
 
-type MenuItemExtras = {
+export type MenuItemExtras = {
     /** Text shown in a tooltip beside the item. */
     tooltip?: React.ReactNode
     /** Disables the item and says why in a tooltip beside it. Takes the place of `tooltip` while set. */

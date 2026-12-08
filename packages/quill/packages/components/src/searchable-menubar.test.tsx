@@ -6,6 +6,8 @@ import {
     SearchableMenubarCheckboxItem,
     SearchableMenubarItem,
     SearchableMenubarMenu,
+    SearchableMenubarRadioGroup,
+    SearchableMenubarRadioItem,
 } from './searchable-menubar'
 
 function LegendToggle(): React.ReactElement {
@@ -27,20 +29,58 @@ function LegendToggle(): React.ReactElement {
     )
 }
 
+type LockKind = 'item' | 'checkbox' | 'radio'
+
+function LockMenu({ kind, onRun }: { kind: LockKind; onRun: () => void }): React.ReactElement {
+    const reason = 'Only owners can lock it'
+    return (
+        <SearchableMenubar>
+            <SearchableMenubarMenu label="File">
+                <SearchableMenubarItem>Export</SearchableMenubarItem>
+                {/* eslint-disable-next-line react/forbid-elements -- quill has no router, so a link item renders a plain anchor */}
+                <SearchableMenubarItem render={<a href="/insights" />}>Open insights</SearchableMenubarItem>
+            </SearchableMenubarMenu>
+            <SearchableMenubarMenu label="Edit">
+                {kind === 'item' && (
+                    <SearchableMenubarItem disabledReason={reason} onClick={onRun}>
+                        Lock
+                    </SearchableMenubarItem>
+                )}
+                {kind === 'checkbox' && (
+                    <SearchableMenubarCheckboxItem checked={false} disabledReason={reason} onCheckedChange={onRun}>
+                        Lock
+                    </SearchableMenubarCheckboxItem>
+                )}
+                {kind === 'radio' && (
+                    <SearchableMenubarRadioGroup value="open" onValueChange={onRun}>
+                        <SearchableMenubarRadioItem value="locked" disabledReason={reason}>
+                            Lock
+                        </SearchableMenubarRadioItem>
+                    </SearchableMenubarRadioGroup>
+                )}
+            </SearchableMenubarMenu>
+        </SearchableMenubar>
+    )
+}
+
+async function searchFromFile(query: string): Promise<void> {
+    const fileTrigger = await screen.findByText('File')
+    await act(async () => {
+        fireEvent.click(fileTrigger)
+    })
+    const input = await screen.findByLabelText('Search all menus')
+    await act(async () => {
+        fireEvent.change(input, { target: { value: query } })
+    })
+}
+
 describe('SearchableMenubar', () => {
     afterEach(cleanup)
 
     it('finds an item of a closed menu and toggles it from the search result', async () => {
         render(<LegendToggle />)
 
-        const fileTrigger = await screen.findByText('File')
-        await act(async () => {
-            fireEvent.click(fileTrigger)
-        })
-        const input = await screen.findByLabelText('Search all menus')
-        await act(async () => {
-            fireEvent.change(input, { target: { value: 'legend' } })
-        })
+        await searchFromFile('legend')
         const result = await screen.findByText('Show legend')
         expect(screen.queryByText('Export')).toBeNull()
         await act(async () => {
@@ -48,5 +88,30 @@ describe('SearchableMenubar', () => {
         })
 
         expect(await screen.findByText('Legend shown')).toBeTruthy()
+    })
+
+    it.each<LockKind>(['item', 'checkbox', 'radio'])(
+        'does not run a disabled %s from its search result',
+        async (kind) => {
+            const onRun = jest.fn()
+            render(<LockMenu kind={kind} onRun={onRun} />)
+
+            await searchFromFile('lock')
+            const result = await screen.findByText('Lock')
+            await act(async () => {
+                fireEvent.click(result)
+            })
+
+            expect(onRun).not.toHaveBeenCalled()
+        }
+    )
+
+    it('keeps a link item a link in the search results', async () => {
+        render(<LockMenu kind="item" onRun={() => {}} />)
+
+        await searchFromFile('insights')
+        const result = await screen.findByText('Open insights')
+
+        expect(result.closest('a')?.getAttribute('href')).toBe('/insights')
     })
 })

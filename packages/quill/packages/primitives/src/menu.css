@@ -240,6 +240,15 @@
         border-radius: calc(var(--radius-sm) - 2px);
     }
 
+    .quill-menubar__trigger svg {
+        flex-shrink: 0;
+    }
+
+    .quill-menubar__trigger svg:not([class*='size-']) {
+        width: 0.875rem;
+        height: 0.875rem;
+    }
+
     .quill-menubar__trigger:hover {
         background-color: var(--fill-hover);
     }

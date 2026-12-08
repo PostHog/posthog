@@ -32,6 +32,8 @@ import {
 
 type EntryKind = 'item' | 'checkbox' | 'radio'
 
+type MenubarItemRender = React.ComponentProps<typeof MenubarItem>['render']
+
 interface RegistryEntry {
     menu: string
     path: string[]
@@ -42,6 +44,8 @@ interface RegistryEntry {
     disabled: boolean
     destructive: boolean
     run: () => void
+    // The item's `render` element at the time the results render, so an item that is a link stays a link there.
+    getRender: () => MenubarItemRender | undefined
 }
 
 class Registry {
@@ -118,14 +122,18 @@ function textOf(node: React.ReactNode): string {
 const PATH_SEPARATOR = '\u0000'
 
 function useRegister(
-    entry: Omit<RegistryEntry, 'menu' | 'path' | 'run' | 'label'> & { label: React.ReactNode; searchLabel?: string },
+    entry: Omit<RegistryEntry, 'menu' | 'path' | 'run' | 'label' | 'getRender'> & {
+        label: React.ReactNode
+        searchLabel?: string
+        render?: MenubarItemRender
+    },
     run: () => void
 ): IndexScope | null {
     const scope = React.useContext(IndexScopeContext)
     const registry = React.useContext(RegistryContext)
     const id = React.useId()
-    const latest = React.useRef({ run, disabledReason: entry.disabledReason })
-    latest.current = { run, disabledReason: entry.disabledReason }
+    const latest = React.useRef({ run, disabledReason: entry.disabledReason, render: entry.render })
+    latest.current = { run, disabledReason: entry.disabledReason, render: entry.render }
     const label = (entry.searchLabel ?? textOf(entry.label)).replace(/\s+/g, ' ').trim()
     // Strings stand in for the scope's path and the disabled reason, which are new objects on every render.
     const menu = scope?.menu
@@ -151,6 +159,7 @@ function useRegister(
             disabledReason: latest.current.disabledReason,
             destructive,
             run: () => latest.current.run(),
+            getRender: () => latest.current.render,
         })
     }, [registry, id, menu, pathKey, label, kind, checked, disabled, destructive, reasonKey])
 
@@ -166,11 +175,7 @@ function useRegister(
 
 const SEARCH_PLACEHOLDER = 'Search all menus'
 
-// Items that render nothing can leave a separator at an edge, or two in a row. Hide those.
-const CONTENT_CLASSES = cn(
-    'w-max min-w-64 *:max-h-(--available-height)',
-    '[&_[role=separator]:is(:first-child,:last-child)]:hidden [&_[role=separator]+[role=separator]]:hidden'
-)
+const CONTENT_CLASSES = 'w-max min-w-64 *:max-h-(--available-height)'
 
 function SearchResults({ query, currentMenu }: { query: string; currentMenu: string | null }): React.ReactElement {
     const entries = useEntries()
@@ -209,7 +214,13 @@ function SearchResult({ hit }: { hit: RegistryEntry }): React.ReactElement {
     )
     if (hit.kind === 'checkbox') {
         return (
-            <MenubarCheckboxItem checked={hit.checked} disabled={hit.disabled} closeOnClick onCheckedChange={hit.run}>
+            <MenubarCheckboxItem
+                checked={hit.checked}
+                disabled={hit.disabled}
+                disabledReason={hit.disabledReason}
+                closeOnClick
+                onCheckedChange={hit.run}
+            >
                 {content}
             </MenubarCheckboxItem>
         )
@@ -217,7 +228,13 @@ function SearchResult({ hit }: { hit: RegistryEntry }): React.ReactElement {
     if (hit.kind === 'radio') {
         return (
             <MenubarRadioGroup value={hit.checked ? 'chosen' : null}>
-                <MenubarRadioItem value="chosen" disabled={hit.disabled} closeOnClick onClick={hit.run}>
+                <MenubarRadioItem
+                    value="chosen"
+                    disabled={hit.disabled}
+                    disabledReason={hit.disabledReason}
+                    closeOnClick
+                    onClick={hit.run}
+                >
                     {content}
                 </MenubarRadioItem>
             </MenubarRadioGroup>
@@ -228,6 +245,7 @@ function SearchResult({ hit }: { hit: RegistryEntry }): React.ReactElement {
             variant={hit.destructive ? 'destructive' : 'default'}
             disabled={hit.disabled}
             disabledReason={hit.disabledReason}
+            render={hit.getRender()}
             onClick={hit.run}
         >
             {content}
@@ -291,7 +309,7 @@ export const SearchableMenubar = React.forwardRef<HTMLDivElement, SearchableMenu
                                 entries.length === 0 && 'invisible'
                             )}
                         >
-                            <MenuIcon className="size-3.5" aria-hidden />
+                            <MenuIcon aria-hidden />
                             <span
                                 data-slot="searchable-menubar-fold-label"
                                 className={folded === 'icon' ? 'sr-only' : undefined}
@@ -389,6 +407,7 @@ export function SearchableMenubarItem({
             disabled: !!props.disabled,
             disabledReason: props.disabledReason,
             destructive: props.variant === 'destructive',
+            render: props.render,
         },
         () => onClick?.()
     )
@@ -417,7 +436,7 @@ export function SearchableMenubarCheckboxItem({
             kind: 'checkbox',
             checked,
             disabled: !!props.disabled,
-            disabledReason: null,
+            disabledReason: props.disabledReason,
             destructive: false,
         },
         () => onCheckedChange?.(!checked)
@@ -481,7 +500,7 @@ export function SearchableMenubarRadioItem({
             kind: 'radio',
             checked: group?.value === props.value,
             disabled: !!props.disabled,
-            disabledReason: null,
+            disabledReason: props.disabledReason,
             destructive: false,
         },
         () => group?.onValueChange?.(props.value)
@@ -532,5 +551,11 @@ export function SearchableMenubarSeparator(
     props: React.ComponentProps<typeof MenubarSeparator>
 ): React.ReactElement | null {
     const scope = React.useContext(IndexScopeContext)
-    return scope ? null : <MenubarSeparator {...props} />
+    // Items that render nothing can leave this separator at an edge of the menu, or right after another one.
+    return scope ? null : (
+        <MenubarSeparator
+            {...props}
+            className={cn('first:hidden last:hidden [[role=separator]+&]:hidden', props.className)}
+        />
+    )
 }

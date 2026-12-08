@@ -1379,7 +1379,7 @@ For resizable columns, pass `columnWidths` on `Table`, one width in pixels per c
 </Menubar>
 ```
 
-MenubarItem wraps DropdownMenuItem, so the same item API applies — including `variant="destructive"` (Button's filled destructive look).
+MenubarItem wraps DropdownMenuItem, so the same item API applies — including `variant="destructive"` (Button's filled destructive look). Its checkbox and radio items wrap the DropdownMenu ones too, and take `tooltip` and `disabledReason`.
 
 ### Toast
 
