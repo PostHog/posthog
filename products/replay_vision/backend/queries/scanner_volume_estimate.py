@@ -282,14 +282,14 @@ def _estimate_scanner_session_volume(
         ch_user=ch_user,
     )
 
-    if (
-        sampled_plan.sampled
-        and budget.api_key_max_execution_seconds
-        and is_api_key_access_method(get_query_tags().access_method)
-    ):
-        budget = dataclasses.replace(
-            budget, max_execution_seconds=budget.api_key_max_execution_seconds, sampled_only=True
-        )
+    api_key_seconds = (
+        budget.api_key_max_execution_seconds
+        if sampled_plan.sampled and is_api_key_access_method(get_query_tags().access_method)
+        else None
+    )
+    extended = api_key_seconds is not None
+    if api_key_seconds is not None:
+        budget = dataclasses.replace(budget, max_execution_seconds=api_key_seconds, sampled_only=True)
     if (
         not sampled_plan.sampled
         or budget.sampled_only
@@ -309,6 +309,8 @@ def _estimate_scanner_session_volume(
             scan_window_days=scan_window_days,
             ch_user=ch_user,
             workload=budget.workload,
+            # The longer budget would otherwise let a recording-scoped join read the whole window uncapped.
+            max_bytes_to_read=EXACT_ESTIMATE_MAX_BYTES if extended else None,
         )
 
     exact_plan = _plan_estimate_query(

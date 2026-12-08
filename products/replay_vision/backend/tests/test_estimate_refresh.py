@@ -218,7 +218,10 @@ def test_api_key_previews_run_one_query_with_a_longer_budget(
         ) as mock_execute,
     ):
         estimate_scanner_session_volume(team=scanner.team, query=query, budget=PREVIEW_ESTIMATE_BUDGET)
-    assert [call.kwargs["settings"].max_execution_time for call in mock_execute.call_args_list] == expected_budgets
+    settings = [call.kwargs["settings"] for call in mock_execute.call_args_list]
+    assert [s.max_execution_time for s in settings] == expected_budgets
+    # The exact count is always capped, and so is the longer API-key query; only the unsampled plan is not.
+    assert [s.max_bytes_to_read for s in settings] == [None if expected_budgets == [10] else EXACT_ESTIMATE_MAX_BYTES]
 
 
 @pytest.mark.django_db
