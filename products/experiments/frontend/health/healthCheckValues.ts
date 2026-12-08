@@ -215,6 +215,22 @@ function flagReading(values: HealthCheckValues | undefined): HealthReading | nul
     return reading('Feature flag', text)
 }
 
+function ruleSplitReading(values: HealthCheckValues | undefined): HealthReading | null {
+    if (!values || !('rule_split' in values)) {
+        return null
+    }
+    const split = values.rule_split
+    return reading('Rule variants', typeof split === 'string' ? split : 'No experiment rule')
+}
+
+function ruleHoldoutReading(label: string, values: HealthCheckValues | undefined, key: string): HealthReading | null {
+    if (!values || !(key in values)) {
+        return null
+    }
+    const holdout = values[key]
+    return reading(label, typeof holdout === 'number' ? formatHealthPercentage(holdout) : 'No holdout')
+}
+
 function billingLimitReading(label: string, values: HealthCheckValues | undefined, key: string): HealthReading | null {
     const reached = values?.[key]
     return reading(label, typeof reached === 'boolean' ? (reached ? 'Reached' : 'Not reached') : null)
@@ -283,6 +299,14 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
             formatCount
         ),
         textReading('Feature flag variants', values, 'flag_split'),
+        textReading('Feature flag key at launch', values, 'flag_key_at_launch'),
+        textReading('Feature flag key', values, 'flag_key'),
+        textReading('Rule variants at launch', values, 'rule_split_at_launch'),
+        ruleSplitReading(values),
+        numberReading('Rule rollout at launch', values, 'rule_rollout_at_launch_percentage', formatHealthPercentage),
+        numberReading('Rule rollout', values, 'rule_rollout_percentage', formatHealthPercentage),
+        ruleHoldoutReading('Rule holdout at launch', values, 'rule_holdout_at_launch_percentage'),
+        ruleHoldoutReading('Rule holdout', values, 'rule_holdout_percentage'),
         textReading('Baseline variant', values, 'baseline_variant'),
         numberReading('Other running experiments on this flag', values, 'other_running_experiment_count', formatCount),
         numberReading('Other draft experiments on this flag', values, 'other_draft_experiment_count', formatCount),

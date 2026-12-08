@@ -134,6 +134,14 @@ class TestPreExposureDifference(TestCase):
         self.assertIn('was 30% higher for users in "test" than in "control"', finding.detail)
         self.assertIn(cuped_sentence, finding.detail)
 
+    @parameterized.expand([("v1", False, "a release condition"), ("rule", True, "a rule that served variants")])
+    def test_names_the_causes_of_its_setup(self, _name: str, on_flag_rule: bool, cause: str) -> None:
+        finding = pre_exposure_difference(replace(DIFFERENT, on_flag_rule=on_flag_rule))
+
+        assert isinstance(finding, ExperimentHealthFinding)
+        self.assertIn(cause, finding.detail)
+        self.assertEqual("release condition" in finding.detail, not on_flag_rule)
+
     @parameterized.expand(
         [
             ("draft", replace(DIFFERENT, **DRAFT), Status.NOT_APPLICABLE, None),

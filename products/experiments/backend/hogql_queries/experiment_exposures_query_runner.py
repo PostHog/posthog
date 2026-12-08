@@ -87,6 +87,7 @@ from products.experiments.backend.health.registry import (
     WAREHOUSE_NATIVE_EXPOSURE_HEALTH_CHECKS,
     evaluate as evaluate_health,
     not_checked_health,
+    runs_on,
 )
 from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE
 from products.experiments.backend.hogql_queries import MULTIPLE_VARIANT_KEY
@@ -477,8 +478,6 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         return load_billing_limits(self.team)
 
     def _evaluate_health(self, exposures: ExposureTotals, exposure_params: ExposureQueryParams) -> ExperimentHealth:
-        on_flag_rule = self._rule is not None
-        runs = {check.key for check in EXPOSURE_HEALTH_CHECKS if not on_flag_rule or check.skip_on_flag_rule is None}
         reader_access = self._reader_access()
         # The cache key carries the reader's property access rules, so an answer that depends on them is not shared
         # with a reader who has other rules.
@@ -489,6 +488,7 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             can_read_flag_calls=reader_access is not None and flag_calls_readable(reader_access),
             billing_limits=self._billing_limits,
         )
+        runs = {check.key for check in EXPOSURE_HEALTH_CHECKS if runs_on(check, context)}
         if ExperimentHealthCheckKey.SRM in runs and reads_flag_history(context) and reader_access is not None:
             context = replace(context, flag_history=load_split_history(self.experiment, reader_access=reader_access))
         # These queries run for every reader, a userless run included. The findings depend on them, and the cache key
@@ -506,7 +506,7 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         ):
             exposed = self._exposed_without_test_account_filter(exposure_params)
             context = replace(context, exposures=replace(exposures, exposed_without_test_account_filter=exposed))
-        return evaluate_health(context, EXPOSURE_HEALTH_CHECKS, on_flag_rule=on_flag_rule)
+        return evaluate_health(context, EXPOSURE_HEALTH_CHECKS)
 
     def _evaluate_warehouse_native_health(self, exposures: ExposureTotals) -> ExperimentHealth:
         """The checks that read the counts of a warehouse-native run. The other exposure checks keep "not checked",

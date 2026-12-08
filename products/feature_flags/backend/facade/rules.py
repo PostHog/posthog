@@ -53,6 +53,14 @@ class ExperimentRuleError(ValueError):
     """A config version 2 document or a rule snapshot does not hold the experiment rule a reader asked for."""
 
 
+class ExperimentRuleNotFoundError(ExperimentRuleError):
+    """The config version 2 document has no rule with the ID a reader asked for."""
+
+
+class ExperimentRuleTypeError(ExperimentRuleError):
+    """The config version 2 document has a rule with the ID a reader asked for, but it is not an experiment rule."""
+
+
 def experiment_rule_from_filters(current_filters: dict) -> ExperimentRuleConfig:
     """Derive the implicit experiment rule from a flag's ``filters`` dict.
 
@@ -127,14 +135,15 @@ def experiment_rule_snapshot(
     the snapshot and stay independent of later edits to the flag. The rule holds its seed, as the stored
     document does, so a snapshot must not reach an evaluation response or an event.
 
-    Raises ``ExperimentRuleError`` when the document has no experiment rule with this ID, and
-    ``ConfigFormatError`` when the document is not config version 2.
+    Raises ``ExperimentRuleNotFoundError`` when the document has no rule with this ID,
+    ``ExperimentRuleTypeError`` when that rule is not an experiment rule, ``ExperimentRuleError`` when the rule
+    can't be read, and ``ConfigFormatError`` when the document is not config version 2.
     """
     rule = next((rule for rule in _v2_rules(current_filters) if same_rule_id(rule.get("id"), rule_id)), None)
     if rule is None:
-        raise ExperimentRuleError(f"The feature flag {flag_key} has no rule with the ID {rule_id}")
+        raise ExperimentRuleNotFoundError(f"The feature flag {flag_key} has no rule with the ID {rule_id}")
     if rule.get("rule_type") != EXPERIMENT_RULE_TYPE:
-        raise ExperimentRuleError(f"The rule {rule_id} of the feature flag {flag_key} is not an experiment rule")
+        raise ExperimentRuleTypeError(f"The rule {rule_id} of the feature flag {flag_key} is not an experiment rule")
     snapshot = {
         "flag": {
             "id": flag_id,
@@ -185,6 +194,33 @@ def experiment_rule_from_snapshot(snapshot: object) -> ExperimentRuleConfig:
         rule_id=rule_id,
         flag_key=flag_key,
     )
+
+
+def same_rule_assignment(snapshot: Mapping[str, Any] | None, other: Mapping[str, Any] | None) -> bool:
+    """Whether two ``experiment_rule_snapshot`` results of one rule assign each subject to the same variant.
+
+    The writer allocates a fresh seed when a rule becomes randomized again, for example after its type changed and
+    changed back, so the same variants and weights can still assign every subject anew. A holdout seed counts only
+    when both snapshots have a holdout. The seeds stay inside this module.
+    """
+    rule, other_rule = _rule_of(snapshot), _rule_of(other)
+    if (rule.get("seed"), rule.get("assignment_algorithm")) != (
+        other_rule.get("seed"),
+        other_rule.get("assignment_algorithm"),
+    ):
+        return False
+    holdout_seed, other_holdout_seed = _holdout_seed(rule), _holdout_seed(other_rule)
+    return holdout_seed is None or other_holdout_seed is None or holdout_seed == other_holdout_seed
+
+
+def _rule_of(snapshot: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    rule = snapshot.get("rule") if snapshot is not None else None
+    return rule if isinstance(rule, Mapping) else {}
+
+
+def _holdout_seed(rule: Mapping[str, Any]) -> object:
+    holdout = rule.get("holdout")
+    return holdout.get("seed") if isinstance(holdout, Mapping) else None
 
 
 def same_rule_id(stored: object, wanted: object) -> bool:

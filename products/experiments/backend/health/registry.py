@@ -113,6 +113,10 @@ from products.experiments.backend.health.checks.pre_exposure_difference import (
     pre_exposure_difference_values,
 )
 from products.experiments.backend.health.checks.result_ready import SIGNIFICANT_DAYS, result_ready, result_ready_values
+from products.experiments.backend.health.checks.rule_changed import (
+    rule_changed_since_launch,
+    rule_changed_since_launch_values,
+)
 from products.experiments.backend.health.checks.secondary_significance import (
     secondary_significance,
     secondary_significance_values,
@@ -170,6 +174,9 @@ class HealthCheck:
     # A check runs there only when neither it nor a check it calls reads the flag's release conditions, variants,
     # history or calls, which a rule holds in another format.
     skip_on_flag_rule: CheckSkip | None = _NOT_ON_FLAG_RULE
+    # Whether only an experiment on a feature flag rule lists the check. Other experiments don't show it at all, so
+    # their list of checks stays the same as before rules existed.
+    only_on_flag_rule: bool = False
 
 
 EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
@@ -239,6 +246,21 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
         run=release_conditions_changed_mid_run,
         read=release_conditions_changed_values,
         read_rows=release_conditions_changed_rows,
+    ),
+    HealthCheck(
+        key=ExperimentHealthCheckKey.RULE_CHANGED_SINCE_LAUNCH,
+        name="Feature flag rule changes since launch",
+        description=(
+            "Compares the experiment's feature flag rule with the rule saved at launch: whether the rule is still an "
+            "experiment rule, the flag's key, how the rule assigns variants, and the variant split. The results count "
+            "exposures by the rule saved at launch, so a removed rule or a renamed flag stops new exposures from "
+            "counting, and a new assignment or a changed split biases the results. A changed rollout or holdout "
+            "passes."
+        ),
+        run=rule_changed_since_launch,
+        skip_on_flag_rule=None,
+        read=rule_changed_since_launch_values,
+        only_on_flag_rule=True,
     ),
     HealthCheck(
         key=ExperimentHealthCheckKey.FLAG_VARIANTS_MISMATCH,
@@ -632,24 +654,36 @@ WAREHOUSE_NATIVE_EXPOSURE_HEALTH_CHECKS: tuple[HealthCheck, ...] = tuple(
 _CHECK_FAILED = "Couldn't check because the check failed"
 
 
+def listed_on(check: HealthCheck, ctx: HealthContext) -> bool:
+    """Whether the experiment of `ctx` shows the check in its list of checks."""
+    return ctx.on_flag_rule or not check.only_on_flag_rule
+
+
+def runs_on(check: HealthCheck, ctx: HealthContext) -> bool:
+    """Whether `evaluate` runs the check on the experiment of `ctx`, rather than leaving it out or reporting a skip."""
+    return listed_on(check, ctx) and _flag_rule_skip(check, ctx) is None
+
+
+def _flag_rule_skip(check: HealthCheck, ctx: HealthContext) -> CheckSkip | None:
+    return check.skip_on_flag_rule if ctx.on_flag_rule else None
+
+
 def evaluate(
-    ctx: HealthContext,
-    checks: Sequence[HealthCheck],
-    *,
-    launched: HealthContext | None = None,
-    on_flag_rule: bool = False,
+    ctx: HealthContext, checks: Sequence[HealthCheck], *, launched: HealthContext | None = None
 ) -> ExperimentHealth:
     """`launched` is the draft as it is when its launch succeeds. A check that runs only after launch then runs on it
     too, and its outcome replaces "Runs after launch". A check that couldn't check on it keeps "Runs after launch",
     because what it reads, such as the latest calculation or the flag history, loads only for a running experiment.
-    With `on_flag_rule`, a check with a `skip_on_flag_rule` doesn't run and reports that skip."""
+    On an experiment on a feature flag rule, a check with a `skip_on_flag_rule` doesn't run and reports that skip."""
     findings: list[ExperimentHealthFinding] = []
     results: list[ExperimentHealthCheckResult] = []
     checked_at = datetime.now(UTC)
     recorded = recording(ctx)
     recorded_launched = recording(launched) if launched is not None else None
     for check in checks:
-        skip = check.skip_on_flag_rule if on_flag_rule else None
+        if not listed_on(check, ctx):
+            continue
+        skip = _flag_rule_skip(check, ctx)
         if skip is not None:
             results.append(_result(check, skip.status, skip.reason, {}, (), checked_at))
             continue

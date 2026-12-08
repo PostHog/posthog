@@ -268,6 +268,7 @@ class ExperimentHealthFindingCode(LabeledStrEnum):
     STALE_EXPERIMENT = "stale_experiment"
     EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
     PRE_EXPOSURE_DIFFERENCE = "pre_exposure_difference"
+    RULE_CHANGED_SINCE_LAUNCH = "rule_changed_since_launch"
 
 
 class ExperimentHealthMetricCompileErrorKind(LabeledStrEnum):
@@ -348,6 +349,7 @@ class ExperimentHealthCheckKey(LabeledStrEnum):
     FEATURE_FLAGS_BILLING_LIMIT = "feature_flags_billing_limit"
     EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
     PRE_EXPOSURE_DIFFERENCE = "pre_exposure_difference"
+    RULE_CHANGED_SINCE_LAUNCH = "rule_changed_since_launch"
 
 
 @frozen
@@ -578,6 +580,34 @@ class ExperimentHealthValueKey(LabeledStrEnum):
         "compile failed for a reason other than the metric",
     )
     FLAG_SPLIT = "flag_split", "The feature flag's variants with their rollout percentages, in words"
+    FLAG_KEY = "flag_key", "The feature flag's key"
+    FLAG_KEY_AT_LAUNCH = "flag_key_at_launch", "The feature flag's key when the experiment launched"
+    RULE_SPLIT = (
+        "rule_split",
+        "The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the "
+        "flag no longer has the rule as an experiment rule",
+    )
+    RULE_SPLIT_AT_LAUNCH = (
+        "rule_split_at_launch",
+        "The variants of the experiment's feature flag rule when the experiment launched, like rule_split",
+    )
+    RULE_ROLLOUT_PERCENTAGE = (
+        "rule_rollout_percentage",
+        "The share of the users or groups that the experiment's feature flag rule targets that it enrolls",
+    )
+    RULE_ROLLOUT_AT_LAUNCH_PERCENTAGE = (
+        "rule_rollout_at_launch_percentage",
+        "rule_rollout_percentage when the experiment launched",
+    )
+    RULE_HOLDOUT_PERCENTAGE = (
+        "rule_holdout_percentage",
+        "The share of the enrolled users or groups that the experiment's feature flag rule holds out. Null when the "
+        "rule has no holdout",
+    )
+    RULE_HOLDOUT_AT_LAUNCH_PERCENTAGE = (
+        "rule_holdout_at_launch_percentage",
+        "rule_holdout_percentage when the experiment launched",
+    )
     BASELINE_VARIANT = (
         "baseline_variant",
         "The key of the variant that the analysis compares the others with, or null when the analysis picks one",

@@ -2424,6 +2424,7 @@ export type _ExperimentApiMetricsListApi = ExperimentApiMetricApi[]
  * * `stale_experiment` - Stale Experiment
  * * `exposure_rows_left_out` - Exposure Rows Left Out
  * * `pre_exposure_difference` - Pre Exposure Difference
+ * * `rule_changed_since_launch` - Rule Changed Since Launch
  */
 export type ExperimentHealthFindingCodeEnumApi =
     (typeof ExperimentHealthFindingCodeEnumApi)[keyof typeof ExperimentHealthFindingCodeEnumApi]
@@ -2463,6 +2464,7 @@ export const ExperimentHealthFindingCodeEnumApi = {
     StaleExperiment: 'stale_experiment',
     ExposureRowsLeftOut: 'exposure_rows_left_out',
     PreExposureDifference: 'pre_exposure_difference',
+    RuleChangedSinceLaunch: 'rule_changed_since_launch',
 } as const
 
 /**
@@ -2544,6 +2546,7 @@ export const ExperimentHealthFindingActionKindEnumApi = {
  * * `feature_flags_billing_limit` - Feature Flags Billing Limit
  * * `exposure_rows_left_out` - Exposure Rows Left Out
  * * `pre_exposure_difference` - Pre Exposure Difference
+ * * `rule_changed_since_launch` - Rule Changed Since Launch
  */
 export type ExperimentHealthCheckKeyEnumApi =
     (typeof ExperimentHealthCheckKeyEnumApi)[keyof typeof ExperimentHealthCheckKeyEnumApi]
@@ -2581,6 +2584,7 @@ export const ExperimentHealthCheckKeyEnumApi = {
     FeatureFlagsBillingLimit: 'feature_flags_billing_limit',
     ExposureRowsLeftOut: 'exposure_rows_left_out',
     PreExposureDifference: 'pre_exposure_difference',
+    RuleChangedSinceLaunch: 'rule_changed_since_launch',
 } as const
 
 /**
@@ -2624,7 +2628,8 @@ export interface ExperimentHealthFindingApi {
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
-     * * `pre_exposure_difference` - Pre Exposure Difference */
+     * * `pre_exposure_difference` - Pre Exposure Difference
+     * * `rule_changed_since_launch` - Rule Changed Since Launch */
     code: ExperimentHealthFindingCodeEnumApi
     /**
      * The case within the code, when a code covers several, for example 'running_but_no_rollout' within 'flag_off_while_running'. Null when the code has one case.
@@ -2688,7 +2693,8 @@ export interface ExperimentHealthFindingApi {
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
-     * * `pre_exposure_difference` - Pre Exposure Difference */
+     * * `pre_exposure_difference` - Pre Exposure Difference
+     * * `rule_changed_since_launch` - Rule Changed Since Launch */
     check: ExperimentHealthCheckKeyEnumApi
 }
 
@@ -2777,6 +2783,14 @@ export const ExperimentHealthCheckStatusEnumApi = {
  * * `invalid_metric_count` - Metrics whose query doesn't compile, so every calculation fails
  * * `unchecked_metric_count` - Metrics whose query the check couldn't compile, because they read data that the reader can't query or the compile failed for a reason other than the metric
  * * `flag_split` - The feature flag's variants with their rollout percentages, in words
+ * * `flag_key` - The feature flag's key
+ * * `flag_key_at_launch` - The feature flag's key when the experiment launched
+ * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule as an experiment rule
+ * * `rule_split_at_launch` - The variants of the experiment's feature flag rule when the experiment launched, like rule_split
+ * * `rule_rollout_percentage` - The share of the users or groups that the experiment's feature flag rule targets that it enrolls
+ * * `rule_rollout_at_launch_percentage` - rule_rollout_percentage when the experiment launched
+ * * `rule_holdout_percentage` - The share of the enrolled users or groups that the experiment's feature flag rule holds out. Null when the rule has no holdout
+ * * `rule_holdout_at_launch_percentage` - rule_holdout_percentage when the experiment launched
  * * `baseline_variant` - The key of the variant that the analysis compares the others with, or null when the analysis picks one
  * * `other_running_experiment_count` - Other experiments that run on the same feature flag and are not archived
  * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
@@ -2862,6 +2876,14 @@ export const ExperimentHealthValueKeyEnumApi = {
     InvalidMetricCount: 'invalid_metric_count',
     UncheckedMetricCount: 'unchecked_metric_count',
     FlagSplit: 'flag_split',
+    FlagKey: 'flag_key',
+    FlagKeyAtLaunch: 'flag_key_at_launch',
+    RuleSplit: 'rule_split',
+    RuleSplitAtLaunch: 'rule_split_at_launch',
+    RuleRolloutPercentage: 'rule_rollout_percentage',
+    RuleRolloutAtLaunchPercentage: 'rule_rollout_at_launch_percentage',
+    RuleHoldoutPercentage: 'rule_holdout_percentage',
+    RuleHoldoutAtLaunchPercentage: 'rule_holdout_at_launch_percentage',
     BaselineVariant: 'baseline_variant',
     OtherRunningExperimentCount: 'other_running_experiment_count',
     AssignedOutsideCount: 'assigned_outside_count',
@@ -2971,6 +2993,14 @@ export interface ExperimentHealthRuleMinimumApi {
      * * `invalid_metric_count` - Metrics whose query doesn't compile, so every calculation fails
      * * `unchecked_metric_count` - Metrics whose query the check couldn't compile, because they read data that the reader can't query or the compile failed for a reason other than the metric
      * * `flag_split` - The feature flag's variants with their rollout percentages, in words
+     * * `flag_key` - The feature flag's key
+     * * `flag_key_at_launch` - The feature flag's key when the experiment launched
+     * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule as an experiment rule
+     * * `rule_split_at_launch` - The variants of the experiment's feature flag rule when the experiment launched, like rule_split
+     * * `rule_rollout_percentage` - The share of the users or groups that the experiment's feature flag rule targets that it enrolls
+     * * `rule_rollout_at_launch_percentage` - rule_rollout_percentage when the experiment launched
+     * * `rule_holdout_percentage` - The share of the enrolled users or groups that the experiment's feature flag rule holds out. Null when the rule has no holdout
+     * * `rule_holdout_at_launch_percentage` - rule_holdout_percentage when the experiment launched
      * * `baseline_variant` - The key of the variant that the analysis compares the others with, or null when the analysis picks one
      * * `other_running_experiment_count` - Other experiments that run on the same feature flag and are not archived
      * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
@@ -3059,6 +3089,14 @@ export interface ExperimentHealthCheckRuleApi {
      * * `invalid_metric_count` - Metrics whose query doesn't compile, so every calculation fails
      * * `unchecked_metric_count` - Metrics whose query the check couldn't compile, because they read data that the reader can't query or the compile failed for a reason other than the metric
      * * `flag_split` - The feature flag's variants with their rollout percentages, in words
+     * * `flag_key` - The feature flag's key
+     * * `flag_key_at_launch` - The feature flag's key when the experiment launched
+     * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule as an experiment rule
+     * * `rule_split_at_launch` - The variants of the experiment's feature flag rule when the experiment launched, like rule_split
+     * * `rule_rollout_percentage` - The share of the users or groups that the experiment's feature flag rule targets that it enrolls
+     * * `rule_rollout_at_launch_percentage` - rule_rollout_percentage when the experiment launched
+     * * `rule_holdout_percentage` - The share of the enrolled users or groups that the experiment's feature flag rule holds out. Null when the rule has no holdout
+     * * `rule_holdout_at_launch_percentage` - rule_holdout_percentage when the experiment launched
      * * `baseline_variant` - The key of the variant that the analysis compares the others with, or null when the analysis picks one
      * * `other_running_experiment_count` - Other experiments that run on the same feature flag and are not archived
      * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
@@ -3140,7 +3178,8 @@ export interface ExperimentHealthCheckResultApi {
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
-     * * `pre_exposure_difference` - Pre Exposure Difference */
+     * * `pre_exposure_difference` - Pre Exposure Difference
+     * * `rule_changed_since_launch` - Rule Changed Since Launch */
     key: ExperimentHealthCheckKeyEnumApi
     /** The problem the check looks for, for example 'Metrics not set up'. */
     name: string
