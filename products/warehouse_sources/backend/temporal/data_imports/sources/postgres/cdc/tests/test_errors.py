@@ -142,10 +142,12 @@ class TestClassifyPostgresCDCError:
                 CDCErrorCategory.HOST_UNREACHABLE,
             ),
             (
+                # Supavisor's own wording for the same IP-allow-list rejection as the two Neon cases
+                # above.
                 "supavisor_ip_allow_list_rejection_is_non_retryable_host",
                 psycopg.OperationalError(
-                    'connection to server at "203.0.113.1", port 6543 failed: '
-                    "FATAL:  (EADDRNOTALLOWED) address not in tenant allow_list: {198, 51, 100, 7}"
+                    'connection to server at "203.0.113.1", port 5432 failed: FATAL:  (EADDRNOTALLOWED) '
+                    "address not in tenant allow_list: {3, 40, 9, 80}"
                 ),
                 CDCErrorCategory.HOST_UNREACHABLE,
             ),
