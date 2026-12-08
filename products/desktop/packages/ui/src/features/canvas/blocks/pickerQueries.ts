@@ -4,8 +4,10 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 export const TOP_EVENTS_HOGQL =
   "SELECT event, count() AS c FROM events WHERE timestamp > now() - INTERVAL 30 DAY GROUP BY event ORDER BY c DESC LIMIT 300";
 
+// Property definitions hold no event count, so the shortest names come first. That keeps common
+// properties such as $os and $browser inside the limit of 200.
 export const TOP_EVENT_PROPERTIES_HOGQL =
-  "SELECT k, count() AS c FROM (SELECT arrayJoin(JSONExtractKeys(properties)) AS k FROM events WHERE timestamp > now() - INTERVAL 7 DAY LIMIT 20000) GROUP BY k ORDER BY c DESC LIMIT 200";
+  "SELECT name FROM system.property_definitions WHERE type = 'event' ORDER BY length(name), name LIMIT 200";
 
 export function useTopValues(hogql: string) {
   return useQuery({
