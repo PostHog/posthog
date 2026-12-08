@@ -132,5 +132,6 @@ rules:
           - '/AppMetrics/*.test.*'
           - '/CyclotronJob/*.test.*'
           - '/CyclotronJob/integrations/*.test.*'
+          - '/EmailPreview/*.test.*'
           - '/EmailPreviewThumbnail/*.test.*'
       owners: team-workflows

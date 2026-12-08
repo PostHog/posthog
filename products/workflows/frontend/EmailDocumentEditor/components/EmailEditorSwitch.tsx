@@ -5,9 +5,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { IconInfo } from '@posthog/icons'
 import { LemonBanner, LemonButton, Tooltip } from '@posthog/lemon-ui'
 
+import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
-import { withInertLinks } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
 import { emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 
 import { emailDocumentFromValue } from '../emailDocument'
@@ -64,9 +64,12 @@ function ConvertedNotice(): JSX.Element | null {
     const [comparing, setComparing] = useState(false)
     const html = logicProps.value?.html ?? ''
     // Both previews parse a whole email, so they're only built while the comparison is open.
-    const currentPreview = useMemo(() => (comparing ? withInertLinks(html) : ''), [comparing, html])
+    const currentPreview = useMemo(() => (comparing ? emailPreviewDocument(html) : ''), [comparing, html])
     const convertedPreview = useMemo(
-        () => (comparing && convertedEmailDocument ? withInertLinks(renderEmailHtml(convertedEmailDocument.doc)) : ''),
+        () =>
+            comparing && convertedEmailDocument
+                ? emailPreviewDocument(renderEmailHtml(convertedEmailDocument.doc))
+                : '',
         [comparing, convertedEmailDocument]
     )
     useEffect(() => {
