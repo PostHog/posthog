@@ -8,7 +8,7 @@ import { buildJsSnippet } from '@/lib/js-snippet'
 import { buildMCPAnalyticsGroups } from '@/lib/posthog/analytics'
 import type { FlagValue } from '@/lib/posthog/flags'
 import { MCP_SCOPE_PRESET, resolveScopePreset } from '@/lib/scope-preset'
-import { installPrompt, type SetupCloud } from '@/lib/setup-prompt'
+import { ASK_BEFORE_REPLAY, installPrompt, type SetupCloud } from '@/lib/setup-prompt'
 import { formatPrompt } from '@/lib/utils'
 import { withUiApp } from '@/resources/ui-apps'
 import { GET_STARTED_RESOURCE_URI } from '@/resources/ui-apps.generated'
@@ -49,6 +49,8 @@ const CLOUDS = [
     { region: 'us', label: 'US Cloud', apiHost: 'https://us.i.posthog.com' },
     { region: 'eu', label: 'EU Cloud', apiHost: 'https://eu.i.posthog.com' },
 ] as const
+
+const HOG_SETUP_MESSAGE = `Run \`hog setup\` to add PostHog to this app. Use my PostHog project {project_id}{cloud_note}. ${ASK_BEFORE_REPLAY}`
 
 const NO_EVENTS = 'PostHog project {project_id} has no events yet.'
 const FIRST_EVENT = 'PostHog project {project_id} received its first event, so event queries can return rows.'
@@ -234,6 +236,7 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
         issued_at: new Date().toISOString(),
         shell_access: vendorShellAccess(mcpVendorClient),
         hog_prompt: installPrompt(setupCloud(project)),
+        hog_setup_message: hogSetupMessage(project),
         github_connect_url: await cardGitHubConnectUrl(context, state, projectId),
         snippet: buildJsSnippet({ projectToken: project.api_token, apiHost: project.api_host }),
         conversation_id: cardConversationId(state.requestContext),
@@ -298,6 +301,14 @@ function hogSteps(project: CachedProject): string {
 
 export function setupCloud(project: CachedProject): SetupCloud | null {
     return projectCloud(project)?.region ?? null
+}
+
+function hogSetupMessage(project: CachedProject): string {
+    const cloud = projectCloud(project)
+    return formatPrompt(HOG_SETUP_MESSAGE, {
+        project_id: String(project.id),
+        cloud_note: cloud ? ` on ${cloud.label}` : '',
+    })
 }
 
 function projectCloud(project: CachedProject): (typeof CLOUDS)[number] | undefined {

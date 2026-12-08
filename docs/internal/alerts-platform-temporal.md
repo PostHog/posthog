@@ -704,6 +704,29 @@ A check that was not served although serving is on records the reason in `not_se
 A check answered from the serving cache records the outcome of the check that filled the cache, which is stored with the cached result.
 A cached result stored without an outcome records `unknown_outcome` and is not compared.
 The comparison event is recorded when either flag is on for the project.
+A comparison of a threshold alert also records whether serving would have changed the check's decision.
+It first works out which buckets a served check would have read from stored values, by the rule above: the days from the start of the range that were stored and settled before the comparison built anything.
+`settled_hours` comes from the `series-values-serve` payload when that flag is on for the project, and is 6 otherwise.
+It then runs the alert's own decision on the stored values for those buckets and the check's values from events for the rest.
+`decision_changed` says whether that decision differs from the one the check made.
+A breach of the other bound counts as a different decision, so a check that breached its upper bound and would breach its lower bound records a change.
+The event does not record the check's own decision.
+`as_served_buckets` counts the check's days that a served check would have read from stored values, and `as_served_settled_hours` is the `settled_hours` used.
+A day bucket in a project that is not on UTC can be read partly from stored values and partly from events.
+The comparison tries that bucket both ways, and `decision_changed` is true when either one changes the decision.
+When one try breaches the lower bound and the other breaches the upper bound, at least one of them differs from the check's decision, so that counts as a change.
+That is an estimate, because the comparison has no hourly values for the bucket, so `as_served_split_bucket` marks those comparisons.
+When that bucket has no stored value yet and the alert compares it, the decision cannot be replayed.
+The replay does not ask whether the query's filter kinds are trusted, because its answer is what decides which kinds to trust.
+A query with no filter kind is never served, whatever the flag trusts, so it records `not_served`.
+`decision_changed` is empty when the decision is not known.
+When the comparison tried to replay the decision, `decision_unknown` says why it could not.
+`not_served` means a served check would have read none of the check's days from stored values.
+`split_bucket` means the alert compares a bucket that would be read partly from stored values and has no stored value.
+Any other value names the error that stopped the check's own decision from running again.
+No replay is tried, and `decision_unknown` is empty too, for a detector alert, a check that was partly served, a comparison that is unavailable, and the shapes below.
+A query with modifiers is never served, so its comparison records no decision.
+A cumulative or smoothed insight records none either, because each of its values is built from several buckets.
 A comparison whose stored read runs out of time records `unavailable` with the reason `query_timed_out`, like one refused for load, and is not reported as an error.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.

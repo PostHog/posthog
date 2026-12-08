@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Literal, Optional
 
 from products.warehouse_sources.sources.sdk import (
     DependentEndpointConfig,
@@ -19,16 +19,20 @@ class ProductboardEndpointConfig:
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     # Stable, immutable datetime field used for partitioning. Never use `updatedAt`.
     partition_key: Optional[str] = None
-    sort_mode: SortMode = "asc"
+    sort_mode: Optional[SortMode] = "asc"
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     # Maps an incremental field name to the server-side filter query param that
     # actually filters on it (only the notes endpoint exposes such filters).
     incremental_param_map: dict[str, str] = field(default_factory=dict)
     default_incremental_field: Optional[str] = None
+    # `date` for filters that take a calendar date (YYYY-MM-DD) rather than a date-time.
+    incremental_param_format: Literal["datetime", "date"] = "datetime"
     fanout: Optional[DependentEndpointConfig] = None
     # Productboard sets the page size server-side; the fan-out helper only reads this when it is
     # given a page-size param, which this source never passes.
     page_size: int = 0
+    # Relationship rows carry their other end as a nested `target` object to lift into columns.
+    flatten_target: bool = False
 
     @property
     def supports_incremental(self) -> bool:
@@ -36,6 +40,7 @@ class ProductboardEndpointConfig:
 
 
 _DATETIME = IncrementalFieldType.DateTime
+_DATE = IncrementalFieldType.Date
 
 
 def _datetime_field(name: str) -> IncrementalField:
@@ -77,6 +82,7 @@ def _relationship_endpoint(
         name=name,
         path=path,
         primary_keys=[parent_columns["id"], "type", "target_id"],
+        flatten_target=True,
         fanout=DependentEndpointConfig(
             parent_name=parent_name,
             resolve_param="id",
@@ -120,6 +126,33 @@ PRODUCTBOARD_ENDPOINTS: dict[str, ProductboardEndpointConfig] = {
         "/notes/{id}/relationships",
         parent_name="notes",
         parent_columns={"id": "note_id"},
+    ),
+    # A member can belong to several teams, so a membership is unique per team and member.
+    "team_members": ProductboardEndpointConfig(
+        name="team_members",
+        path="/teams/{id}/members",
+        primary_keys=["team_id", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="teams",
+            resolve_param="id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "team_id"},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+    # One row per member per day. `dateFrom` filters on the day, but the order of the rows is not
+    # documented, so the sort mode stays unset.
+    "member_activities": ProductboardEndpointConfig(
+        name="member_activities",
+        path="/analytics/member-activities",
+        primary_keys=["memberId", "date"],
+        partition_key="date",
+        sort_mode=None,
+        incremental_fields=[{"label": "date", "type": _DATE, "field": "date", "field_type": _DATE}],
+        incremental_param_map={"date": "dateFrom"},
+        default_incremental_field="date",
+        incremental_param_format="date",
     ),
 }
 
