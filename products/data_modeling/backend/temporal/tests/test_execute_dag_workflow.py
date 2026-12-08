@@ -23,6 +23,7 @@ from temporalio.workflow import ParentClosePolicy
 from posthog.dataclasses import frozen
 from posthog.sync import database_sync_to_async
 
+from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.facade.models import (
     DAG,
     DataModelingJobEngine,
@@ -32,6 +33,7 @@ from products.data_modeling.backend.facade.models import (
     Node,
     NodeType,
 )
+from products.data_modeling.backend.logic.unchanged_inputs import set_skip_unchanged_builds
 from products.data_modeling.backend.temporal.activities import (
     GetDAGStructureInputs,
     NotifyDAGMaterializationFailuresInputs,
@@ -160,6 +162,23 @@ class TestGetDagStructureActivity:
         assert len(dag.nodes) == 4
         node_ids = {str(node.id) for node in dag_nodes}
         assert set(dag.nodes) == node_ids
+
+    @pytest.mark.parametrize("skip_unchanged_builds", [True, False])
+    async def test_lists_skip_candidates_only_for_a_run_that_may_skip(
+        self, activity_environment, ateam, dag_nodes, dag_edges, adag, skip_unchanged_builds: bool
+    ):
+        _, _, model_b, model_c = dag_nodes
+        for node in (model_b, model_c):
+            await database_sync_to_async(set_skip_unchanged_builds)(node, True)
+        inputs = GetDAGStructureInputs(
+            team_id=ateam.pk, dag_id=str(adag.id), skip_unchanged_builds=skip_unchanged_builds
+        )
+
+        with patch("products.data_modeling.backend.logic.unchanged_inputs.feature_enabled_or_false", return_value=True):
+            dag = await activity_environment.run(get_dag_structure_activity, inputs)
+
+        expected = sorted([str(model_b.id), str(model_c.id)]) if skip_unchanged_builds else []
+        assert sorted(dag.unchanged_skip_candidates) == expected
 
     async def test_filters_executable_nodes(self, activity_environment, ateam, dag_nodes, adag):
         inputs = GetDAGStructureInputs(team_id=ateam.pk, dag_id=str(adag.id))
@@ -554,6 +573,7 @@ _mock_workflow_calls: list[str] = []
 _mock_workflow_should_fail: set[str] = set()
 _mock_workflow_should_block_on_quality: set[str] = set()
 _mock_workflow_should_self_audit: set[str] = set()
+_mock_workflow_may_skip_if_unchanged: set[str] = set()
 _recorded_skipped_nodes: list[RecordSkippedDataModelingJobsInputs] = []
 _notified_dag_failures: list[NotifyDAGMaterializationFailuresInputs] = []
 
@@ -574,6 +594,8 @@ class MockMaterializeViewWorkflow:
     @temporal_workflow.run
     async def run(self, inputs: MaterializeViewWorkflowInputs) -> MaterializeViewWorkflowResult:
         _mock_workflow_calls.append(inputs.node_id)
+        if inputs.skip_if_unchanged:
+            _mock_workflow_may_skip_if_unchanged.add(inputs.node_id)
         if inputs.node_id in _mock_workflow_should_fail:
             raise temporalio.exceptions.ApplicationError(f"Node {inputs.node_id} failed")
         blocked = inputs.node_id in _mock_workflow_should_block_on_quality
@@ -610,6 +632,7 @@ class TestExecuteDAGWorkflowWithMocks:
     def reset_mock_state(self):
         _mock_workflow_calls.clear()
         _mock_workflow_should_fail.clear()
+        _mock_workflow_may_skip_if_unchanged.clear()
         _recorded_skipped_nodes.clear()
         _notified_dag_failures.clear()
         yield
@@ -951,6 +974,53 @@ class TestExecuteDAGWorkflowWithMocks:
         assert len(result.node_results) == 3
         assert all(r.success for r in result.node_results)
         assert _notified_dag_failures == []
+
+    @pytest.mark.parametrize(
+        "workflow_id_prefix,trigger,may_skip",
+        [
+            ("execute-dag-019e4b57-31b8-7c8a-9d0e-5edaf66fa0ca:900-", MaterializationRunTrigger.UNKNOWN, True),
+            ("execute-dag-019e4b57-31b8-7c8a-9d0e-5edaf66fa0ca-manual-", MaterializationRunTrigger.MANUAL, False),
+            ("execute-dag-019e4b57-31b8-7c8a-9d0e-5edaf66fa0ca-", MaterializationRunTrigger.ENDPOINT, False),
+        ],
+    )
+    async def test_only_a_scheduled_run_lets_a_candidate_node_skip_its_build(
+        self, workflow_id_prefix: str, trigger: MaterializationRunTrigger, may_skip: bool
+    ) -> None:
+        candidate_id = str(uuid.uuid4())
+        other_id = str(uuid.uuid4())
+
+        @temporal_activity.defn(name="get_dag_structure_activity")
+        async def stub_get_dag_structure(inputs: GetDAGStructureInputs) -> DAGPlan:
+            return DAGPlan(
+                nodes=[candidate_id, other_id],
+                executable_nodes=[candidate_id, other_id],
+                edges=[],
+                unchanged_skip_candidates=[candidate_id] if inputs.skip_unchanged_builds else [],
+            )
+
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with temporalio.worker.Worker(
+                env.client,
+                task_queue="test-queue",
+                workflows=[ExecuteDAGWorkflow, MockMaterializeViewWorkflow],
+                activities=[
+                    stub_preempt_dag_run,
+                    stub_check_team_shadow_eligibility,
+                    stub_get_dag_structure,
+                    stub_notify_dag_materialization_failures,
+                ],
+                workflow_runner=temporalio.worker.UnsandboxedWorkflowRunner(),
+            ):
+                await env.client.execute_workflow(
+                    ExecuteDAGWorkflow.run,
+                    ExecuteDAGInputs(team_id=1, dag_id="test-dag", trigger=trigger.value),
+                    id=f"{workflow_id_prefix}{uuid.uuid4()}",
+                    task_queue="test-queue",
+                    execution_timeout=dt.timedelta(seconds=30),
+                )
+
+        assert sorted(_mock_workflow_calls) == sorted([candidate_id, other_id])
+        assert _mock_workflow_may_skip_if_unchanged == ({candidate_id} if may_skip else set())
 
     @pytest.mark.parametrize(
         "kill_switch_level,expected_peak",

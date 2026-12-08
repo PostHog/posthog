@@ -49,8 +49,9 @@ class DataModelingJobSerializer(serializers.ModelSerializer):
         allow_null=True,
         help_text="What this run wrote: full_refresh rebuilt the whole table, so rows_materialized "
         "is the table's size; incremental wrote only its window, so rows_materialized counts just "
-        "the rows synced. Null for runs from before modes were recorded, or that failed before "
-        "the plan resolved.",
+        "the rows synced; unchanged wrote nothing, because nothing the model reads had changed since "
+        "its last build, so rows_materialized is 0 and the table is still current. Null for runs from "
+        "before modes were recorded, or that failed before the plan resolved.",
     )
     full_refresh_reason = serializers.CharField(
         read_only=True,

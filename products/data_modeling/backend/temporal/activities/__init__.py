@@ -41,6 +41,7 @@ from .prepare_queryable_table import (
     stage_queryable_files_activity,
 )
 from .quality_block_materialization import QualityBlockMaterializationInputs, quality_block_materialization_activity
+from .skip_unchanged_build import SkipUnchangedBuildInputs, SkipUnchangedBuildResult, skip_unchanged_build_activity
 from .succeed_materialization import (
     SucceedMaterializationInputs,
     SucceedMaterializationResult,
@@ -68,6 +69,8 @@ __all__ = [
     "PublishQueryableTableInputs",
     "QualityBlockMaterializationInputs",
     "StageQueryableFilesResult",
+    "SkipUnchangedBuildInputs",
+    "SkipUnchangedBuildResult",
     "SucceedMaterializationInputs",
     "SucceedMaterializationResult",
     "check_managed_warehouse_shadow_eligibility_activity",
@@ -87,6 +90,7 @@ __all__ = [
     "prepare_queryable_table_activity",
     "publish_queryable_table_activity",
     "quality_block_materialization_activity",
+    "skip_unchanged_build_activity",
     "stage_queryable_files_activity",
     "succeed_materialization_activity",
 ]

@@ -22,6 +22,7 @@ from uuid import UUID
 from django.db import models
 
 from products.data_modeling.backend.facade.contracts import DagTierReport, NodeRunSummary, TierSummary, UntargetedNode
+from products.data_modeling.backend.facade.enums import DataModelingJobRunMode
 from products.data_modeling.backend.logic.cohort_scheduling import (
     Tier,
     bucket_into_cadence_tiers,
@@ -279,7 +280,11 @@ def _node_run(node: Node, *, job: DataModelingJob | None, suspension: str, block
 
     if job is not None:
         status = _JOB_STATUS_TO_NODE_STATUS.get(job.status, FAILED)
-        detail = _first_line(job.error) or f"{job.rows_materialized or 0} rows"
+        if job.run_mode == DataModelingJobRunMode.UNCHANGED:
+            # The run wrote nothing, so its row count of 0 does not describe the table.
+            detail = "unchanged since the last build"
+        else:
+            detail = _first_line(job.error) or f"{job.rows_materialized or 0} rows"
         if status == RUNNING:
             detail = "still running, or a row left behind by a dead workflow"
         return run(status, detail, job)

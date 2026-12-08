@@ -109,6 +109,24 @@ class QueryFolderPointerHistory:
         return self.history_since
 
 
+def query_folder_publish_version(queryable_folder: str | None, sync_type_config: Any, last_synced_at: datetime) -> str:
+    """A value that differs after every publish of a table's query folder.
+
+    The slot folders repeat, so a folder name alone cannot tell three publishes from none. The
+    recorded pointer move can, because only a publish writes it. That record is best effort, so
+    when it does not describe the folder the table points at, the version uses `last_synced_at`,
+    which also moves on a run that published nothing.
+    """
+    history = (
+        QueryFolderPointerHistory.from_config(sync_type_config, query_folder_table_prefix(queryable_folder))
+        if queryable_folder
+        else None
+    )
+    if history is not None and history.active == queryable_folder and history.active_since is not None:
+        return f"{queryable_folder} {history.active_since.isoformat()} {history.active_job_id or ''}"
+    return f"{queryable_folder or ''} {last_synced_at.isoformat()}"
+
+
 def advance_query_folder_pointer(
     sync_type_config: dict[str, Any],
     *,

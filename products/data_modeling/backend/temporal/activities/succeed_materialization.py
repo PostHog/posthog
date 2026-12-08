@@ -1,3 +1,4 @@
+import json
 import datetime as dt
 import dataclasses
 
@@ -24,7 +25,7 @@ from .utils import bind_data_modeling_log_context, clear_node_suspension, update
 LOGGER = get_logger(__name__)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=False)
 class SucceedMaterializationInputs:
     team_id: int
     node_id: str
@@ -33,6 +34,8 @@ class SucceedMaterializationInputs:
     row_count: int
     duration_seconds: float
     update_node: bool = True
+    # JSON of the inputs as they were before this run read them. None when the run did not check them.
+    input_snapshot: str | None = None
 
 
 @dataclasses.dataclass
@@ -122,6 +125,7 @@ def _succeed_node_and_data_modeling_job(
     job.rows_materialized = inputs.row_count
     job.last_run_at = dt.datetime.now(dt.UTC)
     job.error = None
+    job.input_snapshot = json.loads(inputs.input_snapshot) if inputs.input_snapshot else None
     job.save()
     _clear_modified_marker(job)
 
