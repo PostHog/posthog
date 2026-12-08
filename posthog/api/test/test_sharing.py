@@ -2895,6 +2895,32 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "governed_view" in str(response.json())
 
+    def test_query_update_blocked_when_a_stale_variable_id_hides_the_denied_view(self):
+        # Rendering maps the unknown variable id to the team's variable by code name, then reads the view.
+        from products.product_analytics.backend.facade.models import InsightVariable
+
+        self._deny_editor()
+        InsightVariable.objects.create(team=self.team, name="Foo", code_name="foo", type="String", default_value="x")
+        SharingConfiguration.objects.create(team=self.team, insight=self.insight, enabled=True)
+        stale_id = "00000000-0000-0000-0000-000000000001"
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/insights/{self.insight.id}/",
+            {
+                "query": {
+                    "kind": "DataVisualizationNode",
+                    "source": {
+                        "kind": "HogQLQuery",
+                        "query": "SELECT id FROM governed_view WHERE {variables.foo} IS NOT NULL",
+                        "variables": {stale_id: {"variableId": stale_id, "code_name": "foo"}},
+                    },
+                }
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "governed_view" in str(response.json())
+
     def test_notebook_edit_blocked_when_the_child_environment_sharing_it_denies_the_view(self):
         child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
         DataWarehouseSavedQuery.objects.create(

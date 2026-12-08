@@ -24,6 +24,7 @@ from posthog.models import Team, User
 from posthog.schema_migrations.upgrade import upgrade
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.product_analytics.backend.facade.api import insight_variables_for_team, map_stale_to_latest
 
 
 def denied_query_resources(
@@ -41,8 +42,22 @@ def denied_query_resources(
     # into the schema, and the run would compile that expression against the same modifiers.
     contexts: dict[str, HogQLContext] = {}
     denied_resources: set[str] = set()
+    team_variables = None
     for query in queries:
         try:
+            source = query.get("source") if isinstance(query, dict) else None
+            # Rendering maps stale variable ids to the team's variables by code name before it compiles.
+            if (
+                query.get("kind") in ("DataVisualizationNode", "BIVisualizationNode")
+                and isinstance(source, dict)
+                and source.get("variables")
+            ):
+                if team_variables is None:
+                    team_variables = insight_variables_for_team(team.pk)
+                query = {
+                    **query,
+                    "source": {**source, "variables": map_stale_to_latest(source["variables"], team_variables)},
+                }
             # get_query_runner unwraps container nodes (DataTableNode, InsightVizNode, ...) itself.
             runner = get_query_runner_or_none(query, team, user=user)
             if runner is None:
