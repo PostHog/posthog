@@ -1,5 +1,6 @@
 import re
 import hashlib
+import dataclasses
 from collections.abc import Callable
 from typing import ClassVar
 from uuid import UUID
@@ -119,13 +120,12 @@ class PostgresPrinter(BasePrinter):
         return node.name.upper()
 
     def visit_window_function(self, node: ast.WindowFunction) -> str:
-        if self._knows_connection_functions and not self._is_known_function(node.name):
+        if not self._knows_connection_functions:
+            return super().visit_window_function(node)
+        name = node.name.lower()
+        if name not in self._get_passthrough_functions() and name not in self._connection_supported_functions:
             raise QueryError(f"Function '{node.name}' is not supported in the {self.DIALECT_LABEL} dialect.")
-        return super().visit_window_function(node)
-
-    def _is_known_function(self, name: str) -> bool:
-        lowered = name.lower()
-        return lowered in self._get_passthrough_functions() or lowered in self._connection_supported_functions
+        return super().visit_window_function(dataclasses.replace(node, name=name))
 
     def visit_call(self, node: ast.Call):
         if node.name.lower() in {"percentile_cont", "percentile_disc"}:

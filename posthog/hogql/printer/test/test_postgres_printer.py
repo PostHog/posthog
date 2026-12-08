@@ -1137,6 +1137,15 @@ class TestPostgresPrinter(BaseTest):
             expected,
         )
 
+    def test_a_window_call_prints_the_built_in_name_it_was_checked_against(self):
+        context = HogQLContext(
+            team_id=self.team.pk,
+            enable_select_queries=True,
+            direct_postgres_connection_metadata={"available_functions": []},
+        )
+
+        self.assertEqual(self._expr("SUM(event) OVER ()", context=context), "sum(events.event) OVER ()")
+
     @parameterized.expand(
         [
             ('Crypto "Hashes"', '"Crypto ""Hashes"""'),
