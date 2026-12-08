@@ -208,24 +208,6 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         {"server_version": "16.2"},
     ),
     (
-        "list_credential_accounts_defaults",
-        "list_credential_accounts",
-        (),
-        {},
-        (CONFIG, TEAM_ID),
-        {"api_version": None},
-        [ACCOUNT],
-    ),
-    (
-        "list_credential_accounts_api_version",
-        "list_credential_accounts",
-        (),
-        {"api_version": "v2"},
-        (CONFIG, TEAM_ID),
-        {"api_version": "v2"},
-        [],
-    ),
-    (
         "preview_resource_defaults",
         "preview_resource",
         ("orders",),
@@ -244,8 +226,8 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         PREVIEW,
     ),
     (
-        "get_webhook_info_defaults",
-        "get_webhook_info",
+        "webhook_get_info_defaults",
+        "webhook_get_info",
         (WEBHOOK_URL,),
         {},
         (CONFIG, WEBHOOK_URL, TEAM_ID),
@@ -254,7 +236,7 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
     ),
     (
         "get_webhook_info_not_supported",
-        "get_webhook_info",
+        "webhook_get_info",
         (WEBHOOK_URL,),
         {"api_version": "2024-01-01"},
         (CONFIG, WEBHOOK_URL, TEAM_ID),
@@ -262,8 +244,8 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         None,
     ),
     (
-        "create_webhook_defaults",
-        "create_webhook",
+        "webhook_create_defaults",
+        "webhook_create",
         (WEBHOOK_URL,),
         {},
         (CONFIG, WEBHOOK_URL, TEAM_ID),
@@ -272,7 +254,7 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
     ),
     (
         "create_webhook_failure_with_api_version",
-        "create_webhook",
+        "webhook_create",
         (WEBHOOK_URL,),
         {"api_version": "2024-01-01"},
         (CONFIG, WEBHOOK_URL, TEAM_ID),
@@ -280,8 +262,8 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         WebhookCreationResult(success=False, error="missing permission"),
     ),
     (
-        "sync_webhook_events_defaults",
-        "sync_webhook_events",
+        "webhook_sync_events_defaults",
+        "webhook_sync_events",
         (WEBHOOK_URL, ["orders"]),
         {},
         (CONFIG, WEBHOOK_URL, TEAM_ID, ["orders"]),
@@ -290,7 +272,7 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
     ),
     (
         "sync_webhook_events_api_version",
-        "sync_webhook_events",
+        "webhook_sync_events",
         (WEBHOOK_URL, []),
         {"api_version": "2024-01-01"},
         (CONFIG, WEBHOOK_URL, TEAM_ID, []),
@@ -298,8 +280,8 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         WebhookSyncResult(success=False, error="rejected"),
     ),
     (
-        "delete_webhook_defaults",
-        "delete_webhook",
+        "webhook_delete_defaults",
+        "webhook_delete",
         (WEBHOOK_URL,),
         {},
         (CONFIG, WEBHOOK_URL, TEAM_ID),
@@ -308,7 +290,7 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
     ),
     (
         "delete_webhook_failure_with_api_version",
-        "delete_webhook",
+        "webhook_delete",
         (WEBHOOK_URL,),
         {"api_version": "2024-01-01"},
         (CONFIG, WEBHOOK_URL, TEAM_ID),
@@ -337,15 +319,54 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
 
 # Executor methods whose source method has another name.
 SOURCE_METHOD_NAMES = {
-    "list_credential_accounts": "get_credential_accounts",
-    "get_webhook_info": "get_external_webhook_info",
+    "webhook_get_info": "get_external_webhook_info",
+    "webhook_create": "create_webhook",
+    "webhook_sync_events": "sync_webhook_events",
+    "webhook_delete": "delete_webhook",
 }
 
-# (case name, args after the source type, kwargs, expected source args, expected source kwargs, result)
-OAUTH_ACCOUNTS_CASES: list[tuple[str, int, dict[str, Any], tuple[Any, ...], dict[str, Any], Any]] = [
-    ("defaults", 55, {}, (55, TEAM_ID), {"search": None}, [ACCOUNT]),
-    ("search", 55, {"search": "main"}, (55, TEAM_ID), {"search": "main"}, [ACCOUNT]),
-    ("empty_result", 55, {}, (55, TEAM_ID), {"search": None}, []),
+# (case name, list_accounts kwargs, source method, expected source args, expected source kwargs, result)
+LIST_ACCOUNTS_CASES: list[tuple[str, dict[str, Any], str, tuple[Any, ...], dict[str, Any], Any]] = [
+    (
+        "oauth_defaults",
+        {"kind": "oauth", "integration_id": 55},
+        "get_oauth_accounts",
+        (55, TEAM_ID),
+        {"search": None},
+        [ACCOUNT],
+    ),
+    (
+        "oauth_search",
+        {"kind": "oauth", "integration_id": 55, "search": "main"},
+        "get_oauth_accounts",
+        (55, TEAM_ID),
+        {"search": "main"},
+        [ACCOUNT],
+    ),
+    (
+        "oauth_empty_result",
+        {"kind": "oauth", "integration_id": 55},
+        "get_oauth_accounts",
+        (55, TEAM_ID),
+        {"search": None},
+        [],
+    ),
+    (
+        "credential_defaults",
+        {"kind": "credential", "config": CONFIG},
+        "get_credential_accounts",
+        (CONFIG, TEAM_ID),
+        {"api_version": None},
+        [ACCOUNT],
+    ),
+    (
+        "credential_api_version",
+        {"kind": "credential", "config": CONFIG, "api_version": "v2"},
+        "get_credential_accounts",
+        (CONFIG, TEAM_ID),
+        {"api_version": "v2"},
+        [],
+    ),
 ]
 
 
@@ -380,41 +401,79 @@ class TestLocalExecutor:
 
         assert raised.value is error
 
-    @parameterized.expand(OAUTH_ACCOUNTS_CASES)
-    def test_list_oauth_accounts_delegates_to_registered_source(
+    @parameterized.expand(LIST_ACCOUNTS_CASES)
+    def test_list_accounts_delegates_to_registered_source(
         self,
         _name: str,
-        integration_id: int,
         kwargs: dict[str, Any],
+        source_method: str,
         expected_args: tuple[Any, ...],
         expected_kwargs: dict[str, Any],
         result: Any,
     ) -> None:
         source = _RecordingSource(result=result)
         with patch.dict(SourceRegistry._sources, {SOURCE_TYPE: source}):
-            returned = LocalExecutor().list_oauth_accounts(SOURCE_TYPE, integration_id, TEAM_ID, **kwargs)
+            returned = LocalExecutor().list_accounts(SOURCE_TYPE, TEAM_ID, **kwargs)
 
         assert returned is result
-        assert source.calls == [("get_oauth_accounts", expected_args, expected_kwargs)]
+        assert source.calls == [(source_method, expected_args, expected_kwargs)]
 
-    def test_list_oauth_accounts_error_propagates(self) -> None:
+    @parameterized.expand(
+        [
+            ("oauth", {"kind": "oauth", "integration_id": 55}),
+            ("credential", {"kind": "credential", "config": CONFIG}),
+        ]
+    )
+    def test_list_accounts_error_propagates(self, _name: str, kwargs: dict[str, Any]) -> None:
         error = FakeSourceError("token revoked")
         source = _RecordingSource(error=error)
         with patch.dict(SourceRegistry._sources, {SOURCE_TYPE: source}):
             with pytest.raises(FakeSourceError) as raised:
-                LocalExecutor().list_oauth_accounts(SOURCE_TYPE, 55, TEAM_ID)
+                LocalExecutor().list_accounts(SOURCE_TYPE, TEAM_ID, **kwargs)
 
         assert raised.value is error
 
     @parameterized.expand(
         [
-            ("list_oauth_accounts", (55, TEAM_ID)),
-            ("list_credential_accounts", (CONFIG, TEAM_ID)),
+            ("oauth_without_integration_id", {"kind": "oauth"}, "needs integration_id"),
+            ("oauth_with_only_config", {"kind": "oauth", "config": CONFIG}, "needs integration_id"),
+            ("credential_without_config", {"kind": "credential"}, "needs config"),
+            ("credential_with_only_integration_id", {"kind": "credential", "integration_id": 55}, "needs config"),
+            (
+                "unknown_kind",
+                {"kind": "api_key", "config": CONFIG, "integration_id": 55},
+                "Unknown account listing kind",
+            ),
+        ]
+    )
+    def test_list_accounts_rejects_missing_inputs_before_calling_the_source(
+        self, _name: str, kwargs: dict[str, Any], message: str
+    ) -> None:
+        source = _RecordingSource(result=[])
+        with patch.dict(SourceRegistry._sources, {SOURCE_TYPE: source}):
+            with pytest.raises(ValueError, match=message):
+                LocalExecutor().list_accounts(SOURCE_TYPE, TEAM_ID, **kwargs)
+
+        assert source.calls == []
+
+    @parameterized.expand(
+        [
+            ("list_accounts_oauth", {"kind": "oauth", "integration_id": 55}),
+            ("list_accounts_credential", {"kind": "credential", "config": CONFIG}),
+        ]
+    )
+    def test_list_accounts_refuses_source_without_the_call(self, _name: str, kwargs: dict[str, Any]) -> None:
+        with patch.dict(SourceRegistry._sources, {SOURCE_TYPE: _SourceWithoutOptionalCalls()}):
+            with pytest.raises(TypeError):
+                LocalExecutor().list_accounts(SOURCE_TYPE, TEAM_ID, **kwargs)
+
+    @parameterized.expand(
+        [
             ("preview_resource", (CONFIG, TEAM_ID, "orders")),
-            ("get_webhook_info", (CONFIG, TEAM_ID, WEBHOOK_URL)),
-            ("create_webhook", (CONFIG, TEAM_ID, WEBHOOK_URL)),
-            ("sync_webhook_events", (CONFIG, TEAM_ID, WEBHOOK_URL, [])),
-            ("delete_webhook", (CONFIG, TEAM_ID, WEBHOOK_URL)),
+            ("webhook_get_info", (CONFIG, TEAM_ID, WEBHOOK_URL)),
+            ("webhook_create", (CONFIG, TEAM_ID, WEBHOOK_URL)),
+            ("webhook_sync_events", (CONFIG, TEAM_ID, WEBHOOK_URL, [])),
+            ("webhook_delete", (CONFIG, TEAM_ID, WEBHOOK_URL)),
             ("webhook_inputs_updated", (CONFIG, TEAM_ID, WEBHOOK_URL, {})),
         ]
     )

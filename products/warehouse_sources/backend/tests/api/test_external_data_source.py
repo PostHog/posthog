@@ -10788,7 +10788,7 @@ class TestCreateWebhook(APIBaseTest):
                 supports_webhooks=True,
             )
         ]
-        executor.create_webhook.return_value = self._webhook_result()
+        executor.webhook_create.return_value = self._webhook_result()
         executor.webhook_inputs_updated.return_value = (True, None)
         self._create_hog_function_template()
         source = self._create_stripe_source()
@@ -10808,7 +10808,7 @@ class TestCreateWebhook(APIBaseTest):
         assert created.json()["success"] is True
         assert updated.status_code == status.HTTP_200_OK, updated.content
         executor.get_schemas.assert_called_once_with("Stripe", ANY, self.team.pk, api_version=ANY)
-        executor.create_webhook.assert_called_once_with(
+        executor.webhook_create.assert_called_once_with(
             "Stripe", ANY, self.team.pk, created.json()["webhook_url"], api_version=ANY
         )
         executor.webhook_inputs_updated.assert_called_once_with(
@@ -11625,7 +11625,7 @@ class TestWebhookInfo(APIBaseTest):
         from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import ExternalWebhookInfo
 
         executor = create_autospec(ConnectorExecutor, instance=True)
-        executor.get_webhook_info.return_value = ExternalWebhookInfo(exists=True, status="enabled")
+        executor.webhook_get_info.return_value = ExternalWebhookInfo(exists=True, status="enabled")
         source = self._create_stripe_source()
         hog_function = self._create_hog_function(source)
 
@@ -11637,7 +11637,7 @@ class TestWebhookInfo(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["external_status"]["status"] == "enabled"
         mock_get_executor.assert_called_once_with(self.team.pk)
-        executor.get_webhook_info.assert_called_once_with(
+        executor.webhook_get_info.assert_called_once_with(
             "Stripe",
             ANY,
             self.team.pk,
@@ -11927,7 +11927,7 @@ class TestDeleteWebhook(APIBaseTest):
         from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookDeletionResult
 
         executor = create_autospec(ConnectorExecutor, instance=True)
-        executor.delete_webhook.return_value = WebhookDeletionResult(success=True)
+        executor.webhook_delete.return_value = WebhookDeletionResult(success=True)
         source = self._create_stripe_source()
         hog_function = self._create_hog_function(source)
 
@@ -11939,7 +11939,7 @@ class TestDeleteWebhook(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["external_deleted"] is True
         mock_get_executor.assert_called_once_with(self.team.pk)
-        executor.delete_webhook.assert_called_once_with(
+        executor.webhook_delete.assert_called_once_with(
             "Stripe", ANY, self.team.pk, get_webhook_url(str(hog_function.id)), api_version=ANY
         )
 
@@ -15856,7 +15856,7 @@ class TestOAuthAccountsEndpoint(APIBaseTest):
     def test_lists_accounts_through_the_executor(self):
         integration = self._gsc_integration()
         executor = create_autospec(ConnectorExecutor, instance=True)
-        executor.list_oauth_accounts.return_value = [
+        executor.list_accounts.return_value = [
             IntegrationAccount(value="sc-domain:example.com", display_name="example.com")
         ]
 
@@ -15866,8 +15866,8 @@ class TestOAuthAccountsEndpoint(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
         assert [account["value"] for account in response.json()["accounts"]] == ["sc-domain:example.com"]
         mock_get_executor.assert_called_once_with(self.team.pk)
-        executor.list_oauth_accounts.assert_called_once_with(
-            "GoogleSearchConsole", integration.id, self.team.pk, search=None
+        executor.list_accounts.assert_called_once_with(
+            "GoogleSearchConsole", self.team.pk, kind="oauth", integration_id=integration.id, search=None
         )
 
     def test_regular_member_is_forbidden(self):
@@ -16215,7 +16215,7 @@ class TestCredentialAccountsEndpoint(APIBaseTest):
 
     def test_lists_accounts_through_the_executor(self):
         executor = create_autospec(ConnectorExecutor, instance=True)
-        executor.list_credential_accounts.return_value = [IntegrationAccount(value="1111111", display_name="Example")]
+        executor.list_accounts.return_value = [IntegrationAccount(value="1111111", display_name="Example")]
 
         with (
             patch.object(SourceRegistry, "get_source", return_value=_CredentialPickerSource()),
@@ -16226,10 +16226,10 @@ class TestCredentialAccountsEndpoint(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
         assert [account["value"] for account in response.json()["accounts"]] == ["1111111"]
         mock_get_executor.assert_called_once_with(self.team.pk)
-        executor.list_credential_accounts.assert_called_once_with(
-            ExternalDataSourceType.TRINO, ANY, self.team.pk, api_version=None
+        executor.list_accounts.assert_called_once_with(
+            ExternalDataSourceType.TRINO, self.team.pk, kind="credential", config=ANY, api_version=None
         )
-        assert executor.list_credential_accounts.call_args.args[1].client_id == "client-example"
+        assert executor.list_accounts.call_args.kwargs["config"].client_id == "client-example"
 
     def test_a_credential_field_the_source_did_not_declare_is_rejected(self):
         # The allowlist is the only thing standing between this endpoint and an arbitrary-config

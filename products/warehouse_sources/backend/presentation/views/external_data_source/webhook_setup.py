@@ -311,7 +311,7 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
         """Create the external webhook and save any extra inputs (e.g. signing secret) onto the HogFunction."""
         assert hog_fn_result.hog_function_id is not None
 
-        result = get_executor(self.team_id).create_webhook(
+        result = get_executor(self.team_id).webhook_create(
             source.source_type, config, self.team_id, hog_fn_result.webhook_url, api_version=api_version
         )
         if result.success and result.extra_inputs:
@@ -331,7 +331,7 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
         executor = get_executor(self.team_id)
 
         def delete_external(webhook_url: str) -> tuple[bool, str | None]:
-            result = executor.delete_webhook(
+            result = executor.webhook_delete(
                 source.source_type, config, self.team.pk, webhook_url, api_version=api_version
             )
             return result.success, result.error
@@ -443,7 +443,7 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
             source_inputs = SourceInputsStore.load(instance)
             if source_inputs:
                 config = source.parse_config(source_inputs)
-                external_status = get_executor(self.team_id).get_webhook_info(
+                external_status = get_executor(self.team_id).webhook_get_info(
                     source_type,
                     config,
                     self.team_id,
