@@ -567,14 +567,18 @@ class GitHubIntegrationBase:
 
         return cls.uninstall_app_installation(installation_id)
 
-    @staticmethod
-    def verify_user_installation_access(installation_id: str, user_access_token: str) -> bool:
+    @classmethod
+    def verify_user_installation_access(
+        cls, installation_id: str, user_access_token: str, *, require_installation_owner: bool = False
+    ) -> bool:
         """Check that a GitHub user has access to the given App installation.
 
         Calls ``GET /user/installations/{id}/repositories`` with the user's
         OAuth token.  Returns ``True`` when the user has access, ``False``
         when GitHub returns 404 (no access).  Raises on network errors or
         unexpected status codes so callers can surface an appropriate error.
+        With ``require_installation_owner``, the user must also own the account the
+        installation belongs to: an admin of the organization, or the personal account itself.
         """
         # installation_id stays None: this call is authenticated with the *user's* OAuth token, so
         # GitHub meters it against the user's budget, not the installation's — gating or writing
@@ -589,16 +593,86 @@ class GitHubIntegrationBase:
             timeout=10,
             priority=Priority.CRITICAL,
         )
-        if response.status_code == 200:
-            return True
         if response.status_code == 404:
             return False
+        if response.status_code != 200:
+            logger.warning(
+                "verify_user_installation_access: unexpected status",
+                installation_id=installation_id,
+                status_code=response.status_code,
+            )
+            raise requests.RequestException(f"Unexpected status {response.status_code} verifying installation access")
+        if not require_installation_owner:
+            return True
+        if cls._user_owns_installation_account(installation_id, user_access_token):
+            return True
         logger.warning(
-            "verify_user_installation_access: unexpected status",
+            "verify_user_installation_access: user does not own the installation account",
             installation_id=installation_id,
-            status_code=response.status_code,
         )
-        raise requests.RequestException(f"Unexpected status {response.status_code} verifying installation access")
+        return False
+
+    @classmethod
+    def _user_owns_installation_account(cls, installation_id: str, user_access_token: str) -> bool:
+        installation_response = cls.client_request(f"installations/{installation_id}")
+        if installation_response.status_code != 200:
+            raise requests.RequestException(
+                f"Unexpected status {installation_response.status_code} fetching installation account"
+            )
+        account = cls._response_json(installation_response).get("account")
+        if not isinstance(account, dict):
+            raise requests.RequestException("Installation has no account")
+        account_type = account.get("type")
+        account_login = account.get("login")
+
+        if account_type == "User":
+            user_response = cls._user_github_get(user_access_token, "/user", endpoint="/user")
+            if user_response.status_code != 200:
+                raise requests.RequestException(f"Unexpected status {user_response.status_code} fetching GitHub user")
+            user_id = cls._response_json(user_response).get("id")
+            return isinstance(user_id, int) and user_id == account.get("id")
+
+        if account_type == "Organization" and isinstance(account_login, str) and account_login:
+            membership_response = cls._user_github_get(
+                user_access_token,
+                f"/user/memberships/orgs/{account_login}",
+                endpoint="/user/memberships/orgs/{org}",
+            )
+            if membership_response.status_code in (403, 404):
+                return False
+            if membership_response.status_code != 200:
+                raise requests.RequestException(
+                    f"Unexpected status {membership_response.status_code} fetching organization membership"
+                )
+            membership = cls._response_json(membership_response)
+            return membership.get("role") == "admin" and membership.get("state") == "active"
+
+        return False
+
+    @staticmethod
+    def _user_github_get(
+        user_access_token: str, path: str, *, endpoint: str, params: dict[str, str | int] | None = None
+    ) -> requests.Response:
+        return github_request(
+            "GET",
+            path,
+            source=_OBSERVABILITY_SOURCE,
+            headers={"Authorization": f"Bearer {user_access_token}"},
+            endpoint=endpoint,
+            params=params,
+            timeout=10,
+            priority=Priority.CRITICAL,
+        )
+
+    @staticmethod
+    def _response_json(response: requests.Response) -> dict[str, Any]:
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise requests.RequestException("Invalid response from GitHub") from exc
+        if not isinstance(body, dict):
+            raise requests.RequestException("Invalid response from GitHub")
+        return body
 
     def _record_github_cache_access(
         self, cache_type: Literal["repositories", "branches"], result: Literal["hit", "miss"], repository: str
