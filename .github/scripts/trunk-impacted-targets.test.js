@@ -323,15 +323,12 @@ test('every proto tree is declared, with the crate that compiles it', () => {
             const text = fs.readFileSync(full, 'utf8')
             const referenced = [...text.matchAll(/\{proto_root\}\/([A-Za-z0-9_]+)\//g)].map((match) => match[1])
             if (referenced.length === 0) {
-                // The build scripts of the shared tree share the
-                // {proto_root}/<tree>/ idiom the regex above keys on. One that
-                // reads the shared tree some other way would read as compiling
-                // none, so it fails here rather than leaving its tree looking
-                // unclaimed by any crate. A script that never reads PROTO_ROOT
-                // or ../proto compiles only protos vendored in its own crate.
-                const readsSharedTree = text.includes('PROTO_ROOT') || text.includes('../proto')
+                // The three build scripts share the {proto_root}/<tree>/ idiom
+                // the regex above keys on. One that compiles protos some other
+                // way would read as compiling none, so it fails here rather
+                // than leaving its tree looking unclaimed by any crate.
                 assert.equal(
-                    text.includes('compile_protos') && readsSharedTree,
+                    text.includes('compile_protos'),
                     false,
                     `${full} compiles protos the derivation cannot see`
                 )
