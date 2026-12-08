@@ -2288,7 +2288,9 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         expected_detail = (
             BILLING_ACCESS_DENIED_MESSAGE if action_name == "list" else HasBillingUsageSpendReadAccess.message
         )
+        expected_reason = "billing_access_required" if action_name == "list" else "billing_usage_spend_access_required"
         self.assertEqual(response.json()["detail"], expected_detail)
+        self.assertEqual(response.json()["extra"], {"reason": expected_reason})
         mock_manager_method.assert_not_called()
 
     @patch("ee.billing.billing_manager.BillingManager.get_usage_data")
@@ -2632,6 +2634,7 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(response.json()["detail"], BILLING_PROJECT_ACCESS_DENIED_MESSAGE)
+        self.assertNotIn("extra", response.json())
         mock_get_usage_data.assert_not_called()
 
     @patch("ee.billing.billing_manager.BillingManager.get_billing")
@@ -2699,6 +2702,7 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         response = self.client.get("/api/billing/usage/", {"start_date": "2025-01-01"})
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["extra"], {"reason": "billing_usage_spend_access_required"})
         mock_get_usage_data.assert_not_called()
 
     @patch("ee.billing.billing_manager.BillingManager.get_usage_data")
@@ -2726,16 +2730,37 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         mock_get_usage_data.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("usage", "get", "/api/billing/usage/", {"start_date": "2025-01-01"}, None),
+            ("invoices", "get", "/api/billing/get_invoices", {"status": "open"}, None),
+            ("coupon_claim", "post", "/api/billing/coupons/claim", {"code": "TEST"}, None),
+            ("list_with_personal_api_key", "get", "/api/billing/", None, ["billing:read"]),
+        ]
+    )
     @patch("ee.billing.grants.capture_exception")
-    @patch("ee.billing.billing_manager.BillingManager.get_usage_data")
+    @patch("ee.api.billing.BillingManager")
     @patch("ee.billing.grants.posthog_feature_flag_enabled", side_effect=Exception("flag lookup failed"))
-    def test_owner_only_billing_rejects_admin_usage_access_when_flag_check_raises(
-        self, _mock_feature_enabled, mock_get_usage_data, mock_capture_exception
+    def test_owner_only_billing_rejects_admin_without_a_reason_when_flag_check_raises(
+        self,
+        name: str,
+        method: str,
+        url: str,
+        data: dict[str, str] | None,
+        key_scopes: list[str] | None,
+        _mock_feature_enabled: MagicMock,
+        mock_billing_manager: MagicMock,
+        mock_capture_exception: MagicMock,
     ):
-        response = self.client.get("/api/billing/usage/", {"start_date": "2025-01-01"})
+        headers = self._personal_api_key_headers(key_scopes) if key_scopes else {}
+
+        response = getattr(self.client, method)(url, data=data, **headers)
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        mock_get_usage_data.assert_not_called()
+        expected_detail = HasBillingUsageSpendReadAccess.message if name == "usage" else BILLING_ACCESS_DENIED_MESSAGE
+        self.assertEqual(response.json()["detail"], expected_detail)
+        self.assertNotIn("extra", response.json())
+        mock_billing_manager.assert_not_called()
         mock_capture_exception.assert_called_once()
 
     @patch("ee.billing.billing_manager.BillingManager.get_usage_data")
@@ -2805,6 +2830,8 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         response = self.client.get("/api/billing/usage/")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(response.json()["detail"], HasBillingUsageSpendReadAccess.message)
+        self.assertEqual(response.json()["code"], "permission_denied")
+        self.assertEqual(response.json()["extra"], {"reason": "billing_usage_spend_access_required"})
 
     def test_get_spend_permission_denied_for_member(self):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
@@ -2812,6 +2839,8 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         response = self.client.get("/api/billing/spend/")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(response.json()["detail"], HasBillingUsageSpendReadAccess.message)
+        self.assertEqual(response.json()["code"], "permission_denied")
+        self.assertEqual(response.json()["extra"], {"reason": "billing_usage_spend_access_required"})
 
     @parameterized.expand(
         [
@@ -2879,6 +2908,7 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         response = self.client.get("/api/billing/usage/")
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertNotIn("extra", response.json())
         mock_get_usage_data.assert_not_called()
         mock_capture_exception.assert_called_once()
 
@@ -3243,6 +3273,7 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(response.json()["detail"], HasBillingUsageSpendReadAccess.message)
+        self.assertNotIn("extra", response.json())
 
     @parameterized.expand([("usage",), ("spend",)])
     def test_a_refusal_billing_gives_no_guidance_for_is_a_400_in_the_pages_words(self, endpoint: str):
@@ -3427,6 +3458,7 @@ class TestBillingPermissionDeniedForMembers(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         if expected_detail:
             self.assertEqual(response.json()["detail"], expected_detail)
+            self.assertEqual(response.json()["extra"], {"reason": "billing_access_required"})
 
     @patch("ee.billing.billing_manager.http_session.get")
     def test_list_still_accessible(self, mock_request):
