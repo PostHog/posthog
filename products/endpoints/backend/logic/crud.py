@@ -245,13 +245,14 @@ class EndpointCrudService:
                 # Activation affects throttle classification — force a lazy re-check.
                 clear_endpoint_materialization_cache(self.team.pk, endpoint.name)
 
-            step = "versioning"
-            target_version, version_was_created, old_bucket_overrides = self._apply_query_change(
-                endpoint, data, target_version, was_materialized
-            )
-
-            # A rejected enable must also roll back changes to the direct query cache duration.
+            # A rejected update must roll back the new version and the version-field
+            # writes (e.g. the direct query cache duration) with it.
             with transaction.atomic():
+                step = "versioning"
+                target_version, version_was_created, old_bucket_overrides = self._apply_query_change(
+                    endpoint, data, target_version, was_materialized
+                )
+
                 step = "version_fields"
                 self._apply_version_field_updates(endpoint, target_version, data, raw_data, version_targeted)
 
@@ -362,7 +363,10 @@ class EndpointCrudService:
         old_bucket_overrides = target_version.bucket_overrides if was_materialized else None
         new_version = endpoint.create_new_version(query=new_query_dict, user=self.user)
         # The "current" version changed — its cached throttle readiness no longer applies.
-        clear_endpoint_materialization_cache(self.team.pk, endpoint.name)
+        transaction.on_commit(
+            lambda: clear_endpoint_materialization_cache(self.team.pk, endpoint.name),
+            robust=True,
+        )
         return new_version, True, old_bucket_overrides
 
     def _apply_version_field_updates(
@@ -452,9 +456,24 @@ class EndpointCrudService:
             return None
 
         bucket_overrides = raw_data.get("bucket_overrides")
-        if bucket_overrides is None and version_was_created:
+        overrides_inherited = bucket_overrides is None and version_was_created
+        if overrides_inherited:
             bucket_overrides = old_bucket_overrides
-        validate_bucket_overrides(bucket_overrides)
+        try:
+            validate_bucket_overrides(bucket_overrides)
+        except ValidationError as e:
+            if not overrides_inherited:
+                raise
+            # The failing value lives on the stored version, not in this request —
+            # say so and point at the way out.
+            raise ValidationError(
+                {
+                    "bucket_overrides": (
+                        f"The current version's stored bucket_overrides are invalid: {bucket_overrides}. "
+                        "Pass bucket_overrides with valid values to replace them."
+                    )
+                }
+            ) from e
         stored_bucket_overrides = target_version.bucket_overrides
 
         try:
@@ -489,8 +508,8 @@ class EndpointCrudService:
         except Exception as e:
             if not version_was_created:
                 raise
-            # The new version was already committed — don't fail the whole update.
-            # Materialization can be retried via a subsequent update.
+            # The failed enable rolls back to its own savepoint, so the outer transaction stays usable.
+            # The new version can commit without materialization, and a later update can retry the enable.
             logger.exception(
                 "Materialization failed after version creation",
                 endpoint_name=endpoint.name,

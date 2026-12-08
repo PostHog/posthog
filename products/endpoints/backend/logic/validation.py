@@ -74,7 +74,9 @@ def validate_bucket_overrides(bucket_overrides: dict[str, str] | None) -> None:
     invalid = {k: v for k, v in bucket_overrides.items() if v not in SUPPORTED_BUCKET_FUNCTIONS}
     if invalid:
         valid_options = list(SUPPORTED_BUCKET_FUNCTIONS.keys())
-        raise ValidationError(f"Invalid bucket override values: {invalid}. Valid options: {valid_options}")
+        raise ValidationError(
+            {"bucket_overrides": f"Invalid bucket override values: {invalid}. Valid options: {valid_options}"}
+        )
 
 
 DIRECT_CONNECTION_UNSUPPORTED = (
@@ -312,6 +314,7 @@ def validate_endpoint_request(data: EndpointRequest, team: Team, user: User, str
 
     validate_data_freshness(data.data_freshness_seconds)
     validate_optional_breakdown_properties(data.optional_breakdown_properties, query)
+    validate_bucket_overrides(data.bucket_overrides)
 
 
 def validate_update_request(
@@ -358,3 +361,5 @@ def validate_update_request(
                 target_query = None  # a nonexistent targeted version 404s in the update service
             if target_query is not None:
                 validate_optional_breakdown_properties(data.optional_breakdown_properties, target_query)
+
+    validate_bucket_overrides(data.bucket_overrides)

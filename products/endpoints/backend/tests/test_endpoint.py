@@ -1539,6 +1539,21 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         return response.json()
 
+    def _materialize_endpoint(self, name, bucket_overrides=None):
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/{name}/",
+            {"is_materialized": True, "bucket_overrides": bucket_overrides or {"timestamp": "hour"}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        return response
+
+    def _changed_variable_query(self):
+        return {
+            **self.variable_query,
+            "query": "SELECT event, count() FROM events WHERE timestamp >= {variables.start_ts} AND timestamp < {variables.end_ts} GROUP BY event",
+        }
+
     def test_preview_returns_transform(self):
         self._create_endpoint_with_variables()
 
@@ -1666,34 +1681,13 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         assert endpoint_data.get("materialization", {}).get("status") is None
 
     def test_bucket_overrides_stored_on_version(self):
-        from products.product_analytics.backend.facade.models import InsightVariable
+        self._create_endpoint_with_variables("bucket-test")
 
-        InsightVariable.objects.create(
-            team=self.team, id="00000000-0000-0000-0000-000000000001", code_name="start_ts", type="String"
-        )
-        InsightVariable.objects.create(
-            team=self.team, id="00000000-0000-0000-0000-000000000002", code_name="end_ts", type="String"
-        )
-
-        self.client.post(
-            f"/api/environments/{self.team.id}/endpoints/",
-            {"name": "bucket-test", "query": self.variable_query},
-            format="json",
-        )
-
-        # Enable materialization with bucket overrides
-        response = self.client.patch(
-            f"/api/environments/{self.team.id}/endpoints/bucket-test/",
-            {"is_materialized": True, "bucket_overrides": {"timestamp": "hour"}},
-            format="json",
-        )
-        assert response.status_code == status.HTTP_200_OK, response.json()
+        response = self._materialize_endpoint("bucket-test")
         data = response.json()
         assert data["bucket_overrides"] == {"timestamp": "hour"}
 
         # Verify persisted
-        from products.endpoints.backend.models import EndpointVersion
-
         version = EndpointVersion.objects.get(endpoint__name="bucket-test", endpoint__team=self.team, version=1)
         assert version.bucket_overrides == {"timestamp": "hour"}
 
@@ -1706,19 +1700,139 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
             format="json",
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "bucket_overrides"
 
-    def test_reenable_materialization_without_bucket_overrides_clears_old_value(self):
-        from products.endpoints.backend.models import EndpointVersion
+    def test_create_with_invalid_bucket_overrides_returns_400(self) -> None:
+        InsightVariable.objects.create(team=self.team, id=self.var_id_1, code_name="start_ts", type="String")
+        InsightVariable.objects.create(team=self.team, id=self.var_id_2, code_name="end_ts", type="String")
 
-        self._create_endpoint_with_variables("clear-bucket")
+        # The range-variable key used to surface a 500 from materialization; an unknown
+        # key used to persist the bad value on v1. Both are now rejected before any write.
+        for name, overrides in (
+            ("create-bucket-range", {"timestamp": "invalid_fn"}),
+            ("create-bucket-other", {"nope": "invalid_fn"}),
+        ):
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/endpoints/",
+                {
+                    "name": name,
+                    "query": self.variable_query,
+                    "is_materialized": True,
+                    "bucket_overrides": overrides,
+                },
+                format="json",
+            )
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+            assert response.json()["attr"] == "bucket_overrides"
+            assert not Endpoint.objects.filter(name=name, team=self.team).exists()
 
-        # Enable materialization with bucket overrides
+    def test_invalid_bucket_override_rejection_leaves_versioning_unchanged_and_retry_creates_version(
+        self,
+    ) -> None:
+        self._create_endpoint_with_variables("reject-bucket")
+        self._materialize_endpoint("reject-bucket")
+
+        endpoint = Endpoint.objects.get(name="reject-bucket", team=self.team)
+        original_version = endpoint.get_version()
+        original_saved_query_id = original_version.saved_query_id
+        assert original_saved_query_id is not None
+
+        new_query = self._changed_variable_query()
         response = self.client.patch(
-            f"/api/environments/{self.team.id}/endpoints/clear-bucket/",
-            {"is_materialized": True, "bucket_overrides": {"timestamp": "hour"}},
+            f"/api/environments/{self.team.id}/endpoints/reject-bucket/",
+            {"query": new_query, "bucket_overrides": {"timestamp": "invalid_fn"}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "bucket_overrides"
+
+        endpoint.refresh_from_db()
+        current_version = endpoint.get_version()
+        assert endpoint.current_version == 1
+        assert endpoint.versions.count() == 1
+        assert current_version.query["query"] == self.variable_query["query"]
+        assert current_version.saved_query_id == original_saved_query_id
+        assert current_version.bucket_overrides == {"timestamp": "hour"}
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/reject-bucket/",
+            {"query": new_query, "bucket_overrides": {"timestamp": "hour"}},
             format="json",
         )
         assert response.status_code == status.HTTP_200_OK, response.json()
+
+        endpoint.refresh_from_db()
+        current_version = endpoint.get_version()
+        assert endpoint.current_version == 2
+        assert endpoint.versions.count() == 2
+        assert current_version.query["query"] == new_query["query"]
+        assert current_version.saved_query_id is not None
+        assert current_version.bucket_overrides == {"timestamp": "hour"}
+
+    def test_inherited_invalid_bucket_override_on_update_leaves_versioning_unchanged(self) -> None:
+        self._create_endpoint_with_variables("inherit-bucket")
+        self._materialize_endpoint("inherit-bucket")
+
+        endpoint = Endpoint.objects.get(name="inherit-bucket", team=self.team)
+        original_version = endpoint.get_version()
+        original_saved_query_id = original_version.saved_query_id
+        assert original_saved_query_id is not None
+        original_version.bucket_overrides = {"timestamp": "invalid_fn"}
+        original_version.save(update_fields=["bucket_overrides"])
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/inherit-bucket/",
+            {"query": self._changed_variable_query()},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        # The bad value lives on the stored version — the error names the field that fixes it.
+        assert response.json()["attr"] == "bucket_overrides"
+        assert "stored" in response.json()["detail"]
+
+        endpoint.refresh_from_db()
+        current_version = endpoint.get_version()
+        assert endpoint.current_version == 1
+        assert endpoint.versions.count() == 1
+        assert current_version.query["query"] == self.variable_query["query"]
+        assert current_version.saved_query_id == original_saved_query_id
+        assert current_version.bucket_overrides == {"timestamp": "invalid_fn"}
+
+    def test_dematerializing_update_ignores_stored_invalid_bucket_overrides(self) -> None:
+        self._create_endpoint_with_variables("escape-bucket")
+        self._materialize_endpoint("escape-bucket")
+
+        endpoint = Endpoint.objects.get(name="escape-bucket", team=self.team)
+        original_version = endpoint.get_version()
+        original_version.bucket_overrides = {"timestamp": "invalid_fn"}
+        original_version.save(update_fields=["bucket_overrides"])
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/escape-bucket/",
+            {"query": self._changed_variable_query(), "is_materialized": False},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+        endpoint.refresh_from_db()
+        assert endpoint.current_version == 2
+        assert endpoint.get_version().saved_query_id is None
+
+    def test_invalid_bucket_override_rejected_when_update_would_not_use_it(self) -> None:
+        self._create_endpoint_with_variables("unused-bucket")
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/unused-bucket/",
+            {"is_materialized": False, "bucket_overrides": {"timestamp": "invalid_fn"}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "bucket_overrides"
+
+    def test_reenable_materialization_without_bucket_overrides_clears_old_value(self):
+        self._create_endpoint_with_variables("clear-bucket")
+        self._materialize_endpoint("clear-bucket")
+
         version = EndpointVersion.objects.get(endpoint__name="clear-bucket", endpoint__team=self.team, version=1)
         assert version.bucket_overrides == {"timestamp": "hour"}
 
@@ -1740,28 +1854,16 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         assert version.bucket_overrides is None
 
     def test_bucket_overrides_preserved_on_query_change_version_migration(self):
-        from products.endpoints.backend.models import EndpointVersion
-
         self._create_endpoint_with_variables("migrate-bucket")
+        self._materialize_endpoint("migrate-bucket")
 
-        # Enable materialization with bucket overrides
-        response = self.client.patch(
-            f"/api/environments/{self.team.id}/endpoints/migrate-bucket/",
-            {"is_materialized": True, "bucket_overrides": {"timestamp": "hour"}},
-            format="json",
-        )
-        assert response.status_code == status.HTTP_200_OK
         version_v1 = EndpointVersion.objects.get(endpoint__name="migrate-bucket", endpoint__team=self.team, version=1)
         assert version_v1.bucket_overrides == {"timestamp": "hour"}
 
         # PATCH with a new query (same timestamp range pattern, different SELECT)
-        new_query = {
-            **self.variable_query,
-            "query": "SELECT event, count() FROM events WHERE timestamp >= {variables.start_ts} AND timestamp < {variables.end_ts} GROUP BY event",
-        }
         response = self.client.patch(
             f"/api/environments/{self.team.id}/endpoints/migrate-bucket/",
-            {"query": new_query},
+            {"query": self._changed_variable_query()},
             format="json",
         )
         assert response.status_code == status.HTTP_200_OK
@@ -1775,18 +1877,9 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         assert version_v2.bucket_overrides == {"timestamp": "hour"}
 
     def test_bucket_overrides_change_triggers_immediate_refresh(self):
-        from unittest import mock
-
-        from products.endpoints.backend.models import EndpointVersion
-
         self._create_endpoint_with_variables("trigger-bucket")
+        self._materialize_endpoint("trigger-bucket", {"timestamp": "week"})
 
-        # Enable materialization with initial bucket overrides
-        self.client.patch(
-            f"/api/environments/{self.team.id}/endpoints/trigger-bucket/",
-            {"is_materialized": True, "bucket_overrides": {"timestamp": "week"}},
-            format="json",
-        )
         version = EndpointVersion.objects.get(endpoint__name="trigger-bucket", endpoint__team=self.team, version=1)
         assert version.bucket_overrides == {"timestamp": "week"}
 
@@ -1805,16 +1898,8 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
             mock_trigger.assert_called_once()
 
     def test_bucket_overrides_unchanged_does_not_trigger_refresh(self):
-        from unittest import mock
-
         self._create_endpoint_with_variables("no-trigger-bucket")
-
-        # Enable materialization with bucket overrides
-        self.client.patch(
-            f"/api/environments/{self.team.id}/endpoints/no-trigger-bucket/",
-            {"is_materialized": True, "bucket_overrides": {"timestamp": "hour"}},
-            format="json",
-        )
+        self._materialize_endpoint("no-trigger-bucket")
 
         # PATCH with same bucket_overrides — should NOT trigger refresh
         with mock.patch("products.endpoints.backend.logic.crud.materialize_saved_query") as mock_trigger:
