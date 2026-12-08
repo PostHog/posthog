@@ -42,6 +42,7 @@ from products.warehouse_sources.backend.file_uploads import (
     build_file_upload_url_pattern,
     hosted_upload_s3_path,
 )
+from products.warehouse_sources.backend.logic import model_history_table
 from products.warehouse_sources.backend.logic.column_sensitivity import classify_column_sensitivity
 from products.warehouse_sources.backend.models.column_annotation import (
     WarehouseColumnAnnotation as _WarehouseColumnAnnotation,
@@ -110,6 +111,7 @@ __all__ = [
     "direct_access_table_ids",
     "team_has_had_direct_query_source",
     "discard_backing_table",
+    "publish_model_history_table",
     "publish_backing_table",
     "record_table_row_count",
     "allowed_table_ids",
@@ -986,6 +988,11 @@ def discard_backing_table(team_id: int, table_id: UUID) -> None:
     table = _DataWarehouseTable.objects.filter(team_id=team_id, id=table_id).exclude(deleted=True).first()
     if table is not None:
         table.soft_delete(delete_joins=False)
+
+
+def publish_model_history_table(team_id: int, name: str, url_pattern: str, queryable_folder: str) -> None:
+    """Create or repoint the `<model>_history` table a data modeling snapshot publishes."""
+    model_history_table.publish_model_history_table(team_id, name, url_pattern, queryable_folder)
 
 
 MAX_JOBS_PER_SOURCE = 100

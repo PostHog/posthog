@@ -86,7 +86,13 @@ from products.data_modeling.backend.facade.api import (
     set_incremental_state,
     wrap_with_incremental_guard,
 )
-from products.data_modeling.backend.facade.contracts import IncrementalConfig, IncrementalKeyValue, IncrementalState
+from products.data_modeling.backend.facade.contracts import (
+    IncrementalConfig,
+    IncrementalKeyValue,
+    IncrementalState,
+    SnapshotDisabledError,
+    SnapshotRunConflictError,
+)
 from products.data_modeling.backend.facade.modeling import bounded_resolver_factory_for_view
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
@@ -117,6 +123,16 @@ from products.data_modeling.backend.logic.incremental_windows import (
     temporal_span_for,
     windowed_materialization_enabled,
 )
+from products.data_modeling.backend.logic.snapshot import (
+    SnapshotConfig,
+    SnapshotRun,
+    begin_snapshot_run,
+    finish_snapshot_run,
+    parse_snapshot_config,
+    record_history_table,
+    renew_snapshot_lock,
+    snapshot_materialization_enabled,
+)
 from products.data_modeling.backend.temporal.activities.incremental_write import (
     DuplicateUniqueKeyError,
     IncrementalWriteError,
@@ -128,6 +144,14 @@ from products.data_modeling.backend.temporal.activities.incremental_write import
     table_exists,
     upsert_batch,
     upsert_stats_fields,
+)
+from products.data_modeling.backend.temporal.activities.snapshot_write import (
+    SnapshotContractError,
+    SnapshotEmptyResultError,
+    assert_snapshot_contract,
+    create_history,
+    current_schema,
+    write_history,
 )
 from products.data_modeling.backend.temporal.activities.utils import (
     bind_data_modeling_log_context,
@@ -451,6 +475,8 @@ class MaterializeViewResult:
     # Whether this run upserted a window rather than rebuilding. Defaulted so old workflow
     # histories decode without it.
     incremental: bool = False
+    # Whether this run recorded a snapshot of the rows into the model's history. Only labels metrics.
+    snapshot: bool = False
     # Whether this run staged row projections for a person/group-target warehouse property, which is
     # what the workflow gates the person-property child on. Defaulted to the skip value so an old
     # history decodes without it and never fires that child during replay.
@@ -1017,6 +1043,10 @@ def _drop_watermark_and_say_why(saved_query: DataWarehouseSavedQuery, job: DataM
         job.save()
 
 
+def _rebuild_run_mode(snapshot: "_SnapshotRunContext | None") -> str:
+    return DataModelingJob.RunMode.SNAPSHOT if snapshot is not None else DataModelingJob.RunMode.FULL_REFRESH
+
+
 def _reason_to_record(job: DataModelingJob, plan: WritePlan) -> str | None:
     """The reason this run rebuilt, keeping the one a failed attempt of the same job wrote."""
     if plan.incremental:
@@ -1133,6 +1163,7 @@ async def _materialize_fully(
     person_property_staging_cleared: bool = False,
     *,
     progress: _AttemptProgress,
+    snapshot: "_SnapshotRunContext | None" = None,
 ) -> _FullMaterializationResult:
     """Rebuild the whole table from the query. The only path that creates a Delta table, and the
     fallback for every case the incremental path cannot serve."""
@@ -1160,7 +1191,9 @@ async def _materialize_fully(
     watermark: typing.Any = None
     # The declared unique key is enforced while seeding too: a table born with null or duplicate
     # keys would break every later upsert's contract, silently.
-    tracker = UniqueKeyTracker(plan.config.unique_key) if plan.config is not None else None
+    snapshot_key = snapshot.config.unique_key if snapshot is not None else None
+    unique_key = snapshot_key or (plan.config.unique_key if plan.config is not None else None)
+    tracker = UniqueKeyTracker(unique_key) if unique_key else None
     person_property_complete_table_read = person_property_sink is not None and person_property_staging_cleared
 
     # write each batch as its own delta commit, imitating the data_imports pipeline
@@ -1177,6 +1210,9 @@ async def _materialize_fully(
         async for batch, ch_types in hogql_table(hogql_query, objects.team, logger, progress=progress):
             progress.enter("converting the batch")
             batch = _converted_batch(batch, ch_types, key_columns)
+            if snapshot is not None:
+                assert_snapshot_contract(batch, snapshot.config.unique_key)
+                await snapshot.lock.renew_if_due()
             if tracker is not None:
                 await asyncio.to_thread(tracker.check, batch)
             progress.enter("staging person properties")
@@ -1812,6 +1848,7 @@ async def _write_window(
     key_columns: frozenset[str],
     progress: _AttemptProgress,
     build_tracker: UniqueKeyTracker | None,
+    snapshot: "_SnapshotRunContext | None" = None,
 ) -> None:
     """Write one window. Without a ``target_schema`` the window seeds the table: its first batch
     creates the table and the rest append. Otherwise every batch is upserted.
@@ -1831,6 +1868,9 @@ async def _write_window(
                 continue
             if target_schema is not None:
                 assert_schema_matches(batch, target_schema)
+            if snapshot is not None:
+                assert_snapshot_contract(batch, snapshot.config.unique_key)
+                await snapshot.lock.renew_if_due()
             await asyncio.to_thread(tracker.check, batch)
 
             stats_fields: dict[str, int | float | str | bool] = {}
@@ -1941,6 +1981,7 @@ async def _materialize_in_windows(
     person_property_staging_cleared: bool,
     *,
     progress: _AttemptProgress,
+    snapshot: "_SnapshotRunContext | None" = None,
 ) -> _FullMaterializationResult:
     """Read and write the key range one bounded window at a time.
 
@@ -2052,6 +2093,7 @@ async def _materialize_in_windows(
                         key_columns=key_columns,
                         progress=progress,
                         build_tracker=build_tracker,
+                        snapshot=snapshot,
                     )
             except (UniqueKeyCapError, TimeoutError, *_WINDOW_TOO_BIG_ERRORS) as error:
                 if isinstance(error, UniqueKeyCapError) and build_tracker is not None:
@@ -2281,6 +2323,10 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
     if plan.incremental and not await asyncio.to_thread(table_exists, table_uri, storage_options):
         # deltalite can only open a table, never create one, so a missing table has to rebuild.
         plan = dataclasses.replace(plan, incremental=False, reason="table missing")
+    snapshot = await _start_snapshot_run(objects, logger)
+    if snapshot is not None:
+        # A snapshot reads the whole query on every run and compares it with the recorded history.
+        plan = dataclasses.replace(plan, incremental=False, config=None, fingerprint=None, reason="snapshot run")
     await logger.ainfo(f"Materializing node {objects.node.name}: {plan.reason}")
 
     # Record this before writing any rows. A failed first seed still belongs in mode history.
@@ -2289,11 +2335,9 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
 
     # Recorded on the job so the runs UI can tell a rebuild's row count (the whole table) apart
     # from an incremental run's (only the rows synced in its window).
-    objects.job.run_mode = (
-        DataModelingJob.RunMode.INCREMENTAL if plan.incremental else DataModelingJob.RunMode.FULL_REFRESH
-    )
+    objects.job.run_mode = DataModelingJob.RunMode.INCREMENTAL if plan.incremental else _rebuild_run_mode(snapshot)
     activity_span.set_attribute("incremental", plan.incremental)
-    objects.job.full_refresh_reason = _reason_to_record(objects.job, plan)
+    objects.job.full_refresh_reason = None if snapshot is not None else _reason_to_record(objects.job, plan)
     await database_sync_to_async_pool(objects.job.save)()
 
     person_property_sink = await _build_person_property_sink(
@@ -2328,16 +2372,21 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
     # inner write-loop level below is safe to double up on.
     published = False
     try:
-        async with Heartbeater():
+        async with Heartbeater(), _releasing_snapshot_lock(objects, snapshot):
             hogql_query = typing.cast(dict, objects.saved_query.query)["query"]
 
             try:
                 person_property_complete_table_read = False
                 windows: _WindowPlan | None = None
                 with _rust_panics_as_errors():
+                    window_plan = (
+                        plan
+                        if snapshot is None
+                        else await _snapshot_window_plan(objects, snapshot, plan, progress=progress)
+                    )
                     windows = await _plan_windows(
                         objects,
-                        plan,
+                        window_plan,
                         hogql_query,
                         logger,
                         cdp_sink=cdp_sink,
@@ -2354,14 +2403,14 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             objects.job.full_refresh_reason = FIRST_BUILD_UNFINISHED_REASON
                             await database_sync_to_async_pool(objects.job.save)()
                     if windows is not None and windows.resumed_first_build:
-                        objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
+                        objects.job.run_mode = _rebuild_run_mode(snapshot)
                         objects.job.full_refresh_reason = FIRST_BUILD_RESUMED_REASON
                         await database_sync_to_async_pool(objects.job.save)()
                     if windows is not None:
                         try:
                             windowed = await _materialize_in_windows(
                                 objects,
-                                plan,
+                                window_plan,
                                 windows,
                                 hogql_query,
                                 table_uri,
@@ -2371,6 +2420,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                                 person_property_sink,
                                 person_property_staging_cleared,
                                 progress=progress,
+                                snapshot=snapshot,
                             )
                         except Exception as error:
                             if not _no_retry_fixes(error):
@@ -2414,10 +2464,13 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             person_property_sink,
                             person_property_staging_cleared,
                             progress=progress,
+                            snapshot=snapshot,
                         )
                         row_count = full_materialization.row_count
                         files = full_materialization.files
                         person_property_complete_table_read = full_materialization.person_property_complete_table_read
+                    if snapshot is not None:
+                        await _write_snapshot_history(objects, snapshot, table_uri, storage_options, logger, progress)
             except (Exception, asyncio.CancelledError):
                 # A retry stages from scratch and a terminal failure produces nothing, so whatever
                 # this attempt wrote is only ever waste.
@@ -2453,6 +2506,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
             saved_query_id=str(objects.saved_query.id),
             quality_audit=quality_audit,
             incremental=plan.incremental and not (windows is not None and windows.rebuilds),
+            snapshot=snapshot is not None,
             person_property_sync_enabled=person_property_sink is not None,
             person_property_complete_table_read=person_property_complete_table_read,
             account_property_sync_enabled=account_property_sync_enabled,
@@ -2483,6 +2537,141 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
             await cdp_sink.discard()
         await _log_failed_attempt(logger, error, progress)
         raise
+
+
+# Often enough that a run renews many times within SNAPSHOT_LOCK_TTL, rarely enough to cost nothing.
+SNAPSHOT_LOCK_RENEW_EVERY = 60.0
+
+
+class _SnapshotLock:
+    """Keeps the run's hold on its model while it reads and writes, and stops the run once another
+    job holds it."""
+
+    def __init__(self, saved_query_id: uuid.UUID, job_id: str) -> None:
+        self._saved_query_id = saved_query_id
+        self._job_id = job_id
+        self._renewed_at = time.monotonic()
+
+    async def renew(self) -> None:
+        await database_sync_to_async_pool(renew_snapshot_lock)(self._saved_query_id, self._job_id)
+        self._renewed_at = time.monotonic()
+
+    async def renew_if_due(self) -> None:
+        if time.monotonic() - self._renewed_at >= SNAPSHOT_LOCK_RENEW_EVERY:
+            await self.renew()
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
+class _SnapshotRunContext:
+    config: SnapshotConfig
+    run: SnapshotRun
+    lock: _SnapshotLock
+
+
+async def _start_snapshot_run(objects: MatviewInputObjects, logger: FilteringBoundLogger) -> _SnapshotRunContext | None:
+    """Checked again here, not only when the settings are saved, so turning the flag off stops runs."""
+    raw = objects.saved_query.snapshot_config
+    if not raw:
+        return None
+    config = parse_snapshot_config(raw)
+    if config is None:
+        raise SnapshotContractError(
+            "The model's snapshot settings are invalid. Save them again with a strategy and a unique key."
+        )
+    if not await database_sync_to_async_pool(snapshot_materialization_enabled)(objects.team.pk):
+        raise SnapshotDisabledError("Snapshot models are not turned on for this project. The run stopped.")
+    run = await database_sync_to_async_pool(begin_snapshot_run)(objects.saved_query.id, str(objects.job.id))
+    await logger.ainfo(f"Snapshot run {run.sequence} started at {run.started_at.isoformat()}")
+    return _SnapshotRunContext(config=config, run=run, lock=_SnapshotLock(objects.saved_query.id, run.job_id))
+
+
+@contextlib.asynccontextmanager
+async def _releasing_snapshot_lock(
+    objects: MatviewInputObjects, snapshot: _SnapshotRunContext | None
+) -> typing.AsyncIterator[None]:
+    try:
+        yield
+    finally:
+        if snapshot is not None:
+            await database_sync_to_async_pool(finish_snapshot_run)(objects.saved_query.id, snapshot.run.job_id)
+
+
+async def _snapshot_window_plan(
+    objects: MatviewInputObjects, snapshot: _SnapshotRunContext, plan: WritePlan, *, progress: _AttemptProgress
+) -> WritePlan:
+    """The plan a snapshot's read is split into windows by: windows over the first unique-key column.
+
+    Every run reads the whole query, so a run starts a new read from the first key. Only a retried
+    attempt of the same run resumes, from the largest key its earlier attempts wrote. A read a
+    different run left unfinished is never resumed, since it holds that run's rows."""
+    config = IncrementalConfig(incremental_key=snapshot.config.unique_key[0], unique_key=snapshot.config.unique_key)
+    progress.enter("reading the snapshot's read progress")
+    state = await database_sync_to_async_pool(get_incremental_state)(objects.saved_query)
+    since = deserialize_watermark(state.watermark, state.watermark_type)
+    if state.first_build_in_progress and state.progress_job_id == snapshot.run.job_id and since is not None:
+        return dataclasses.replace(plan, incremental=True, since=since, config=config)
+    return dataclasses.replace(plan, incremental=False, since=None, config=config)
+
+
+async def _write_snapshot_history(
+    objects: MatviewInputObjects,
+    snapshot: _SnapshotRunContext,
+    table_uri: str,
+    storage_options: dict[str, str],
+    logger: FilteringBoundLogger,
+    progress: _AttemptProgress,
+) -> None:
+    # Counted from the table, not from this attempt's reads: an attempt that resumed a windowed read
+    # may read nothing itself while the table holds the rows of the earlier attempts.
+    progress.enter("counting the rows read")
+    rows = await asyncio.to_thread(
+        lambda: deltalake.DeltaTable(table_uri, storage_options=storage_options).to_pyarrow_dataset().count_rows()
+    )
+    if rows == 0:
+        raise SnapshotEmptyResultError(
+            "The query returned no rows. A snapshot run would mark every recorded row as removed, so it stopped "
+            "without changing the history."
+        )
+    history_table_uri = snapshot.run.history_table_uri
+    if history_table_uri is None:
+        # Only a model with no recorded history table starts one. A recorded table that can't be read
+        # fails the run in write_history instead. The path carries the run that started it, so a history
+        # started after a confirmed reset never lands in the table the reset left behind.
+        history_table_uri = _build_model_table_uri(
+            objects.team.pk,
+            objects.saved_query.id.hex,
+            f"{objects.saved_query.storage_name}_history_{snapshot.run.sequence}",
+        )
+        progress.enter("creating the history table")
+        schema = await asyncio.to_thread(current_schema, table_uri, storage_options)
+        await asyncio.to_thread(create_history, history_table_uri, schema, storage_options)
+        recorded = await database_sync_to_async_pool(record_history_table)(
+            objects.saved_query.id, snapshot.run.job_id, history_table_uri
+        )
+        if not recorded:
+            raise SnapshotRunConflictError("Another run of this model took over its history. This run stopped.")
+    progress.enter("writing the history")
+    loop = asyncio.get_running_loop()
+
+    def keep_lock() -> None:
+        # write_history runs in a worker thread, and the renewal belongs on the event loop's DB pool.
+        asyncio.run_coroutine_threadsafe(snapshot.lock.renew(), loop).result()
+
+    with _rust_panics_as_errors():
+        stats = await asyncio.to_thread(
+            write_history,
+            table_uri,
+            history_table_uri,
+            snapshot.config.unique_key,
+            snapshot.run,
+            storage_options,
+            commit_metadata={"posthog_job_id": snapshot.run.job_id},
+            keep_lock=keep_lock,
+        )
+    await logger.ainfo(
+        f"Snapshot run {snapshot.run.sequence}: {stats.added} added, {stats.changed} changed, "
+        f"{stats.removed} removed, {stats.unchanged} unchanged, in {stats.buckets} key bucket(s)"
+    )
 
 
 async def _log_failed_attempt(logger: FilteringBoundLogger, error: BaseException, progress: _AttemptProgress) -> None:

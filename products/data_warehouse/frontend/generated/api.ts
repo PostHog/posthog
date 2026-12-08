@@ -13,6 +13,7 @@ import type {
     CancelQueryResponseApi,
     CheckDatabaseNameResponseApi,
     CheckIncrementalApi,
+    CheckMaterializationChangeApi,
     CheckSchemaNameResponseApi,
     ConsoleSettingsApi,
     CreateLoginRequestApi,
@@ -57,6 +58,7 @@ import type {
     ManagedWarehouseMonitoringSnapshotResponseApi,
     ManagedWarehouseSourceSchemasResponseApi,
     ManagedWarehouseTrinoMonitoringSnapshotResponseApi,
+    MaterializationChangeApi,
     MyHoglakeCredentialCreateRequestApi,
     MyHoglakeCredentialListResponseApi,
     OnboardWarehouseTeamRequestApi,
@@ -2260,6 +2262,31 @@ export const warehouseSavedQueriesCancelCreate = async (
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(dataWarehouseSavedQueryApi),
     })
+}
+
+export const getWarehouseSavedQueriesCheckMaterializationChangeCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_saved_queries/${id}/check_materialization_change/`
+}
+
+/**
+ * Preview what saving new materialization settings does to the model's stored table, without
+ * saving: whether the next run rebuilds it, and whether the save deletes its recorded history.
+ */
+export const warehouseSavedQueriesCheckMaterializationChangeCreate = async (
+    projectId: string,
+    id: string,
+    checkMaterializationChangeApi?: CheckMaterializationChangeApi,
+    options?: RequestInit
+): Promise<MaterializationChangeApi> => {
+    return apiMutator<MaterializationChangeApi>(
+        getWarehouseSavedQueriesCheckMaterializationChangeCreateUrl(projectId, id),
+        {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(checkMaterializationChangeApi),
+        }
+    )
 }
 
 export const getWarehouseSavedQueriesDependenciesRetrieveUrl = (projectId: string, id: string) => {

@@ -204,7 +204,30 @@ class TestQualityGateBranching:
         assert started.count("create_data_modeling_job_activity") == 1
         assert "check_managed_warehouse_shadow_eligibility_activity" not in started
 
-    @pytest.mark.parametrize("recorded_run_mode,expected", [("incremental", "incremental"), (None, "unknown")])
+    @pytest.mark.parametrize(
+        "result_fields,expected",
+        [({}, "full_refresh"), ({"incremental": True}, "incremental"), ({"snapshot": True}, "snapshot")],
+    )
+    async def test_clickhouse_success_reports_the_run_mode(self, result_fields: dict, expected: str) -> None:
+        results = {
+            "create_data_modeling_job_activity": "job-1",
+            "materialize_view_activity": dataclasses.replace(_materialize_result("skip"), **result_fields),
+            "prepare_queryable_table_activity": PrepareQueryableTableResult(
+                storage_delta_mib=None, total_storage_mib=None
+            ),
+        }
+
+        async def execute_activity(activity, *args, **kwargs):
+            return results.get(activity.__name__)
+
+        await self._run([], {}, execute_activity=AsyncMock(side_effect=execute_activity))
+
+        assert self.metrics["get_node_finished_metric"].call_args.kwargs["run_mode"] == expected
+        assert self.metrics["get_node_duration_metric"].call_args.kwargs["run_mode"] == expected
+
+    @pytest.mark.parametrize(
+        "recorded_run_mode,expected", [("incremental", "incremental"), ("snapshot", "snapshot"), (None, "unknown")]
+    )
     async def test_clickhouse_failure_reports_the_jobs_run_mode(self, recorded_run_mode, expected) -> None:
         async def execute_activity(activity, *args, **kwargs):
             if activity.__name__ == "materialize_view_activity":

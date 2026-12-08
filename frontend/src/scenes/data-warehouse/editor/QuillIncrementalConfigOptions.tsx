@@ -47,6 +47,8 @@ import {
     LOOKBACK_OPTIONS,
     REFRESH_MODE_OPTIONS,
     RefreshMode,
+    SNAPSHOT_REFRESH_MODE_OPTION,
+    SNAPSHOT_UNIQUE_KEY_HELP,
     UNIQUE_KEY_HELP,
     UNIQUE_KEY_LABEL,
     uniqueKeyCandidates,
@@ -128,12 +130,34 @@ export interface QuillIncrementalConfigOptionsProps {
     check: DataWarehouseSavedQueryIncrementalCheck | null
     draft: IncrementalConfigDraft
     onChange: (draft: Partial<IncrementalConfigDraft>) => void
+    /** Offer keeping a history of the rows as a third mode. */
+    snapshotAvailable?: boolean
+}
+
+type QuillRefreshMode = RefreshMode | typeof SNAPSHOT_REFRESH_MODE_OPTION.value
+
+function draftMode(draft: IncrementalConfigDraft): QuillRefreshMode {
+    return draft.snapshot ? 'snapshot' : draft.enabled ? 'incremental' : 'full_refresh'
+}
+
+function IneligibleNotice({ check }: { check: DataWarehouseSavedQueryIncrementalCheck }): JSX.Element {
+    return (
+        <Item variant="outline" size="sm" tone="info">
+            <ItemContent>
+                <ItemDescription>
+                    This query can't update only new rows.{' '}
+                    {check.blockers[0] ?? 'It has no column that can track which rows are new.'}
+                </ItemDescription>
+            </ItemContent>
+        </Item>
+    )
 }
 
 export function QuillIncrementalConfigOptions({
     check,
     draft,
     onChange,
+    snapshotAvailable = false,
 }: QuillIncrementalConfigOptionsProps): JSX.Element | null {
     const id = useId()
 
@@ -150,7 +174,10 @@ export function QuillIncrementalConfigOptions({
         return null
     }
 
-    if (!check.eligible || check.key_candidates.length === 0) {
+    const incrementalAvailable = check.eligible && check.key_candidates.length > 0
+    // A saved history stays selectable even when the flag is off, so the form shows what is configured.
+    const showSnapshot = snapshotAvailable || !!draft.snapshot
+    if (!incrementalAvailable && !showSnapshot) {
         return (
             <Item variant="outline" size="sm" tone="info">
                 <ItemContent>
@@ -163,13 +190,19 @@ export function QuillIncrementalConfigOptions({
         )
     }
 
+    const options = REFRESH_MODE_OPTIONS.filter((option) => incrementalAvailable || option.value !== 'incremental')
     return (
         <FieldGroup>
             <RadioGroup
-                value={draft.enabled ? 'incremental' : 'full_refresh'}
-                onValueChange={(mode) => onChange({ enabled: (mode as RefreshMode) === 'incremental' })}
+                value={draftMode(draft)}
+                onValueChange={(mode) =>
+                    onChange({
+                        enabled: (mode as QuillRefreshMode) === 'incremental',
+                        snapshot: (mode as QuillRefreshMode) === 'snapshot',
+                    })
+                }
             >
-                {REFRESH_MODE_OPTIONS.map((option) => (
+                {options.map((option) => (
                     <Field key={option.value} orientation="horizontal" className="items-start">
                         <RadioGroupItem
                             value={option.value}
@@ -182,7 +215,38 @@ export function QuillIncrementalConfigOptions({
                         </FieldContent>
                     </Field>
                 ))}
+                {showSnapshot && (
+                    <Field orientation="horizontal" className="items-start">
+                        <RadioGroupItem
+                            value={SNAPSHOT_REFRESH_MODE_OPTION.value}
+                            id={`${id}-snapshot`}
+                            data-attr="materialization-refresh-mode-snapshot"
+                        />
+                        <FieldContent>
+                            <Label htmlFor={`${id}-snapshot`}>{SNAPSHOT_REFRESH_MODE_OPTION.label}</Label>
+                            <FieldDescription>{SNAPSHOT_REFRESH_MODE_OPTION.description}</FieldDescription>
+                        </FieldContent>
+                    </Field>
+                )}
             </RadioGroup>
+            {!incrementalAvailable && <IneligibleNotice check={check} />}
+            {draft.snapshot && (
+                <FieldGroup className="max-w-120 pl-6">
+                    <Field>
+                        <LabelWithHelp
+                            htmlFor={`${id}-snapshot-unique`}
+                            label={UNIQUE_KEY_LABEL}
+                            help={SNAPSHOT_UNIQUE_KEY_HELP}
+                        />
+                        <UniqueKeyCombobox
+                            id={`${id}-snapshot-unique`}
+                            check={check}
+                            value={draft.uniqueKey}
+                            onChange={(uniqueKey) => onChange({ uniqueKey })}
+                        />
+                    </Field>
+                </FieldGroup>
+            )}
             {draft.enabled && (
                 <FieldGroup className="max-w-120 pl-6">
                     <Field>

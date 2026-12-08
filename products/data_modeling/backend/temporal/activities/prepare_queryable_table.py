@@ -24,7 +24,7 @@ from products.data_modeling.backend.temporal.activities.materialize_view import 
 )
 from products.data_modeling.backend.temporal.activities.utils import bind_data_modeling_log_context
 from products.data_warehouse.backend.facade.api import create_table_from_saved_query
-from products.warehouse_sources.backend.facade.api import discard_backing_table
+from products.warehouse_sources.backend.facade.api import discard_backing_table, publish_model_history_table
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 from products.warehouse_sources.backend.facade.temporal import prepare_s3_files_for_querying
 
@@ -183,11 +183,50 @@ async def _publish_table(
     with tracer.start_as_current_span("prepare_queryable_table.link_table"):
         await _update_saved_query_with_table(saved_query, create_result.table)
     await logger.ainfo(f"Updated saved query row count: id={saved_query.id} row_count={inputs.row_count}")
+    await _publish_history_table(saved_query, create_result.table, logger)
 
     return PrepareQueryableTableResult(
         storage_delta_mib=create_result.storage_delta_mib,
         total_storage_mib=create_result.total_storage_mib,
     )
+
+
+@database_sync_to_async_pool
+def _history_table_and_uri(saved_query: DataWarehouseSavedQuery) -> tuple[DataWarehouseTable | None, str | None]:
+    saved_query.refresh_from_db(fields=["snapshot_state"])
+    history_table_uri = (saved_query.snapshot_state or {}).get("history_table_uri")
+    table = DataWarehouseTable.objects.filter(
+        team_id=saved_query.team_id, name=f"{saved_query.name}_history", deleted=False
+    ).first()
+    return table, history_table_uri
+
+
+async def _publish_history_table(
+    saved_query: DataWarehouseSavedQuery, current_table: DataWarehouseTable, logger
+) -> None:
+    """Publish a snapshot model's history as `<name>_history`, next to `<name>` and in the same way.
+
+    A confirmed history reset starts the history at a new location, and the published table follows it.
+    """
+    table, history_table_uri = await _history_table_and_uri(saved_query)
+    if history_table_uri is None:
+        return
+    storage_name = history_table_uri.rstrip("/").rsplit("/", 1)[-1]
+    url_pattern = f"{current_table.url_pattern.rstrip('/').rsplit('/', 1)[0]}/{storage_name}"
+    files = await _read_live_files(history_table_uri)
+    queryable_folder = await prepare_s3_files_for_querying(
+        folder_path=saved_query.folder_path,
+        table_name=storage_name,
+        file_uris=files.uris,
+        preserve_table_name_casing=True,
+        existing_queryable_folder=table.queryable_folder if table is not None else None,
+        logger=logger,
+        file_sizes=files.sizes_by_relative_path,
+    )
+    await database_sync_to_async_pool(publish_model_history_table)(
+        saved_query.team_id, f"{saved_query.name}_history", url_pattern, queryable_folder
+    )
+    await logger.ainfo(f"Published the history table {saved_query.name}_history")
 
 
 @activity.defn

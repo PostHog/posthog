@@ -104,6 +104,7 @@ export interface DataWarehouseSavedQueryUpdate extends Partial<DataWarehouseSave
     folder_id?: string | null
     soft_update?: boolean
     acknowledge_breaking_changes?: boolean
+    confirm_history_reset?: boolean
 }
 
 // A plain function, not a logic action: the toast that calls it can outlive the logic, and an

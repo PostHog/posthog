@@ -93,7 +93,10 @@ export function QuillNodeDetailMaterialization({ id }: { id: string }): JSX.Elem
                         viewId={panelSavedQuery.id}
                         kind={kind}
                         materialized={!!panelSavedQuery.is_materialized}
-                        showRefreshMode={kind !== 'endpoint' && !!panelSavedQuery.has_incremental_history}
+                        showRefreshMode={
+                            kind !== 'endpoint' &&
+                            (!!panelSavedQuery.has_incremental_history || !!panelSavedQuery.snapshot)
+                        }
                     />
                 </>
             ) : (

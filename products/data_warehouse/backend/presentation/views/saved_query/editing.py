@@ -67,7 +67,7 @@ from products.warehouse_sources.backend.facade.hogql import (
 )
 from products.warehouse_sources.backend.facade.models import sync_frequency_to_sync_frequency_interval
 
-from . import incremental_config, sync_cadence, view_description, view_state
+from . import incremental_config, snapshot_config, sync_cadence, view_description, view_state
 
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -321,6 +321,22 @@ class DataWarehouseSavedQuerySerializer(
         help_text="Update the materialized table in place instead of rebuilding it. Null or absent "
         "means every run rebuilds the whole table.",
     )
+    snapshot = snapshot_config.SnapshotConfigSerializer(
+        source="snapshot_config",
+        required=False,
+        allow_null=True,
+        help_text="Keep a history of the model's rows: every run records which rows were added, changed or "
+        "removed. The model's table keeps the current rows, and <name>_history holds every version. Null or "
+        "absent means the model keeps no history.",
+    )
+    confirm_history_reset = serializers.BooleanField(
+        write_only=True,
+        required=False,
+        default=False,
+        help_text="Confirm a change that deletes a snapshot model's recorded history: a new unique key or "
+        "strategy, turning history off, or removing or retyping a column. The history can't be rebuilt from "
+        "the source. Without it such a change is refused.",
+    )
     incremental_state = incremental_config.IncrementalStateSerializer(
         read_only=True,
         allow_null=True,
@@ -342,6 +358,8 @@ class DataWarehouseSavedQuerySerializer(
             "incremental",
             "incremental_state",
             "has_incremental_history",
+            "snapshot",
+            "confirm_history_reset",
             "created_by",
             "created_at",
             "updated_at",
@@ -394,6 +412,7 @@ class DataWarehouseSavedQuerySerializer(
         ]
         extra_kwargs = {
             "soft_update": {"write_only": True},
+            "confirm_history_reset": {"write_only": True},
             "name": {
                 "validators": [],
                 "help_text": "Unique name for the view. Used as the table name in HogQL queries and the node name in the data modeling Node.",
@@ -633,6 +652,7 @@ class DataWarehouseSavedQuerySerializer(
         sync_frequency = validated_data.pop("sync_frequency", None)
         validated_data.pop("edited_history_id", None)
         validated_data.pop("acknowledge_breaking_changes", None)
+        validated_data.pop("confirm_history_reset", None)
         view = DataWarehouseSavedQuery(**validated_data)
         engine = view.engine
 
@@ -755,6 +775,7 @@ class DataWarehouseSavedQuerySerializer(
 
         soft_update = validated_data.pop("soft_update", False)
         acknowledge_breaking_changes = validated_data.pop("acknowledge_breaking_changes", False)
+        confirm_history_reset = validated_data.pop("confirm_history_reset", False)
         edited_history_id = self.context["request"].data.get("edited_history_id", None)
         check_conflict = (
             "query" in validated_data
@@ -816,6 +837,20 @@ class DataWarehouseSavedQuerySerializer(
             if breaking_column_change is not None and not acknowledge_breaking_changes:
                 raise BreakingColumnChangeError(breaking_column_change)
 
+        history_reset = modeling_api.history_reset_reasons(
+            instance,
+            validated_data.get("snapshot_config", instance.snapshot_config),
+            output_columns=inferred_columns if "query" in validated_data else None,
+        )
+        if history_reset and not confirm_history_reset:
+            raise serializers.ValidationError(
+                {
+                    "confirm_history_reset": "This change deletes the model's recorded history, because "
+                    f"{', '.join(history_reset)}. The history can't be rebuilt from the source. Send "
+                    "confirm_history_reset to delete it and start a new one."
+                }
+            )
+
         with transaction.atomic():
             try:
                 # Before the row lock below, so a slow check holds no lock. The check locks nothing: a name change
@@ -859,6 +894,9 @@ class DataWarehouseSavedQuerySerializer(
                 and locked_instance.incremental_config != instance.incremental_config
             ):
                 raise serializers.ValidationError(INCREMENTAL_CONFIG_CHANGED_REFUSAL)
+
+            if history_reset:
+                validated_data["snapshot_state"] = modeling_api.reset_history_state(locked_instance.snapshot_state)
 
             if query_changed:
                 validated_data["query_revision"] = uuid.uuid4()
@@ -1044,11 +1082,11 @@ class DataWarehouseSavedQuerySerializer(
 
         # Falls back to the stored config so editing the query of an already-incremental view is
         # checked too. Otherwise a query that incremental cannot serve would save while the view
-        # stays incremental, and only fail at the next run.
-        config = attrs.get("incremental_config")
-        if config is None and self.instance is not None:
-            config = self.instance.incremental_config
+        # stays incremental, and only fail at the next run. An explicit null turns incremental off.
+        stored_config = self.instance.incremental_config if self.instance is not None else None
+        config = attrs.get("incremental_config", stored_config)
         incremental = isinstance(config, dict) and bool(config.get("enabled"))
+        self._validate_snapshot(attrs, incremental)
 
         query_changed = "query" in attrs or self.instance is None
         output_columns = self._pending_output_columns(query_changed)
@@ -1092,6 +1130,21 @@ class DataWarehouseSavedQuerySerializer(
             raise serializers.ValidationError({"incremental": result.blockers})
         return attrs
 
+    def _validate_snapshot(self, attrs: dict[str, Any], incremental: bool) -> None:
+        stored = self.instance.snapshot_config if self.instance is not None else None
+        snapshot = attrs.get("snapshot_config", stored)
+        if not snapshot:
+            return
+        if incremental:
+            raise serializers.ValidationError(
+                {"snapshot": "A model either keeps a history or updates rows incrementally. Turn one off."}
+            )
+        # Checked again when each run plans, so turning the flag off stops models saved before.
+        if attrs.get("snapshot_config", stored) != stored and not modeling_api.snapshot_materialization_enabled(
+            self.context["team_id"]
+        ):
+            raise serializers.ValidationError({"snapshot": "Keeping a history is not available for this project."})
+
     def _pending_output_columns(self, query_changed: bool) -> list[tuple[str, str | None]] | None:
         """The saved query's output columns as (name, ClickHouse type), in output order, or None when
         they are unknown before inference runs. A query's output can repeat a name, so this is a list.
@@ -1120,7 +1173,7 @@ class DataWarehouseSavedQuerySerializer(
     def _changes_what_materializes(self, attrs: dict[str, Any], incremental: bool) -> bool:
         """Whether this write sets what a materialized table is built from: the query of a materialized
         view, or settings that make the view materialize. Pausing or renaming a view builds nothing."""
-        if not {"query", "incremental_config", "sync_frequency"} & attrs.keys():
+        if not {"query", "incremental_config", "snapshot_config", "sync_frequency"} & attrs.keys():
             return False
         if incremental or attrs.get("sync_frequency") not in (None, "never"):
             return True

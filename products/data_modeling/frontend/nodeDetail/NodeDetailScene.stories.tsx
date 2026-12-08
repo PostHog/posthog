@@ -509,6 +509,105 @@ export const QuillNarrowMaterializationRefreshMode: Story = {
     decorators: NarrowView.decorators,
 }
 
+const snapshotRun = (id: string, createdAt: string): Record<string, unknown> => ({
+    id,
+    status: 'Completed',
+    trigger: 'scheduled',
+    run_mode: 'snapshot',
+    full_refresh_reason: null,
+    rows_materialized: 1200,
+    rows_expected: null,
+    error: null,
+    created_at: createdAt,
+    last_run_at: createdAt,
+    updated_at: createdAt,
+})
+
+export const MaterializationKeepsHistory: Story = {
+    parameters: {
+        ...MaterializedView.parameters,
+        featureFlags: [FEATURE_FLAGS.DATA_MODELING_SNAPSHOT_MATERIALIZATION],
+        pageUrl: urls.nodeDetail(node.id, 'materialization'),
+        msw: {
+            mocks: {
+                get: {
+                    '/api/environments/:team_id/data_modeling_nodes/:id/': () => [200, { ...node, type: 'matview' }],
+                    '/api/environments/:team_id/warehouse_saved_queries/:id/': () => [
+                        200,
+                        {
+                            ...savedQuery,
+                            is_materialized: true,
+                            status: 'Completed',
+                            sync_frequency: '1hour',
+                            snapshot: { strategy: 'check', unique_key: ['region', 'channel'] },
+                        },
+                    ],
+                    '/api/projects/:team_id/data_modeling_jobs/': () => [200, { results: [], count: 0, next: null }],
+                },
+                post: {
+                    '/api/environments/:team_id/warehouse_saved_queries/check_incremental/': () => [
+                        200,
+                        {
+                            eligible: true,
+                            key_candidates: ['region'],
+                            unique_key_candidates: ['region', 'channel'],
+                            blockers: [],
+                            warnings: [],
+                        },
+                    ],
+                },
+            },
+        },
+    },
+}
+
+export const QuillMaterializationKeepsHistory: Story = {
+    parameters: {
+        ...QUILL_PARAMETERS,
+        featureFlags: [...QUILL_PARAMETERS.featureFlags, FEATURE_FLAGS.DATA_MODELING_SNAPSHOT_MATERIALIZATION],
+        pageUrl: urls.nodeDetail(node.id, 'materialization'),
+        msw: {
+            mocks: {
+                get: {
+                    '/api/environments/:team_id/data_modeling_nodes/:id/': () => [200, { ...node, type: 'matview' }],
+                    '/api/environments/:team_id/warehouse_saved_queries/:id/': () => [
+                        200,
+                        {
+                            ...savedQuery,
+                            is_materialized: true,
+                            status: 'Completed',
+                            sync_frequency: '1hour',
+                            snapshot: { strategy: 'check', unique_key: ['region', 'channel'] },
+                        },
+                    ],
+                    '/api/projects/:team_id/data_modeling_jobs/': () => [
+                        200,
+                        {
+                            count: 2,
+                            next: null,
+                            results: [
+                                snapshotRun('run-2', '2026-09-13T12:00:00Z'),
+                                snapshotRun('run-1', '2026-09-13T11:00:00Z'),
+                            ],
+                        },
+                    ],
+                },
+                post: {
+                    ...QuillMaterializationRefreshMode.parameters?.msw?.mocks?.post,
+                    '/api/environments/:team_id/warehouse_saved_queries/:id/check_materialization_change/': [
+                        200,
+                        {
+                            rebuilds: false,
+                            history_reset_required: true,
+                            history_reset_reason: 'Changing the unique key rebuilds the table.',
+                        },
+                    ],
+                },
+            },
+        },
+    },
+}
+
 export const QuillUnmaterializedRunHistory: Story = {
     parameters: {
         ...QUILL_PARAMETERS,

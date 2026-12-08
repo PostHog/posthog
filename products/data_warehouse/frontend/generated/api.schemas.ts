@@ -28,6 +28,7 @@ export const DataModelingJobStatusEnumApi = {
 /**
  * * `full_refresh` - Full refresh
  * * `incremental` - Incremental
+ * * `snapshot` - Snapshot
  */
 export type DataModelingJobRunModeEnumApi =
     (typeof DataModelingJobRunModeEnumApi)[keyof typeof DataModelingJobRunModeEnumApi]
@@ -35,6 +36,7 @@ export type DataModelingJobRunModeEnumApi =
 export const DataModelingJobRunModeEnumApi = {
     FullRefresh: 'full_refresh',
     Incremental: 'incremental',
+    Snapshot: 'snapshot',
 } as const
 
 export type MaterializationRunTriggerEnumApi =
@@ -68,7 +70,8 @@ export interface DataModelingJobApi {
     /** What this run wrote: full_refresh rebuilt the whole table, so rows_materialized is the table's size; incremental wrote only its window, so rows_materialized counts just the rows synced. Null for runs from before modes were recorded, or that failed before the plan resolved.
      *
      * * `full_refresh` - Full refresh
-     * * `incremental` - Incremental */
+     * * `incremental` - Incremental
+     * * `snapshot` - Snapshot */
     readonly run_mode: DataModelingJobRunModeEnumApi | null
     /**
      * Why this run rebuilt the whole table instead of updating only new rows, for example first run, definition changed, or table missing. Null when the run was incremental.
@@ -2466,6 +2469,30 @@ export interface IncrementalStateApi {
 }
 
 /**
+ * * `check` - Check
+ * * `timestamp` - Timestamp
+ */
+export type SnapshotStrategyEnumApi = (typeof SnapshotStrategyEnumApi)[keyof typeof SnapshotStrategyEnumApi]
+
+export const SnapshotStrategyEnumApi = {
+    Check: 'check',
+    Timestamp: 'timestamp',
+} as const
+
+/**
+ * How a model records a history of its rows, like a dbt snapshot.
+ */
+export interface SnapshotConfigApi {
+    /** How a run finds changed rows. 'check' compares every column with the last run, and dates a change by the run that saw it. 'timestamp' is not available yet.
+     *
+     * * `check` - Check
+     * * `timestamp` - Timestamp */
+    strategy: SnapshotStrategyEnumApi
+    /** Output columns that identify a row. Each key appears once per run and is never null. A key missing from a run's result is marked as ended at that run. */
+    unique_key: string[]
+}
+
+/**
  * * `never` - never
  * * `15min` - 15min
  * * `30min` - 30min
@@ -2644,6 +2671,10 @@ export interface DataWarehouseSavedQueryApi {
     readonly incremental_state: IncrementalStateApi | null
     /** Whether incremental settings participated in any materialization run. */
     readonly has_incremental_history: boolean
+    /** Keep a history of the model's rows: every run records which rows were added, changed or removed. The model's table keeps the current rows, and <name>_history holds every version. Null or absent means the model keeps no history. */
+    snapshot?: SnapshotConfigApi | null
+    /** Confirm a change that deletes a snapshot model's recorded history: a new unique key or strategy, turning history off, or removing or retyping a column. The history can't be rebuilt from the source. Without it such a change is refused. */
+    confirm_history_reset?: boolean
     readonly created_by: UserBasicApi
     readonly created_at: string
     /** @nullable */
@@ -2774,6 +2805,10 @@ export interface PatchedDataWarehouseSavedQueryApi {
     readonly incremental_state?: IncrementalStateApi | null
     /** Whether incremental settings participated in any materialization run. */
     readonly has_incremental_history?: boolean
+    /** Keep a history of the model's rows: every run records which rows were added, changed or removed. The model's table keeps the current rows, and <name>_history holds every version. Null or absent means the model keeps no history. */
+    snapshot?: SnapshotConfigApi | null
+    /** Confirm a change that deletes a snapshot model's recorded history: a new unique key or strategy, turning history off, or removing or retyping a column. The history can't be rebuilt from the source. Without it such a change is refused. */
+    confirm_history_reset?: boolean
     readonly created_by?: UserBasicApi
     readonly created_at?: string
     /** @nullable */
@@ -2875,6 +2910,37 @@ export interface SavedQueryLineageRequestApi {
 export interface SavedQueryAncestorsApi {
     /** Ids of the saved queries and warehouse tables this query reads from, directly or through other queries, and the names of the PostHog tables among them. */
     ancestors: string[]
+}
+
+/**
+ * Body of the `check_materialization_change` action: the settings about to be saved. A field left
+ * out keeps the model's stored value.
+ */
+export interface CheckMaterializationChangeApi {
+    /**
+     * The HogQL query about to be saved. Omit to keep the stored query.
+     * @maxLength 262144
+     */
+    query?: string
+    /** The incremental config about to be saved. Null turns incremental off. Omit to keep the stored one. */
+    incremental?: IncrementalConfigApi | null
+    /** The history config about to be saved. Null stops keeping history. Omit to keep the stored one. */
+    snapshot?: SnapshotConfigApi | null
+}
+
+/**
+ * What saving the checked settings does to the model's stored table.
+ */
+export interface MaterializationChangeApi {
+    /** True when the next run rebuilds the whole table from the source, because the query, incremental column or unique key no longer match what the stored rows were built from. */
+    rebuilds: boolean
+    /** True when saving deletes the model's recorded history. The save then needs confirm_history_reset, because the history can't be recreated from the source. */
+    history_reset_required: boolean
+    /**
+     * One sentence on why the history would be deleted. Null when it is kept.
+     * @nullable
+     */
+    history_reset_reason: string | null
 }
 
 export interface SavedQueryDependenciesApi {
