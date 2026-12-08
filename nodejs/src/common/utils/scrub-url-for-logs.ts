@@ -76,7 +76,7 @@ const COOKIE_NAME = /^(?:set-)?cookie$/
 // any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
 const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$))*`
 // A quoted value can hold spaces and Django's octal escapes, as in `"Acme\054 Inc."`.
-const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\[0-7]{3}[^"\\;,\r\n]*)*"|\\"[^"\\;,\r\n]*\\"|\\?"(?=[^\s;,"'\\]))`
+const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"|\\"[^"\\;,\r\n]*\\"|\\?"(?=[^\s;,"'\\]))`
 const COOKIE_VALUE = String.raw`${COOKIE_QUOTED}?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
     String.raw`(?:(?<==)${COOKIE_QUOTED})?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
@@ -186,14 +186,17 @@ const openPairStart = (text: string, valueStart: number, end: number): number | 
     while (text[nameStart] === ' ' || text[nameStart] === '\t') {
         nameStart++
     }
-    const equals = text.indexOf('=', nameStart)
-    if (equals < 0 || equals >= end) {
+    let equals = nameStart
+    while (equals < end && text[equals] !== '=') {
+        equals++
+    }
+    if (equals >= end) {
         return null
     }
     const value = text.slice(equals + 1, end)
     const name = decodeOnce(text.slice(nameStart, equals)).toLowerCase()
     const openQuote = /^["'\\]/.test(value) && !value.endsWith('"')
-    if (value && !openQuote && !SCHEME_WORD.test(value) && !SCHEMED_NAME.test(name)) {
+    if (value && value !== REDACTED && !openQuote && !SCHEME_WORD.test(value) && !SCHEMED_NAME.test(name)) {
         return null
     }
     if (separator < valueStart) {

@@ -351,6 +351,7 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
         .split_once('=')?;
     let name = percent_decode(name).to_ascii_lowercase();
     let cut_short = value.is_empty()
+        || value == REDACTED
         || (value.starts_with(['"', '\'', '\\']) && !value.ends_with('"'))
         || AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
         || matches!(name.as_str(), "authorization" | "proxy-authorization");
@@ -431,7 +432,7 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
     if !bytes[from..].starts_with(open) {
         return None;
     }
-    // A quoted value can hold spaces and Django's octal escapes, as in `"Acme\054 Inc."`.
+    // A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
     let mut at = from + open.len();
     loop {
         match bytes.get(at)? {
@@ -440,6 +441,7 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
             {
                 at += 4
             }
+            b'\\' if open.len() == 1 && matches!(bytes.get(at + 1), Some(b'"' | b'\\')) => at += 2,
             b'"' | b'\\' | b';' | b',' | b'\r' | b'\n' => break,
             _ => at += 1,
         }
