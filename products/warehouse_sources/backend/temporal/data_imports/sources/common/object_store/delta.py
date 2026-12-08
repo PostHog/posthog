@@ -105,13 +105,18 @@ def _kept_leaves(metadata: pq.FileMetaData, columns: frozenset[str]) -> list[int
     Parquet joins a nested field's path with dots, and a top-level name can hold dots too, so a path
     can't tell column "a.b" from field "b" of column "a". The leaves are numbered depth first, so each
     top-level column owns the next run of them, and the Arrow schema gives the length of each run.
-    None when the Arrow schema doesn't account for every leaf, so the runs can't be trusted.
+    None when the runs can't be trusted: the Arrow schema doesn't account for every leaf, or a kept
+    name appears twice, since the scan reads only one field of that name.
     """
     leaves: list[int] = []
+    seen: set[str] = set()
     start = 0
     for field in metadata.schema.to_arrow_schema():
         count = _leaf_count(field.type)
         if field.name in columns:
+            if field.name in seen:
+                return None
+            seen.add(field.name)
             leaves.extend(range(start, start + count))
         start += count
     return leaves if start == metadata.num_columns else None
