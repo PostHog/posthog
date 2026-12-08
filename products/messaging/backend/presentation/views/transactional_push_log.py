@@ -53,7 +53,10 @@ class TransactionalPushLogListQuerySerializer(PushDateRangeQuerySerializer):
         required=False, help_text="Only sends of the push notification backed by this workflow."
     )
     limit = serializers.IntegerField(required=False, default=50, min_value=1, max_value=200, help_text="Page size.")
-    offset = serializers.IntegerField(required=False, default=0, min_value=0, help_text="Sends to skip.")
+    # Capped, because the query sorts every send up to the offset, so a large one would sort the whole history.
+    offset = serializers.IntegerField(
+        required=False, default=0, min_value=0, max_value=10_000, help_text="Sends to skip."
+    )
 
 
 class TransactionalPushLogEntrySerializer(serializers.Serializer):

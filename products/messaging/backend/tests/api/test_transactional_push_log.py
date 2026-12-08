@@ -294,6 +294,8 @@ class TestTransactionalPushLog(ClickhouseTestMixin, APIBaseTest):
         assert first["has_more"] is True
         assert [row["run_id"] for row in second["results"]] == runs[2:]
         assert second["has_more"] is False
+        too_far = self.client.get(f"/api/projects/{self.team.id}/transactional_push_log/?offset=10001")
+        assert too_far.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_search_matches_a_distinct_id_exactly_including_its_spaces(self, _flag):
         spaced = self._run(1, " ada", "succeeded")

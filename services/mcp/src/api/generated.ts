@@ -164380,6 +164380,7 @@ export namespace Schemas {
     /**
      * Sends to skip.
      * @minimum 0
+     * @maximum 10000
      */
     offset?: number;
     /**
