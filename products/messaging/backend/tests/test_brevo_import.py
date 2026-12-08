@@ -25,6 +25,7 @@ from products.messaging.backend.provider_imports.base import (
     ImportProviderUnavailable,
     ImportStepError,
 )
+from products.messaging.backend.services.brevo_client import BrevoClient
 from products.messaging.backend.tests.brevo_fake_server import (
     API_KEY,
     MAX_LIMITS,
@@ -487,6 +488,29 @@ class TestBrevoImport(BaseTest):
         row = MessageSuppression.objects.for_team(self.team.id).get(identifier="no-reason@example.com")
         assert (row.suppressed, row.hard_bounced_at is not None) == (True, True)
 
+    def test_a_blocked_contact_deleted_mid_read_skips_none_of_the_others(self) -> None:
+        self._patch("products.messaging.backend.provider_imports.brevo_records.BLOCKED_PAGE_SIZE", 3)
+        self.fake.data["blocked"] = [
+            {"email": f"b{n}@example.com", "senderEmail": None, "reason": {"code": "hardBounce"}} for n in range(8)
+        ]
+        real_get = BrevoClient.get
+        reads: list[str] = []
+
+        def delete_after_the_first_page(client: BrevoClient, path: str, params: Any = None) -> Any:
+            body = real_get(client, path, params)
+            if path == "/smtp/blockedContacts":
+                reads.append(path)
+                if len(reads) == 1:
+                    del self.fake.data["blocked"][0]
+            return body
+
+        self._patch("products.messaging.backend.services.brevo_client.BrevoClient.get", delete_after_the_first_page)
+
+        self._run(["blocked_contacts"])
+
+        saved = set(MessageSuppression.objects.for_team(self.team.id).values_list("identifier", flat=True))
+        assert {f"b{n}@example.com" for n in range(1, 8)} <= saved
+
     def test_domains_brevo_blocks_are_named_since_posthog_cant_block_them(self) -> None:
         self.fake.data["blocked_domains"] = ["blocked-domain.example.com"]
 
@@ -494,6 +518,14 @@ class TestBrevoImport(BaseTest):
 
         notes = {item["label"]: item["notes"] for item in run.progress["blocked_contacts"]["items"]}
         assert "blocked-domain.example.com" in notes["Blocked domains"][0]
+
+    def test_a_long_account_id_keeps_each_consent_group_apart(self) -> None:
+        self.fake.data["account"] = {**self.fake.data["account"], "organization_id": "o" * 64}
+
+        self._run(["consent_groups"])
+
+        keys = list(MessageCategory.objects.filter(team_id=self.team.id).values_list("key", flat=True))
+        assert len(set(keys)) == 2 and all(len(key) <= 64 for key in keys)
 
     def test_a_second_accounts_consent_groups_get_categories_of_their_own(self) -> None:
         self._run(["consent_groups"])

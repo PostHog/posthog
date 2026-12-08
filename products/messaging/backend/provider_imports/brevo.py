@@ -9,6 +9,7 @@ from the offset it saved.
 """
 
 import re
+import hashlib
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -425,7 +426,12 @@ def _next_checkpoint(next_offset: int | None) -> StepCheckpoint | None:
 
 def _category_key(account_id: str, group_id: Any) -> str:
     # Brevo numbers consent groups per account, so a second account's group 1 is a different group.
-    return f"{CATEGORY_KEY_PREFIX}{account_id}_{group_id}"[:64]
+    key = f"{CATEGORY_KEY_PREFIX}{account_id}_{group_id}"
+    if len(key) <= 64:
+        return key
+    # Cutting a long key would drop the group and merge two groups, so a hash of both stands in for them.
+    digest = hashlib.sha256(f"{account_id}\0{group_id}".encode()).hexdigest()[:24]
+    return f"{CATEGORY_KEY_PREFIX}{digest}_{str(group_id)[:20]}"
 
 
 def _to_category(group: Mapping[str, Any], account_id: str) -> ImportedCategory | None:
