@@ -1546,6 +1546,14 @@ def property_to_expr(
 
         expr: ast.Expr = map_virtual_properties(field)
 
+        if is_group_key_column and operator in (PropertyOperator.IS_SET, PropertyOperator.IS_NOT_SET):
+            # groups.key is not nullable: an event without a group reads '' through the events join, not NULL.
+            return ast.CompareOperation(
+                op=ast.CompareOperationOp.NotEq if operator == PropertyOperator.IS_SET else ast.CompareOperationOp.Eq,
+                left=expr,
+                right=ast.Constant(value=""),
+            )
+
         if property.type == "recording" and property.key in ("snapshot_source", "snapshot_library"):
             expr = ast.Call(name="argMinMerge", args=[field])
 
