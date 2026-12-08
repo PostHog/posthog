@@ -122,7 +122,10 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
         ref = panel.get("ref")
         own_text = json.dumps(panel, sort_keys=True, default=str)
         own_json = sha256(own_text.encode()).hexdigest()
-        walked_bytes += len(own_text)
+        # An id can be any JSON value, so it is charged to the budget and kept only as a digest too.
+        id_text = json.dumps(node.get("id"), sort_keys=True, default=str)
+        tile_id = sha256(id_text.encode()).hexdigest()
+        walked_bytes += len(own_text) + len(id_text)
         if walked_bytes > _MAX_WALKED_BYTES:
             raise _OverBudget
         if isinstance(ref, str) and ref in shared_digests:
@@ -132,10 +135,10 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
                 walked_bytes += size
                 ref_products[memo_key] = _panel_products({**shared[ref], **panel})
             products = ref_products[memo_key]
-            tile_key = json.dumps(["tile", node.get("id"), own_json, digest])
+            tile_key = json.dumps(["tile", tile_id, own_json, digest])
         else:
             products = _panel_products(panel)
-            tile_key = json.dumps(["tile", node.get("id"), own_json])
+            tile_key = json.dumps(["tile", tile_id, own_json])
         if products:
             # A cached result can name many projects, and every tile pointing at it adds them all again.
             if len(found) + len(products) > _MAX_GATED_ENTRIES:
