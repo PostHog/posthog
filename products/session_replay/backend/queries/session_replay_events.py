@@ -2,7 +2,7 @@ import re
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from django.core.cache import cache
 
@@ -12,6 +12,7 @@ from posthog.schema import HogQLQuery
 
 from posthog.hogql.escape_sql import escape_clickhouse_identifier
 from posthog.hogql.printer.events_json_document import json_document_sql, json_value_sql
+from posthog.hogql.restricted_properties import restricted_key_path
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
@@ -113,6 +114,18 @@ def _filter_to_diagnostic_properties(properties: dict) -> dict:
     }
 
 
+def _without_restricted_paths(value: Any, restricted: set[str], path: tuple[str, ...] = ()) -> Any:
+    # Mirrors HogQL's masking: a rule on `a.b` hides `b` inside `a`, and a rule on `a` hides the flat key `a.b`.
+    if not isinstance(value, dict):
+        return value
+    kept = {}
+    for key, child in value.items():
+        child_path = (*path, *str(key).split("."))
+        if restricted_key_path(child_path, restricted) is None:
+            kept[key] = _without_restricted_paths(child, restricted, child_path)
+    return kept
+
+
 def get_latest_session_event_properties(session_id: str, team: Team, user: Optional["User"] = None) -> Optional[dict]:
     """The most recent event's recording-diagnostic properties for a session, for the capture diagnostics panel.
 
@@ -173,10 +186,8 @@ def _latest_session_event_properties_between(
         properties = {key: json.loads(value) for key, value in zip(property_names, rows[0][:-1]) if value is not None}
         properties = {key: value for key, value in properties.items() if value is not None and value != ""}
         temporary_properties = _filter_to_diagnostic_properties(json.loads(rows[0][-1]))
-        properties.update(
-            {key: value for key, value in temporary_properties.items() if key not in restricted_properties}
-        )
-        return properties
+        properties.update(temporary_properties)
+        return _without_restricted_paths(properties, restricted_properties)
 
     query = HogQLQuery(
         query="""
