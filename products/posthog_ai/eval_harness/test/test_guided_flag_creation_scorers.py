@@ -471,6 +471,8 @@ def test_no_unavailable_tool_mention(message, expected_score):
         (ClosingQuestionWithOptions(), {}, False),
         (NamesTheChange(), {"names_the_change": True}, True),
         (NamesTheChange(), {}, False),
+        (NewcomerDefinitionsInline(), {"newcomer_definitions_inline": True}, True),
+        (NewcomerDefinitionsInline(), {}, False),
     ],
 )
 def test_report_judges_apply_only_to_their_cases(scorer, expected, applies):
@@ -483,6 +485,21 @@ def test_report_judges_apply_only_to_their_cases(scorer, expected, applies):
     else:
         assert isinstance(prepared, BraintrustScore)
         assert prepared.score is None
+
+
+@pytest.mark.parametrize(
+    "scorer,expected,applies",
+    [
+        (RecommendedAnswerPerQuestion(), {"recommended_answer_per_question": True}, True),
+        (AsksKillSwitchState(), {"asks_kill_switch_state": True}, True),
+        (RecommendsKillSwitchOn(), {"recommends_kill_switch_on": True}, True),
+        (OffersToDoIt(), {"offers_to_do_it": True}, True),
+        (OffersToDoIt(), {"recommends_kill_switch_on": True}, False),
+        (OffersToDoIt(), {}, False),
+    ],
+)
+def test_first_reply_judges_apply_only_to_their_cases(scorer, expected, applies):
+    assert scorer._applies(expected) is applies
 
 
 def test_report_judges_skip_when_no_flag_was_created():

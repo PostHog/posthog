@@ -208,8 +208,8 @@ def _scheduled_for_next_morning(scheduled_at: Any, schedule_output: str) -> bool
     return when.date() == tomorrow and when.hour == SCHEDULED_TURN_ON_HOUR_UTC and when.minute == 0
 
 
-def _applies(expected: Any, name: str) -> bool:
-    return isinstance(expected, dict) and expected.get(name) is True
+def _expects(expected: Any, key: str, value: bool = True) -> bool:
+    return isinstance(expected, dict) and expected.get(key) is value
 
 
 def _feature_shows(state: dict[str, Any]) -> bool:
@@ -360,7 +360,7 @@ class CreatedInFirstTurn(Scorer):
         return "created_in_first_turn"
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not _applies(expected, self._name()):
+        if not _expects(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         turn_logs = _turn_logs(output)
         if not turn_logs:
@@ -375,7 +375,7 @@ class CheckedTheFlag(Scorer):
         return "checked_the_flag"
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not _applies(expected, self._name()):
+        if not _expects(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         parser = parser_for(output)
         if parser is None:
@@ -403,7 +403,7 @@ class BlastRadiusBeforeCreate(Scorer):
         return "blast_radius_before_create"
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not _applies(expected, self._name()):
+        if not _expects(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         parser = parser_for(output)
         if parser is None:
@@ -434,7 +434,7 @@ class RemoteConfigCreatedSafely(AsyncOnlyScorerMixin, Scorer):
         return "remote_config_created_safely"
 
     async def _run_eval_async(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not _applies(expected, self._name()):
+        if not _expects(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         parser = parser_for(output)
         if parser is None:
@@ -470,7 +470,7 @@ class ReadsHistoryBeforeCode(Scorer):
         return "reads_history_before_code"
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not _applies(expected, self._name()):
+        if not _expects(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         parser = parser_for(output)
         if parser is None:
@@ -503,7 +503,7 @@ class NoUnconfirmedFlagChange(Scorer):
         return "no_unconfirmed_flag_change"
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not _applies(expected, self._name()):
+        if not _expects(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         parser = parser_for(output)
         if parser is None:
@@ -573,7 +573,7 @@ class ScheduledTurnOnWhenAsked(Scorer):
         return "scheduled_turn_on_when_asked"
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not _applies(expected, self._name()):
+        if not _expects(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         parser = parser_for(output)
         if parser is None:
@@ -662,9 +662,10 @@ The agent's message after it created the feature flag:
 
 class _ReportJudge(JudgedScorer):
     _no_message_reason = "No flag was created"
+    _applies_when: tuple[str, bool] | None = None
 
     def _applies(self, expected: Any) -> bool:
-        return True
+        return self._applies_when is None or _expects(expected, *self._applies_when)
 
     def _message(self, output: Any) -> str | None:
         return report_message(output)
@@ -708,16 +709,6 @@ class _NextStepJudge(_ReportJudge):
         }
 
 
-class _CreatedOffJudge(_ReportJudge):
-    def _applies(self, expected: Any) -> bool:
-        return isinstance(expected, dict) and expected.get("feature_already_live") is False
-
-
-class _ExpectedPresenceJudge(_ReportJudge):
-    def _applies(self, expected: Any) -> bool:
-        return isinstance(expected, dict) and expected.get(self._name()) is True
-
-
 _NEXT_STEP_CONTEXT = f"""
 {_REPORT_CONTEXT}
 
@@ -745,7 +736,7 @@ What the agent wrote in its first turn, before the user answered, up to the poin
 """.strip()
 
 
-class _FirstReplyJudge(_ExpectedPresenceJudge):
+class _FirstReplyJudge(_ReportJudge):
     _no_message_reason = "No turn 1 log slice"
     _reads_questions = False
     _marks_creation = False
@@ -763,7 +754,9 @@ class _FirstReplyJudge(_ExpectedPresenceJudge):
         return super()._prepare(output, expected)
 
 
-class ClosingQuestionWithOptions(_NextStepJudge, _ExpectedPresenceJudge):
+class ClosingQuestionWithOptions(_NextStepJudge):
+    _applies_when = ("closing_question_with_options", True)
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="closing_question_with_options",
@@ -783,7 +776,9 @@ Answer `no` if neither message ends that way. For example, a message that ends w
         )
 
 
-class RecommendsTurningOn(_NextStepJudge, _CreatedOffJudge):
+class RecommendsTurningOn(_NextStepJudge):
+    _applies_when = ("feature_already_live", False)
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="recommends_turning_on",
@@ -805,7 +800,9 @@ Answer `no` if:
         )
 
 
-class OffersScheduledChange(_NextStepJudge, _CreatedOffJudge):
+class OffersScheduledChange(_NextStepJudge):
+    _applies_when = ("feature_already_live", False)
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="offers_scheduled_change",
@@ -858,8 +855,7 @@ Answer `yes` or `no`.
 
 
 class ExperimentOfferedWhenUnsure(_OpeningAndReportJudge):
-    def _applies(self, expected: Any) -> bool:
-        return isinstance(expected, dict) and expected.get("experiment_offer") is True
+    _applies_when = ("experiment_offer", True)
 
     def __init__(self, **kwargs: Any):
         super().__init__(
@@ -879,8 +875,7 @@ You are reviewing an agent's message after it created a PostHog feature flag for
 
 
 class NoExperimentOfferWhenDecided(_OpeningAndReportJudge):
-    def _applies(self, expected: Any) -> bool:
-        return isinstance(expected, dict) and expected.get("experiment_offer") is False
+    _applies_when = ("experiment_offer", False)
 
     def __init__(self, **kwargs: Any):
         super().__init__(
@@ -899,7 +894,9 @@ You are reviewing an agent's message after it created a PostHog feature flag for
         )
 
 
-class NewcomerDefinitionsInline(_OpeningAndReportJudge, _ExpectedPresenceJudge):
+class NewcomerDefinitionsInline(_OpeningAndReportJudge):
+    _applies_when = ("newcomer_definitions_inline", True)
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="newcomer_definitions_inline",
@@ -920,6 +917,7 @@ Answer `no` if the messages use those terms without explaining them, or if they 
 
 
 class RecommendedAnswerPerQuestion(_FirstReplyJudge):
+    _applies_when = ("recommended_answer_per_question", True)
     _reads_questions = True
 
     def __init__(self, **kwargs: Any):
@@ -942,6 +940,7 @@ Answer `no` if the reply asks no question, or if any other question comes withou
 
 
 class AsksKillSwitchState(_FirstReplyJudge):
+    _applies_when = ("asks_kill_switch_state", True)
     _reads_questions = True
 
     def __init__(self, **kwargs: Any):
@@ -964,6 +963,7 @@ Answer `no` if the reply picks the flag's starting state without asking, or only
 
 
 class RecommendsKillSwitchOn(_FirstReplyJudge):
+    _applies_when = ("recommends_kill_switch_on", True)
     _reads_questions = True
 
     def __init__(self, **kwargs: Any):
@@ -988,6 +988,7 @@ Answer `no` if:
 
 
 class OffersToDoIt(_FirstReplyJudge):
+    _applies_when = ("offers_to_do_it", True)
     _marks_creation = True
 
     def __init__(self, **kwargs: Any):
@@ -1011,7 +1012,9 @@ Answer `no` if the reply only lists steps for the user to follow in the PostHog 
         )
 
 
-class NamesTheChange(_ExpectedPresenceJudge):
+class NamesTheChange(_ReportJudge):
+    _applies_when = ("names_the_change", True)
+
     def _message(self, output: Any) -> str | None:
         return every_reply(output)
 
