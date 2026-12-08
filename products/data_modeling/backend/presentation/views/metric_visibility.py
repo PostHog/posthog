@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
     from products.data_modeling.backend.facade.api import SavedQueryFrequencyBounds
 
+# Nodes expose warehouse view/table names, types, edges, and the error that suspended a
+# materialization, so reading them needs the same warehouse access as reading the views themselves.
+READ_DENIED = "Reading data models requires data warehouse read access."
 DELETE_DENIED = "Deleting data models requires data warehouse write access."
 EDIT_DENIED = "Editing data models requires data warehouse write access."
 VIEW_EDIT_DENIED = "You need edit access to this view."

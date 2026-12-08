@@ -13,13 +13,13 @@ import { ContentAutopilotEngineTable } from './ContentAutopilotEngineTable'
 import { ContentAutopilotPromptConsensus } from './ContentAutopilotPromptConsensus'
 import type { PromptReportTab } from './contentAutopilotPromptDetailLogic'
 import { ContentAutopilotSentimentBar } from './ContentAutopilotSentimentBar'
+import { promptEngineRows } from './promptReport'
 import type {
     PromptConsensusMatrix,
     PromptOutcomeMetric,
     PromptReportKpis,
     PromptSentimentSummary,
 } from './promptReport'
-import { sortEngines } from './utils'
 import type { AnswerOutcomeChart } from './visibilityChart'
 
 const ViewAllButton = ({
@@ -59,10 +59,7 @@ export const ContentAutopilotPromptOverview = ({
     sentiment: PromptSentimentSummary
     onOpenTab: (tab: PromptReportTab) => void
 }): JSX.Element => {
-    const engineOrder = sortEngines(stats.engines.map(({ engine }) => engine))
-    const engines = stats.engines
-        .filter((engine) => engine.checks - engine.failed > 0)
-        .sort((a, b) => engineOrder.indexOf(a.engine) - engineOrder.indexOf(b.engine))
+    const engines = promptEngineRows(stats)
 
     return (
         <div className="flex flex-col gap-4" data-attr="content-autopilot-prompt-overview">
@@ -75,7 +72,10 @@ export const ContentAutopilotPromptOverview = ({
                 data-attr="content-autopilot-prompt-visibility-tile"
             />
             <div className="grid grid-cols-1 @3xl/prompt-report:grid-cols-2 gap-4">
-                <AiVisibilityCard title="By engine">
+                <AiVisibilityCard
+                    title="By engine"
+                    description={`Each engine's answers across the last ${pluralize(kpis.days, 'day')}, as in the tiles above. Failed checks are left out.`}
+                >
                     <div className="overflow-x-auto" data-attr="content-autopilot-prompt-overview-engines">
                         <ContentAutopilotEngineTable engines={engines} />
                     </div>

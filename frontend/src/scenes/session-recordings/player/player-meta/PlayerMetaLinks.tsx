@@ -31,6 +31,7 @@ import { personsModalLogic } from 'scenes/trends/persons-modal/personsModalLogic
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { PlayerMetaBreakpoints } from './PlayerMeta'
+import { useViewTracesMenuItem } from './useViewTracesMenuItem'
 
 export function PinToPlaylistButton({
     size = 'xsmall',
@@ -137,6 +138,7 @@ export const MenuActions = ({
         useActions(sessionRecordingPlayerLogic)
     const { skipInactivitySetting } = useValues(playerSettingsLogic)
     const { setSkipInactivitySetting } = useActions(playerSettingsLogic)
+    const viewTracesItem = useViewTracesMenuItem()
 
     // Creating an export requires editor access to the export resource.
     const exportAccessControlDisabledReason = getAccessControlDisabledReason(
@@ -174,6 +176,7 @@ export const MenuActions = ({
                 label: () => <AddToNotebookButton fullWidth={true} />,
             },
             ...extraItems,
+            viewTracesItem,
             {
                 label: 'Skip inactivity',
                 'data-attr': 'skip-inactivity-menu-item',
@@ -250,6 +253,7 @@ export const MenuActions = ({
         hasReachedExportFullVideoLimit,
         tooLongToExportReason,
         exportAccessControlDisabledReason,
+        viewTracesItem,
     ])
 
     return (

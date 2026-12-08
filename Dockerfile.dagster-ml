@@ -35,7 +35,7 @@ RUN --mount=from=uv,source=/uv,target=/bin/uv \
     --mount=type=bind,source=packages/owners-yaml,target=packages/owners-yaml \
     --mount=type=bind,source=packages/personhog-proto,target=packages/personhog-proto \
     uv sync --locked --inexact --no-dev --no-editable --no-install-project \
-        --no-binary-package pymssql --group inbox-ranking
+        --group inbox-ranking
 
 # Fail the build if torch is not the CPU-only build, or if any CUDA library got in.
 RUN python - <<'PY'

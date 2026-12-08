@@ -77,4 +77,14 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://developer.sage.com/intacct/apis/intacct/1/intacct-openapi",
         "columns": {**_COMMON_COLUMNS, "lines": "The budget lines, each with an account, reporting period and amount."},
     },
+    "Employees": {
+        "description": "An employee, with the manager, location, department and employee type. Personal, tax, bank and pay rate fields are not synced.",
+        "docs_url": "https://developer.sage.com/intacct/apis/intacct/1/intacct-openapi",
+        "columns": _COMMON_COLUMNS,
+    },
+    "Projects": {
+        "description": "A project dimension value that can be assigned to transactions, time and expenses.",
+        "docs_url": "https://developer.sage.com/intacct/apis/intacct/1/intacct-openapi",
+        "columns": _COMMON_COLUMNS,
+    },
 }

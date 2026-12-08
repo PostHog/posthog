@@ -87,8 +87,8 @@ METRICS_REFRESH_DAYS = 2
 MAX_METRICS_ROWS_PER_DAY = 1_000_000
 # The bounce classification API caps `limit` at 50.
 BOUNCE_CLASSIFICATION_PAGE_SIZE = 50
-# Mailgun documents no retention for bounce classification, so a sync with no watermark reads the
-# same 30 days the event store keeps on standard plans rather than risk a rejected window.
+# A sync with no watermark reads the 30 days the event store keeps on standard plans. A plan with
+# shorter retention rejects the earlier days, and the walk skips ahead to the first day it keeps.
 BOUNCE_CLASSIFICATION_LOOKBACK_DAYS = 30
 # Template version listings cap `limit` at 100.
 TEMPLATE_VERSIONS_PAGE_SIZE = 100
@@ -102,6 +102,12 @@ LOGS_LOOKBACK_DAYS = 30
 # The time uses Go's default format, which adds fractional seconds only when they are non-zero.
 LOGS_RETENTION_ERROR_PATTERN = re.compile(
     r"before log retention time (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(\.\d+)? ([+-]\d{4})"
+)
+# The daily analytics APIs (bounce classification, for one) reject a day before the plan's log
+# retention with a 400 that names the retention as a Go duration, such as "24h0m0s". The walk then
+# skips ahead to the first day inside retention instead of failing the sync.
+DAILY_RETENTION_ERROR_PATTERN = re.compile(
+    r"is out of permitted log retention\((?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?\)"
 )
 
 
@@ -609,6 +615,22 @@ def _metrics_row(item: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _daily_retention_start(error: requests.HTTPError, now: datetime) -> Optional[date]:
+    response = error.response
+    if response is None or response.status_code != 400:
+        return None
+    match = DAILY_RETENTION_ERROR_PATTERN.search(response.text)
+    if match is None or not any(match.groups()):
+        return None
+    hours, minutes, seconds = (float(group or 0) for group in match.groups())
+    earliest = now - timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    # Each request starts at midnight, so the first usable day is the first midnight inside retention.
+    day = earliest.date()
+    if datetime.combine(day, datetime.min.time(), tzinfo=UTC) < earliest:
+        day += timedelta(days=1)
+    return day
+
+
 def _daily_rows(
     url: str,
     api_key: str,
@@ -642,7 +664,18 @@ def _daily_rows(
         logger.debug(f"Mailgun: resuming {endpoint} at day={day}, skip={skip}")
 
     while day <= today:
-        data = _fetch_page(url, api_key, logger, json_body=request_body(day, skip))
+        try:
+            data = _fetch_page(url, api_key, logger, json_body=request_body(day, skip))
+        except requests.HTTPError as error:
+            retention_day = _daily_retention_start(error, datetime.now(UTC))
+            # Requiring the day to move forward means a repeated rejection can't loop forever.
+            if retention_day is None or retention_day <= day:
+                raise
+            logger.info(
+                f"Mailgun: skipping {endpoint} ahead to the account's log retention, starting at {retention_day}"
+            )
+            day, skip = retention_day, 0
+            continue
         items = data.get("items") or []
 
         if page_size is None or len(items) < page_size:

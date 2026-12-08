@@ -1,5 +1,9 @@
 {
     "skills": {
+        "ab-testing-workflows": {
+            "audience": "customer",
+            "feature_flag": "workflows-ab-tests"
+        },
         "adding-warehouse-person-properties": {
             "audience": "customer",
             "feature_flag": "customer-analytics-csp"
@@ -107,6 +111,9 @@
             "audience": "customer"
         },
         "copying-flags-across-projects": {
+            "audience": "customer"
+        },
+        "creating-actions-from-events": {
             "audience": "customer"
         },
         "creating-ai-subscription": {
@@ -359,9 +366,6 @@
         "modeling-warehouse-foundations": {
             "audience": "customer"
         },
-        "prioritizing-my-inbox": {
-            "audience": "customer"
-        },
         "querying-canvas-data": {
             "audience": "customer",
             "feature_flag": "today-rail-nav"
@@ -396,6 +400,9 @@
             "feature_flag": "web-analytics-content-autopilot"
         },
         "setting-up-an-email-domain": {
+            "audience": "customer"
+        },
+        "setting-up-conversion-goals": {
             "audience": "customer"
         },
         "setting-up-data-catalog": {
