@@ -294,11 +294,12 @@ def stamp_history_batch(
         except pa.ArrowInvalid:
             # A text cursor without a zone offset is read as UTC, as the incremental filter reads it.
             valid_from = pc.cast(pc.cast(values, pa.timestamp("us")), _VALID_FROM_TYPE)
-    except pa.ArrowInvalid as e:
+    except pa.ArrowInvalid:
+        # Arrow's message quotes the cell, a source value that must not reach the job error or error tracking.
         raise IncrementalHistoryUnavailableError(
             f"{schema_name} keeps a history table, which needs every value of its incremental field {cursor} to be "
-            f"a date and time it can read: {e}"
-        ) from e
+            "a date and time it can read, such as 2026-01-02T03:04:05Z"
+        ) from None
     valid_from = valid_from.fill_null(pa.scalar(tracked_since, _VALID_FROM_TYPE))
     return table.append_column(pa.field(naming.valid_from, _VALID_FROM_TYPE), valid_from)
 

@@ -531,6 +531,7 @@ async def _run_cdc_post_load(
     is_cdc_companion: bool,
     is_initial_load: bool,
     logger: FilteringBoundLogger,
+    writes_incremental_history: bool = False,
 ) -> None:
     from products.warehouse_sources.backend.temporal.data_imports.incremental_history import registered_history_columns
     from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync import (
@@ -560,7 +561,8 @@ async def _run_cdc_post_load(
                         primary_keys=schema.primary_key_columns,
                         incremental_field=schema.incremental_field,
                     )
-                    if schema.is_incremental
+                    # Decided by the write: the schema may have left incremental while this batch was queued.
+                    if writes_incremental_history or schema.is_incremental
                     else None
                 ),
             )
@@ -786,6 +788,7 @@ async def run_post_load_operations(
             is_cdc_companion=is_cdc_companion,
             is_initial_load=is_initial_load,
             logger=logger,
+            writes_incremental_history=writes_scd2,
         )
 
     await _run_post_load_steps(job, schema, source, delta_table_ref, is_cdc_companion, logger)
