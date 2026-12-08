@@ -101,6 +101,29 @@ def create_export_asset_async(
     return asset
 
 
+def _session_recording_exports(team_id: int):
+    return (
+        ExportedAsset.objects.filter(team_id=team_id)
+        .filter(export_context__has_key="session_recording_id")
+        .exclude(export_context__session_recording_id__isnull=True)
+        .exclude(export_context__session_recording_id="")
+    )
+
+
+def exported_session_recording_ids(*, team_id: int) -> list[str]:
+    """Ids of the team's recordings that have an export, newest export first, each listed once."""
+    ids = (
+        _session_recording_exports(team_id)
+        .order_by("-created_at")
+        .values_list("export_context__session_recording_id", flat=True)
+    )
+    return list(dict.fromkeys(ids))
+
+
+def count_exported_session_recordings(*, team_id: int) -> int:
+    return _session_recording_exports(team_id).values("export_context__session_recording_id").distinct().count()
+
+
 def get_export_asset(*, team_id: int, asset_id: int) -> ExportedAsset | None:
     return ExportedAsset.objects.filter(team_id=team_id, id=asset_id).first()
 

@@ -1829,8 +1829,6 @@ core-internals	products.revenue_analytics.backend.views.test.data.structure.STRI
 core-internals	products.revenue_analytics.backend.views.test.data.structure.STRIPE_INVOICE_COLUMNS	posthog.hogql.database.schema.test.base	import	1
 core-internals	products.revenue_analytics.backend.views.test.data.structure.STRIPE_SUBSCRIPTION_COLUMNS	posthog.hogql.database.schema.test.base	import	1
 core-internals	products.security.backend.presentation.hub_api.urlpatterns	posthog.urls	import	1
-core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_organization_offboarding	import	1
-core-internals	products.session_replay.backend.models.session_recording_event.SessionRecordingViewed	posthog.admin.test_admin_console	import	1
 core-internals	products.session_replay.backend.queries.recordings_query_runner.RecordingsQueryRunner	posthog.hogql_queries.query_runner	import	1
 core-internals	products.signals.backend.artefact_schemas.TASK_RUN_TYPE_IMPLEMENTATION	posthog.tasks.test.test_usage_report	import	1
 core-internals	products.signals.backend.contracts.HealthCheckSignalExtra	posthog.temporal.health_checks.tests.test_signal_emitter	import	1
@@ -4766,7 +4764,6 @@ model-crossings	products.cohorts.backend.models.cohort.Cohort	products.product_a
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.product_analytics.backend.hogql_queries.funnels.utils	instance-many(name)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.product_analytics.backend.hogql_queries.trends.trends_query_runner	instance-many(name)	2
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.replay_vision.backend.impact	write(create,delete,delete)	1
-model-crossings	products.cohorts.backend.models.cohort.Cohort	products.session_replay.backend.queries.sub_queries.cohort_subquery	instance-single	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.signals.backend.scout_harness.profile.builders	instance-many(filter)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.slack_app.backend.slack_link_unfurl	instance-single	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.workflows.backend.services.batch_audience_cohorts	instance-single	3
@@ -5045,7 +5042,6 @@ model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	pro
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.observation_media	write(aupdate)	2
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.observation_media	write(update)	2
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.upload_video_to_gemini	instance-many(aget)	1
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.session_replay.backend.synthetic_playlists	instance-many(exclude)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	construct	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	other(Attribute:compute_expires_after)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	write(bulk_create)	1
