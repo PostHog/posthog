@@ -80,7 +80,8 @@ export function TransactionalPushTabs({
                                             <div className="font-semibold">Protect sensitive data</div>
                                             <p className="text-secondary text-sm m-0 mt-1">
                                                 For push notifications with login codes or reset links. PostHog keeps no
-                                                copy of what each notification contained.
+                                                copy of the values each send passes in. Text written into the template
+                                                is stored as is, so put codes and links in variables.
                                             </p>
                                         </div>
                                     </div>

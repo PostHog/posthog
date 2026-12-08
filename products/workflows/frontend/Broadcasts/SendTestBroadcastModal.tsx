@@ -83,7 +83,8 @@ export function SendTestBroadcastModal(): JSX.Element {
                         : 'No one matches this audience yet, so variables send as blank text.'}
                 </span>
 
-                <div>
+                {/* A push result can still be here after a switch to email. */}
+                <div className="ph-replay-block ph-no-capture">
                     {testSendSkipReason ? (
                         <LemonBanner type="warning">{testSendSkipReason}</LemonBanner>
                     ) : testSendPartialFailure ? (

@@ -56,6 +56,20 @@ describe('pushContent', () => {
         ).toEqual(['first_name', 'vip', 'avatar id', 'order_id', 'ref', 'fallback'])
     })
 
+    it('finds the variables after many openings that never close, without rescanning the text', () => {
+        const unclosed = '{{ x '.repeat(40_000)
+        const started = performance.now()
+
+        const variables = variablesInPush({
+            ...EMPTY_PUSH_DRAFT,
+            title: '{% if variables.vip %}{% endif %}',
+            body: `{{ variables.code }} ${unclosed}`,
+        })
+
+        expect(variables).toEqual(['vip', 'code'])
+        expect(performance.now() - started).toBeLessThan(500)
+    })
+
     it('computes the digest the API compares when a push is made sendable', async () => {
         // The same template and hash are in products/messaging/backend/tests/api/test_transactional_push.py.
         const template = {

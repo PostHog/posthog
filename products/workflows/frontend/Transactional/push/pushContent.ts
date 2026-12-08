@@ -1,7 +1,6 @@
 import type { MessageTemplateApi, PushTemplateApi } from 'products/messaging/frontend/generated/api.schemas'
 
 // Any Liquid output `{{ … }}` or tag `{% … %}`, and a `variables.<name>` or `variables['<name>']` reference inside one.
-const LIQUID_EXPRESSION = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g
 const VARIABLE_REFERENCE = /\bvariables(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[\s*(['"])(.*?)\2\s*\])/g
 
 export interface PushDraft {
@@ -78,10 +77,42 @@ export function pushContentFrom(draft: PushDraft): PushTemplateApi {
     }
 }
 
+/** Each `{{ ... }}` and `{% ... %}` in order. A scan, not a lazy regex, because the regex rescans the rest of the text
+ * from every `{{` that never closes, and a saved template can hold thousands of them. */
+function liquidExpressions(source: string): string[] {
+    const expressions: string[] = []
+    const next = { '{{': -1, '{%': -1 }
+    const unclosed = { '{{': false, '{%': false }
+    let position = 0
+    while (position < source.length) {
+        for (const open of ['{{', '{%'] as const) {
+            if (!unclosed[open] && next[open] < position) {
+                next[open] = source.indexOf(open, position)
+            }
+        }
+        const starts = (['{{', '{%'] as const).filter((open) => !unclosed[open] && next[open] >= 0)
+        if (starts.length === 0) {
+            break
+        }
+        const open = starts.reduce((first, other) => (next[other] < next[first] ? other : first))
+        const start = next[open]
+        const end = source.indexOf(open === '{{' ? '}}' : '%}', start + 2)
+        if (end < 0) {
+            // Nothing after this point closes it, so no later opening of the same kind closes either.
+            unclosed[open] = true
+            position = start + 1
+            continue
+        }
+        expressions.push(source.slice(start, end + 2))
+        position = end + 2
+    }
+    return expressions
+}
+
 /** The `message_data` keys a push reads, in the order they first appear. */
 export function variablesInPush(draft: PushDraft): string[] {
     const source = [draft.title, draft.body, draft.image, draft.link, draft.data].join('\n')
-    const expressions = source.match(LIQUID_EXPRESSION) ?? []
+    const expressions = liquidExpressions(source)
     return [
         ...new Set(
             expressions.flatMap((expression) =>
