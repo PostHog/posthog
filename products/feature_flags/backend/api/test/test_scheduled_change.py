@@ -972,7 +972,8 @@ class TestScheduledChangeRestrictedProperties(APIBaseTest):
 
     @parameterized.expand(
         [
-            # The merge succeeds once someone gives the flag a list of groups, and the schedule would then apply unchecked.
+            # The merge succeeds once someone gives the flag a list of groups.
+            # The schedule would then apply without an access check.
             ("flag_has_null_groups", {"groups": None}, RESTRICTED_PAYLOAD),
             (
                 "payload_has_null_groups",

@@ -4626,8 +4626,9 @@ def reject_unreadable_scheduled_change(flag: FeatureFlag, payload: Any, user: Us
 
     Call it when the member saves the change. The schedule applies as saved when it fires, without checking again.
     It accepts a payload that names no operation it can apply, because the applier refuses that payload whatever the flag's state.
-    It refuses a payload that fails to merge into the flag's current conditions,
-    because the merge can succeed after the flag changes, and the schedule would then apply unchecked.
+    It refuses a payload that fails to merge into the flag's current conditions.
+    That merge can succeed after someone changes the flag.
+    The schedule would then apply without a check.
     """
     if not isinstance(payload, dict):
         return

@@ -154,9 +154,9 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
 
     @staticmethod
     def _reject_unsupported_target(feature_flag: FeatureFlag, payload: object) -> None:
-        # A status change never reads the document; every other operation merges into it as v1
-        # (build_scheduled_change_serializer_data), so a target in another config format fails
-        # closed when scheduled rather than when fired.
+        # A status change never reads the document.
+        # Every other operation merges into it as v1 (build_scheduled_change_serializer_data).
+        # So a target in another config format fails when the change is scheduled, not when it fires.
         operation = payload.get("operation") if isinstance(payload, dict) else None
         if operation == ScheduledChange.OperationType.UPDATE_STATUS:
             return
