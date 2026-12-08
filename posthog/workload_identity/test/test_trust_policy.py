@@ -841,6 +841,7 @@ class TestClaudeManagedAgentsPolicyAPI(APIBaseTest):
             ("flag_off", {}, False, "issuer"),
             ("no_service_account", {"service_account_id": None}, True, "service_account_id"),
             ("not_an_issuer_id", {"subject": "acme"}, True, "subject"),
+            ("issuer_of_another_tenant", {"issuer": f"{CLAUDE_ISSUER}/iss_other"}, True, "issuer"),
             ("only_the_platform_condition", {"conditions": {"platform": "managed_agents"}}, True, "conditions"),
         ]
     )

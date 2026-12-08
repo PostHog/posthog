@@ -89,9 +89,6 @@ AUTHORIZATION_GRANT_MAX_LIFETIME_SECONDS = 300
 # Per policy, so the jobs of one policy can't crowd out the jobs of another. A CI run exchanges once per
 # hog process and again every few minutes, so a large matrix stays well inside it.
 WORKLOAD_EXCHANGE_BUDGET = Budget(burst=300, per_hour=3600)
-# Charged for every authorization grant before PostHog looks up a policy or verifies a signature, keyed by the
-# project and issuer the grant names. It is twice one policy's budget, because a refused grant counts too.
-WORKLOAD_GRANT_ATTEMPT_BUDGET = Budget(burst=600, per_hour=7200)
 
 
 # Charged per caller IP before the token is verified, so tokens no policy trusts can't make PostHog verify
@@ -403,25 +400,21 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
     return workload, claims
 
 
-def _charge(key: str, budget: Budget, refusal: str) -> None:
-    decision = consume(key, budget)
+def _charge_exchange(policy: WorkloadTrustPolicy) -> None:
+    """Charged per policy once a policy matched, so a run the policy doesn't trust, such as another branch of
+    the same repository, can't use up the budget of the runs it does trust."""
+    decision = consume(f"workload_exchange_rate:{policy.pk}", WORKLOAD_EXCHANGE_BUDGET)
     match decision:
         case BucketUnavailable():
             logger.warning("workload_exchange_rate_limit_unavailable", error=decision.error)
         case BucketDecision(allowed=False):
             raise WorkloadExchangeError(
                 WorkloadExchangeErrorCode.RATE_LIMITED,
-                f"{refusal} Try again in {decision.retry_after} seconds.",
+                f"This workload exchanged too many tokens. Try again in {decision.retry_after} seconds.",
                 oauth_error="temporarily_unavailable",
                 http_status=status.HTTP_429_TOO_MANY_REQUESTS,
                 retry_after=decision.retry_after,
             )
-
-
-def _charge_exchange(policy: WorkloadTrustPolicy) -> None:
-    """Charged per policy once a policy matched, so a run the policy doesn't trust, such as another branch of
-    the same repository, can't use up the budget of the runs it does trust."""
-    _charge(f"workload_exchange_rate:{policy.pk}", WORKLOAD_EXCHANGE_BUDGET, "This workload exchanged too many tokens.")
 
 
 def check_exchange_attempts(request: Request, view: APIView) -> None:
@@ -712,12 +705,6 @@ def exchange_workload_authorization_grant(
     unverified = jwt.decode(assertion, options={"verify_signature": False})
     team_id = team_id_from_aud_tenant(str(unverified.get("aud_tenant") or ""))
     subject = _unverified_issuer_subject(provider, assertion)
-    # Charged before the lookup, so a project with a policy and one without refuse a flood the same way.
-    _charge(
-        f"workload_grant_attempts:{team_id}:{subject}",
-        WORKLOAD_GRANT_ATTEMPT_BUDGET,
-        "Too many authorization grants named this project and issuer.",
-    )
     trusted = (
         # Canonical, so a missing project or an environment id reads as a project without a policy, as in `_mint`.
         WorkloadTrustPolicy.objects.for_team(team_id, canonical=True)
