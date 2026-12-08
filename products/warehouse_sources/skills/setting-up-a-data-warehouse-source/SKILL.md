@@ -105,15 +105,16 @@ missing required fields).
 
    Never ask the user to paste raw database passwords, API keys, or OAuth tokens into the chat.
 
-3. **Create in one call**: `data-warehouse-source-setup({source_type, payload, prefix})`.
+3. **Create in one call**: `posthog:data-warehouse-source-setup({source_type, payload, prefix})`.
    The server validates credentials, discovers all tables, builds the `schemas` array, applies sync defaults (incremental where a tracking column exists, else append, else full_refresh), and creates the source with `created_via=mcp`.
    Use the advanced flow below to set up CDC.
    The `payload` carries a stored credential reference (`{"credential_id": ...}`), the full configuration for an existing OAuth integration, or inline credentials for headless automation.
-   On success, use the new source `id` with `external-data-schemas-list` to show the user what was enabled and how each table will sync.
+   On success, use the new source `id` with `posthog:external-data-schemas-list` to show the user what was enabled and how each table will sync.
 
-   To reuse an OAuth integration directly, call `external-data-sources-wizard` with the `source_type`.
+   To reuse an OAuth integration directly, call `posthog:external-data-sources-wizard` with the `source_type`.
    Use the source's OAuth field name, select the OAuth option if there is an authentication selector, and include any other required fields.
-   The example IDs are placeholders. Verify the integration belongs to the intended provider with `integrations-list` and confirm the account to sync with the user.
+   The example IDs are placeholders.
+   Verify the integration belongs to the intended provider with `posthog:integrations-list` and confirm the account to sync with the user.
    If either ID is unknown, use the connect link.
    For Stripe, send `{"auth_method": "oauth", "stripe_integration_id": 123}` in `payload`.
    For RedditAds, send `{"reddit_integration_id": 123, "account_id": "a2_example"}` with the ad account the user wants to sync.
@@ -426,7 +427,7 @@ fixes the problem and saves it on the warehouse destinations page.
   authenticates in their browser — the connect page renders the source's full connection form (OAuth and credential
   options alike) and stores the result without creating the source. Don't collect OAuth tokens or database passwords
   in chat; pass the `credential_id` reference to setup — source creation always happens through setup, not the UI.
-  To reuse an OAuth integration directly, get the source's OAuth field and other required fields from `external-data-sources-wizard`.
+  To reuse an OAuth integration directly, get the source's OAuth field and other required fields from `posthog:external-data-sources-wizard`.
 - **Webhooks are a separate step after create.** Setting `sync_type: "webhook"` on a schema doesn't register the
   webhook — the `external-data-sources-create-webhook-create` call does. Always follow create → external-data-sources-create-webhook-create → external-data-sources-webhook-info-retrieve for webhook-type
   schemas, and never leave a webhook schema dangling without registration (it just won't receive events).
