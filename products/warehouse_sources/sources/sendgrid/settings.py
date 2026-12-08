@@ -9,11 +9,16 @@ from products.warehouse_sources.sources.sdk import DependentEndpointConfig, Incr
 # - "single":   one request returns the whole list, no pagination params.
 # - "activity": no cursor at all — the Email Activity `query` time window is narrowed newest to
 #               oldest until a short page (message_activity).
-PaginationMode = Literal["offset", "metadata", "single", "activity"]
+# - "export":   create a Marketing Campaigns export job, poll it, then stream its files (contacts).
+PaginationMode = Literal["offset", "metadata", "single", "activity", "export"]
 
 # The Email Activity add-on stores 30 days of history, so a message_activity sync with no
 # incremental cursor yet starts its query window this far back.
 MESSAGE_ACTIVITY_BACKFILL_DAYS = 30
+
+CONTACTS_EXPORT_POLL_INTERVAL_SECONDS = 10
+CONTACTS_EXPORT_POLL_BUDGET_SECONDS = 30 * 60
+CONTACTS_EXPORT_BATCH_SIZE = 5000
 
 # How the incremental cursor is serialized into the `incremental_param` query value:
 # - "epoch": Unix epoch seconds (suppression `start_time`).
@@ -473,6 +478,19 @@ SENDGRID_ENDPOINTS: dict[str, SendGridEndpointConfig] = {
         page_size=100,
         extra_params={"generations": "legacy,dynamic"},
         required_scope="templates.read",
+    ),
+    # GET /marketing/contacts returns only a sample of 50 contacts, so the full set comes from an
+    # export job. The export has no time filter, so every sync exports every contact.
+    "contacts": SendGridEndpointConfig(
+        name="contacts",
+        path="/marketing/contacts/exports",
+        primary_keys=["contact_id"],
+        pagination="export",
+        partition_key="created_at",
+        sort_mode=None,
+        should_sync_default=False,
+        required_scope="marketing.read",
+        permission_note=_MARKETING_CAMPAIGNS_NOTE,
     ),
     "message_activity": SendGridEndpointConfig(
         name="message_activity",

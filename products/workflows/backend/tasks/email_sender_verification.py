@@ -10,6 +10,7 @@ from structlog import get_logger
 
 from posthog.integrations import CrossTeamFilter, IntegrationManager, IntegrationRecord
 from posthog.models.integration import EmailIntegration
+from posthog.models.integration.email import EmailProviderBusy
 from posthog.scoping_audit import skip_team_scope_audit
 from posthog.tasks.utils import CeleryQueue
 
@@ -42,6 +43,9 @@ def recheck_pending_email_senders() -> None:
                 continue
             attempted += 1
             verified += EmailIntegration(sender).verify().get("status") == "success"
+        except EmailProviderBusy:
+            # Left for the next run.
+            logger.info("pending email sender recheck paced", integration_id=sender.id)
         except Exception:
             failed += 1
             logger.exception("pending email sender recheck failed", integration_id=sender.id)

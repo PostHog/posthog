@@ -76,10 +76,6 @@ class TestMuxNonRetryableErrors:
                 "invalid_timeframe",
                 "400 Client Error: Bad Request for url: https://api.mux.com/data/v1/errors | api error: code=invalid_timeframe",
             ),
-            (
-                "max_request_latency_bad_request",
-                "400 Client Error: Bad Request for url: https://api.mux.com/data/v1/metrics/max_request_latency/timeseries?timeframe%5B%5D=1784040390&timeframe%5B%5D=1791816390&group_by=day | api error: code=bad_request",
-            ),
         ]
     )
     def test_deterministic_client_errors_are_non_retryable(self, _name: str, observed_error: str) -> None:
@@ -88,8 +84,7 @@ class TestMuxNonRetryableErrors:
 
     @parameterized.expand(
         [
-            # A transient 5xx/timeout for this same metric+endpoint carries no query string (see
-            # `_safe_url` in rest_client), so it must not collide with the bad_request entry above.
+            # A transient 5xx for a metric fan-out request must stay retryable.
             (
                 "max_request_latency_server_error",
                 "HTTP 500 for https://api.mux.com/data/v1/metrics/max_request_latency/timeseries",

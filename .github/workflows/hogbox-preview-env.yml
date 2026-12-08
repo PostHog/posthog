@@ -416,6 +416,7 @@ jobs:
                   oauth-client-id: ${{ vars.TS_HOGLAND_CI_CLIENT_ID }}
                   audience: ${{ vars.TS_HOGLAND_CI_AUDIENCE }}
                   tags: tag:hogland-ci
+                  version: '1.106.4'
 
             - name: Mint hogland OIDC token
               id: token
@@ -681,6 +682,7 @@ jobs:
                   oauth-client-id: ${{ vars.TS_HOGLAND_CI_CLIENT_ID }}
                   audience: ${{ vars.TS_HOGLAND_CI_AUDIENCE }}
                   tags: tag:hogland-ci
+                  version: '1.106.4'
             - name: Mint hogland OIDC token
               continue-on-error: true
               # Same retry + empty-token guard as the deploy job: a mint that

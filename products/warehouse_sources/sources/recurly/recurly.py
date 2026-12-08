@@ -45,6 +45,8 @@ class RecurlyFanout:
     path_bindings: dict[str, str]
     child_params: dict[str, Any]
     parent_data_map: Optional[Callable[[dict[str, Any]], list[dict[str, Any]]]] = None
+    # None for a child that returns one object rather than a `data` list.
+    data_selector: Optional[str] = "data"
 
 
 def _usage_add_ons(subscription: dict[str, Any]) -> list[dict[str, Any]]:
@@ -62,7 +64,16 @@ def _usage_add_ons(subscription: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _bulk_coupons(coupon: dict[str, Any]) -> list[dict[str, Any]]:
+    """Only bulk coupons generate unique codes, so single-code coupons are not requested."""
+    if coupon.get("coupon_type") != "bulk" or not coupon.get("id"):
+        return []
+    return [{"coupon_id": coupon["id"]}]
+
+
 RECURLY_FANOUTS: dict[str, RecurlyFanout] = {
+    # The spec declares no query parameters for the balance endpoint.
+    "account_balances": RecurlyFanout(path_bindings={"account_id": "id"}, child_params={}, data_selector=None),
     # The v2021-02-25 spec declares no `limit` or `order` for this list, and Recurly 400s on
     # undeclared params (see `gift_cards`), so it is listed with the defaults.
     "coupon_redemptions": RecurlyFanout(path_bindings={"account_id": "id"}, child_params={}),
@@ -70,6 +81,11 @@ RECURLY_FANOUTS: dict[str, RecurlyFanout] = {
         path_bindings={"subscription_id": "subscription_id", "add_on_id": "add_on_id"},
         child_params={"limit": PAGE_LIMIT, "sort": "recorded_timestamp", "order": "asc"},
         parent_data_map=_usage_add_ons,
+    ),
+    "unique_coupon_codes": RecurlyFanout(
+        path_bindings={"coupon_id": "coupon_id"},
+        child_params={"limit": PAGE_LIMIT, "sort": "created_at", "order": "asc"},
+        parent_data_map=_bulk_coupons,
     ),
 }
 
@@ -260,7 +276,7 @@ def _fanout_resource(
         "write_disposition": "replace",
         "include_from_parent": list(fanout.path_bindings.values()),
         "endpoint": {
-            "data_selector": "data",
+            "data_selector": fanout.data_selector,
             "path": config.path,
             "params": child_params,
             # A parent removed between the listing and its child fetch must not fail the whole sync.

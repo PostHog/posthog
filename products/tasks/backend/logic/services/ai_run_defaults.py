@@ -37,11 +37,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.tasks.backend.constants import REASONING_EFFORTS
-from products.tasks.backend.feature_flags import (
-    get_model_access_error,
-    get_required_model_flag,
-    pi_cloud_runtime_enabled,
-)
+from products.tasks.backend.feature_flags import get_model_access_error, get_required_model_flag
 from products.tasks.backend.logic.services.model_catalogue import filter_unsupported_effort
 from products.tasks.backend.models import Task, TeamTasksConfig, UserTasksConfig
 from products.tasks.backend.temporal.process_task.utils import ReasoningEffort, RuntimeAdapter, validate_model_selection
@@ -163,13 +159,9 @@ def resolve_ai_run_defaults(
 
     def _level_usable(resolved: ResolvedAIRunConfig) -> bool:
         """Whether the acting user may launch what this level stores."""
-        user = _acting_user()
-        if resolved.runtime == PI:
-            team = Team.objects.filter(id=canonical_team_id).first()
-            if not (user and team and pi_cloud_runtime_enabled(team, user)):
-                return False
         if get_required_model_flag(resolved.model) is None:
             return True
+        user = _acting_user()
         return get_model_access_error(resolved.model, distinct_id=user.distinct_id if user else None) is None
 
     if user_preferences is None and user_id is not None:

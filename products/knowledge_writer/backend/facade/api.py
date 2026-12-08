@@ -1,4 +1,6 @@
+import re
 from collections.abc import Mapping
+from types import ModuleType
 from typing import Any
 
 import structlog
@@ -13,6 +15,8 @@ from .contracts import DocsCommandRequest
 
 logger = structlog.get_logger(__name__)
 
+RUN_ID_PATTERN = re.compile(r"^[0-9a-f-]{36}$")
+
 
 def writer_team_id() -> int | None:
     try:
@@ -22,10 +26,26 @@ def writer_team_id() -> int | None:
     return writer.team_id if writer else None
 
 
-def request_docs_for_pull_request(command: DocsCommandRequest, *, team_id: int, waiter_id: str | None) -> None:
-    from ..temporal.client import start_command_check  # noqa: PLC0415 — keeps temporalio off the facade import path
+def temporal_client() -> ModuleType:
+    from ..temporal import client  # noqa: PLC0415 — keeps temporalio off the facade import path
 
-    start_command_check(command, team_id=team_id, waiter_id=waiter_id)
+    return client
+
+
+def request_docs_for_pull_request(command: DocsCommandRequest, *, team_id: int, waiter_id: str | None) -> None:
+    temporal_client().start_command_check(command, team_id=team_id, waiter_id=waiter_id)
+
+
+def record_docs_feedback_ready(payload: Mapping[str, Any]) -> None:
+    run_id = payload.get("run_id")
+    team_id = configured_writer_team_id()
+    if not isinstance(run_id, str) or not RUN_ID_PATTERN.match(run_id):
+        logger.info("knowledge_writer_docs_feedback_skipped", reason="invalid_ping")
+        return
+    if team_id is None:
+        logger.info("knowledge_writer_docs_feedback_skipped", reason="no_writer_team")
+        return
+    temporal_client().start_docs_feedback_intake(run_id, team_id=team_id)
 
 
 def record_pull_request_event(payload: Mapping[str, Any]) -> None:

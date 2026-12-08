@@ -86,8 +86,8 @@ export async function selectRoots(
 
 export async function select(ctx: Context, paths: string[], options: ErrorTrackingOptions): Promise<Selection> {
     const { roots, cwd } = await selectRoots(ctx, paths, options)
-    const artifacts = await discover(ctx, roots, cwd, { publicPathPrefix: options.publicPathPrefix })
-    return { artifacts, roots, cwd }
+    const { artifacts, skipped } = await discover(ctx, roots, cwd, { publicPathPrefix: options.publicPathPrefix })
+    return { artifacts, skipped, roots, cwd }
 }
 
 export interface UploadReport {
@@ -191,7 +191,7 @@ async function uploadFrom(
     folder: string | null
 ): Promise<UploadReport> {
     const worker = commandWorker(ctx)
-    const skipped: Skip[] = [...(injected?.skipped ?? [])]
+    const skipped: Skip[] = [...(injected?.skipped ?? selection.skipped)]
     const warnings: string[] = [...(injected?.warnings ?? [])]
     const releases = session.releases
     const fields = await releaseFields(ctx, options)
@@ -206,6 +206,14 @@ async function uploadFrom(
             'meta_out_needs_one_jvm_bundle',
             '--meta-out writes the ID of a JVM source bundle, and hog found none to upload.',
             'Pass the folder `hog error-tracking bundle` wrote to, or source folders with --kind jvm to `hog error-tracking process`.',
+            EXIT_USAGE
+        )
+    }
+    if (options.mapping !== undefined && sourceRoots.length === 0) {
+        throw new HogError(
+            'mapping_needs_jvm_sources',
+            '--mapping goes into the bundle of JVM source folders, and hog found none to bundle.',
+            'Pass the source folders with --kind jvm, or run `hog error-tracking bundle` with --mapping.',
             EXIT_USAGE
         )
     }
@@ -242,11 +250,12 @@ async function uploadFrom(
     const jvmPlanned: Planned[] = []
     let gitStart: string | undefined
     if (sourceRoots.length > 0) {
-        const bundled = await bundleSources(ctx, sourceRoots, selection.cwd, folder)
+        const bundled = await bundleSources(ctx, sourceRoots, selection.cwd, folder, options.mapping ?? null)
         skipped.push(...bundled.skipped)
         warnings.push(...bundled.warnings)
         gitStart = resolve(selection.cwd, sourceRoots[0]!.path)
-        const display = sourceRoots.map((root) => root.path).join(', ')
+        const mapping = options.mapping === undefined ? [] : [relative(ctx.runtime.cwd(), options.mapping)]
+        const display = [...sourceRoots.map((root) => root.path), ...mapping].join(', ')
         jvmPlanned.push(jvmPlan({ kind: 'jvm', path: gitStart, display, root: sourceRoots[0]! }, bundled))
     }
     for (const artifact of jvmBundles) {
@@ -454,6 +463,7 @@ async function uploadFrom(
             nativeArtifacts,
             selection.cwd,
             options.includeSource,
+            options.sourceRoot,
             folder,
             skipped,
             warnings

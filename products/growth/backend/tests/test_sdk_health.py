@@ -655,6 +655,12 @@ class TestMobileMajorUpgrade(SimpleTestCase):
     @parameterized.expand(
         [
             ("mobile", "posthog-ios", "warning", "https://github.com/PostHog/posthog-ios/blob/main/MIGRATION.md"),
+            (
+                "react_native",
+                "posthog-react-native",
+                "warning",
+                "https://github.com/PostHog/posthog-js/blob/main/packages/react-native/MIGRATION.md",
+            ),
             ("server", "posthog-node", "danger", None),
         ]
     )

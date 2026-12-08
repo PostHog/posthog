@@ -555,7 +555,7 @@ export class WorkerIngestServer {
         )
         this.inFlight.reportStuck(stuck)
         this.deps.onStuck?.(error)
-        // The consumer resolves acks in seq order, so no ack behind a stuck sub-batch would resolve.
+        // A stuck stream never finishes draining, so fail it now and let the drain end with the healthy streams.
         this.beginDrain(new Set(stuck.map(({ streamId }) => streamId)))
         logger.error('🧊', 'WorkerIngest stuck-batch shutdown: draining', {
             error: error.message,

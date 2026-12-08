@@ -5,8 +5,10 @@ import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/replay_vision/api'
 import { withUiApp } from '@/resources/ui-apps'
 import {
+    ScannerConfigInputSchema,
     ScannerEstimateRecordingsFilterSchema,
     ScannerRecordingsFilterSchema,
+    ScannerUpdateConfigInputSchema,
     ScannerUpdateRecordingsFilterSchema,
 } from '@/schema/tool-inputs'
 import { castBooleanToString } from '@/tools/cast-helpers'
@@ -964,7 +966,10 @@ const visionScannersCounts = (): ToolBase<
 
 const VisionScannersCreateSchema = () => {
     const VisionScannersCreateBody = orvalSchemas.VisionScannersCreateBody()
-    return VisionScannersCreateBody.extend({ query: ScannerRecordingsFilterSchema })
+    return VisionScannersCreateBody.extend({
+        query: ScannerRecordingsFilterSchema,
+        scanner_config: ScannerConfigInputSchema,
+    })
 }
 
 const visionScannersCreate = (): ToolBase<
@@ -1705,7 +1710,10 @@ const VisionScannersUpdateSchema = () => {
     const VisionScannersPartialUpdateParams = orvalSchemas.VisionScannersPartialUpdateParams()
     return VisionScannersPartialUpdateParams.omit({ project_id: true })
         .extend(VisionScannersPartialUpdateBody.shape)
-        .extend({ query: ScannerUpdateRecordingsFilterSchema.optional() })
+        .extend({
+            query: ScannerUpdateRecordingsFilterSchema.optional(),
+            scanner_config: ScannerUpdateConfigInputSchema.optional(),
+        })
 }
 
 const visionScannersUpdate = (): ToolBase<ReturnType<typeof VisionScannersUpdateSchema>, Schemas.ReplayScanner> => ({

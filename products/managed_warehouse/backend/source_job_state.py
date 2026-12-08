@@ -63,9 +63,10 @@ def list_latest_source_jobs(*, team_id: int, schema_ids: list[UUID]) -> list[Man
     if not schema_ids:
         return []
 
-    jobs = ManagedWarehouseSourceJob.objects.for_team(team_id).filter(
-        environment_id=team_id,
-        schema_id__in=schema_ids,
+    jobs = (
+        ManagedWarehouseSourceJob.objects.for_team(team_id)
+        .filter(environment_id=team_id, schema_id__in=schema_ids)
+        .exclude(workflow_type=ManagedWarehouseSourceJob.WorkflowType.REGISTER_GIGAHOG)
     )
     latest_jobs = jobs.order_by("schema_id", "-started_at", "-created_at").distinct("schema_id")
     last_completed_by_schema = dict(
@@ -93,6 +94,7 @@ def count_finished_source_jobs_by_day(
             finished_at__gte=start,
             finished_at__lt=end,
         )
+        .exclude(workflow_type=ManagedWarehouseSourceJob.WorkflowType.REGISTER_GIGAHOG)
         .annotate(day=TruncDate("finished_at", tzinfo=tz))
         .values("day")
         .annotate(

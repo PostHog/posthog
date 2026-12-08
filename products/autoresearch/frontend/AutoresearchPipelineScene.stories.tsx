@@ -40,7 +40,12 @@ const pipeline = {
     effective_agent_model: 'claude-opus-5-5',
     effective_agent_reasoning_effort: 'medium',
     training_phase: 'maintain',
-    next_research_at: '2026-11-12T00:00:00Z',
+    next_research_at: '2026-03-08T00:00:00Z',
+    research_backoff_failed_runs: null,
+    research_mode: 'search',
+    research_mode_source: null,
+    research_mode_reason: null,
+    research_mode_changed_at: null,
     not_promoted_reason: null,
     success_auc: null,
     plateau_iterations: 5,
@@ -375,6 +380,7 @@ const projectLimits: ProjectLimitsApi = {
     max_live_pipelines: 3,
     live_pipelines: 2,
     max_training_spend_usd_per_month: 100,
+    training_spend_ceiling_usd_per_month: 100,
     training_spend_usd: 18.4,
     training_spend_resets_at: '2026-02-01T00:00:00Z',
     max_training_runs_per_day_source: 'code',
@@ -618,4 +624,101 @@ export const CoverageWithFailedRuns: Story = coverageStory(
             },
         }
     })
+)
+
+const AGENT_RESEARCH_URL = `${urls.autoresearchPipeline(PIPELINE_ID)}?tab=agent_research`
+
+function researchModeStory(
+    pipelineOverrides: Partial<AutoresearchPipelineApi>,
+    newestRunOverrides: Partial<AutoresearchTrainingRunApi>,
+    pageUrl: string = AGENT_RESEARCH_URL
+): Story {
+    return {
+        decorators: [
+            mswDecorator({
+                get: {
+                    [`/api/projects/:team_id/autoresearch/${PIPELINE_ID}/`]: { ...pipeline, ...pipelineOverrides },
+                    [`/api/projects/:team_id/autoresearch/${PIPELINE_ID}/training_runs/`]: toPaginatedResponse([
+                        { ...newestRun, kickoff_reason: 'scheduled', ...newestRunOverrides },
+                        ...trainingRuns,
+                    ]),
+                },
+            }),
+        ],
+        parameters: { pageUrl, testOptions: { viewportWidths: ['wide'], snapshotBrowsers: [] } },
+    }
+}
+
+// Two research runs failed in a row, so the next search waits longer than the 7-day interval.
+export const ResearchModeSearchBackingOff: Story = researchModeStory(
+    { research_backoff_failed_runs: 2, next_research_at: '2026-03-15T00:00:00Z' },
+    {
+        verdict: 'continue',
+        verdict_reason: 'Matching the cutoffs helped. Shares per active day are still untested.',
+        verdict_applied: true,
+    }
+)
+
+export const ResearchModeRefresh: Story = researchModeStory(
+    {
+        research_mode: 'refresh',
+        research_mode_source: 'agent',
+        research_mode_reason:
+            'Three runs found no better model. The signals look saturated, so retraining on fresh data is enough.',
+        research_mode_changed_at: '2026-02-25T09:39:00Z',
+    },
+    {
+        verdict: 'refresh_only',
+        verdict_reason:
+            'Three runs found no better model. The signals look saturated, so retraining on fresh data is enough.',
+        verdict_applied: true,
+    }
+)
+
+export const ResearchModeWaitingForOutcomes: Story = researchModeStory(
+    {
+        research_mode: 'waiting_for_outcomes',
+        research_mode_source: 'agent',
+        research_mode_reason: 'No prediction has matured yet, so there is nothing to check new ideas against.',
+        research_mode_changed_at: '2026-02-25T09:39:00Z',
+        next_research_at: null,
+        first_check_expected_at: '2026-03-09T01:00:00Z',
+    },
+    {
+        verdict: 'wait_for_outcomes',
+        verdict_reason: 'No prediction has matured yet, so there is nothing to check new ideas against.',
+        verdict_applied: true,
+    }
+)
+
+// A person chose to retrain only, so the agent's later advice to keep searching was not applied.
+export const ResearchModePersonHold: Story = researchModeStory(
+    {
+        research_mode: 'refresh',
+        research_mode_source: 'person',
+        research_mode_changed_at: '2026-02-21T10:00:00Z',
+    },
+    {
+        verdict: 'continue',
+        verdict_reason: 'Shares per active day are still untested.',
+        verdict_applied: false,
+    }
+)
+
+export const ResearchModeNeedsAttention: Story = researchModeStory(
+    {
+        research_mode: 'needs_attention',
+        research_mode_source: 'agent',
+        research_mode_reason:
+            'file_shared stopped arriving on Feb 22. The model is trained on a target that no longer happens.',
+        research_mode_changed_at: '2026-02-25T09:39:00Z',
+        next_research_at: null,
+    },
+    {
+        verdict: 'needs_attention',
+        verdict_reason:
+            'file_shared stopped arriving on Feb 22. The model is trained on a target that no longer happens.',
+        verdict_applied: true,
+    },
+    urls.autoresearchPipeline(PIPELINE_ID)
 )
