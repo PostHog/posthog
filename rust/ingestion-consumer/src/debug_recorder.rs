@@ -21,6 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
+use common_worker_routing::worker_registry::{MembershipChange, RegistryObserver, WorkerState};
+
 use crate::types::SerializedKafkaMessage;
 
 /// A topic-partition and the batch's max offset there, with observed lag.
@@ -174,19 +176,6 @@ pub struct DebugEvent {
 
 // ---- Point-in-time state snapshot (served at /debug/state) ----
 
-/// One worker's health as seen by the registry.
-#[derive(Serialize)]
-pub struct WorkerHealthSnapshot {
-    pub url: String,
-    pub state: String,
-    pub draining: bool,
-    /// Eligible for routing right now (Healthy or Degraded, not draining).
-    pub routable: bool,
-    pub consecutive_probe_failures: u32,
-    pub passive_error_rate: f64,
-    pub passive_samples: usize,
-}
-
 /// The batcher's current load, as its task reports it.
 #[derive(Serialize)]
 pub struct BatcherLoad {
@@ -332,6 +321,24 @@ impl DebugRecorder {
     }
 }
 
+/// Worker health and membership events from the registry.
+impl RegistryObserver for DebugRecorder {
+    fn worker_state_changed(&self, worker: &str, from: WorkerState, to: WorkerState) {
+        self.record(DebugEventKind::WorkerStateChanged {
+            worker: worker.to_string(),
+            from: from.as_str(),
+            to: to.as_str(),
+        });
+    }
+
+    fn worker_membership_changed(&self, worker: &str, change: MembershipChange) {
+        self.record(DebugEventKind::WorkerMembership {
+            worker: worker.to_string(),
+            action: change.as_str(),
+        });
+    }
+}
+
 /// Record an event iff a recorder is present. Takes a closure so callers pay
 /// nothing to build the event payload when the debug UI is disabled.
 pub fn record_if(recorder: &Option<Arc<DebugRecorder>>, event: impl FnOnce() -> DebugEventKind) {
@@ -388,5 +395,41 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn registry_events_reach_the_debug_stream() {
+        let rec = DebugRecorder::new(10, Duration::from_secs(300));
+        rec.worker_state_changed("http://w:9001", WorkerState::Healthy, WorkerState::Degraded);
+        for change in [
+            MembershipChange::Add,
+            MembershipChange::Drain,
+            MembershipChange::Remove,
+        ] {
+            rec.worker_membership_changed("http://w:9001", change);
+        }
+
+        let events: Vec<String> = rec
+            .backlog()
+            .into_iter()
+            .map(|event| match event.kind {
+                DebugEventKind::WorkerStateChanged { worker, from, to } => {
+                    format!("{worker} {from}->{to}")
+                }
+                DebugEventKind::WorkerMembership { worker, action } => {
+                    format!("{worker} {action}")
+                }
+                _ => "other".to_string(),
+            })
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                "http://w:9001 healthy->degraded",
+                "http://w:9001 add",
+                "http://w:9001 drain",
+                "http://w:9001 remove",
+            ]
+        );
     }
 }
