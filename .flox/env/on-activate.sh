@@ -214,11 +214,6 @@ done
 # cache would need a chmod first.
 export GOFLAGS=-modcacherw
 
-# A worktree's own .mypy_cache starts empty, so every repo-wide run there pays the full
-# cold cost. mypy checks each cached module against the source file's hash, so a cache
-# shared by all checkouts stays correct and only re-checks the modules that differ.
-export MYPY_CACHE_DIR="$HOME/.cache/posthog/mypy"
-
 # uv-managed venv location (mirrors the [profile] scripts; not in [vars], which
 # can't expand $FLOX_ENV_CACHE). Used below for uv sync + the hogli symlink.
 export UV_PROJECT_ENVIRONMENT="$FLOX_ENV_CACHE/venv"
