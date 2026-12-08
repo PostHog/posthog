@@ -132,6 +132,14 @@ def restrict_feature_flag_activity(queryset: QuerySet[ActivityLog], team_id: int
     return queryset if unreadable is None else queryset.exclude(unreadable)
 
 
+def restrict_project_activity(queryset: QuerySet[ActivityLog], team_id: int, user) -> QuerySet[ActivityLog]:
+    """Hide the rows of objects that a project feed's viewer may not see, for every scope with per-object rules."""
+    queryset = exclude_loop_activity(queryset)
+    queryset = restrict_canvas_activity(queryset, team_id, user)
+    queryset = restrict_dashboard_v2_activity(queryset, team_id, user)
+    return restrict_feature_flag_activity(queryset, team_id, user)
+
+
 def restrict_canvas_activity_for_org(queryset: QuerySet[ActivityLog], organization_id, user) -> QuerySet[ActivityLog]:
     """Org-wide equivalent of `restrict_canvas_activity`. The org route has no single
     `team_id`, so deny canvases hidden by channel visibility or source policy across the
@@ -489,10 +497,7 @@ class ActivityLogViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet, mixins
             queryset = queryset.filter(created_at__gte=lookback_date)
 
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
-        queryset = exclude_loop_activity(queryset)
-        queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_feature_flag_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_project_activity(queryset, self.team_id, self.request.user)
 
         return queryset
 
@@ -793,10 +798,7 @@ class AdvancedActivityLogsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             queryset = queryset.filter(created_at__gte=lookback_date)
 
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
-        queryset = exclude_loop_activity(queryset)
-        queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_feature_flag_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_project_activity(queryset, self.team_id, self.request.user)
 
         return queryset.order_by(*activity_log_ordering(self.request))
 

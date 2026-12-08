@@ -553,4 +553,7 @@ def unreadable_flag_activity(*, team_id: int, user_id: int) -> Q | None:
 
     Exclude these rows from an activity feed, as the flag activity feed does.
     """
-    return activity_access.unreadable_flag_activity(team_id=team_id, user_id=user_id)
+    readable = activity_access.readable_flag_item_ids(team_id=team_id, user_id=user_id)
+    if readable is None:
+        return None
+    return Q(scope="FeatureFlag") & ~Q(item_id__in=readable)

@@ -1,4 +1,4 @@
-from django.db.models import Q, QuerySet, TextField
+from django.db.models import QuerySet, TextField
 from django.db.models.functions import Cast
 
 from posthog.permissions import filter_visible_project_objects
@@ -34,10 +34,3 @@ def readable_flag_item_ids(*, team_id: int, user_id: int) -> QuerySet | None:
         .annotate(item_id=Cast("id", output_field=TextField()))
         .values("item_id")
     )
-
-
-def unreadable_flag_activity(*, team_id: int, user_id: int) -> Q | None:
-    readable = readable_flag_item_ids(team_id=team_id, user_id=user_id)
-    if readable is None:
-        return None
-    return Q(scope="FeatureFlag") & ~Q(item_id__in=readable)

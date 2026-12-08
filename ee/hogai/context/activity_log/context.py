@@ -5,13 +5,7 @@ from typing import Any, cast
 
 from django.db.models import QuerySet
 
-from posthog.api.advanced_activity_logs.viewset import (
-    apply_organization_scoped_filter,
-    exclude_loop_activity,
-    restrict_canvas_activity,
-    restrict_dashboard_v2_activity,
-    restrict_feature_flag_activity,
-)
+from posthog.api.advanced_activity_logs.viewset import apply_organization_scoped_filter, restrict_project_activity
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import (
     ActivityLog,
@@ -137,10 +131,7 @@ class ActivityLogContext:
             queryset = queryset.filter(created_at__gte=lookback_date)
 
         queryset = apply_activity_visibility_restrictions(queryset, self._user)
-        queryset = exclude_loop_activity(queryset)
-        queryset = restrict_canvas_activity(queryset, self._team.id, self._user)
-        queryset = restrict_dashboard_v2_activity(queryset, self._team.id, self._user)
-        queryset = restrict_feature_flag_activity(queryset, self._team.id, self._user)
+        queryset = restrict_project_activity(queryset, self._team.id, self._user)
 
         if scope:
             queryset = queryset.filter(scope=scope)
