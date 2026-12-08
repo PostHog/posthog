@@ -1,10 +1,13 @@
 import { register } from 'prom-client'
 
+import { DEFAULT_TIMEOUT_MS } from '@posthog/hogvm'
+
 import { defaultConfig } from '~/common/config/config'
 
 import { ClickHouseTimestamp, ProjectId, RawClickHouseEvent } from '../../types'
 import { HOG_FILTERS_EXAMPLES } from '../_tests/examples'
 import { createHogExecutionGlobals } from '../_tests/fixtures'
+import { requireHogvmNodeModule } from '../hog-transformations/rust-vm'
 import { HogFunctionFilterGlobals, HogFunctionInvocationGlobals, HogFunctionType } from '../types'
 import {
     convertClickhouseRawEventToFilterGlobals,
@@ -568,12 +571,28 @@ describe('hog-function-filtering', () => {
         }
 
         let sampleRate: number
+        let eventBudgetMs: number
         beforeEach(() => {
             sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
+            eventBudgetMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS
             defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = 1
+            defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = DEFAULT_TIMEOUT_MS
         })
         afterEach(() => {
             defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = sampleRate
+            defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = eventBudgetMs
+        })
+
+        it('passes the event budget to the Rust binding', () => {
+            const addon = requireHogvmNodeModule()!
+            const handle = addon.registerProgram!(['_H', 1, 29, 38])
+            try {
+                const [result] = addon.executeFilters!([handle], events.pageview, { budgetMs: 0.000001 })
+
+                expect(result.error).toMatch(/^Event budget of 0\.000001 ms (exceeded|spent)$/)
+            } finally {
+                addon.releaseProgram!(handle)
+            }
         })
 
         describe.each(Object.keys(events))('on a %s event', (eventName) => {
@@ -594,7 +613,7 @@ describe('hog-function-filtering', () => {
                         bytecode_contract: filters!.bytecode_contract,
                         filter_test_accounts: true,
                     },
-                    filterGlobals: events[eventName],
+                    filterGlobals: { ...events[eventName], uuid: `${name}-${eventName}` },
                 })
 
                 const outcomes = outcomesSince(before, await shadowOutcomes())

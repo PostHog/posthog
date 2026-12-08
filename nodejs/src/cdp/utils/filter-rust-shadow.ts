@@ -49,7 +49,7 @@ export type FilterShadowOutcome =
     | 'excluded'
     | 'rust_unavailable'
 
-export type FilterShadowBudget = 'deadline' | 'memory'
+export type FilterShadowBudget = 'deadline' | 'memory' | 'event'
 
 /** Why a filter was not compared. Rust does not run it, so it costs nothing. */
 export type FilterShadowExclusion = 'node_error' | 'nondeterministic' | 'batch_cap' | 'too_deep' | 'event_budget'
@@ -118,11 +118,14 @@ const handles = new LRUCache<string, number>({
 const loggedDisagreements = new LRUCache<string, true>({ max: 10_000, ttl: 60 * 60 * 1000 })
 
 // Callers that evaluate several filters for one event share its globals object, so they share its sample.
-// The Rust call blocks the event loop, so they also share one Rust time budget.
 const sampledGlobals = new WeakMap<HogFunctionFilterGlobals, boolean>()
-const rustSpentMs = new WeakMap<HogFunctionFilterGlobals, number>()
+
+// Rust blocks the event loop, so an event's Rust work shares one budget, by uuid across the pipelines' globals objects.
+const rustSpentByEvent = new LRUCache<string, number>({ max: 10_000, ttl: 60 * 1000 })
+const rustSpentByGlobals = new WeakMap<HogFunctionFilterGlobals, number>()
 
 const EVENT_BUDGET_ERROR_PREFIX = 'Event budget'
+const EVENT_BUDGET_SPENT_SUFFIX = 'ms spent'
 
 export class FilterRustShadow {
     private entries: FilterShadowEntry[] = []
@@ -151,7 +154,7 @@ export class FilterRustShadow {
         }
         if ('error' in entry.node) {
             this.exclude('node_error')
-        } else if (callsAny(entry.bytecode, NONDETERMINISTIC_FUNCTIONS)) {
+        } else if (referencesAny(entry.bytecode, NONDETERMINISTIC_FUNCTIONS)) {
             this.exclude('nondeterministic')
         } else {
             this.entries.push(entry)
@@ -182,44 +185,55 @@ export class FilterRustShadow {
         }
 
         const start = performance.now()
-        if (!withinDepth(filterGlobals, MAX_GLOBALS_DEPTH)) {
-            this.exclude('too_deep', entries.length)
+        const allowanceMs = eventBudgetMs() - rustSpentMs(filterGlobals)
+        if (allowanceMs <= 0) {
+            this.exclude('event_budget', entries.length)
             return
         }
 
-        // A batch larger than the handle cache would evict handles that the same call still uses.
-        const compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
-        this.exclude('batch_cap', entries.length - compared.length)
-
-        const spentMs = rustSpentMs.get(filterGlobals) ?? 0
-        const budgetMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS - spentMs
-        if (budgetMs <= 0) {
-            this.exclude('event_budget', compared.length)
-            return
-        }
-
-        const handleList = compared.map((entry) => handleFor(bindings, entry.bytecode))
-        let results: RustFilterResult[]
+        let compared: FilterShadowEntry[] = []
+        let results: RustFilterResult[] | undefined
         try {
+            if (!withinDepth(filterGlobals, MAX_GLOBALS_DEPTH)) {
+                this.exclude('too_deep', entries.length)
+                return
+            }
+
+            // A batch larger than the handle cache would evict handles that the same call still uses.
+            compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
+            this.exclude('batch_cap', entries.length - compared.length)
+
+            const handleList = compared.map((entry) => handleFor(bindings, entry.bytecode))
+            const budgetMs = allowanceMs - (performance.now() - start)
+            if (budgetMs <= 0) {
+                this.exclude('event_budget', compared.length)
+                return
+            }
             results = bindings.executeFilters(handleList, filterGlobals, { timeoutMs: DEFAULT_TIMEOUT_MS, budgetMs })
         } catch (error) {
             const thrown: RustFilterResult = { matched: false, error: String(error), durationUs: 0 }
             compared.forEach((entry) => this.count(entry, thrown, { outcome: 'rust_error', errorClass: 'platform' }))
             return
         } finally {
-            rustSpentMs.set(filterGlobals, spentMs + performance.now() - start)
+            chargeRust(filterGlobals, performance.now() - start)
         }
 
         shadowBatchDuration.observe({ call_site: this.callSite }, performance.now() - start)
-        shadowFiltersPerEvent.observe({ call_site: this.callSite }, compared.length)
+        const ran = results.filter((result) => !result.error?.endsWith(EVENT_BUDGET_SPENT_SUFFIX))
+        shadowFiltersPerEvent.observe({ call_site: this.callSite }, ran.length)
         compared.forEach((entry, index) => {
-            if (results[index].error?.startsWith(EVENT_BUDGET_ERROR_PREFIX)) {
+            const rust = results![index]
+            if (rust.error?.startsWith(EVENT_BUDGET_ERROR_PREFIX)) {
                 this.exclude('event_budget')
+                if (!rust.error.endsWith(EVENT_BUDGET_SPENT_SUFFIX)) {
+                    shadowFilterDuration.observe({ call_site: this.callSite, vm: 'rust' }, rust.durationUs / 1000)
+                    shadowBudgetsExceeded.inc({ call_site: this.callSite, budget: 'event' })
+                }
                 return
             }
-            shadowFilterDuration.observe({ call_site: this.callSite, vm: 'rust' }, results[index].durationUs / 1000)
+            shadowFilterDuration.observe({ call_site: this.callSite, vm: 'rust' }, rust.durationUs / 1000)
             shadowFilterDuration.observe({ call_site: this.callSite, vm: 'node' }, entry.nodeDurationMs)
-            this.count(entry, results[index], compareFilterOutcomes(entry, results[index]))
+            this.count(entry, rust, compareFilterOutcomes(entry, rust))
         })
     }
 
@@ -317,12 +331,36 @@ function handleFor(bindings: FilterBindings, bytecode: unknown[]): number {
     return handle
 }
 
-const CALL_GLOBAL_OPCODE = 2
+function rustSpentMs(filterGlobals: HogFunctionFilterGlobals): number {
+    return (filterGlobals.uuid ? rustSpentByEvent.get(filterGlobals.uuid) : rustSpentByGlobals.get(filterGlobals)) ?? 0
+}
 
-function callsAny(bytecode: unknown[], functionNames: string[]): boolean {
+function chargeRust(filterGlobals: HogFunctionFilterGlobals, ms: number): void {
+    const spent = rustSpentMs(filterGlobals) + ms
+    if (filterGlobals.uuid) {
+        rustSpentByEvent.set(filterGlobals.uuid, spent)
+    } else {
+        rustSpentByGlobals.set(filterGlobals, spent)
+    }
+}
+
+// Rust runs without an event budget it cannot turn into a deadline, such as Infinity.
+function eventBudgetMs(): number {
+    return Math.min(defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS, DEFAULT_TIMEOUT_MS)
+}
+
+const GET_GLOBAL_OPCODE = 1
+const CALL_GLOBAL_OPCODE = 2
+const STRING_OPCODE = 32
+
+/** A direct call, or a bare global such as `[randomFloat]` that a lambda calls later. Not a string literal. */
+function referencesAny(bytecode: unknown[], functionNames: string[]): boolean {
     return bytecode.some(
         (token, index) =>
-            typeof token === 'string' && bytecode[index - 1] === CALL_GLOBAL_OPCODE && functionNames.includes(token)
+            typeof token === 'string' &&
+            functionNames.includes(token) &&
+            (bytecode[index - 1] === CALL_GLOBAL_OPCODE ||
+                (bytecode[index - 1] === STRING_OPCODE && bytecode[index + 1] === GET_GLOBAL_OPCODE))
     )
 }
 

@@ -473,7 +473,7 @@ mod tests {
             errors,
             vec![
                 "Event budget of 20 ms exceeded",
-                "Event budget of 20 ms exceeded"
+                "Event budget of 20 ms spent"
             ]
         );
         release_program(forever);

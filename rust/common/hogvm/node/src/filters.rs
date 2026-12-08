@@ -45,8 +45,13 @@ impl EventBudget {
         })
     }
 
+    fn is_spent(&self) -> bool {
+        Instant::now() > self.deadline
+    }
+
+    /// The error of a program the budget stopped. A program that never started gets `spent` instead, so the costly one stands out.
     fn check(&self) -> Result<(), String> {
-        if Instant::now() > self.deadline {
+        if self.is_spent() {
             return Err(format!("Event budget of {} ms exceeded", self.ms));
         }
         Ok(())
@@ -66,8 +71,8 @@ pub fn run_filters(
     programs
         .into_iter()
         .map(|program| {
-            if let Some(Err(e)) = budget.map(|budget| budget.check()) {
-                return failed(e, 0.0);
+            if let Some(budget) = budget.filter(EventBudget::is_spent) {
+                return failed(format!("Event budget of {} ms spent", budget.ms), 0.0);
             }
             let program = match program {
                 Ok(program) => program,
