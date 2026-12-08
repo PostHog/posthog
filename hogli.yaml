@@ -1399,7 +1399,3 @@ environment:
         bin_script: merge-objectstorage-hobby
         description: 'Copy the old hobby objectstorage volume into the single object store'
         hidden: true
-    start:connector:gateway:worker:
-        bin_script: start-connector-gateway-worker
-        description: 'Start the local connector gateway worker'
-        hidden: true

@@ -957,20 +957,42 @@ class TestMprocsGeneratorRegression:
             config = MprocsGenerator(registry).generate(resolved)
             if intent_name == "connector_gateway":
                 assert gateway_procs <= set(config.procs)
+                for proc_name in gateway_procs:
+                    assert "INSECURE_DEV" not in config.procs[proc_name]["shell"]
+                    assert "TLS" not in config.procs[proc_name]["shell"]
                 assert "bin/connector-gateway-dev-env" in config.procs["backend"]["shell"]
             else:
                 assert not gateway_procs & set(config.procs), intent_name
                 assert "connector-gateway" not in config.procs["backend"]["shell"], intent_name
 
-    def test_connector_gateway_backend_env_reaches_the_router(self) -> None:
+    @parameterized.expand(
+        [
+            ("defaults", {}, "local-dev-connector-gateway-jwt-secret", "grpc://127.0.0.1:{port}"),
+            (
+                "operator_values_win",
+                {"CONNECTOR_GATEWAY_JWT_SECRETS": "another-key", "CONNECTOR_GATEWAY_URL": "grpc://example.test:1"},
+                "another-key",
+                "grpc://example.test:1",
+            ),
+        ]
+    )
+    def test_connector_gateway_dev_env_exports_only_what_web_needs(
+        self, _name: str, preset: dict[str, str], expected_key: str, expected_url: str
+    ) -> None:
         env_file = Path(__file__).resolve().parents[4] / "bin" / "connector-gateway-dev-env"
-        script = f"env -i bash -c '. {env_file} && printenv CONNECTOR_GATEWAY_URL CONNECTOR_GATEWAY_JWT_SECRETS'"
-        url, key = subprocess.run(script, shell=True, capture_output=True, text=True, check=True).stdout.split()
+        script = f'. {shlex.quote(str(env_file))} && echo "port=$CONNECTOR_GATEWAY_ROUTER_PORT" && env'
+        output = subprocess.run(
+            ["bash", "-c", script], env=preset, capture_output=True, text=True, check=True
+        ).stdout.splitlines()
+        values = dict(line.split("=", 1) for line in output if "=" in line)
 
-        assert url == "grpc://127.0.0.1:8815"
-        assert key == "local-dev-connector-gateway-jwt-secret"
-        router_case = (env_file.parent / "start-rust-service").read_text().split("connector-gateway-router)")[1]
-        assert "GRPC_ADDRESS=127.0.0.1:8815" in router_case
+        gateway_env = {name: value for name, value in values.items() if name.startswith("CONNECTOR_GATEWAY_")}
+        assert gateway_env == {
+            "CONNECTOR_GATEWAY_JWT_SECRETS": expected_key,
+            "CONNECTOR_GATEWAY_URL": expected_url.format(port=values["port"]),
+        }
+        if not preset:
+            assert len(gateway_env["CONNECTOR_GATEWAY_JWT_SECRETS"]) >= 32
 
     @parameterized.expand([(name,) for name in load_intent_map().intents])
     def test_nodejs_cdp_brings_cyclotron_migrations(self, intent_name: str) -> None:

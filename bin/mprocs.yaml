@@ -712,7 +712,13 @@ procs:
 
     connector-gateway-worker:
         sandbox: true
-        shell: 'bash bin/start-connector-gateway-worker'
+        shell: |-
+            . bin/connector-gateway-dev-env && \
+            CONNECTOR_GATEWAY_FLIGHT_HOST=127.0.0.1 CONNECTOR_GATEWAY_FLIGHT_PORT="$CONNECTOR_GATEWAY_WORKER_FLIGHT_PORT" \
+            CONNECTOR_GATEWAY_HTTP_HOST=127.0.0.1 CONNECTOR_GATEWAY_HTTP_PORT="$CONNECTOR_GATEWAY_WORKER_HTTP_PORT" \
+            DJANGO_SETTINGS_MODULE=posthog.settings.connector_gateway \
+            PYTHONPATH=".:services/connector-gateway${PYTHONPATH:+:$PYTHONPATH}" \
+            python -m worker.server
         capability: connector_gateway
         ready_pattern: 'connector_gateway_started'
         groups:

@@ -65,6 +65,9 @@ def main() -> int:
     except flight.FlightError as error:
         sys.stderr.write(f"health call through {url} failed: {type(error).__name__}: {error}\n")
         return 1
+    if not results:
+        sys.stderr.write(f"health call through {url} returned no result\n")
+        return 1
     sys.stdout.write(f"health call through {url}: {results[0].body.to_pybytes().decode()}\n")
     return 0
 

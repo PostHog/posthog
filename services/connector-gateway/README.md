@@ -117,17 +117,19 @@ All the ports are on `127.0.0.1`, and `bin/connector-gateway-dev-env` lists them
 
 The router, the worker and web must hold the same token key.
 In local development the key is `local-dev-connector-gateway-jwt-secret`.
-Only the dev scripts set it: `bin/connector-gateway-dev-env` holds it, `bin/start-connector-gateway-worker` and `bin/start-rust-service connector-gateway-router` source it, and the `backend` process sources it when the intent is on.
+Only the dev config sets it: `bin/connector-gateway-dev-env` holds it, the two gateway processes source it, and the `backend` process sources it when the intent is on.
 No Python or Rust code has a default key, so a deployed service refuses to start without `CONNECTOR_GATEWAY_JWT_SECRETS`.
 To use another key, export `CONNECTOR_GATEWAY_JWT_SECRETS` before `hogli start`. Use at least 32 bytes.
 
 Local runs use plaintext gRPC, as the default deployment does, and keep the token check on.
-The dev scripts never set `CONNECTOR_GATEWAY_INSECURE_DEV`.
+The dev config never sets `CONNECTOR_GATEWAY_INSECURE_DEV`.
 The router also gets `ROUTER_REPLICAS=1` and `TEAM_CONCURRENCY_CAP=60`, so one team may have 60 calls in flight.
 To try TLS, export the TLS variables of the worker and the router before `hogli start`, for example `CONNECTOR_GATEWAY_TLS_CERT_FILE` and `GRPC_TLS_CERT_PATH`.
-The dev scripts pass them through.
+The dev config passes them through.
 
-The `backend` process also gets `CONNECTOR_GATEWAY_URL`, so code in web that calls the gateway can find the router.
+The `backend` process also gets `CONNECTOR_GATEWAY_URL` and the key as plain environment variables.
+Nothing in web reads them yet, because the Django setting and the caller that uses them come in a later PR.
+Until then only the router and the worker use the key.
 Developers who do not turn the intent on get none of this.
 
 ### Smoke test
