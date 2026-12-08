@@ -44,9 +44,10 @@ from products.knowledge_writer.backend.temporal.docs_feedback_workflow import (
 from products.signals.backend.facade import api as signals_facade
 from products.signals.backend.facade.api import ScoutStructuredRecord
 from products.signals.backend.facade.source_scouts import refresh_source_scout
-from products.signals.backend.models import SignalScoutConfig
+from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.skills.backend.api.archive_guards import SkillArchiveRefused, SkillPublishRefused, SkillRenameRefused
-from products.skills.backend.api.skill_services import archive_skill, publish_skill_version, rename_skill
+from products.skills.backend.api.skill_services import archive_skill, create_skill, publish_skill_version, rename_skill
+from products.tasks.backend.models import Task, TaskRun
 
 SIGNING_KEY = b"docs-feedback-signing-key"
 PING_PATH = "/webhooks/knowledge_writer/docs-reports"
@@ -146,35 +147,63 @@ def _post_ping(
         )
 
 
+def _scout_run_ids(team, count: int, *, source_id: str = SCOUT_SOURCE_ID) -> list[str]:
+    config, _ = SignalScoutConfig.objects.for_team(team.id).get_or_create(
+        team=team,
+        skill_name=f"{SCOUT_NAME}-{source_id}",
+        defaults={"source_product": SCOUT_SOURCE_PRODUCT, "source_id": source_id, "tags": [SCOUT_TAG]},
+    )
+    run_ids = []
+    for _ in range(count):
+        task = Task.objects.create(team=team, title="scout", description="docs feedback")
+        task_run = TaskRun.objects.create(team=team, task=task)
+        run = SignalScoutRun.objects.for_team(team.id).create(
+            team=team, task_run=task_run, scout_config=config, skill_name=config.skill_name, skill_version=1
+        )
+        run_ids.append(str(run.id))
+    return run_ids
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "run_id, signing_key, configured_keys, expected_status, starts_intake",
+    "ping_run, signing_key, configured_keys, expected_status, starts_intake",
     [
-        (RUN_ID, SIGNING_KEY, (SIGNING_KEY,), 202, True),
-        (RUN_ID, SIGNING_KEY, (b"rotated-in-key", SIGNING_KEY), 202, True),
-        (RUN_ID, b"another-key", (SIGNING_KEY,), 403, False),
+        ("scout_run", SIGNING_KEY, (SIGNING_KEY,), 202, True),
+        ("scout_run", SIGNING_KEY, (b"rotated-in-key", SIGNING_KEY), 202, True),
+        ("scout_run", b"another-key", (SIGNING_KEY,), 403, False),
         ("not-a-run-id", SIGNING_KEY, (SIGNING_KEY,), 202, False),
+        ("another_source_run", SIGNING_KEY, (SIGNING_KEY,), 202, False),
+        (RUN_ID, SIGNING_KEY, (SIGNING_KEY,), 202, False),
     ],
-    ids=["signed", "signed_with_old_key_while_rotating", "wrong_key", "invalid_run_id"],
+    ids=[
+        "signed",
+        "signed_with_old_key_while_rotating",
+        "wrong_key",
+        "invalid_run_id",
+        "run_of_another_sources_scout",
+        "run_no_scout_ran",
+    ],
 )
-def test_only_a_correctly_signed_ping_with_a_run_id_starts_the_intake(
-    team, writer_env, run_id, signing_key, configured_keys, expected_status, starts_intake
+def test_only_a_correctly_signed_ping_for_a_scout_run_starts_the_intake(
+    team, writer_env, ping_run, signing_key, configured_keys, expected_status, starts_intake
 ) -> None:
     reset_consumer_registry()
     caches[INGRESS_DEDUP_CACHE_ALIAS].clear()
+    (scout_run_id,) = _scout_run_ids(team, 1)
+    (another_source_run_id,) = _scout_run_ids(team, 1, source_id="another_source")
+    run_id = {"scout_run": scout_run_id, "another_source_run": another_source_run_id}.get(ping_run, ping_run)
     with patch(START_INTAKE) as start_intake:
         ping = {"type": "docs_feedback_ready", "run_id": run_id}
         assert _post_ping(ping, signing_key=signing_key, configured_keys=configured_keys) == expected_status
-    assert start_intake.call_args_list == ([call(RUN_ID, team_id=team.id)] if starts_intake else [])
+    assert start_intake.call_args_list == ([call(scout_run_id, team_id=team.id)] if starts_intake else [])
 
 
 @pytest.mark.django_db
 def test_pings_past_the_team_budget_start_no_intake(team, writer_env) -> None:
     reset_consumer_registry()
     caches[INGRESS_DEDUP_CACHE_ALIAS].clear()
-    made_up_run_ids = [f"0193a1b2-c3d4-7e5f-8a9b-{index:012d}" for index in range(8)]
     with patch(START_INTAKE) as start_intake:
-        for index, run_id in enumerate(made_up_run_ids):
+        for index, run_id in enumerate(_scout_run_ids(team, 8)):
             ping: dict[str, object] = {"type": "docs_feedback_ready", "run_id": run_id}
             assert _post_ping(ping, signing_key=SIGNING_KEY, delivery_id=f"delivery-{index}") == 202
     assert start_intake.call_count == 5
@@ -184,7 +213,8 @@ def test_pings_past_the_team_budget_start_no_intake(team, writer_env) -> None:
 def test_a_ping_answers_503_so_it_is_resent_when_the_budget_cannot_be_read(team, writer_env) -> None:
     reset_consumer_registry()
     caches[INGRESS_DEDUP_CACHE_ALIAS].clear()
-    ping: dict[str, object] = {"type": "docs_feedback_ready", "run_id": RUN_ID}
+    (scout_run_id,) = _scout_run_ids(team, 1)
+    ping: dict[str, object] = {"type": "docs_feedback_ready", "run_id": scout_run_id}
     with (
         patch(START_INTAKE) as start_intake,
         patch(
@@ -297,12 +327,13 @@ def test_the_scout_command_creates_the_scout_once_paused_with_the_finding_schema
     scouts = signals_facade.scouts_for_source(team.id, SCOUT_SOURCE_PRODUCT, SCOUT_SOURCE_ID, tag=SCOUT_TAG)
     assert len(scouts) == 1
     config = SignalScoutConfig.objects.get(id=scouts[0].config_id)
-    assert (config.structured_output_schema, config.allowed_mcp_tools, config.write_scopes, config.enabled) == (
-        findings_schema(),
-        ["execute-sql"],
-        [],
-        False,
-    )
+    assert (
+        config.structured_output_schema,
+        config.allowed_mcp_tools,
+        config.write_scopes,
+        config.enabled,
+        config.lifecycle_locked,
+    ) == (findings_schema(), ["execute-sql"], [], False, True)
     assert config.output_destinations == {"inbox": False}
     assert is_scout_skill_reviewed(team.id)
     live_skill = signals_facade.source_scout_skill(team.id, SCOUT_NAME)
@@ -327,6 +358,13 @@ def test_the_scout_command_creates_the_scout_once_paused_with_the_finding_schema
     repinned_skill = signals_facade.source_scout_skill(team.id, SCOUT_NAME)
     assert repinned_skill is not None and repinned_skill.body == SCOUT_BODY
     assert is_scout_skill_reviewed(team.id)
+
+
+@pytest.mark.django_db
+def test_a_skill_under_the_scout_name_that_no_scout_owns_stays_editable(team, user, writer_env) -> None:
+    create_skill(team, user=user, name=SCOUT_NAME, description="Squats on the scout name.", body="Unrelated.")
+    rename_skill(team, skill_name=SCOUT_NAME, new_name="moved-out-of-the-way", acting_user=user)
+    archive_skill(team, "moved-out-of-the-way", acting_user=user)
 
 
 @pytest.mark.django_db(transaction=True)

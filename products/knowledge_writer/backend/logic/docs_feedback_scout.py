@@ -1,6 +1,6 @@
 from products.signals.backend.facade import api as signals_facade
 
-from ..adapters.docs_feedback import SCOUT_BODY, SCOUT_NAME, SCOUT_SOURCE_ID, SCOUT_TEMPLATE
+from ..adapters.docs_feedback import SCOUT_BODY, SCOUT_NAME, SCOUT_SOURCE_ID, SCOUT_SOURCE_PRODUCT, SCOUT_TEMPLATE
 
 
 def refresh_scout_skill(team_id: int, skill_name: str, source_id: str) -> None:
@@ -27,3 +27,12 @@ def refresh_scout_skill(team_id: int, skill_name: str, source_id: str) -> None:
 def is_scout_skill_reviewed(team_id: int) -> bool:
     live_skill = signals_facade.source_scout_skill(team_id, SCOUT_NAME)
     return live_skill is not None and live_skill.body == SCOUT_BODY and live_skill.template == SCOUT_TEMPLATE
+
+
+def is_scout_provisioned(team_id: int) -> bool:
+    writer_scouts = signals_facade.scouts_for_source(team_id, SCOUT_SOURCE_PRODUCT, SCOUT_SOURCE_ID)
+    return any(scout.skill_name == SCOUT_NAME for scout in writer_scouts)
+
+
+def is_scout_run(team_id: int, run_id: str) -> bool:
+    return signals_facade.is_source_scout_run(team_id, SCOUT_SOURCE_PRODUCT, SCOUT_SOURCE_ID, run_id)

@@ -1894,6 +1894,22 @@ def latest_structured_output_for_source(
     return None
 
 
+def is_source_scout_run(team_id: int, source_product: str, source_id: str, run_id: str) -> bool:
+    """Whether `run_id` is a run of one of a source object's scouts. Reads Postgres only, so a webhook can ask it."""
+    try:
+        parsed_run_id = uuid.UUID(run_id)
+    except ValueError:
+        return False
+    source_config_ids = SignalScoutConfig.objects.for_team(team_id).filter(
+        source_product=source_product, source_id=source_id
+    )
+    return (
+        SignalScoutRun.objects.for_team(team_id)
+        .filter(id=parsed_run_id, scout_config_id__in=source_config_ids.values("id"))
+        .exists()
+    )
+
+
 def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 

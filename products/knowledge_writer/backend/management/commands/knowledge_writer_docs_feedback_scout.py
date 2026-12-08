@@ -72,6 +72,7 @@ def scout_config_options() -> dict[str, Any]:
         "tags": [SCOUT_TAG],
         "emit": True,
         "enabled": False,
+        "lifecycle_locked": True,
         "allowed_mcp_tools": ["execute-sql"],
         "output_destinations": {"inbox": False},
         "repositories": ["PostHog/posthog.com", "PostHog/posthog"],

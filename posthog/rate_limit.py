@@ -2610,11 +2610,6 @@ class TeamsEventWebhookThrottle(IPThrottle):
     rate = "300/minute"
 
 
-class DocsFeedbackWebhookThrottle(IPThrottle):
-    scope = "docs_feedback_webhook"
-    rate = "20/minute"
-
-
 class TeamsOAuthCallbackThrottle(IPThrottle):
     """
     Rate limit the unauthenticated Teams OAuth callback endpoint by IP.

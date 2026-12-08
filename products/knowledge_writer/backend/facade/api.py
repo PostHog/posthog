@@ -10,6 +10,7 @@ from posthog.token_bucket import BucketUnavailable, Budget, consume, refund
 
 from ...merge_check.sources import LandedChange, merged_pull_request_change
 from ..feature_flags import WriterFlagUnreadable
+from ..logic.docs_feedback_scout import is_scout_run
 from ..logic.launch import HEAD_BRANCH_PREFIX
 from ..settings import configured_writer_team_id, docs_source, source_repositories, writer_settings
 from .contracts import DocsCommandRequest
@@ -46,6 +47,9 @@ def record_docs_feedback_ready(payload: Mapping[str, Any]) -> None:
         return
     if team_id is None:
         logger.info("knowledge_writer_docs_feedback_skipped", reason="no_writer_team")
+        return
+    if not is_scout_run(team_id, run_id):
+        logger.info("knowledge_writer_docs_feedback_skipped", reason="not_a_scout_run", run_id=run_id)
         return
     budget_key = f"knowledge_writer:docs_feedback_intake_budget:{team_id}"
     decision = consume(budget_key, DOCS_FEEDBACK_INTAKE_BUDGET)

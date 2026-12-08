@@ -5,7 +5,7 @@ from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, f
 
 from django.apps import apps
 
-from products.signals.backend.facade.api import latest_structured_output_for_source
+from products.signals.backend.facade.api import is_source_scout_run, latest_structured_output_for_source
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 
 _SOURCE_PRODUCT = "replay_vision"
@@ -72,3 +72,13 @@ class TestLatestStructuredOutputForSource(ClickhouseTestMixin, APIBaseTest):
         assert record is not None
         assert record.payload == {"scanner_version": 1}
         assert record.run_id == str(first.id)
+
+    def test_a_run_counts_as_the_sources_only_when_one_of_its_scouts_ran_it(self) -> None:
+        analysis = self._scout("signals-scout-analysis", source_id="scanner-a", tags=[_TAG])
+        elsewhere = self._scout("signals-scout-other-analysis", source_id="scanner-b", tags=[_TAG])
+        own_run, other_run = self._run(analysis), self._run(elsewhere)
+
+        assert is_source_scout_run(self.team.id, _SOURCE_PRODUCT, "scanner-a", str(own_run.id))
+        assert not is_source_scout_run(self.team.id, _SOURCE_PRODUCT, "scanner-a", str(other_run.id))
+        assert not is_source_scout_run(self.team.id, _SOURCE_PRODUCT, "scanner-a", str(uuid.uuid4()))
+        assert not is_source_scout_run(self.team.id, _SOURCE_PRODUCT, "scanner-a", "not-a-run-id")
