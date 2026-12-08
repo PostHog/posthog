@@ -22,7 +22,7 @@ export function ShareCard({
     const Hoggie = theme.hoggie
     const tiles = shareTiles(cards)
     return (
-        <WrappedCard cardKey="share" kicker="MCP analytics recap · by PostHog" theme={theme} hideHoggie>
+        <WrappedCard cardKey="share" kicker="MCP recap · by PostHog" theme={theme} hideHoggie>
             <h2 className="MCPWrapped__rise m-0 text-2xl font-semibold leading-tight [overflow-wrap:anywhere]">
                 {projectName} MCP server in{' '}
                 {year}
