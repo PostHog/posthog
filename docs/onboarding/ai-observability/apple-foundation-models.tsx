@@ -279,7 +279,9 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                             {dedent`
                                 Unless you turn privacy mode on, whatever your users type and whatever the model replies is
                                 sent to PostHog. Make sure your users have agreed to this, for example in your privacy
-                                policy or an in-app setting.
+                                policy or an in-app setting. A turn's \`$ai_input\` includes the session's earlier turns, so
+                                if a user opts in after chatting with capture off, start a fresh \`LanguageModelSession\`
+                                without the previous transcript.
                             `}
                         </Markdown>
                     </CalloutBox>
