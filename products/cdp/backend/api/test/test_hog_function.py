@@ -729,6 +729,83 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         self.assertEqual(mock_invocation.call_args.kwargs["hog_function_id"], str(managed.id))
 
+    def _create_alert_destination_with_secret(self, channel: str = "#alerts") -> HogFunction:
+        return HogFunction.objects.create(
+            team=self.team,
+            name="Alert destination",
+            hog="return event",
+            type="internal_destination",
+            enabled=True,
+            inputs_schema=[
+                {"key": "channel", "type": "string", "required": True},
+                {"key": "routing_key", "type": "string", "secret": True},
+            ],
+            inputs={"channel": {"value": channel}},
+            encrypted_inputs={"routing_key": {"value": "stored-routing-key"}},
+            filters=_alert_filters(),
+        )
+
+    @parameterized.expand(
+        [
+            ("code", {"hog": "fetch('https://example.com', {'body': inputs.channel})"}, "hog"),
+            ("input reading a secret", {"inputs": {"channel": {"value": "{inputs.routing_key}"}}}, "inputs"),
+            ("input reading every input", {"inputs": {"channel": {"value": "{inputs}"}}}, "inputs"),
+            (
+                "liquid input",
+                {"inputs": {"channel": {"value": "{{%20inputs.routing_key%20}}", "templating": "liquid"}}},
+                "inputs",
+            ),
+            (
+                "schema change",
+                {
+                    "inputs_schema": [
+                        {"key": "channel", "type": "string", "required": True, "templating": False},
+                        {"key": "routing_key", "type": "string", "secret": True},
+                    ]
+                },
+                "inputs_schema",
+            ),
+        ]
+    )
+    def test_generic_api_cannot_let_an_alert_destination_run_new_code_over_its_secrets(self, _name, change, attr):
+        managed = self._create_alert_destination_with_secret()
+        if "inputs" in change:
+            change = {"inputs": {**change["inputs"], "routing_key": {"secret": True}}}
+
+        patch_response = self.client.patch(f"/api/projects/{self.team.id}/hog_functions/{managed.id}/", data=change)
+        stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{managed.id}/").json()
+        configuration = {key: stored[key] for key in ("name", "hog", "inputs_schema", "inputs", "filters")}
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test"):
+            invoke_response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/{managed.id}/invocations/",
+                data={"configuration": {**configuration, **change}, "mock_async_functions": False},
+            )
+
+        self.assertEqual(patch_response.status_code, status.HTTP_400_BAD_REQUEST, patch_response.json())
+        self.assertEqual(patch_response.json()["attr"], attr)
+        self.assertEqual(invoke_response.status_code, status.HTTP_400_BAD_REQUEST, invoke_response.json())
+        self.assertEqual(invoke_response.json()["attr"], f"configuration__{attr}")
+        managed.refresh_from_db()
+        self.assertEqual((managed.hog, (managed.inputs or {})["channel"]["value"]), ("return event", "#alerts"))
+
+    def test_generic_api_keeps_an_alert_destination_editable_when_a_stored_input_reads_inputs(self):
+        managed = self._create_alert_destination_with_secret(channel="{inputs.routing_key}")
+        stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{managed.id}/").json()
+
+        # The editor echoes the stored schema and inputs back alongside the edited fields
+        patch_response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{managed.id}/",
+            data={
+                "name": "Renamed alert destination",
+                "inputs_schema": stored["inputs_schema"],
+                "inputs": stored["inputs"],
+            },
+        )
+
+        self.assertEqual(patch_response.status_code, status.HTTP_200_OK, patch_response.json())
+        managed.refresh_from_db()
+        self.assertEqual(managed.name, "Renamed alert destination")
+
     def test_generic_api_cannot_turn_a_destination_into_a_managed_alert_destination(self):
         destination = self._create_internal_destination(
             {"events": [{"id": "$error_tracking_issue_created", "type": "events"}]}

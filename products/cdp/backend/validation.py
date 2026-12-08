@@ -675,6 +675,36 @@ class RecordAliasRewriter(TraversingVisitor):
             node.chain = ["event", "properties", *node.chain[1:]]
 
 
+class _InputsReadDetector(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+
+    def visit_field(self, node: ast.Field):
+        super().visit_field(node)
+        # The bare root counts too: `{inputs}` or `{inputs['key']}` read every input, secrets included.
+        if node.chain and node.chain[0] == "inputs":
+            self.found = True
+
+
+def template_reads_inputs(value: Any) -> bool:
+    """Whether an input value's hog template reads other inputs when it renders."""
+    if isinstance(value, dict):
+        return any(template_reads_inputs(item) for item in value.values())
+    if isinstance(value, list):
+        return any(template_reads_inputs(item) for item in value)
+    if not isinstance(value, str):
+        return False
+    try:
+        node = parse_string_template(value)
+    except Exception:
+        # Not a valid hog template, so it can't be compiled or render anything.
+        return False
+    detector = _InputsReadDetector()
+    detector.visit(node)
+    return detector.found
+
+
 def collect_inputs(node: ast.Expr) -> set[str]:
     input_collector = InputCollector()
     input_collector.visit(node)
