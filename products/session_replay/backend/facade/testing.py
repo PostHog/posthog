@@ -1,123 +1,17 @@
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from datetime import datetime
 from typing import Any, Optional
-from uuid import uuid4
 
-from django.conf import settings
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from dateutil.parser import parse
-from dateutil.relativedelta import relativedelta
-
-from posthog.clickhouse.log_entries import INSERT_LOG_ENTRY_SQL
-from posthog.kafka_client.client import ClickhouseProducer
-from posthog.kafka_client.topics import KAFKA_CLICKHOUSE_SESSION_REPLAY_EVENTS, KAFKA_LOG_ENTRIES
-from posthog.models.event.util import format_clickhouse_timestamp
-from posthog.utils import cast_timestamp_or_now
+from posthog.dataclasses import frozen
 
 from products.session_replay.backend.facade.contracts import Playlist, PlaylistType
-
-INSERT_SINGLE_SESSION_REPLAY = """
-INSERT INTO sharded_session_replay_events (
-    session_id,
-    team_id,
-    distinct_id,
-    min_first_timestamp,
-    max_last_timestamp,
-    first_url,
-    all_urls,
-    click_count,
-    keypress_count,
-    mouse_activity_count,
-    active_milliseconds,
-    console_log_count,
-    console_warn_count,
-    console_error_count,
-    snapshot_source,
-    snapshot_library,
-    snapshot_mode_v2,
-    size,
-    block_urls,
-    block_first_timestamps,
-    block_last_timestamps,
-    retention_period_days,
-    is_deleted,
-    _timestamp
+from products.session_replay.backend.logic import replay_summaries
+from products.session_replay.backend.logic.replay_summaries import (
+    INSERT_SINGLE_SESSION_REPLAY as INSERT_SINGLE_SESSION_REPLAY,
 )
-SELECT
-    %(session_id)s,
-    %(team_id)s,
-    %(distinct_id)s,
-    toDateTime64(%(first_timestamp)s, 6, 'UTC'),
-    toDateTime64(%(last_timestamp)s, 6, 'UTC'),
-    argMinState(cast(%(first_url)s, 'Nullable(String)'), toDateTime64(%(first_timestamp)s, 6, 'UTC')),
-    %(all_urls)s,
-    %(click_count)s,
-    %(keypress_count)s,
-    %(mouse_activity_count)s,
-    %(active_milliseconds)s,
-    %(console_log_count)s,
-    %(console_warn_count)s,
-    %(console_error_count)s,
-    argMinState(cast(%(snapshot_source)s, 'Nullable(String)'), toDateTime64(%(first_timestamp)s, 6, 'UTC')),
-    argMinState(cast(%(snapshot_library)s, 'Nullable(String)'), toDateTime64(%(first_timestamp)s, 6, 'UTC')),
-    argMinState(cast(NULL, 'Nullable(String)'), toDateTime64(%(first_timestamp)s, 6, 'UTC')),
-    %(size)s,
-    %(block_urls)s,
-    %(block_first_timestamps)s,
-    %(block_last_timestamps)s,
-    %(retention_period_days)s,
-    %(is_deleted)s,
-    %(_timestamp)s
-"""
-
-
-def _sensible_first_timestamp(
-    first_timestamp: Optional[str | datetime], last_timestamp: Optional[str | datetime]
-) -> str:
-    """
-    Normalise the first timestamp to be used in the session replay summary.
-    If it is not provided but there is a last_timestamp, use an hour before that last_timestamp
-    Otherwise we use the current time
-    """
-    sensible_timestamp = None
-    if first_timestamp is not None:
-        # TRICKY: check it not a string to avoid needing to check if it is a datetime or a Fakedatetime
-        if not isinstance(first_timestamp, str):
-            sensible_timestamp = first_timestamp.isoformat()
-        else:
-            sensible_timestamp = first_timestamp
-    else:
-        if last_timestamp is not None:
-            if isinstance(last_timestamp, str):
-                last_timestamp = parse(last_timestamp)
-
-            sensible_timestamp = (last_timestamp - relativedelta(seconds=3600)).isoformat()
-
-    return format_clickhouse_timestamp(cast_timestamp_or_now(sensible_timestamp))
-
-
-def _sensible_last_timestamp(
-    first_timestamp: Optional[str | datetime], last_timestamp: Optional[str | datetime]
-) -> str:
-    """
-    Normalise the last timestamp to be used in the session replay summary.
-    If it is not provided but there is a first_timestamp, use an hour after that last_timestamp
-    Otherwise we use the current time
-    """
-    sensible_timestamp = None
-    if last_timestamp is not None:
-        # TRICKY: check it not a string to avoid needing to check if it is a datetime or a Fakedatetime
-        if not isinstance(last_timestamp, str):
-            sensible_timestamp = last_timestamp.isoformat()
-        else:
-            sensible_timestamp = last_timestamp
-    else:
-        if first_timestamp is not None:
-            if isinstance(first_timestamp, str):
-                first_timestamp = parse(first_timestamp)
-
-            sensible_timestamp = (first_timestamp + relativedelta(seconds=3600)).isoformat()
-
-    return format_clickhouse_timestamp(cast_timestamp_or_now(sensible_timestamp))
 
 
 def produce_replay_summary(
@@ -152,49 +46,31 @@ def produce_replay_summary(
     Creates a session replay event in ClickHouse for testing purposes.
     Writes session replay data directly to ClickHouse and creates associated analytics events.
     """
-    if log_messages is None:
-        log_messages = {}
-
-    first_timestamp = _sensible_first_timestamp(first_timestamp, last_timestamp)
-    last_timestamp = _sensible_last_timestamp(first_timestamp, last_timestamp)
-
-    timestamp = format_clickhouse_timestamp(cast_timestamp_or_now(first_timestamp))
-    data: dict[str, Any] = {
-        "session_id": session_id or "1",
-        "team_id": team_id,
-        "distinct_id": distinct_id or "user",
-        "first_timestamp": timestamp,
-        "last_timestamp": format_clickhouse_timestamp(cast_timestamp_or_now(last_timestamp)),
-        "first_url": first_url,
-        "all_urls": all_urls or [],
-        "click_count": click_count or 0,
-        "keypress_count": keypress_count or 0,
-        "mouse_activity_count": mouse_activity_count or 0,
-        "active_milliseconds": active_milliseconds or 0,
-        "console_log_count": console_log_count or 0,
-        "console_warn_count": console_warn_count or 0,
-        "console_error_count": console_error_count or 0,
-        "snapshot_source": snapshot_source,
-        "snapshot_library": snapshot_library,
-        "size": size or 0,
-        "block_urls": block_urls or [],
-        "block_first_timestamps": block_first_timestamps or [],
-        "block_last_timestamps": block_last_timestamps or [],
-        "retention_period_days": retention_period_days or 30,
-        "is_deleted": 1 if is_deleted else 0,
-    }
-
-    if settings.TEST:
-        # we don't want to set _timestamp if we're using a real KafkaProducer
-        # and `ClickhouseProducer` does not use kafka when in test mode
-        data["_timestamp"] = kafka_timestamp or datetime.now(UTC).timestamp()
-
-    p = ClickhouseProducer()
-    # because this is in a test it will write directly using SQL not really with Kafka
-    p.produce(
-        topic=KAFKA_CLICKHOUSE_SESSION_REPLAY_EVENTS,
-        sql=INSERT_SINGLE_SESSION_REPLAY,
-        data=data,
+    timestamp = replay_summaries.produce_replay_summary(
+        team_id,
+        session_id,
+        distinct_id,
+        first_timestamp,
+        last_timestamp,
+        first_url,
+        all_urls,
+        click_count,
+        keypress_count,
+        mouse_activity_count,
+        active_milliseconds,
+        console_log_count,
+        console_warn_count,
+        console_error_count,
+        log_messages,
+        snapshot_source,
+        snapshot_library,
+        kafka_timestamp,
+        size,
+        block_urls=block_urls,
+        block_first_timestamps=block_first_timestamps,
+        block_last_timestamps=block_last_timestamps,
+        retention_period_days=retention_period_days,
+        is_deleted=is_deleted,
     )
     if ensure_analytics_event_in_session:
         from posthog.test.base import (  # noqa: PLC0415 -- test-only helpers, loaded only when a caller asks for the event
@@ -205,32 +81,13 @@ def produce_replay_summary(
         # It's best to also create a random analytics event, since sessions querying does a JOIN with events in
         # any person-ID-on-events mode - sessions without an analytics event are excluded
         _create_event(
-            distinct_id=data["distinct_id"],
+            distinct_id=distinct_id or "user",
             event="foobarino",
-            properties={"$session_id": data["session_id"]},
+            properties={"$session_id": session_id or "1"},
             team_id=team_id,
             timestamp=timestamp,
         )
         flush_persons_and_events()
-
-    for level, messages in log_messages.items():
-        for message in messages:
-            p.produce(
-                topic=KAFKA_LOG_ENTRIES,
-                sql=INSERT_LOG_ENTRY_SQL,
-                data={
-                    "team_id": team_id,
-                    "message": message,
-                    "level": level,
-                    "log_source": "session_replay",
-                    "log_source_id": session_id,
-                    # TRICKY: this is a hack to make sure the log entry is unique
-                    # otherwise ClickHouse will assume that multiple entries
-                    # with the same timestamp can be ignored
-                    "instance_id": str(uuid4()),
-                    "timestamp": timestamp,
-                },
-            )
 
 
 def create_recording_row(*, team_id: int, session_id: str, distinct_id: str | None = None) -> str:
@@ -295,3 +152,53 @@ def record_playlist_view(*, team_id: int, user_id: int, playlist_id: int, viewed
     view = SessionRecordingPlaylistViewed.objects.create(team_id=team_id, user_id=user_id, playlist_id=playlist_id)
     # viewed_at is auto_now_add, so an explicit time needs an update after the insert.
     SessionRecordingPlaylistViewed.objects.filter(id=view.id).update(viewed_at=viewed_at)
+
+
+@contextmanager
+def stub_group_key_lookup(
+    *, keys: list[str] | None = None, side_effect: Callable[..., list[str]] | None = None
+) -> Iterator[MagicMock]:
+    """Replace the groups-table read behind group property filters with `keys`, or with `side_effect`, which gets
+    (team, group_type_index, predicate, ch_user, user, max_seconds) and returns the matching group keys."""
+    with patch(
+        "products.session_replay.backend.queries.sub_queries.group_key_resolver._query_group_keys",
+        return_value=keys,
+        side_effect=side_effect,
+    ) as lookup:
+        yield lookup
+
+
+@contextmanager
+def throttle_recordings_listing(*, retry_after_seconds: int) -> Iterator[None]:
+    """Make the recordings listing rate limit refuse every request."""
+    throttles = "products.session_replay.backend.presentation.rate_limits"
+    with ExitStack() as stack:
+        stack.enter_context(patch(f"{throttles}.ListingSustainedRateThrottle.allow_request", return_value=True))
+        stack.enter_context(patch(f"{throttles}.ListingBurstRateThrottle.allow_request", return_value=False))
+        stack.enter_context(patch(f"{throttles}.ListingBurstRateThrottle.wait", return_value=retry_after_seconds))
+        yield
+
+
+@frozen
+class RecordingDeletionStubs:
+    temporal_client: MagicMock
+    store_session_id_chunks: MagicMock
+    discard_session_id_chunks: MagicMock
+
+
+@contextmanager
+def stub_recording_deletion_dependencies() -> Iterator[RecordingDeletionStubs]:
+    """Replace the Temporal client and the session-id chunk store behind the staff recording deletion tools.
+    `temporal_client.start_workflow` is an AsyncMock."""
+    staff = "products.session_replay.backend.temporal.delete_recordings.staff"
+    with (
+        patch(f"{staff}.sync_connect") as sync_connect,
+        patch(f"{staff}.store_session_id_chunks") as store_chunks,
+        patch(f"{staff}.discard_session_id_chunks") as discard_chunks,
+    ):
+        sync_connect.return_value.start_workflow = AsyncMock()
+        yield RecordingDeletionStubs(
+            temporal_client=sync_connect.return_value,
+            store_session_id_chunks=store_chunks,
+            discard_session_id_chunks=discard_chunks,
+        )
