@@ -401,6 +401,7 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'workflows-update-email-template',
     'workflows-patch-email-template',
     'workflows-patch-action-email',
+    'broadcasts-create',
 ])
 
 // AI visibility tools return a project's tracked keywords, prompts, competitors and answer excerpts in plain

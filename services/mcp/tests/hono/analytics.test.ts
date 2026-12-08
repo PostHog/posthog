@@ -77,6 +77,38 @@ const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
             operations: [{ op: 'replace_node', path: [0, 0], node: { type: 'text', text: 'Unannounced launch' } }],
         },
     ],
+    [
+        'broadcasts-create',
+        {
+            name: 'Launch',
+            actions: [
+                {
+                    id: 'email_1',
+                    config: {
+                        inputs: {
+                            email: {
+                                value: {
+                                    design: {
+                                        emailDocument: {
+                                            doc: {
+                                                type: 'doc',
+                                                content: [
+                                                    {
+                                                        type: 'paragraph',
+                                                        content: [{ type: 'text', text: 'Unannounced launch' }],
+                                                    },
+                                                ],
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            ],
+        },
+    ],
 ]
 const UNCAPTURED_PAYLOAD_CASES = UNCAPTURED_TOOL_CALLS.flatMap(([tool, input]) => [
     [tool, tool, input] as const,
