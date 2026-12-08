@@ -1,5 +1,5 @@
 import { Meta, StoryObj } from '@storybook/react'
-import { within } from '@testing-library/dom'
+import { waitFor, within } from '@testing-library/dom'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 
@@ -138,12 +138,17 @@ export const ChangeAccountStatus: Story = {
     play: async ({ canvasElement }) => {
         const page = within(canvasElement)
         for (const action of ['Disable', 'Enable']) {
-            const name = `${action} service account`
-            await userEvent.click(await page.findByRole('button', { name }))
-            const dialog = within(await within(document.body).findByRole('dialog'))
-            await userEvent.click(await dialog.findByRole('button', { name }))
-            await page.findByRole('button', {
-                name: action === 'Disable' ? 'Enable service account' : 'Disable service account',
+            await userEvent.click(await page.findByRole('switch', { name: 'Service account enabled' }))
+            const dialog = await within(document.body).findByRole('dialog')
+            await userEvent.click(await within(dialog).findByRole('button', { name: action }))
+            await waitFor(() => {
+                if (dialog.isConnected) {
+                    throw new Error('Waiting for confirmation to close')
+                }
+            })
+            await page.findByRole('switch', {
+                name: 'Service account enabled',
+                checked: action === 'Enable',
             })
         }
     },

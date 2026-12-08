@@ -12,6 +12,7 @@ import {
     EmptyTitle,
     Heading,
     Skeleton,
+    Switch,
     Text,
     Tooltip,
     TooltipContent,
@@ -36,7 +37,7 @@ import { QuillServiceAccountKeyActions } from './QuillServiceAccountKeyActions'
 import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
 import { serviceAccountResourceType } from './serviceAccountResourceType'
-import { accountStatusAction, confirmAccountStatusChange } from './serviceAccountStatus'
+import { confirmAccountStatusChange } from './serviceAccountStatus'
 
 export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
@@ -215,24 +216,15 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
                     <Skeleton className="h-16" />
                 ) : (
                     <>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant={account.is_active ? 'success' : 'default'}>
-                                {account.is_active ? 'Active' : 'Disabled'}
-                            </Badge>
-                            <Text size="xs" variant="muted" render={<span />}>
-                                Created <TZLabel time={account.created_at} />
-                            </Text>
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                className="ml-auto"
-                                onClick={() =>
-                                    confirmAccountStatusChange(props.organizationId, account, loadAccountSuccess)
-                                }
-                            >
-                                {accountStatusAction(account)}
-                            </Button>
-                        </div>
+                        <Switch
+                            aria-label="Service account enabled"
+                            checked={account.is_active}
+                            onCheckedChange={() =>
+                                confirmAccountStatusChange(props.organizationId, account, loadAccountSuccess)
+                            }
+                        >
+                            {account.is_active ? 'Enabled' : 'Disabled'}
+                        </Switch>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <Heading render={<h2 className="m-0" />}>API keys</Heading>
                             <Button

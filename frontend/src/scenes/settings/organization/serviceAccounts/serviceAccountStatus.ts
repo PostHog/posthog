@@ -19,14 +19,14 @@ export function confirmAccountStatusChange(
     const disabling = account.is_active
     const action = disabling ? 'Disable' : 'Enable'
     LemonDialog.open({
-        title: `${action} ${account.name}?`,
+        title: `${action} service account "${account.name}"?`,
         description: disabling
             ? 'Its API keys will stop working. You can enable the account again to restore access.'
             : 'Any API keys that are still valid will work again.',
         shouldAwaitSubmit: true,
         secondaryButton: { children: 'Cancel' },
         primaryButton: {
-            children: accountStatusAction(account),
+            children: action,
             status: disabling ? 'danger' : undefined,
             onClick: async () => {
                 const update = disabling ? serviceAccountsDisableCreate : serviceAccountsEnableCreate

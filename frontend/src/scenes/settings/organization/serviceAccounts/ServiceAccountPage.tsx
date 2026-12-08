@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { IconPlus } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonSkeleton, LemonTable, LemonTag, Tooltip } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonSkeleton, LemonSwitch, LemonTable, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
@@ -22,7 +22,7 @@ import { ServiceAccountKeyActions } from './ServiceAccountKeyActions'
 import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
 import { serviceAccountResourceType } from './serviceAccountResourceType'
-import { accountStatusAction, confirmAccountStatusChange } from './serviceAccountStatus'
+import { confirmAccountStatusChange } from './serviceAccountStatus'
 
 export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
@@ -57,24 +57,14 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
                     <LemonSkeleton className="h-16" />
                 ) : (
                     <>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <LemonTag type={account.is_active ? 'success' : 'default'}>
-                                {account.is_active ? 'Active' : 'Disabled'}
-                            </LemonTag>
-                            <span className="text-muted">
-                                Created <TZLabel time={account.created_at} />
-                            </span>
-                            <LemonButton
-                                type="secondary"
-                                size="small"
-                                className="ml-auto"
-                                onClick={() =>
-                                    confirmAccountStatusChange(props.organizationId, account, loadAccountSuccess)
-                                }
-                            >
-                                {accountStatusAction(account)}
-                            </LemonButton>
-                        </div>
+                        <LemonSwitch
+                            aria-label="Service account enabled"
+                            label={account.is_active ? 'Enabled' : 'Disabled'}
+                            checked={account.is_active}
+                            onChange={() =>
+                                confirmAccountStatusChange(props.organizationId, account, loadAccountSuccess)
+                            }
+                        />
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <h2 className="m-0">API keys</h2>
                             <LemonButton
