@@ -56,11 +56,13 @@ class ServiceAccountSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "user", "is_active", "created_at"]
 
 
-class ServiceAccountActionSerializer(serializers.Serializer):
+class ServiceAccountWriteSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=150, help_text="Display name of the service account.")
+
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         unknown_fields = set(self.initial_data) - self.fields.keys()
         if unknown_fields:
-            raise serializers.ValidationError(dict.fromkeys(unknown_fields, "This field cannot be set."))
+            raise serializers.ValidationError(dict.fromkeys(unknown_fields, "Only the name can be set."))
         return attrs
 
 
@@ -166,10 +168,6 @@ class ServiceAccountAPIKeyCreatedSerializer(ServiceAccountAPIKeySerializer):
 
     class Meta(ServiceAccountAPIKeySerializer.Meta):
         fields = [*ServiceAccountAPIKeySerializer.Meta.fields, "value"]
-
-
-class ServiceAccountWriteSerializer(ServiceAccountActionSerializer):
-    name = serializers.CharField(max_length=150, help_text="Display name of the service account.")
 
 
 @extend_schema(extensions={"x-product": "core"})
@@ -330,7 +328,7 @@ class ServiceAccountViewSet(
         return Response(self.get_serializer(membership).data)
 
     @action(methods=["POST"], detail=True, required_scopes=["organization_member:write"])
-    @validated_request(ServiceAccountActionSerializer, responses={200: ServiceAccountSerializer})
+    @validated_request(responses={200: ServiceAccountSerializer})
     def disable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         membership = self.get_object()
         membership = operations.set_service_account_active(self.organization, membership.user.uuid, is_active=False)
@@ -338,7 +336,7 @@ class ServiceAccountViewSet(
         return Response(self.get_serializer(membership).data)
 
     @action(methods=["POST"], detail=True, required_scopes=["organization_member:write"])
-    @validated_request(ServiceAccountActionSerializer, responses={200: ServiceAccountSerializer})
+    @validated_request(responses={200: ServiceAccountSerializer})
     def enable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         membership = self.get_object()
         membership = operations.set_service_account_active(self.organization, membership.user.uuid, is_active=True)
