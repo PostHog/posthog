@@ -6873,7 +6873,6 @@ top-direction	conftest.TestEnv	posthog.api.test.rust_integration.test_cohort_gen
 top-direction	conftest.TestEnv	posthog.api.test.rust_integration.test_flags	import	1
 top-direction	conftest.evaluate_flags	posthog.api.test.rust_integration.test_flags	import	1
 top-direction	ee.billing.dags.job_switchers.isinstance	ee.billing.dags.test_job_switchers	dotted-path	1
-top-direction	posthog.rbac.user_permissions.UserPermissions	products.signals.backend.facade.scout_access	import	1
 top-direction	products.exports.backend.tasks.image_exporter.open	products.exports.backend.tasks.test.test_image_exporter	dotted-path	1
 unjudged-imports	posthog.api.organization	posthog.rbac.migrations.rbac_feature_flag_migration	1
 unjudged-imports	posthog.api.organization	posthog.rbac.migrations.rbac_team_migration	1
