@@ -222,6 +222,7 @@ def _authored_model_answering_to(
 INCREMENTAL_CONFIG_CHANGED_REFUSAL = (
     "This view's incremental settings changed while you were editing it. Reload the view and try again."
 )
+ENDPOINT_VIEW_MANAGED_DETAIL = "This view is managed by an endpoint. Change it through the endpoint API."
 
 
 RENAME_NEEDS_PLAN_DETAIL = (
@@ -731,9 +732,7 @@ class DataWarehouseSavedQuerySerializer(
 
     def update(self, instance: Any, validated_data: Any) -> Any:
         if instance.origin == DataWarehouseSavedQuery.Origin.ENDPOINT:
-            raise exceptions.PermissionDenied(
-                "This view is managed by an endpoint. Update the endpoint definition to change its query."
-            )
+            raise exceptions.PermissionDenied(ENDPOINT_VIEW_MANAGED_DETAIL)
 
         has_description = "description" in validated_data
         description = validated_data.pop("description", None)

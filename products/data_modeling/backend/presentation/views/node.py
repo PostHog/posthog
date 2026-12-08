@@ -55,6 +55,7 @@ from products.data_modeling.backend.facade.api import (
     write_node_description,
 )
 from products.data_modeling.backend.facade.contracts import NodeDescription, NodeDescriptionTarget
+from products.endpoints.backend.facade.api import saved_query_ids_with_endpoint_version
 from products.data_modeling.backend.facade.models import (
     SAVED_QUERY_NODE_TYPES,
     DataModelingJob,
@@ -454,6 +455,15 @@ class NodeSerializer(serializers.ModelSerializer):
         return self.description_for(node).source
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if self.instance is not None and (
+            self.instance.type == NodeType.ENDPOINT
+            or (
+                self.instance.saved_query_id is not None
+                and self.instance.saved_query_id
+                in saved_query_ids_with_endpoint_version([self.instance.saved_query_id])
+            )
+        ):
+            raise serializers.ValidationError("Nodes of endpoints cannot be modified.")
         # Managed viewsets (e.g. Revenue Analytics) own their views' nodes; the internal sync path
         # maintains them directly via the ORM and bypasses this serializer. Block users from
         # editing those nodes via the API.
@@ -764,6 +774,11 @@ class NodeViewSet(
     def perform_destroy(self, instance: Node) -> None:
         self._require_warehouse_access(level="editor", message=DELETE_DENIED)
         self._require_view_edit_access(instance.saved_query)
+        if instance.type == NodeType.ENDPOINT or (
+            instance.saved_query_id is not None
+            and instance.saved_query_id in saved_query_ids_with_endpoint_version([instance.saved_query_id])
+        ):
+            raise serializers.ValidationError("Nodes of endpoints cannot be deleted.")
         if instance.belongs_to_managed_viewset:
             raise serializers.ValidationError("Nodes of views PostHog manages cannot be deleted.")
         if _feeds_a_managed_view(instance):

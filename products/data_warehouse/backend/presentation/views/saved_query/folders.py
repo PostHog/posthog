@@ -21,6 +21,7 @@ from products.access_control.backend.presentation.access_control import (
 )
 from products.data_modeling.backend.facade.api import delete_saved_query_by_id
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.endpoints.backend.facade.api import saved_query_ids_with_endpoint_version
 from products.data_tools.backend.facade.models import DataWarehouseSavedQueryFolder
 
 
@@ -109,10 +110,21 @@ class DataWarehouseSavedQueryFolderViewSet(TeamAndOrgViewSetMixin, AccessControl
             for saved_query in saved_queries:
                 self.check_object_permissions(request, saved_query)
 
-            in_folder_ids = {saved_query.id for saved_query in saved_queries}
+            endpoint_linked_ids = saved_query_ids_with_endpoint_version(
+                [saved_query.id for saved_query in saved_queries]
+            )
+            endpoint_linked_ids.update(
+                saved_query.id
+                for saved_query in saved_queries
+                if saved_query.origin == DataWarehouseSavedQuery.Origin.ENDPOINT
+            )
+            deletable_queries = [
+                saved_query for saved_query in saved_queries if saved_query.id not in endpoint_linked_ids
+            ]
+            in_folder_ids = {saved_query.id for saved_query in deletable_queries}
             dependents = dependent_saved_query_ids(self.team_id, in_folder_ids)
             blocked_names = sorted(
-                saved_query.name for saved_query in saved_queries if dependents[saved_query.id] - in_folder_ids
+                saved_query.name for saved_query in deletable_queries if dependents[saved_query.id] - in_folder_ids
             )
             if blocked_names:
                 raise serializers.ValidationError(
@@ -120,7 +132,7 @@ class DataWarehouseSavedQueryFolderViewSet(TeamAndOrgViewSetMixin, AccessControl
                 )
 
             self._delete_in_dependency_order(
-                saved_queries, user=cast(User, request.user), was_impersonated=is_impersonated(request)
+                deletable_queries, user=cast(User, request.user), was_impersonated=is_impersonated(request)
             )
             folder.delete()
         return response.Response(status=status.HTTP_204_NO_CONTENT)

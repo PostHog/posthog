@@ -43,6 +43,7 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 from products.data_modeling.backend.models.datawarehouse_saved_query_column_annotation import (
     DataWarehouseSavedQueryColumnAnnotation,
 )
+from products.endpoints.backend.models import Endpoint, EndpointVersion
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
     ExternalDataSchema,
@@ -1102,6 +1103,31 @@ class TestMetricNodeAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertTrue(Node.objects.filter(id=self.metric_node.id).exists())
+
+    @parameterized.expand(["update", "delete"])
+    def test_endpoint_nodes_cannot_be_changed_through_the_api(self, action):
+        endpoint = Endpoint.objects.create(name="test_endpoint", team=self.team, created_by=self.user)
+        EndpointVersion.objects.create(
+            endpoint=endpoint,
+            team=self.team,
+            version=1,
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            saved_query=self.saved_query,
+            created_by=self.user,
+        )
+
+        if action == "update":
+            response = self.client.patch(
+                f"{self.url}{self.view_node.id}/", data={"description": "changed"}, format="json"
+            )
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertFalse(
+                DataWarehouseSavedQueryColumnAnnotation.objects.filter(saved_query=self.saved_query).exists()
+            )
+        else:
+            response = self.client.delete(f"{self.url}{self.view_node.id}/")
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertTrue(Node.objects.filter(id=self.view_node.id).exists())
 
     def test_a_metric_node_cannot_be_retyped_to_table(self):
         # metric_id is read-only, so a retype to table would leave it set and reach

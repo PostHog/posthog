@@ -548,8 +548,80 @@ class TestSavedQuery(APIBaseTest):
             {"description": "Updated description"},
             format="json",
         )
-        self.assertEqual(response.status_code, 200, response.content)
+        expected_status = 403 if origin == DataWarehouseSavedQuery.Origin.ENDPOINT else 200
+        self.assertEqual(response.status_code, expected_status, response.content)
+        if origin == DataWarehouseSavedQuery.Origin.ENDPOINT:
+            with team_scope(self.team.id):
+                self.assertFalse(
+                    view.column_annotations.filter(column_name="", description="Updated description").exists()
+                )
         mock_report_user_action.assert_not_called()
+
+    def test_upsert_cannot_change_an_endpoint_view(self) -> None:
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="endpoint_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            origin=DataWarehouseSavedQuery.Origin.ENDPOINT,
+            created_by=self.user,
+        )
+
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/warehouse_saved_queries/",
+            {"name": view.name, "query": {"kind": "HogQLQuery", "query": "SELECT 2"}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403, response.content)
+        view.refresh_from_db()
+        self.assertEqual(view.query, {"kind": "HogQLQuery", "query": "SELECT 1"})
+
+    @parameterized.expand(
+        [
+            ("delete", "DELETE", ""),
+            ("materialize", "POST", "materialize/"),
+            ("revert materialization", "POST", "revert_materialization/"),
+            ("resume", "POST", "resume/"),
+        ]
+    )
+    def test_endpoint_view_cannot_be_changed_through_warehouse_actions(
+        self, _case: str, method: str, action_path: str
+    ) -> None:
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="endpoint_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            origin=DataWarehouseSavedQuery.Origin.ENDPOINT,
+            created_by=self.user,
+        )
+        url = f"/api/environments/{self.team.id}/warehouse_saved_queries/{view.id}/{action_path}"
+
+        with (
+            patch(
+                "products.data_warehouse.backend.presentation.views.saved_query.viewset.delete_saved_query_by_id"
+            ) as delete,
+            patch(
+                "products.data_warehouse.backend.presentation.views.saved_query.viewset.enable_saved_query_materialization"
+            ) as materialize,
+            patch(
+                "products.data_warehouse.backend.presentation.views.saved_query.viewset.disable_saved_query_materialization"
+            ) as revert_materialization,
+            patch("products.data_modeling.backend.facade.api.unsuspend_saved_query") as resume,
+        ):
+            if method == "DELETE":
+                response = self.client.delete(url)
+            else:
+                response = self.client.post(url, {}, format="json")
+
+        delete.assert_not_called()
+        materialize.assert_not_called()
+        revert_materialization.assert_not_called()
+        resume.assert_not_called()
+
+        self.assertEqual(response.status_code, 403, response.content)
+        view.refresh_from_db()
+        self.assertFalse(view.deleted)
+        self.assertFalse(view.is_materialized)
 
     @patch(
         "products.data_warehouse.backend.presentation.views.saved_query.editing.report_user_action",
@@ -1168,7 +1240,8 @@ class TestSavedQuery(APIBaseTest):
         self.assertFalse(DataWarehouseSavedQueryFolder.objects.filter(id=folder.id).exists())
 
         endpoint_view.refresh_from_db()
-        self.assertTrue(endpoint_view.deleted)
+        self.assertFalse(endpoint_view.deleted)
+        self.assertIsNone(endpoint_view.folder_id)
 
     def test_rename_folder(self):
         folder = DataWarehouseSavedQueryFolder.objects.create(team=self.team, name="Finance", created_by=self.user)
@@ -3721,6 +3794,33 @@ class TestSavedQuery(APIBaseTest):
         node = Node.objects.create(
             team=self.team,
             dag=DAG.objects.create(team=self.team, name="bulk_deleted_dag"),
+            saved_query=saved_query,
+            type=NodeType.MAT_VIEW,
+        )
+        mark_node_suspended(node, engine="clickhouse", reason="boom", job_id=str(uuid.uuid4()))
+        node.save()
+
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/warehouse_saved_queries/resume_schedules/",
+            {"view_ids": [str(saved_query.id)]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 202)
+        node.refresh_from_db()
+        self.assertNotEqual(suspension_state(node), {})
+
+    def test_resume_schedules_skips_an_endpoint_view(self):
+        saved_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="endpoint_suspended",
+            query={"kind": "HogQLQuery", "query": "select event as event from events LIMIT 100"},
+            origin=DataWarehouseSavedQuery.Origin.ENDPOINT,
+            created_by=self.user,
+        )
+        node = Node.objects.create(
+            team=self.team,
+            dag=DAG.objects.create(team=self.team, name="endpoint_suspended_dag"),
             saved_query=saved_query,
             type=NodeType.MAT_VIEW,
         )

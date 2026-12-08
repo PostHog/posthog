@@ -61,6 +61,7 @@ from products.data_modeling.backend.facade.api import (
     plan_model_rename,
     run_related_node_materializations,
 )
+from products.endpoints.backend.facade.api import saved_query_ids_with_endpoint_version
 from products.data_modeling.backend.facade.contracts import VIEW_ENGINE_ANNOTATIONS
 from products.data_modeling.backend.facade.flags import is_managed_viewset_enabled
 from products.data_modeling.backend.facade.models import (
@@ -97,6 +98,19 @@ class _CancelTarget:
 
 
 HAS_DEPENDENTS_CODE = "has_dependents"
+ENDPOINT_MANAGED_WRITE_ACTIONS = frozenset(
+    {
+        "create",
+        "update",
+        "partial_update",
+        "destroy",
+        "run",
+        "resume",
+        "revert_materialization",
+        "materialize",
+        "cancel",
+    }
+)
 
 
 class DependentsValidationError(serializers.ValidationError):
@@ -348,6 +362,15 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         if self.action == "list":
             return view_state.DataWarehouseSavedQueryMinimalSerializer
         return editing.DataWarehouseSavedQuerySerializer
+
+    def check_object_permissions(self, request, obj) -> None:
+        super().check_object_permissions(request, obj)
+        if self.action not in ENDPOINT_MANAGED_WRITE_ACTIONS or not isinstance(obj, DataWarehouseSavedQuery):
+            return
+        if obj.origin == DataWarehouseSavedQuery.Origin.ENDPOINT or obj.id in saved_query_ids_with_endpoint_version(
+            [obj.id]
+        ):
+            raise exceptions.PermissionDenied(editing.ENDPOINT_VIEW_MANAGED_DETAIL)
 
     def safely_get_queryset(self, queryset):
         base_queryset = (
@@ -709,10 +732,12 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         # the batch. Every skipped id looks the same from outside, whether it is absent, in another
         # project, deleted, or denied - the response would otherwise confirm that a model exists.
         candidates = list(
-            DataWarehouseSavedQuery.objects.filter(
-                id__in=serializer.validated_data["view_ids"], team_id=self.team_id
-            ).exclude(deleted=True)
+            DataWarehouseSavedQuery.objects.filter(id__in=serializer.validated_data["view_ids"], team_id=self.team_id)
+            .exclude(deleted=True)
+            .exclude(origin=DataWarehouseSavedQuery.Origin.ENDPOINT)
         )
+        endpoint_linked_ids = saved_query_ids_with_endpoint_version([candidate.id for candidate in candidates])
+        candidates = [candidate for candidate in candidates if candidate.id not in endpoint_linked_ids]
         self.user_access_control.preload_object_access_controls(cast(list[Model], candidates))
         for saved_query in candidates:
             if self.user_access_control.check_access_level_for_object(saved_query, "editor"):
