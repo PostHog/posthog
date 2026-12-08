@@ -952,6 +952,33 @@ function startCodeExchange(uiHost: string, authParams: ToolbarAuthParams, action
 
 const PKCE_TTL_MS = 10 * 60 * 1000 // 10 minutes
 
+/** Read and clear the stored PKCE verifier, returning it only if it is fresh and was issued for `uiHost`. */
+function takePkceVerifier(uiHost: string): string | null {
+    let pkceData: { verifier?: string; ts?: number; uiHost?: string } = {}
+    try {
+        pkceData = JSON.parse(localStorage.getItem(PKCE_STORAGE_KEY) || '{}')
+    } catch {
+        toolbarLogger.warn('auth', 'Failed to parse PKCE data from localStorage')
+    }
+    localStorage.removeItem(PKCE_STORAGE_KEY)
+
+    if (!pkceData.verifier) {
+        toolbarLogger.warn('auth', 'No PKCE verifier found, cannot exchange code')
+        return null
+    }
+    if (pkceData.ts && Date.now() - pkceData.ts > PKCE_TTL_MS) {
+        toolbarLogger.warn('auth', 'PKCE verifier expired')
+        return null
+    }
+    // The callback's launch params pick uiHost again, so the verifier only goes to the host sign-in started on.
+    if (canonicalizeUiHost(pkceData.uiHost) !== uiHost) {
+        toolbarPosthogJS.capture('toolbar oauth exchange', { status: 'error', error: 'uihost_mismatch' })
+        toolbarLogger.warn('auth', 'PKCE verifier was issued for a different uiHost, cannot exchange code')
+        return null
+    }
+    return pkceData.verifier
+}
+
 async function exchangeCodeForTokens(
     uiHost: string,
     { code, clientId, project }: ToolbarAuthParams,
@@ -965,29 +992,8 @@ async function exchangeCodeForTokens(
     }
     actions.setAuthStatus('authenticating')
 
-    let pkceData: { verifier?: string; ts?: number; uiHost?: string } = {}
-    try {
-        const raw = localStorage.getItem(PKCE_STORAGE_KEY)
-        pkceData = JSON.parse(raw || '{}')
-    } catch {
-        toolbarLogger.warn('auth', 'Failed to parse PKCE data from localStorage')
-    }
-    localStorage.removeItem(PKCE_STORAGE_KEY)
-
-    if (!pkceData.verifier) {
-        toolbarLogger.warn('auth', 'No PKCE verifier found, cannot exchange code')
-        actions.setAuthStatus('idle')
-        return false
-    }
-    if (pkceData.ts && Date.now() - pkceData.ts > PKCE_TTL_MS) {
-        toolbarLogger.warn('auth', 'PKCE verifier expired')
-        actions.setAuthStatus('idle')
-        return false
-    }
-    // The callback's launch params pick uiHost again, so the verifier only goes to the host sign-in started on.
-    if (canonicalizeUiHost(pkceData.uiHost) !== uiHost) {
-        toolbarPosthogJS.capture('toolbar oauth exchange', { status: 'error', error: 'uihost_mismatch' })
-        toolbarLogger.warn('auth', 'PKCE verifier was issued for a different uiHost, cannot exchange code')
+    const verifier = takePkceVerifier(uiHost)
+    if (!verifier) {
         actions.setAuthStatus('idle')
         return false
     }
@@ -997,7 +1003,7 @@ async function exchangeCodeForTokens(
     // and logs, never reported to error tracking.
     const startTime = performance.now()
     try {
-        const res = await requestOAuthTokens({ uiHost, code, clientId, verifier: pkceData.verifier })
+        const res = await requestOAuthTokens({ uiHost, code, clientId, verifier })
         const access = res.accessToken
         const refresh = res.refreshToken
         // A refresh token is optional: impersonation-minted tokens are refresh-less by design
