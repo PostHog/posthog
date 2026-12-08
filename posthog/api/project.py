@@ -29,7 +29,7 @@ from posthog.api.tagged_item import TaggedItemSerializerMixin
 # expected to move project-side (or to a neutral module) in a later PR once /api/environments/ is retired —
 # project.py must NOT depend on the team API package at that point. The parity *logic* (config writes, retention check,
 # and the team-config actions) is defined locally below rather than imported, so it survives that removal.
-from posthog.api.team import query_modifiers, session_recording_settings
+from posthog.api.team import new_team_fields, query_modifiers, session_recording_settings
 from posthog.api.team.conversations_settings import (
     LOCKED_CONVERSATIONS_COLUMNS,
     ConversationsSettingsField,
@@ -88,7 +88,6 @@ from posthog.decorators import disallow_if_impersonated
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.filters import PhraseSearchFilter
-from posthog.geoip import get_geoip_properties
 from posthog.helpers.impersonation import is_impersonated
 from posthog.ip_restrictions import enforce_ip_restrictions, get_ip_blocked_organization_ids
 from posthog.models import User
@@ -137,7 +136,7 @@ from posthog.project_creation_limits import (
 )
 from posthog.scopes.catalog import APIScopeObjectOrNotSupported
 from posthog.user_permissions import UserPermissions, UserPermissionsSerializerMixin
-from posthog.utils import get_instance_realm, get_ip_address, get_week_start_for_country_code
+from posthog.utils import get_instance_realm
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.access_control.backend.facade.user_access_control import (
@@ -1228,25 +1227,9 @@ class ProjectBackwardCompatSerializer(
         serializers.raise_errors_on_nested_writes("create", self, validated_data)
         request = self.context["request"]
 
-        if "session_recording_retention_period" in validated_data:
-            session_recording_settings.verify_session_recording_retention_entitlement(
-                self.context["view"].organization, validated_data["session_recording_retention_period"]
-            )
-
-        if "week_start_day" not in validated_data:
-            country_code = get_geoip_properties(get_ip_address(request)).get("$geoip_country_code", None)
-            if country_code:
-                week_start_day_for_user_ip_location = get_week_start_for_country_code(country_code)
-                # get_week_start_for_country_code() also returns 6 for countries where the week starts on Saturday,
-                # but ClickHouse doesn't support Saturday as the first day of the week, so we fall back to Sunday
-                validated_data["week_start_day"] = 1 if week_start_day_for_user_ip_location == 1 else 0
-
-        if "session_recording_masking_config" in validated_data:
-            validated_data["session_recording_masking_config"] = (
-                session_recording_settings.merge_session_recording_masking_config(
-                    validated_data["session_recording_masking_config"], None
-                )
-            )
+        new_team_fields.prepare_new_team_fields(
+            validated_data, organization=self.context["view"].organization, request=request
+        )
 
         team_fields: dict[str, Any] = {}
         for field_name in validated_data.copy():  # Copy to avoid iterating over a changing dict
@@ -1306,11 +1289,7 @@ class ProjectBackwardCompatSerializer(
         conversations_lock_applied = patch_conversations_settings or "conversations_enabled" in validated_data
 
         team = instance.passthrough_team
-        # Before any write: update() runs without a transaction, so a refusal must not follow partial writes.
-        if "session_recording_retention_period" in validated_data:
-            session_recording_settings.verify_session_recording_retention_entitlement(
-                team.organization, validated_data["session_recording_retention_period"]
-            )
+        session_recording_settings.verify_session_recording_retention_entitlement(team.organization, validated_data)
 
         team_before_update = team.__dict__.copy()
         if "home_tab_dashboard" in validated_data:

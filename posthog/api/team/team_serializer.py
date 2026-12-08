@@ -18,7 +18,6 @@ from posthog import cloud_utils
 from posthog.api.utils import validate_authorized_url_wildcards
 from posthog.auth import WorkloadAccessTokenAuthentication
 from posthog.constants import AvailableFeature
-from posthog.geoip import get_geoip_properties
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Detail, dict_changes_between, log_activity
@@ -40,7 +39,7 @@ from posthog.models.team.team_caching import set_team_in_cache
 from posthog.models.utils import UUIDT
 from posthog.permissions import request_subject
 from posthog.user_permissions import UserPermissionsSerializerMixin
-from posthog.utils import get_instance_region, get_ip_address, get_week_start_for_country_code
+from posthog.utils import get_instance_region
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.authorization.backend.facade import api as authorization
@@ -63,6 +62,7 @@ from . import (
     conversations_settings,
     live_events,
     marketing_config,
+    new_team_fields,
     query_modifiers,
     session_recording_settings,
     settings_validation,
@@ -649,25 +649,9 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
         validated_data["project_id"] = self.context["project_id"]
         serializers.raise_errors_on_nested_writes("create", self, validated_data)
 
-        if "session_recording_retention_period" in validated_data:
-            session_recording_settings.verify_session_recording_retention_entitlement(
-                self.context["view"].organization, validated_data["session_recording_retention_period"]
-            )
-
-        if "week_start_day" not in validated_data:
-            country_code = get_geoip_properties(get_ip_address(request)).get("$geoip_country_code", None)
-            if country_code:
-                week_start_day_for_user_ip_location = get_week_start_for_country_code(country_code)
-                # get_week_start_for_country_code() also returns 6 for countries where the week starts on Saturday,
-                # but ClickHouse doesn't support Saturday as the first day of the week, so we fall back to Sunday
-                validated_data["week_start_day"] = 1 if week_start_day_for_user_ip_location == 1 else 0
-
-        if "session_recording_masking_config" in validated_data:
-            validated_data["session_recording_masking_config"] = (
-                session_recording_settings.merge_session_recording_masking_config(
-                    validated_data["session_recording_masking_config"], None
-                )
-            )
+        new_team_fields.prepare_new_team_fields(
+            validated_data, organization=self.context["view"].organization, request=request
+        )
 
         team = Team.objects.create_with_data(
             initiating_user=request.user,
@@ -694,11 +678,7 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
         return team
 
     def update(self, instance: Team, validated_data: dict[str, Any]) -> Team:
-        # Before any write: update() runs without a transaction, so a refusal must not follow partial writes.
-        if "session_recording_retention_period" in validated_data:
-            session_recording_settings.verify_session_recording_retention_entitlement(
-                instance.organization, validated_data["session_recording_retention_period"]
-            )
+        session_recording_settings.verify_session_recording_retention_entitlement(instance.organization, validated_data)
 
         before_update = instance.__dict__.copy()
         # The settings patch persisted under lock below must not be written again from the

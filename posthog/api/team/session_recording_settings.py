@@ -268,19 +268,17 @@ def validate_session_recording_retention_period(value: Any) -> Literal["30d", "9
     return value
 
 
-def verify_session_recording_retention_entitlement(organization: Organization, retention_period: str) -> None:
-    """Refuse a retention period longer than the organization's plan allows, on create and on update alike."""
-    # Only Cloud billing sets a retention limit. Self-hosted organizations have no limit to check, and new
-    # self-hosted projects already default to the longest period.
-    if not is_cloud():
+def verify_session_recording_retention_entitlement(organization: Organization, validated_data: dict[str, Any]) -> None:
+    """Refuse a requested retention period longer than the organization's plan allows."""
+    retention_period = validated_data.get("session_recording_retention_period")
+    # Only Cloud billing sets a retention limit; self-hosted projects default to the longest period.
+    if retention_period is None or not is_cloud():
         return
 
     retention_feature = organization.get_available_feature(AvailableFeature.SESSION_REPLAY_DATA_RETENTION)
-    # A Cloud organization whose plan grants no retention, for example before billing first syncs, gets the
-    # shortest period, so a missing entitlement refuses longer periods instead of failing the request.
+    # No entitlement yet, for example before billing first syncs, means the shortest period, not a 500.
     highest_retention_entitlement = parse_feature_to_entitlement(retention_feature) or VALID_RETENTION_PERIODS[0]
 
-    # Should be validated already, but let's be extra sure to avoid IndexErrors below
     if not validate_retention_period(retention_period):
         raise exceptions.ValidationError(  # HTTP 400
             f"Must provide a valid retention period. Options are: {VALID_RETENTION_PERIODS}."
