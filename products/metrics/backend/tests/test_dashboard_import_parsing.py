@@ -916,17 +916,44 @@ def test_dropped_panels_leave_no_gap(
 
 
 @pytest.mark.parametrize(
-    "edited, expected",
+    "unchanged, templated, edited, expected",
     [
-        pytest.param('median(up{job="api"})', 'median(up{job="$job"})', id="unchanged"),
         pytest.param(
+            'median(up{job="api"})',
+            'median(up{job="$job"})',
+            'median(up{job="api"})',
+            'median(up{job="$job"})',
+            id="unchanged",
+        ),
+        pytest.param(
+            'median(up{job="api"})',
+            'median(up{job="$job"})',
             'quantile(0.5,\n  up{job="api", env="prod"})',
             'quantile(0.5,\n  up{job="$job", env="prod"})',
             id="edited_around_the_value",
         ),
-        pytest.param('median(up{job="web"})', None, id="edited_value"),
-        pytest.param("median(up)", None, id="removed_value"),
+        pytest.param(
+            'median(up{job="api"})', 'median(up{job="$job"})', 'median(up{job="web"})', None, id="edited_value"
+        ),
+        pytest.param('median(up{job="api"})', 'median(up{job="$job"})', "median(up)", None, id="removed_value"),
+        pytest.param(
+            'up{job="api"}', 'up{job="$job"}', 'up{job="web", env="api"}', None, id="value_moved_to_another_label"
+        ),
+        pytest.param(
+            'up{env="x"}',
+            'up{job=~"$job", env="x"}',
+            'sum(up{env="x"})',
+            'sum(up{job=~"$job", env="x"})',
+            id="all_matcher",
+        ),
+        pytest.param(
+            " or ".join(['up{job="api"}'] * 400),
+            " or ".join(['up{job="$job"}'] * 400),
+            "sum(" + " or ".join(['up{job="api"}'] * 400) + ")",
+            None,
+            id="too_long",
+        ),
     ],
 )
-def test_carry_variable_references(edited: str, expected: str | None) -> None:
-    assert carry_variable_references('median(up{job="api"})', 'median(up{job="$job"})', edited) == expected
+def test_carry_variable_references(unchanged: str, templated: str, edited: str, expected: str | None) -> None:
+    assert carry_variable_references(unchanged, templated, edited) == expected

@@ -18,6 +18,9 @@ from products.metrics.backend.promql import CLAUSE_LABEL
 
 TokenKind = Literal["space", "string", "number", "ident", "variable", "punct"]
 
+MAX_CARRIED_TOKENS = 1500
+_CARRIED_CONTEXT = 2
+
 _TOKEN_RE = re.compile(
     r"""
     (?P<space>\s+|\#[^\n]*)
@@ -261,9 +264,14 @@ def carry_variable_references(unchanged: str, templated: str, edited: str) -> st
     """Put the variable references of `templated` into `edited`, an edit of `unchanged`.
 
     `templated` is `unchanged` with variable references in place of their values. None when the edit changes
-    a place where a value went in.
+    a place where a value went in or the tokens around it, or when the expressions are too long to compare.
     """
+    if edited == unchanged:
+        return templated
     original, with_references, changed = (_significant(tokenize(expr)) for expr in (unchanged, templated, edited))
+    # SequenceMatcher is quadratic in the worst case, and a panel can have many targets.
+    if max(len(original), len(with_references), len(changed)) > MAX_CARRIED_TOKENS:
+        return None
     original_texts = [token.text for token in original]
     sites = [
         opcode
@@ -272,17 +280,26 @@ def carry_variable_references(unchanged: str, templated: str, edited: str) -> st
         ).get_opcodes()
         if opcode[0] != "equal"
     ]
-    kept = SequenceMatcher(None, original_texts, [token.text for token in changed], autojunk=False)
-    blocks = kept.get_matching_blocks()
+    blocks = SequenceMatcher(
+        None, original_texts, [token.text for token in changed], autojunk=False
+    ).get_matching_blocks()
     replacements: list[tuple[int, int, str]] = []
     for _tag, i1, i2, j1, j2 in sites:
-        block = next((block for block in blocks if block.a <= i1 and i2 <= block.a + block.size), None)
-        if i1 == i2 or j1 == j2 or block is None:
+        # The label name and the operator before a value must also be unchanged, so a value that the edit moved
+        # to another label does not get the reference.
+        first, last = max(0, i1 - _CARRIED_CONTEXT), min(len(original), i2 + (i1 == i2))
+        block = next((block for block in blocks if block.a <= first and last <= block.a + block.size), None)
+        if j1 == j2 or block is None:
             return None
         k1 = block.b + i1 - block.a
-        k2 = k1 + i2 - i1
-        text = templated[with_references[j1].start : with_references[j2 - 1].end]
-        replacements.append((changed[k1].start, changed[k2 - 1].end, text))
+        if i1 == i2:
+            # A matcher that matches everything is left out of `unchanged`, but `templated` keeps its reference.
+            end = with_references[j2].start if j2 < len(with_references) else len(templated)
+            start = changed[k1].start if k1 < len(changed) else len(edited)
+            replacements.append((start, start, templated[with_references[j1].start : end]))
+        else:
+            text = templated[with_references[j1].start : with_references[j2 - 1].end]
+            replacements.append((changed[k1].start, changed[k1 + i2 - i1 - 1].end, text))
     for start, end, text in reversed(replacements):
         edited = edited[:start] + text + edited[end:]
     return edited
