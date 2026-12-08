@@ -5,7 +5,9 @@ import { limitTaxonomyLoadProperties } from './taxonomyLoadUrlRedaction'
 const SENT = {
     kind: 'event',
     token: 'phc_test',
+    distinct_id: 'user-1',
     $session_id: 'session',
+    $device_id: 'device',
     $groups: { project: 'p1', organization: 'o1', instance: 'https://posthog.internal.example' },
     $current_url: 'https://app.example.com/project/1/dashboard/2?query_filters=a%40example.com',
     $pathname: '/project/1/person/a%40example.com',
@@ -28,8 +30,9 @@ describe('limitTaxonomyLoadProperties', () => {
             {
                 kind: 'event',
                 token: 'phc_test',
-                $session_id: 'session',
                 $groups: { project: 'p1', organization: 'o1' },
+                distinct_id: 'event-uuid',
+                $process_person_profile: false,
                 $ip: '127.0.0.1',
                 $geoip_disable: true,
             },
@@ -39,6 +42,7 @@ describe('limitTaxonomyLoadProperties', () => {
     ])('sends %s with %o', (event, expected, expectedSet) => {
         const result = limitTaxonomyLoadProperties({
             event,
+            uuid: 'event-uuid',
             properties: SENT,
             $set: SET,
         } as unknown as CaptureResult)

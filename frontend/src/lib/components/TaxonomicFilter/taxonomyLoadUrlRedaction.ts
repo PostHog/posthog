@@ -14,17 +14,11 @@ const KEPT_PROPERTIES = new Set([
     'result_size',
     'scene',
     'token',
-    'distinct_id',
-    '$session_id',
-    '$window_id',
-    '$device_id',
     '$insert_id',
     '$time',
     '$lib',
     '$lib_version',
     '$groups',
-    '$process_person_profile',
-    '$is_identified',
     '$browser',
     '$os',
     '$device_type',
@@ -45,10 +39,18 @@ export const limitTaxonomyLoadProperties: BeforeSendFn = (event) => {
     // Only the event itself goes out, so the SDK's `$set` and `$set_once` profile updates stay off it.
     // Ingestion stores the request IP as `$ip` only when the event sends none, so a loopback placeholder keeps the
     // real IP off the event. Capture uses the same placeholder for internal events.
+    // The user, session, window and device IDs are dropped, and the event's own ID stands in for the distinct ID with
+    // person processing off, so a timing sample cannot be linked to a person or a session.
     return {
         event: event.event,
         uuid: event.uuid,
         timestamp: event.timestamp,
-        properties: { ...properties, $ip: '127.0.0.1', $geoip_disable: true },
+        properties: {
+            ...properties,
+            distinct_id: event.uuid,
+            $process_person_profile: false,
+            $ip: '127.0.0.1',
+            $geoip_disable: true,
+        },
     }
 }
