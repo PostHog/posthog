@@ -17,6 +17,7 @@ import {
 } from '../src/expressions.ts'
 import {
     type Outcome,
+    type RawJob,
     type Scenario,
     type StepStub,
     type Workflow,
@@ -3124,18 +3125,30 @@ describe('master schema artifact fallback', () => {
         ['ci-mcp.yml', 'integration-tests'],
     ] as const
 
-    it.each(fallbacks)('%s looks the dump up in a job that runs no pull request code', (file) => {
-        const job = workflow(file).jobs['master-schema-fallback']
-        const steps = flattenSteps(job?.steps)
-        expect((job as { permissions?: unknown } | undefined)?.permissions).toEqual({
-            contents: 'read',
-            actions: 'read',
-        })
+    const readOnly = { contents: 'read', actions: 'read' }
+    const permissions = (job: RawJob | undefined): unknown => (job as { permissions?: unknown } | undefined)?.permissions
+
+    it('looks the dump up in a job that runs no pull request code', () => {
+        const callee = workflow('_master-schema-fallback.yml')
+        const jobs = Object.values(callee.jobs)
+        expect(jobs).toHaveLength(1)
+        expect((callee as { permissions?: unknown }).permissions).toEqual(readOnly)
+        expect(permissions(jobs[0])).toEqual(readOnly)
+        const steps = flattenSteps(jobs[0]?.steps)
         expect(steps[0]?.with?.ref).toBe('master')
         for (const step of steps) {
             const uses = String(step.uses ?? '')
             expect(uses === '' || /@[0-9a-f]{40}$/.test(uses), uses).toBe(true)
         }
+    })
+
+    it.each(fallbacks)('%s calls the lookup with read-only permissions and the backend cache epoch', (file) => {
+        const job = workflow(file).jobs['master-schema-fallback'] as
+            | (RawJob & { with?: Record<string, unknown> })
+            | undefined
+        expect(job?.uses).toBe('./.github/workflows/_master-schema-fallback.yml')
+        expect(permissions(job)).toEqual(readOnly)
+        expect(job?.with?.epoch).toBe(workflow(DEPOT_BACKEND).env?.SCHEMA_CACHE_EPOCH)
     })
 
     it.each(fallbacks)('%s %s takes the dump without a token and without waiting on the lookup', (file, testJob) => {

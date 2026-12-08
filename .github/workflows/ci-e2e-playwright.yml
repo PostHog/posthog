@@ -625,78 +625,20 @@ jobs:
                   if-no-files-found: ignore
 
     # Finds the newest master schema dump that the playwright job's checkout can migrate forward
-    # from, for when both exact schema cache keys miss, and hands it over as an artifact of this run.
-    # A job of its own so that the token that lists and downloads the mirror's artifacts reaches only
-    # master's copy of the selection script and pinned actions, never pull request code. Nothing waits
-    # on it: it starts with select-specs and finishes before playwright reaches its restore step.
+    # from, for when both exact schema cache keys miss. Nothing waits on it: it starts with
+    # select-specs and finishes before playwright reaches its restore step.
     master-schema-fallback:
         name: Find master schema fallback
         needs: [changes]
         if: needs.changes.outputs.shouldRun == 'true'
-        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-        timeout-minutes: 5
         permissions:
             contents: read
             actions: read
-        steps:
-            # Only master code runs in this job, so the checkout keeps its credentials: the selection
-            # fetches single commits and blobs, and a private copy of the repository refuses an
-            # anonymous fetch.
-            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-              with:
-                  ref: master
-                  filter: blob:none
-                  sparse-checkout: .github/scripts/master_schema_cache.py
-                  sparse-checkout-cone-mode: false
-
-            - name: Select master schema artifact
-              id: select
-              continue-on-error: true
-              timeout-minutes: 3
-              env:
-                  GH_TOKEN: ${{ github.token }}
-                  REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-                  # Keep in sync with SCHEMA_CACHE_EPOCH in .depot/workflows/ci-backend.yml.
-                  SCHEMA_CACHE_EPOCH: v2
-              run: >-
-                  python3 .github/scripts/master_schema_cache.py
-                  --repository . --epoch "$SCHEMA_CACHE_EPOCH"
-                  select-artifact --revision "$REVISION"
-
-            - name: Download master schema artifact
-              id: download
-              if: steps.select.outputs.artifact_id != ''
-              continue-on-error: true
-              timeout-minutes: 2
-              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-              with:
-                  artifact-ids: ${{ steps.select.outputs.artifact_id }}
-                  run-id: ${{ steps.select.outputs.run_id }}
-                  github-token: ${{ github.token }}
-                  path: ${{ runner.temp }}/master-schema-fallback
-
-            # The playwright job tells a finished lookup from a pending one by this artifact, so it is
-            # uploaded even when there is no dump to hand over.
-            - name: Record the selection
-              if: ${{ !cancelled() }}
-              env:
-                  DOWNLOAD: ${{ steps.download.outcome }}
-                  SOURCE: ${{ steps.select.outputs.source }}
-              run: |
-                  mkdir -p "$RUNNER_TEMP/master-schema-fallback"
-                  if [ "$DOWNLOAD" != success ] || ! gunzip -t "$RUNNER_TEMP/master-schema-fallback/schema.sql.gz"; then
-                      rm -f "$RUNNER_TEMP/master-schema-fallback/schema.sql.gz"
-                      SOURCE=none
-                  fi
-                  echo "$SOURCE" > "$RUNNER_TEMP/master-schema-fallback/source"
-
-            - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-              if: ${{ !cancelled() }}
-              with:
-                  name: master-schema-fallback
-                  path: ${{ runner.temp }}/master-schema-fallback
-                  retention-days: 1
-                  overwrite: true
+        uses: ./.github/workflows/_master-schema-fallback.yml
+        with:
+            revision: ${{ github.event.pull_request.head.sha || github.sha }}
+            # Keep in sync with SCHEMA_CACHE_EPOCH in .depot/workflows/ci-backend.yml.
+            epoch: v2
 
     playwright:
         name: Playwright E2E tests
