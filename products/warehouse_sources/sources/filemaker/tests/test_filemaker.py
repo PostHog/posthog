@@ -1,4 +1,5 @@
 import datetime
+import dataclasses
 from typing import Any
 
 import pytest
@@ -12,8 +13,13 @@ from products.warehouse_sources.sources.filemaker.filemaker import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.filemaker.source import FileMakerSource
-from products.warehouse_sources.sources.sdk import IntegrationAccountListingError
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+from products.warehouse_sources.sources.sdk import ExternalDataSchemaSyncType, IntegrationAccountListingError
+from products.warehouse_sources.sources.sdk.testing import (
+    ScriptedResponse,
+    SourceDriver,
+    scripted_network,
+    source_inputs,
+)
 
 HOST = "https://fms.example.com"
 OTTO_ROOT = "/otto/fmi/odata/v4/Sales"
@@ -77,6 +83,35 @@ def _order(rowid: int, modified: str = "2026-06-18T15:56:11Z") -> dict[str, Any]
         "CreationTimestamp": "2026-06-01T09:00:00Z",
         "ModificationTimestamp": modified,
     }
+
+
+class _NoResume:
+    def can_resume(self) -> bool:
+        return False
+
+    def save_state(self, state: FileMakerResumeConfig) -> None:
+        pass
+
+
+def _first_page_request(**changes: Any) -> Any:
+    inputs = dataclasses.replace(
+        source_inputs(
+            "orders",
+            incremental_field="ModificationTimestamp",
+            db_incremental_field_last_value="2026-06-01T00:00:00Z",
+        ),
+        **changes,
+    )
+    with scripted_network([ScriptedResponse(json=METADATA), _page(_order(1))]) as network:
+        response = filemaker.filemaker_source(
+            host=HOST,
+            auth=FileMakerAuth(uses_otto=True, api_key="dk_secret"),
+            database="Sales",
+            inputs=inputs,
+            resumable_source_manager=_NoResume(),  # type: ignore[arg-type]
+        )
+        list(response.items())
+    return network.requests_log[1]
 
 
 @pytest.fixture(autouse=True)
@@ -157,6 +192,23 @@ class TestIncremental:
         assert result.response is not None
         assert result.response.sort_mode == "asc"
 
+    @pytest.mark.parametrize(
+        ("sync_type", "operator"),
+        [
+            (ExternalDataSchemaSyncType.INCREMENTAL, "ge"),
+            # Append never merges on the key, so re-reading the boundary rows would duplicate them.
+            (ExternalDataSchemaSyncType.APPEND, "gt"),
+        ],
+    )
+    def test_the_lower_bound_includes_the_boundary_only_when_rows_merge(
+        self, sync_type: ExternalDataSchemaSyncType, operator: str
+    ) -> None:
+        request = _first_page_request(sync_type=sync_type)
+
+        assert request.param("$filter") == (
+            f'"ModificationTimestamp" ne null and "ModificationTimestamp" {operator} 2026-06-01T00:00:00Z'
+        )
+
     def test_timestamp_pages_continue_after_the_last_timestamp_and_rowid(self) -> None:
         result = _driver().run(
             "orders",
@@ -179,15 +231,10 @@ class TestIncremental:
             last_rowid=3, last_incremental_value="2026-06-18T15:56:12Z"
         )
 
-    def test_picked_columns_keep_the_keyset_and_cursor_fields(self) -> None:
-        table = filemaker.parse_metadata(METADATA)["orders"]
+    def test_picked_columns_keep_the_keyset_cursor_and_primary_key_fields(self) -> None:
+        request = _first_page_request(enabled_columns=["placed on", "id"])
 
-        assert filemaker.resolve_select(table, ["id"], "ModificationTimestamp") == [
-            "id",
-            "ROWID",
-            "ROWMODID",
-            "ModificationTimestamp",
-        ]
+        assert request.param("$select") == ('"id","placed on","ROWID","ROWMODID","ModificationTimestamp","serial"')
 
 
 class TestRowShaping:
@@ -239,6 +286,28 @@ class TestDiscovery:
         assert not any(f.get("recommended") for f in fields[1:])
         assert schemas["order lines"].columns[0] == ("sku", "text", True)
         assert schemas["order lines"].detected_primary_keys == ["ROWID"]
+
+    def test_metadata_that_expands_past_the_column_limit_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Many entity sets can point at one wide type, so a small `$metadata` expands per set.
+        namespace = dict(METADATA["Sales"])
+        for index in range(3):
+            namespace[f"orders copy {index}"] = {"$Kind": "EntitySet", "$Type": "Sales.orders_"}
+        monkeypatch.setattr(filemaker, "MAX_DISCOVERED_COLUMNS", 20)
+
+        with pytest.raises(filemaker.FileMakerODataError, match="more than 20 columns"):
+            filemaker.parse_metadata({**METADATA, "Sales": namespace})
+
+
+class TestTransport:
+    def test_a_redirect_body_is_bounded_by_the_byte_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(filemaker, "MAX_RESPONSE_BYTES", 16)
+        redirect = ScriptedResponse(status=302, headers={"Location": f"{HOST}/elsewhere"}, body=b"x" * 64)
+
+        with scripted_network([redirect]) as network:
+            with pytest.raises(ValueError, match="exceeded the 16-byte limit"):
+                filemaker.list_databases(HOST, FileMakerAuth(uses_otto=True, api_key="dk_secret"))
+
+        assert len(network.requests_log) == 1
 
 
 class TestValidateCredentials:

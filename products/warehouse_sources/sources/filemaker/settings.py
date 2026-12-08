@@ -44,3 +44,5 @@ READ_TIMEOUT_SECONDS = 60.0
 READ_DEADLINE_SECONDS = 300.0
 MAX_RESPONSE_BYTES = 200 * 1024 * 1024
 RESPONSE_READ_CHUNK_BYTES = 64 * 1024
+# Upper bound on the columns of all tables in one database's `$metadata`, summed over tables.
+MAX_DISCOVERED_COLUMNS = 250_000

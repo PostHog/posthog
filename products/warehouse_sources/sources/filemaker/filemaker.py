@@ -27,6 +27,7 @@ from products.warehouse_sources.sources.filemaker.settings import (
     CONNECT_TIMEOUT_SECONDS,
     CONTAINER_EDM_TYPES,
     EDM_TYPE_LABELS,
+    MAX_DISCOVERED_COLUMNS,
     MAX_RESPONSE_BYTES,
     ODATA_PATH,
     OTTO_ODATA_PATH,
@@ -39,6 +40,7 @@ from products.warehouse_sources.sources.filemaker.settings import (
     ROWMODID,
 )
 from products.warehouse_sources.sources.sdk import (
+    ExternalDataSchemaSyncType,
     IncrementalField,
     IncrementalFieldType,
     ResumableSourceManager,
@@ -221,6 +223,11 @@ class _BoundedSession(_NoRedirectSession):
         response._content_consumed = True  # type: ignore[attr-defined]
         return response
 
+    def get_redirect_target(self, resp: Response) -> None:
+        # With redirects off, `requests` still prepares the next hop for any 3xx with a Location,
+        # and reads the whole body into memory to do it, before `_read_capped` can bound it.
+        return None
+
 
 def _read_capped(response: Response) -> bytes:
     result: dict[str, Any] = {}
@@ -366,17 +373,30 @@ def parse_metadata(document: Any) -> dict[str, FileMakerTable]:
     namespace_name, namespace = namespaces[0]
 
     tables: dict[str, FileMakerTable] = {}
+    # Many table occurrences can share one entity type, so each type's columns are built once.
+    columns_by_type: dict[str, tuple[FileMakerColumn, ...]] = {}
+    total_columns = 0
     prefix = f"{namespace_name}."
     for set_name, type_ref in _entity_sets(namespace).items():
         type_name = type_ref[len(prefix) :] if type_ref.startswith(prefix) else type_ref.rsplit(".", 1)[-1]
         entity_type = namespace.get(type_name)
         if not isinstance(entity_type, dict):
             continue
+        if type_name not in columns_by_type:
+            columns_by_type[type_name] = _columns(entity_type)
+        columns = columns_by_type[type_name]
+        # Discovery lists the columns of every table, so a small `$metadata` that points many sets
+        # at one wide type would otherwise expand into a very large schema response.
+        total_columns += len(columns)
+        if total_columns > MAX_DISCOVERED_COLUMNS:
+            raise FileMakerODataError(
+                f"FileMaker $metadata lists more than {MAX_DISCOVERED_COLUMNS} columns across its tables"
+            )
         key = entity_type.get("$Key")
         comment = entity_type.get("@FMComment")
         tables[set_name] = FileMakerTable(
             name=set_name,
-            columns=_columns(entity_type),
+            columns=columns,
             key=tuple(str(field) for field in key) if isinstance(key, list) else (),
             comment=str(comment) if comment else None,
         )
@@ -509,6 +529,7 @@ def build_page_query(
     lower_bound: Any,
     after_rowid: int | None,
     after_value: str | None,
+    is_append: bool = False,
 ) -> str:
     """The query for one page, walked with a keyset so that no page depends on an offset.
 
@@ -525,9 +546,11 @@ def build_page_query(
             last = _odata_timestamp(after_value)
             filters.append(f"({field} gt {last} or ({field} eq {last} and {ROWID} gt {after_rowid}))")
         elif lower_bound is not None:
-            # `ge`, not `gt`: a record saved in the same second as the last sync ended must not be
-            # skipped. The merge on the primary key absorbs the rows read twice.
-            filters.append(f"{field} ge {_odata_timestamp(lower_bound)}")
+            # An incremental sync uses `ge`, so a record saved in the same second as the last sync
+            # ended is not skipped, and the merge on the primary key absorbs the rows read twice.
+            # An append sync never merges, so it uses `gt` to not add the boundary rows again.
+            operator = "gt" if is_append else "ge"
+            filters.append(f"{field} {operator} {_odata_timestamp(lower_bound)}")
         orderby = f"{field},{ROWID}"
     else:
         start = after_rowid
@@ -570,7 +593,10 @@ def _row_shaper(table: FileMakerTable) -> Callable[[dict[str, Any]], dict[str, A
 
 
 def resolve_select(
-    table: FileMakerTable, enabled_columns: list[str] | None, incremental_field: str | None = None
+    table: FileMakerTable,
+    enabled_columns: list[str] | None,
+    incremental_field: str | None = None,
+    primary_keys: list[str] | None = None,
 ) -> list[str] | None:
     """The `$select` list, or None to let FileMaker return every field.
 
@@ -586,9 +612,10 @@ def resolve_select(
         names = [column.name for column in syncable]
     else:
         return None
-    # ROWID is the keyset, and the incremental timestamp is read from each row, so both stay.
-    required = [ROWID, ROWMODID, *([incremental_field] if incremental_field else [])]
-    return [*names, *(column for column in required if column not in names)]
+    # ROWID is the keyset, the incremental timestamp is read from each row, and the merge matches
+    # rows on the primary key, so all of them stay when the user turns their columns off.
+    required = [ROWID, ROWMODID, *([incremental_field] if incremental_field else []), *(primary_keys or [])]
+    return [*names, *(column for column in dict.fromkeys(required) if column not in names)]
 
 
 def iter_rows(
@@ -602,6 +629,7 @@ def iter_rows(
     lower_bound: Any,
     resumable_source_manager: ResumableSourceManager[FileMakerResumeConfig],
     logger: FilteringBoundLogger,
+    is_append: bool = False,
 ) -> Iterator[list[dict[str, Any]]]:
     root = database_root(host, auth, database)
     url = f"{root}/{quote(table.name, safe='')}"
@@ -623,6 +651,7 @@ def iter_rows(
             lower_bound=lower_bound,
             after_rowid=after_rowid,
             after_value=after_value,
+            is_append=is_append,
         )
         data = _get_json(session, f"{url}?{query}")
         rows = data.get("value") if isinstance(data, dict) else None
@@ -675,7 +704,8 @@ def filemaker_source(
             raise FileMakerODataError(f"{FIELD_NOT_FOUND_ERROR}: {incremental_field!r} is not in {table.name!r}")
         lower_bound = inputs.db_incremental_field_last_value
 
-    select = resolve_select(table, inputs.enabled_columns, incremental_field)
+    primary_keys = list(inputs.primary_keys) if inputs.primary_keys else primary_keys_for(table)
+    select = resolve_select(table, inputs.enabled_columns, incremental_field, primary_keys)
 
     return SourceResponse(
         name=inputs.schema_name,
@@ -689,8 +719,9 @@ def filemaker_source(
             lower_bound=lower_bound,
             resumable_source_manager=resumable_source_manager,
             logger=inputs.logger,
+            is_append=inputs.sync_type == ExternalDataSchemaSyncType.APPEND,
         ),
-        primary_keys=list(inputs.primary_keys) if inputs.primary_keys else primary_keys_for(table),
+        primary_keys=primary_keys,
         # Every read orders by the incremental field (or ROWID), ascending.
         sort_mode="asc",
     )

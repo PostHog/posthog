@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { FormContext } from 'kea-forms'
+import { FieldNameType, FormContext } from 'kea-forms'
 import { useContext, useEffect, useMemo, useRef } from 'react'
 
 import { LemonInput } from '@posthog/lemon-ui'
@@ -87,15 +87,30 @@ export function CredentialAccountSelector(props: CredentialAccountSelectorProps)
     if (!formContext.logic) {
         return <AccountTextField {...props} />
     }
-    return <CredentialAccountSelectorInner {...props} formLogic={formContext.logic} formKey={formContext.formKey} />
+    return (
+        <CredentialAccountSelectorInner
+            {...props}
+            formLogic={formContext.logic}
+            formKey={formContext.formKey}
+            namePrefix={formContext.namePrefix}
+        />
+    )
 }
 
 function CredentialAccountSelectorInner({
     formLogic,
     formKey,
+    namePrefix,
     ...props
-}: CredentialAccountSelectorProps & { formLogic: any; formKey: string }): JSX.Element {
+}: CredentialAccountSelectorProps & {
+    formLogic: any
+    formKey: string
+    namePrefix: FieldNameType[] | undefined
+}): JSX.Element {
     const { sourceType, credentialFields, integrationField, fieldName, fieldLabel, placeholder, caption } = props
+    // The field can sit inside a select group, such as an auth method, so its value lives under that
+    // group's path and not directly under `payload`.
+    const fieldPath = useMemo(() => [...(namePrefix ?? ['payload']), fieldName], [namePrefix, fieldName])
     const items = props.itemLabel || 'accounts'
     const values = useValues(formLogic) as Record<string, any> | null
     const payload = values?.[formKey]?.payload
@@ -122,7 +137,7 @@ function CredentialAccountSelectorInner({
     // and an empty field fails the connect step. Each listing is judged once, on arrival, so a user
     // who clears or changes the value is not overridden, and a listing for the previous credentials
     // is never applied to the next ones.
-    const ownValue = payload?.[fieldName]
+    const ownValue = fieldPath.reduce<any>((value, key) => value?.[key], values?.[formKey])
     const judgedListing = useRef<IntegrationAccountApi[] | null>(null)
     useEffect(() => {
         if (accountsLoading || judgedListing.current === accounts) {
@@ -134,8 +149,8 @@ function CredentialAccountSelectorInner({
             return
         }
         const setValueAction = formLogic.actions[`set${formKey.charAt(0).toUpperCase()}${formKey.slice(1)}Value`]
-        setValueAction?.(['payload', fieldName], fill)
-    }, [accounts, accountsLoading, accountsError, ownValue, formLogic, formKey, fieldName])
+        setValueAction?.(fieldPath, fill)
+    }, [accounts, accountsLoading, accountsError, ownValue, formLogic, formKey, fieldPath])
 
     const suggestions = useMemo<InputSuggestion[]>(
         () =>
