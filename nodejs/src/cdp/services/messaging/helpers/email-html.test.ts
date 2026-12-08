@@ -70,6 +70,11 @@ describe('removeNonWebUrls', () => {
             expected: '<svg><title /></svg><a  data-ph-web-url>x</a><svg><title>t</title></svg>',
         },
         {
+            case: 'an unmarked link whose text holds the marker name',
+            html: '<a title="data-ph-web-url" href="javascript:alert(1)">x</a><img src="javascript:alert(2)" data-ph-web-url />',
+            expected: '<a title="data-ph-web-url" href="javascript:alert(1)">x</a><img  data-ph-web-url />',
+        },
+        {
             case: 'an unmarked link, which the editor already checked',
             html: '<a href="javascript:alert(1)">x</a><a href="mailto:a@example.com" data-ph-web-url>y</a>',
             expected: '<a href="javascript:alert(1)">x</a><a  data-ph-web-url>y</a>',

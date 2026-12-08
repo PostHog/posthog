@@ -38,6 +38,7 @@ export type ScannedTag = {
     isEndTag: boolean
     /** Index of the tag's `<`. */
     position: number
+    attributesStart: number
     tag: OpeningTag
     foreignDepth: number
 }
@@ -114,7 +115,7 @@ export function* scanTags(html: string, collect: (name: string) => boolean): Gen
         if (FOREIGN_ELEMENTS.includes(name) && !tag.selfClosing) {
             foreignDepth = isEndTag ? Math.max(0, foreignDepth - 1) : foreignDepth + 1
         }
-        yield { name, isEndTag, position, tag, foreignDepth }
+        yield { name, isEndTag, position, attributesStart, tag, foreignDepth }
         if (!isEndTag && foreignDepth === 0 && RAW_TEXT_ELEMENTS.includes(name)) {
             const end = rawTextEnd(name, tag.end + 1)
             position = end === -1 ? tag.end + 1 : end
