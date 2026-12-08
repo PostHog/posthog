@@ -4,9 +4,9 @@ import type { McpApp } from '@posthog/mcp-ui'
 import { McpThemeDecorator } from '@posthog/mcp-ui/storybook/decorator'
 
 import type { TraceMessageApi } from '../../frontend/generated/api.schemas'
-import { makeSessionListItem, makeSessionTurn } from '../../frontend/redesign/sessions/testFixtures'
 import { type LLMSessionData, LLMSessionView } from './index'
 import type { LLMSessionTurn } from './sessionData'
+import { message as storyMessage, sessionSummary, sessionTurnRow } from './storyFixtures'
 
 const meta: Meta = {
     title: 'MCP Apps/AI observability/Session',
@@ -29,7 +29,7 @@ function message(
     parts: TraceMessageApi['parts'],
     isInternal = false
 ): TraceMessageApi {
-    return { id, role, parts, isInternal, sourceNodeId: `step-${id}` }
+    return storyMessage(id, role, parts, `step-${id}`, isInternal)
 }
 
 function turn(
@@ -40,7 +40,7 @@ function turn(
     overrides: Partial<LLMSessionTurn> = {}
 ): LLMSessionTurn {
     return {
-        ...makeSessionTurn({ id, createdAt, name: 'support-agent' }),
+        ...sessionTurnRow({ id, createdAt, name: 'support-agent' }),
         input: { kind: 'messages', messages: input },
         output: { kind: 'messages', messages: output },
         inputMissingReason: null,
@@ -51,7 +51,7 @@ function turn(
 
 const data: LLMSessionData = {
     id: 'session-7c1e',
-    session: makeSessionListItem({ id: 'session-7c1e', turnCount: 3, erroredTurns: 1 }),
+    session: sessionSummary({ id: 'session-7c1e', turnCount: 3, erroredTurns: 1 }),
     title: 'Why did my export fail last night?',
     person: { distinctId: 'user-1', label: 'ana@example.com' },
     turns: [
@@ -135,7 +135,7 @@ export const SessionInline: Story = {
     render: () => (
         <div data-quill data-mcp-storybook className="w-[40rem]">
             <LLMSessionView
-                data={{ ...data, session: makeSessionListItem({ id: data.id, turnCount: 12 }) }}
+                data={{ ...data, session: sessionSummary({ id: data.id, turnCount: 12 }) }}
                 app={fakeHost('inline')}
                 openLink={() => {}}
             />
