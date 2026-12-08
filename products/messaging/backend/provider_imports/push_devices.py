@@ -11,6 +11,7 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import field
+from datetime import datetime
 from enum import StrEnum
 from functools import partial
 
@@ -55,6 +56,7 @@ PUSH_DEVICE_COUNT_LABELS = (
     ("imported", "Devices added to people"),
     ("people_checked", "People checked for devices"),
     ("fid", "Skipped because they have a Firebase installation ID, which PostHog can't send to"),
+    ("web", "Skipped because they're browsers, which PostHog push doesn't send to"),
     (
         "marketing_opt_outs",
         "People opted out of marketing push because they unsubscribed or turned off push. Their devices still get "
@@ -92,6 +94,8 @@ class PushTokenKind(StrEnum):
     TOKEN = "token"
     # A Firebase installation ID. FCM sends only to registration tokens.
     FID = "fid"
+    # A browser's push subscription, which FCM would take as a registration token and reject.
+    WEB = "web"
 
 
 @frozen
@@ -214,6 +218,8 @@ def route_device(device: ImportedPushDevice, channels: PushChannels) -> _Routed:
     """The channel a device goes to, or why it goes to none."""
     if device.kind == PushTokenKind.FID:
         return _Routed(channel=None, skipped="fid")
+    if device.kind == PushTokenKind.WEB or "://" in device.token:
+        return _Routed(channel=None, skipped="web")
     if not device.enabled:
         return _Routed(channel=None, skipped="disabled")
     if _APNS_TOKEN.match(device.token):
@@ -296,28 +302,15 @@ def save_push_devices(
     not_stored = 0
     for channel, subscriptions in by_channel.values():
         for start in range(0, len(subscriptions), MAX_SUBSCRIPTIONS_PER_REQUEST):
-            batch = subscriptions[start : start + MAX_SUBSCRIPTIONS_PER_REQUEST]
-            for _ in range(MAX_CAPTURE_ATTEMPTS):
-                result = import_push_tokens(
-                    channel,
-                    batch,
-                    api_token,
-                    # The person must exist, so a device never creates one the contacts step didn't import.
-                    create_missing_persons=False,
-                    import_id=import_id,
-                    timestamp=context.run_started_at,
-                )
-                counts["imported"] += result.imported
-                retry: list[dict[str, str]] = []
-                for failure in result.failed:
-                    if failure.reason == PushTokenImportFailureReason.NOT_STORED:
-                        retry.append(batch[failure.index])
-                    else:
-                        failures[_FAILURE_COUNTS[failure.reason]] += 1
-                batch = retry
-                if not batch:
-                    break
-            not_stored += len(batch)
+            not_stored += _import_batch(
+                channel,
+                subscriptions[start : start + MAX_SUBSCRIPTIONS_PER_REQUEST],
+                api_token,
+                counts,
+                failures,
+                import_id=import_id,
+                timestamp=context.run_started_at,
+            )
     if not_stored:
         # The save rolls back, so the step's checkpoint stays on this part and its retry sends the part again.
         raise PushDevicesNotStored(
@@ -330,6 +323,43 @@ def save_push_devices(
         counts={key: count for key, count in counts.items() if count},
         warnings=_other_app_warnings(other_apps, channels),
     )
+
+
+def _import_batch(
+    channel: IntegrationRecord,
+    batch: list[dict[str, str]],
+    api_token: str,
+    counts: Counter[str],
+    failures: Counter[str],
+    *,
+    import_id: uuid.UUID,
+    timestamp: datetime | None,
+) -> int:
+    """Stores one batch, sending again what capture didn't store. Returns how many devices it never stored."""
+    for _ in range(MAX_CAPTURE_ATTEMPTS):
+        result = import_push_tokens(
+            channel,
+            batch,
+            api_token,
+            # The person must exist, so a device never creates one the contacts step didn't import.
+            create_missing_persons=False,
+            import_id=import_id,
+            timestamp=timestamp,
+        )
+        counts["imported"] += result.imported
+        failures.update(
+            _FAILURE_COUNTS[failure.reason]
+            for failure in result.failed
+            if failure.reason != PushTokenImportFailureReason.NOT_STORED
+        )
+        batch = [
+            batch[failure.index]
+            for failure in result.failed
+            if failure.reason == PushTokenImportFailureReason.NOT_STORED
+        ]
+        if not batch:
+            break
+    return len(batch)
 
 
 def _choices(devices: Sequence[ImportedPushDevice]) -> dict[str, _PersonChoices]:
