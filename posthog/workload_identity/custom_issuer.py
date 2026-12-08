@@ -23,10 +23,11 @@ from posthog.permissions import posthog_feature_flag_enabled
 from posthog.security.json_documents import (
     JSONDocumentError,
     JSONDocumentFetchError,
-    JSONDocumentRejectedError,
     fetch_json_document,
     https_document_url_error,
 )
+from posthog.security.pinned_requests import SSRFBlockedError
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON
 from posthog.workload_identity.providers import (
     CUSTOM_OIDC,
     WorkloadProvider,
@@ -121,6 +122,15 @@ def _issuer_cache_key(issuer: str) -> str:
     return f"{_ISSUER_CACHE_PREFIX}{issuer}"
 
 
+def _no_answer(error: BaseException) -> bool:
+    """Whether a document fetch failed before the issuer answered, so a retry can succeed. A DNS lookup that
+    timed out or failed counts, unlike one that found no such host."""
+    if isinstance(error, JSONDocumentFetchError):
+        return True
+    cause = error.__cause__
+    return isinstance(cause, SSRFBlockedError) and str(cause) == UNRESOLVED_HOST_REASON and not cause.host_not_found
+
+
 def _fetch_jwks_uri(issuer: str) -> str:
     try:
         document, _ = fetch_json_document(
@@ -131,7 +141,7 @@ def _fetch_jwks_uri(issuer: str) -> str:
             user_agent="PostHog-Workload-Identity/1.0",
         )
     except JSONDocumentError as e:
-        raise CustomIssuerError(f"{e}.", transient=isinstance(e, JSONDocumentFetchError)) from e
+        raise CustomIssuerError(f"{e}.", transient=_no_answer(e)) from e
 
     # OpenID Connect Discovery requires the document to name exactly the issuer it was fetched for, so a
     # document copied from another issuer can't lend that issuer's keys to this one.
@@ -176,7 +186,8 @@ def _read_issuer(issuer: str) -> dict | None:
                 raise CustomIssuerError(
                     f"PostHog couldn't use the issuer's signing keys at {jwks_uri}: {e}.",
                     transient=isinstance(e, JWKSUnavailableError)
-                    and not isinstance(e.__cause__, JSONDocumentRejectedError),
+                    and e.__cause__ is not None
+                    and _no_answer(e.__cause__),
                 ) from e
         except CustomIssuerError as e:
             if not e.transient:
@@ -210,7 +221,10 @@ def trusted_custom_issuers() -> list[str]:
     """Every issuer an enabled policy trusts whose organization still has the plan feature and the rollout,
     which the refresh reads. An organization that lost either makes PostHog fetch nothing more."""
     issuers: set[str] = set()
-    for policy in _trusted_policies().select_related("team__organization", "created_by").order_by():
+    # Streamed, because many policies can share an issuer and only the first eligible one per issuer matters.
+    for policy in (
+        _trusted_policies().select_related("team__organization", "created_by").order_by().iterator(chunk_size=500)
+    ):
         if policy.issuer in issuers:
             continue
         team = policy.team

@@ -376,6 +376,23 @@ def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
     return key
 
 
+def _signed_subject_is_named(team: Team, provider: WorkloadProvider, subject_token: str) -> bool:
+    """Whether a policy in the project names the subject of a custom issuer token whose signature checks out,
+    read without the claim checks that refused the token."""
+    try:
+        key = _signing_key(provider, subject_token)
+        claims = jwt.decode(
+            subject_token,
+            key=key,
+            algorithms=[key.algorithm_name],
+            options={"verify_exp": False, "verify_aud": False, "verify_iat": False, "verify_nbf": False},
+        )
+    except (WorkloadExchangeError, jwt.PyJWTError):
+        return False
+    subject = _claim_string(claims.get("sub"))
+    return subject is not None and custom_issuer_names_subject(team, provider.issuer, subject)
+
+
 def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tuple[VerifiedWorkload, int]:
     """Verify the OIDC token and return what it says about the workload and its expiry, or raise."""
     is_custom = provider.key == WorkloadProviderKey.CUSTOM_OIDC
@@ -545,7 +562,19 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
     # A child environment's id would match its project's policies, because policy lookups resolve it to the project.
     team = Team.objects.select_related("organization").filter(pk=team_id, project_id=team_id).first()
     provider = _provider_for(subject_token, team)
-    workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
+    try:
+        workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
+    except WorkloadExchangeError as error:
+        # An expired or wrong-audience token from a shared issuer would otherwise tell anyone holding one which
+        # projects trust the issuer.
+        if (
+            team is not None
+            and provider.key == WorkloadProviderKey.CUSTOM_OIDC
+            and error.code != WorkloadExchangeErrorCode.ISSUER_NOT_ALLOWED
+            and not _signed_subject_is_named(team, provider, subject_token)
+        ):
+            raise _issuer_not_allowed(provider.issuer) from error
+        raise
 
     # A project that doesn't exist, or an environment id, reads like a project without a matching policy,
     # so the exchange can't be used to find out which ids exist.

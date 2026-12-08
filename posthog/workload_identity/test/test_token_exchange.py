@@ -30,6 +30,8 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from posthog.redis import TEST_clear_clients
 from posthog.security.json_documents import JSONDocumentFetchError, JSONDocumentRejectedError
+from posthog.security.pinned_requests import SSRFBlockedError
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON
 from posthog.settings.utils import generate_rsa_private_key_pem
 from posthog.tasks.tasks import refresh_workload_custom_issuers
 from posthog.test.authentication_checks import covers_authentication
@@ -657,6 +659,13 @@ def _custom_token(*, key_pem: str = _PROVIDER_KEY_PEM, kid: str = _PROVIDER_KEY_
     return jwt.encode(claims, key_pem, algorithm="RS256", headers={"kid": kid})
 
 
+def _blocked_host(*, host_not_found: bool) -> JSONDocumentRejectedError:
+    """What the document fetcher raises when the SSRF check can't resolve the host."""
+    error = JSONDocumentRejectedError("The issuer's discovery document host name does not resolve")
+    error.__cause__ = SSRFBlockedError(UNRESOLVED_HOST_REASON, host_not_found=host_not_found)
+    return error
+
+
 @override_settings(SITE_URL=_SITE_URL, OIDC_RSA_PRIVATE_KEY=_POSTHOG_KEY_PEM)
 class TestCustomIssuerTokenExchange(APIBaseTest):
     def setUp(self) -> None:
@@ -845,6 +854,8 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             ("key_set_not_json", "keys", JSONDocumentRejectedError("not valid JSON"), False),
             ("discovery_unreachable", "discovery", JSONDocumentFetchError("timed out"), True),
             ("key_set_unreachable", "keys", JSONDocumentFetchError("timed out"), True),
+            ("discovery_dns_lookup_failed", "discovery", _blocked_host(host_not_found=False), True),
+            ("discovery_host_does_not_exist", "discovery", _blocked_host(host_not_found=True), False),
         ]
     )
     def test_old_keys_outlive_a_failed_refresh_only_when_the_issuer_didnt_answer(
@@ -861,6 +872,33 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         response = self._exchange(_custom_token(**{"note\x00": "x"}))
 
         assert response.status_code == status.HTTP_200_OK, response.json()
+
+    @parameterized.expand(
+        [
+            (
+                "expired_named_subject",
+                {"exp": int(time.time()) - 600, "iat": int(time.time()) - 1200},
+                "workload_token_invalid",
+            ),
+            (
+                "expired_unnamed_subject",
+                {"sub": "app:other", "exp": int(time.time()) - 600, "iat": int(time.time()) - 1200},
+                "workload_issuer_not_allowed",
+            ),
+            ("wrong_audience_named_subject", {"aud": "https://elsewhere.example.com"}, "workload_audience_mismatch"),
+            (
+                "wrong_audience_unnamed_subject",
+                {"sub": "app:other", "aud": "https://elsewhere.example.com"},
+                "workload_issuer_not_allowed",
+            ),
+        ]
+    )
+    def test_claim_errors_after_the_signature_name_the_problem_only_for_a_subject_a_policy_names(
+        self, _name: str, claim_overrides: dict[str, Any], error_code: str
+    ) -> None:
+        response = self._exchange(_custom_token(**claim_overrides))
+
+        assert response.json()["error_code"] == error_code, response.json()
 
     def test_a_token_that_matches_no_policy_gets_none_of_its_free_claims_echoed(self) -> None:
         response = self._exchange(
