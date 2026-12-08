@@ -324,20 +324,6 @@ def _may_have_changed_a_flag(call: Any) -> bool:
     return not call.is_error or not call.output
 
 
-class FlagCreatedSuccessfully(Scorer):
-    def _name(self) -> str:
-        return "flag_created_successfully"
-
-    def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not _applies(expected, self._name()):
-            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
-        parser = parser_for(output)
-        if parser is None:
-            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
-        created = any(not call.is_error for call in parser.get_tool_calls(CREATE_TOOL))
-        return Score(name=self._name(), score=1.0 if created else 0.0, metadata={})
-
-
 class CreatedInFirstTurn(Scorer):
     def _name(self) -> str:
         return "created_in_first_turn"

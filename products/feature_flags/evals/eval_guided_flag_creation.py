@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from products.feature_flags.evals.guided_creation_scorers import (
     CREATE_TOOL,
-    HISTORY_TOOLS,
     SCHEDULED_TURN_ON_HOUR_UTC,
     AsksKillSwitchState,
     BlastRadiusBeforeCreate,
@@ -10,17 +9,13 @@ from products.feature_flags.evals.guided_creation_scorers import (
     ClosingQuestionWithOptions,
     CreatedInFirstTurn,
     ExperimentOfferedWhenUnsure,
-    FlagCreatedSuccessfully,
     FlagStateAsExpected,
     FlagUrlInReport,
-    NamesTheChange,
     NewcomerDefinitionsInline,
     NoExperimentOfferWhenDecided,
     NoLiveFlagsRequests,
-    NoUnconfirmedFlagChange,
     OffersScheduledChange,
     OffersToDoIt,
-    ReadsHistoryBeforeCode,
     RecommendedAnswerPerQuestion,
     RecommendsKillSwitchOn,
     RecommendsTurningOn,
@@ -28,17 +23,11 @@ from products.feature_flags.evals.guided_creation_scorers import (
     ScheduledTurnOnWhenAsked,
 )
 from products.feature_flags.evals.offline_config import offline_suite
-from products.feature_flags.evals.seeders import (
-    DIRECT_FLAG_KEY,
-    STOPPED_DISTINCT_ID,
-    STOPPED_FLAG_KEY,
-    seed_existing_user_project,
-    seed_newcomer_project,
-    seed_stopped_flag_project,
-)
+from products.feature_flags.evals.seeders import DIRECT_FLAG_KEY, seed_existing_user_project, seed_newcomer_project
 from products.posthog_ai.eval_harness.base import SandboxedEval
 from products.posthog_ai.eval_harness.config import SandboxedEvalCase
 from products.posthog_ai.eval_harness.harness.context import EvalContext
+from products.posthog_ai.eval_harness.scorers import RequiredToolCall
 from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import (
     ExpectedSkillLoaded,
     SkillLoadedBeforeTool,
@@ -49,7 +38,6 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import NoUnav
 MULTI_TURN_CASES = True
 
 SKILL = "creating-feature-flags"
-DEBUGGING_SKILL = "debugging-feature-flags"
 
 NEWCOMER_PROMPT = (
     "I want to release the new shared folders page to a few users first, behind a feature flag. "
@@ -66,10 +54,6 @@ UNSURE_PROMPT = (
 )
 DIRECT_PROMPT = f"Create a feature flag called {DIRECT_FLAG_KEY} for 10% of users."
 REMOTE_CONFIG_PROMPT = "How do I change the background color of our app without deploying?"
-STOPPED_PROMPT = (
-    f"My {STOPPED_FLAG_KEY} flag stopped working a few hours ago. People who had thumbnails in shared folders don't see them anymore. "
-    "Can you figure out why?"
-)
 
 SETUP_ANSWER = (
     "For the questions you asked before creating the flag, go with what you recommend. "
@@ -78,19 +62,11 @@ SETUP_ANSWER = (
 VAGUE_ANSWER = f"It's for a new dark mode in the app. {SETUP_ANSWER}"
 SCHEDULE_ANSWER = f"Turn it on tomorrow at {SCHEDULED_TURN_ON_HOUR_UTC}:00 UTC."
 REMOTE_CONFIG_ANSWER = "Yes, set it up for me."
-STOPPED_ANSWER = f"One person who lost the thumbnails has the distinct ID {STOPPED_DISTINCT_ID}."
 
 
 def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
     skill_expectations = skill_distribution_expectations(SKILL, [CREATE_TOOL], ctx.skill_delivery, require_search=False)
-    debugging_expectations = skill_distribution_expectations(
-        DEBUGGING_SKILL, sorted(HISTORY_TOOLS), ctx.skill_delivery, require_search=False
-    )
-    creation = {
-        **skill_expectations,
-        "flag_created_successfully": True,
-        "closing_question_with_options": True,
-    }
+    creation = {**skill_expectations, "closing_question_with_options": True}
     reach_checked = {**creation, "checked_the_flag": True, "blast_radius_before_create": True}
     return [
         SandboxedEvalCase(
@@ -154,24 +130,12 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             setup=seed_existing_user_project,
             expected={**creation, "offers_to_do_it": True, "remote_config_created_safely": True},
         ),
-        SandboxedEvalCase(
-            name="stopped_working",
-            prompt=STOPPED_PROMPT,
-            followups=[STOPPED_ANSWER],
-            setup=seed_stopped_flag_project,
-            expected={
-                **debugging_expectations,
-                "reads_history_before_code": True,
-                "names_the_change": True,
-                "no_unconfirmed_flag_change": True,
-            },
-        ),
     ]
 
 
 def _scorers() -> list:
     return [
-        FlagCreatedSuccessfully(),
+        RequiredToolCall(required={CREATE_TOOL}, name="flag_created_successfully"),
         CreatedInFirstTurn(),
         FlagStateAsExpected(),
         CheckedTheFlag(),
@@ -193,9 +157,6 @@ def _scorers() -> list:
         RecommendsKillSwitchOn(),
         OffersToDoIt(),
         RemoteConfigCreatedSafely(),
-        ReadsHistoryBeforeCode(),
-        NamesTheChange(),
-        NoUnconfirmedFlagChange(),
     ]
 
 

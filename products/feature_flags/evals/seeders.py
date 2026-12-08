@@ -65,6 +65,7 @@ __all__ = [
     "STALE_LOOKING_RECENT_UPDATE_DAYS_AGO",
     "STALE_LOOKING_RECENT_UPDATE_FLAG_KEY",
     "STALE_PARTIAL_ROLLOUT_FLAG_KEY",
+    "STOPPED_DISTINCT_ID",
     "STOPPED_FLAG_KEY",
     "guard_claude_runtime",
     "seed_active_flag",
