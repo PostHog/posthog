@@ -14,6 +14,9 @@ pub const READY_BACKENDS: &str = "connector_router_ready_backends";
 pub const BACKEND_CALLS_TOTAL: &str = "connector_router_backend_calls_total";
 /// Gauge, label `worker`: calls in flight on each worker.
 pub const BACKEND_IN_FLIGHT: &str = "connector_router_backend_in_flight";
+/// Gauge, label `side` (`listener` or `upstream`): 1 when that side uses TLS,
+/// 0 for plaintext.
+pub const TRANSPORT_TLS: &str = "connector_router_transport_tls";
 /// Histogram, label `method`: response bytes relayed to the caller.
 pub const RESPONSE_BYTES: &str = "connector_router_response_bytes";
 

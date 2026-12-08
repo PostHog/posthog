@@ -73,14 +73,11 @@ pub trait WorkerDiscovery: Send {
 pub fn reconcile_membership(registry: &WorkerRegistry, desired: &HashSet<WorkerId>) {
     let current: HashSet<WorkerId> = registry.workers().into_iter().collect();
 
-    for worker in desired.difference(&current) {
+    // `add_worker` for every desired worker, not only the ones missing from
+    // `current`: the reaper can remove a draining worker after `current` is
+    // read, and `add_worker` re-inserts it or clears its drain in one step.
+    for worker in desired {
         registry.add_worker(worker.clone());
-    }
-    // Re-admit any desired worker that was draining (rejoined the pool).
-    for worker in desired.intersection(&current) {
-        if registry.is_draining(worker) {
-            registry.add_worker(worker.clone());
-        }
     }
     for worker in current.difference(desired) {
         registry.start_draining(worker);

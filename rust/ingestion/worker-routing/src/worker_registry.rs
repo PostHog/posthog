@@ -219,8 +219,10 @@ pub struct HealthConfig {
 }
 
 /// Half the probe interval, so a round of probes ends before the next starts.
+/// The floor keeps a very short interval from giving every probe a zero
+/// deadline, which would mark the whole pool unhealthy.
 fn probe_timeout(config: &HealthConfig) -> Duration {
-    config.probe_interval / 2
+    (config.probe_interval / 2).max(Duration::from_millis(1))
 }
 
 /// Everything a [`WorkerRegistry`] needs from the service that owns it.
@@ -517,7 +519,8 @@ impl WorkerRegistry {
     /// in-flight work (per `has_in_flight`) completes its drain, since nothing
     /// is left to resolve it. Each worker whose reap deadline has passed is
     /// then removed, and `on_removed` runs right after its removal so the
-    /// caller can drop its transport. Call this periodically.
+    /// caller can drop its transport. `on_removed` runs outside every registry
+    /// lock, so it may call back into the registry. Call this periodically.
     pub fn reap_drained(
         &self,
         has_in_flight: impl Fn(&WorkerId) -> bool,
@@ -1253,6 +1256,72 @@ mod tests {
             .into_vec()
             .iter()
             .any(|(key, ..)| key.key().name() == "test_worker_probe_duration_seconds"));
+    }
+
+    /// Never answers. Sets `started` when polled and `dropped` when the
+    /// registry drops the probe future.
+    #[derive(Default)]
+    struct StuckProbe {
+        started: Arc<std::sync::atomic::AtomicBool>,
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct SetOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl HealthProbe for StuckProbe {
+        fn probe<'a>(&'a self, _worker: &'a str) -> futures::future::BoxFuture<'a, bool> {
+            self.started
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let guard = SetOnDrop(Arc::clone(&self.dropped));
+            Box::pin(async move {
+                let _guard = guard;
+                futures::future::pending::<bool>().await
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_cancel_stops_a_probe_round_before_its_deadline() {
+        let probe = Arc::new(StuckProbe::default());
+        let registry = Arc::new(WorkerRegistry::new(
+            &one_worker(),
+            RegistrySettings::new(no_cooldown_config(), "test").with_probe(probe.clone()),
+        ));
+        let token = CancellationToken::new();
+        Arc::clone(&registry).start_probing(token.clone());
+
+        // The first round starts at 50ms; its probe deadline is at 75ms.
+        tokio::time::sleep(Duration::from_millis(55)).await;
+        assert!(probe.started.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!probe.dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+        token.cancel();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(
+            probe.dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "cancel must drop the in-flight probe without waiting for its deadline"
+        );
+    }
+
+    #[test]
+    fn test_probe_timeout_is_half_the_interval_and_never_zero() {
+        for (interval_ms, timeout_ms) in [(50, 25), (2, 1), (1, 1), (0, 1)] {
+            let config = HealthConfig {
+                probe_interval: Duration::from_millis(interval_ms),
+                ..no_cooldown_config()
+            };
+            assert_eq!(
+                probe_timeout(&config),
+                Duration::from_millis(timeout_ms),
+                "interval {interval_ms}ms"
+            );
+        }
     }
 
     #[test]

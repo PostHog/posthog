@@ -23,7 +23,7 @@ rules:
     - match: ['/pgcollector/', '/pgapi/']
       owners: team-ingestion
     - match:
-          - '/common/worker-routing/'
+          - '/ingestion/'
           - '/ingestion-consumer/'
           - '/kafka-assigner-proto/'
           - '/kafka-assigner/'
