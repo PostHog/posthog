@@ -1520,6 +1520,7 @@ class SignalReportSlackThread(UUIDModel):
 
     class Kind(models.TextChoices):
         INBOX_NOTIFICATION = "inbox_notification", "Inbox notification"
+        PERSONAL_DM = "personal_dm", "Personal DM"
         SCOUT_REPORT = "scout_report", "Scout report"
         SCOUT_REPORT_NOTE = "scout_report_note", "Scout report note"
 

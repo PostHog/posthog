@@ -320,6 +320,47 @@ class TestReportImplementationCompletion(SimpleTestCase):
             client.chat_update.assert_not_called()
             assert cache.get(claim_key) is None
 
+    def test_preserves_attachments_when_stripping_implement_button_from_dm_card(self) -> None:
+        inputs = PostHogCodeSlackMentionWorkflowInputs(
+            event={"channel": "D1", "ts": "2.0", "thread_ts": "1.0"},
+            integration_id=1,
+            slack_team_id="T1",
+            user_id=1,
+            report_implementation_message_ts="1.0",
+        )
+        link = {"type": "button", "url": "https://example.com/report"}
+        with (
+            patch("products.slack_app.backend.temporal.activities.report_implementation.require_workspace_integration"),
+            patch("products.slack_app.backend.temporal.activities.report_implementation.SlackIntegration") as slack,
+        ):
+            client = slack.return_value.client
+            client.conversations_replies.return_value = {
+                "messages": [
+                    {
+                        "ts": "1.0",
+                        "text": "Needs review: Checkout",
+                        "attachments": [
+                            {
+                                "color": "#2563EB",
+                                "blocks": [
+                                    ANSWER_BLOCK,
+                                    {"type": "actions", "elements": [slack_report_implementation_button(1), link]},
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+            finish_slack_report_implementation_activity(inputs, True)
+        update_kwargs = client.chat_update.call_args.kwargs
+        assert "blocks" not in update_kwargs
+        assert update_kwargs["attachments"] == [
+            {
+                "color": "#2563EB",
+                "blocks": [ANSWER_BLOCK, {"type": "actions", "elements": [link]}],
+            }
+        ]
+
 
 class TestReplySuggestionPlacement(SimpleTestCase):
     def setUp(self) -> None:

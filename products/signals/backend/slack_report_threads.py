@@ -201,6 +201,28 @@ def _deliver_implementation_pr_to_thread(
     return True
 
 
+@frozen
+class _PersonalCardSyncOutcome:
+    updated: int
+    retry_after: int | None = None
+
+
+def _sync_personal_cards_for_reports(team_id: int, report_ids: Sequence[str]) -> _PersonalCardSyncOutcome:
+    from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
+        PersonalSlackCardSyncRetry,
+        sync_personal_slack_report_cards,
+    )
+
+    updated = 0
+    retry_after: int | None = None
+    for report_id in report_ids:
+        try:
+            updated += sync_personal_slack_report_cards(team_id=team_id, report_id=report_id, raise_on_transient=True)
+        except PersonalSlackCardSyncRetry as exc:
+            retry_after = max(retry_after or 0, exc.retry_after)
+    return _PersonalCardSyncOutcome(updated=updated, retry_after=retry_after)
+
+
 def dispatch_implementation_pr_notifications(
     *, team_id: int, task_id: str, pr_url: str, run_id: str | None = None
 ) -> int:
@@ -218,19 +240,24 @@ def dispatch_implementation_pr_notifications(
             None,
         )
     report_ids = _implementation_report_ids(team_id=team_id, task_id=task_id)
+    personal_sync = _sync_personal_cards_for_reports(team_id, report_ids)
+    personal_updated = personal_sync.updated
+    retry_after = personal_sync.retry_after
     threads = list(
         SignalReportSlackThread.objects.for_team(team_id)
         .filter(report_id__in=report_ids, report__team_id=team_id, integration_id__isnull=False)
+        .exclude(kind=SignalReportSlackThread.Kind.PERSONAL_DM)
         .exclude(report__status=SignalReport.Status.DELETED)
         .exclude(notified_pr_urls__contains=[pr_url])
     )
     if not threads:
-        return 0
+        if retry_after is not None:
+            raise ImplementationPRNotificationRetry(retry_after)
+        return personal_updated
     team = Team.objects.get(id=team_id)
     integration_ids = {thread.integration_id for thread in threads if thread.integration_id is not None}
     integrations = _report_thread_integrations(team, integration_ids)
     sent = 0
-    retry_after: int | None = None
     for thread in threads:
         integration = integrations.get(thread.integration_id) if thread.integration_id is not None else None
         if integration is None:
@@ -254,7 +281,7 @@ def dispatch_implementation_pr_notifications(
     )
     if retry_after is not None:
         raise ImplementationPRNotificationRetry(retry_after)
-    return sent
+    return sent + personal_updated
 
 
 def dispatch_implementation_pr_notification_batch(
@@ -306,7 +333,7 @@ def record_report_slack_thread(
                 "recipient_user_ids": recipient_user_ids,
             },
         )
-        if created:
+        if created and kind != SignalReportSlackThread.Kind.PERSONAL_DM:
             from products.signals.backend.facade.api import (  # noqa: PLC0415 - avoids the signals facade cycle
                 notify_report_slack_thread_created,
             )

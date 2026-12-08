@@ -104,12 +104,33 @@ def finish_slack_report_implementation_activity(inputs: PostHogCodeSlackMentionW
     message = next((m for m in response.get("messages") or [] if m.get("ts") == message_ts), None)
     if message is None:
         return
-    blocks = []
-    for block in message.get("blocks") or []:
-        if block.get("type") == "actions":
-            elements = [e for e in block.get("elements") or [] if e.get("action_id") != REPORT_IMPLEMENTATION_ACTION_ID]
-            if elements:
-                blocks.append({**block, "elements": elements})
-        else:
-            blocks.append(block)
-    client.chat_update(channel=channel, ts=message_ts, text=message.get("text") or "", blocks=blocks)
+
+    def _strip_impl_button(raw_blocks: list[dict]) -> list[dict]:
+        kept = []
+        for block in raw_blocks:
+            if block.get("type") == "actions":
+                elements = [
+                    e for e in block.get("elements") or [] if e.get("action_id") != REPORT_IMPLEMENTATION_ACTION_ID
+                ]
+                if elements:
+                    kept.append({**block, "elements": elements})
+            else:
+                kept.append(block)
+        return kept
+
+    update_kwargs: dict = {
+        "channel": channel,
+        "ts": message_ts,
+        "text": message.get("text") or "",
+    }
+    raw_attachments = message.get("attachments")
+    if raw_attachments:
+        update_kwargs["attachments"] = [
+            {**attachment, "blocks": _strip_impl_button(attachment.get("blocks") or [])}
+            if isinstance(attachment, dict) and attachment.get("blocks")
+            else attachment
+            for attachment in raw_attachments
+        ]
+    else:
+        update_kwargs["blocks"] = _strip_impl_button(message.get("blocks") or [])
+    client.chat_update(**update_kwargs)
