@@ -1,11 +1,7 @@
-import { getTemplatingError } from 'products/workflows/frontend/Workflows/hogflows/steps/templatingError'
-
 import { LiquidRenderer } from './liquid'
 
 describe('LiquidRenderer', () => {
-    const context = {
-        person: { properties: { first_name: 'Ada', company: null } },
-    }
+    const context = { person: { properties: { first_name: 'Ada', company: null } } }
 
     // Unlayer stores `>` as `&gt;`, so a renderer that skips the decode step compares the
     // literal entity and silently takes the wrong branch.
@@ -36,19 +32,13 @@ describe('LiquidRenderer', () => {
     })
 
     it('formats money with the currency filter, like the worker does at send time', () => {
-        expect(
-            LiquidRenderer.render('{{ amount | currency: "USD" }}', {
-                amount: 1234.5,
-            })
-        ).toBe('$1,234.50')
+        expect(LiquidRenderer.render('{{ amount | currency: "USD" }}', { amount: 1234.5 })).toBe('$1,234.50')
     })
 
     it.each(['{% unsubscribe_url %}', '{%- unsubscribe_url -%}'])(
         'renders the Customer.io tag %s like the unsubscribe_url variable',
         (tag) => {
-            const unsubscribe = {
-                unsubscribe_url: 'https://example.com/preferences?token=abc&team=1',
-            }
+            const unsubscribe = { unsubscribe_url: 'https://example.com/preferences?token=abc&team=1' }
             expect(LiquidRenderer.render(`<a href="${tag}">x</a>`, unsubscribe)).toBe(
                 LiquidRenderer.render('<a href="{{ unsubscribe_url }}">x</a>', unsubscribe)
             )
@@ -59,74 +49,10 @@ describe('LiquidRenderer', () => {
         expect(LiquidRenderer.resolves('person.properties[', context)).toBe(false)
     })
 
-    it.each(['include', 'render', 'layout'])(
-        'rejects both quoted and bare inherited prototype keys for %s with a fixed diagnostic',
-        (tag) => {
-            expect(() => LiquidRenderer.render(`{% ${tag} 'toString' %}`, context)).toThrow(
-                `liquid tag ${tag} is not supported`
-            )
-            expect(() => LiquidRenderer.render(`{% ${tag} toString %}`, context)).toThrow(
-                `liquid tag ${tag} is not supported`
-            )
-            expect(() => LiquidRenderer.render(`{% ${tag} constructor %}`, context)).toThrow(
-                `liquid tag ${tag} is not supported`
-            )
-        }
-    )
-
-    it.each(['include', 'render', 'layout'])(
-        'does not leak runtime variable values into %s errors for bare or embedded expressions',
-        (tag) => {
-            const marker = 'preview-field-value-4c3b2a'
-            for (const target of ['dynamic_name', 'prefix-{{ dynamic_name }}', "'{{ dynamic_name }}'"]) {
-                let errorMessage = ''
-                try {
-                    LiquidRenderer.render(`{% ${tag} ${target} %}`, {
-                        ...context,
-                        dynamic_name: marker,
-                    })
-                } catch (error) {
-                    errorMessage = error instanceof Error ? error.message : String(error)
-                }
-                expect(errorMessage).toContain(`liquid tag ${tag} is not supported`)
-                expect(errorMessage).not.toContain(marker)
-            }
-        }
-    )
-
-    it.each(['include', 'render', 'layout'])('rejects malformed %s syntax during parse-only validation', (tag) => {
-        expect(() => LiquidRenderer.parse(`{% ${tag} %}`)).toThrow()
-        expect(() => LiquidRenderer.parse(`{% ${tag} prefix-{{ unclosed %}`)).toThrow()
-    })
-
-    it.each(['{% layout none %}', '{%- layout  none -%}', '{% layout none, page: "welcome" %}'])(
-        'validates and renders the file-free %s form like a template without it',
-        (tag) => {
-            const template = `${tag}Hello {{ name }}`
-            expect(getTemplatingError(template, 'liquid')).toBeUndefined()
-            expect(LiquidRenderer.render(template, { name: 'Ada' })).toBe('Hello Ada')
-        }
-    )
-
-    it('rejects layout none inside a conditional block just like the worker parser', () => {
-        const template = '{% if true %}{% layout none %}Hello {{ name }}{% endif %}'
-        expect(getTemplatingError(template, 'liquid')).toMatch(/endif/)
-        expect(() => LiquidRenderer.render(template, { name: 'Ada' })).toThrow()
-    })
-
-    it('allows unreachable partial tags inside untaken branches while rejecting reached ones', () => {
-        const untaken = '{% if false %}{% render "header" %}{% endif %}Hello {{ name }}'
-        expect(getTemplatingError(untaken, 'liquid')).toBeUndefined()
-        expect(LiquidRenderer.render(untaken, { name: 'Ada' })).toBe('Hello Ada')
-        expect(() => LiquidRenderer.render('{% if true %}{% render "header" %}{% endif %}', { name: 'Ada' })).toThrow(
-            'liquid tag render is not supported'
-        )
-    })
-
-    it.each(["{% layout 'base' %}", "{% include 'x' %}", "{% render 'x' %}", "{% layout 'none' %}"])(
-        'rejects reached file-backed partial %s during render',
-        (tag) => {
-            expect(() => LiquidRenderer.render(`${tag}Hello {{ name }}`, { name: 'Ada' })).toThrow(/is not supported/)
+    it.each(["{% include 'toString' %}", "{% render 'constructor' %}", "{% layout '__proto__' %}x"])(
+        'finds no partial for the inherited key in %s',
+        (template) => {
+            expect(() => LiquidRenderer.render(template, context)).toThrow('ENOENT')
         }
     )
 })

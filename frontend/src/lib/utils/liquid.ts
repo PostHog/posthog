@@ -1,5 +1,5 @@
 // Lazy load liquid library
-import { Context, Emitter, Liquid, Output, Parser, Tag, TagToken, Template, TokenKind, TopLevelToken } from 'liquidjs'
+import { Context, Emitter, Liquid, Output, Tag, TagToken, Template, TopLevelToken } from 'liquidjs'
 
 const LIQUID_TAG_CLOSERS: Record<string, string> = { '{': '}}', '%': '%}' }
 
@@ -83,10 +83,7 @@ const currencyFormatter = (first: unknown, second: unknown): Intl.NumberFormat |
     let formatter = currencyFormatters.get(key)
     if (formatter === undefined) {
         try {
-            formatter = new Intl.NumberFormat(format[0], {
-                style: 'currency',
-                currency: format[1],
-            })
+            formatter = new Intl.NumberFormat(format[0], { style: 'currency', currency: format[1] })
         } catch {
             formatter = null
         }
@@ -178,35 +175,6 @@ class UnsubscribeUrlTag extends Tag {
     }
 }
 
-class UnsupportedPartialTag extends Tag {
-    private readonly isLayoutNone: boolean
-    private readonly templates: Template[]
-
-    constructor(token: TagToken, remainTokens: TopLevelToken[], liquid: Liquid, parser: Parser) {
-        super(token, remainTokens, liquid)
-        this.tokenizer.skipBlank()
-        const fileTokens = [...this.tokenizer.readFileNameTemplate(liquid.options)]
-        if (fileTokens.length === 0) {
-            throw new Error(`illegal file path for liquid tag ${token.name}`)
-        }
-        const firstText = fileTokens[0].kind === TokenKind.HTML ? fileTokens[0].getText() : ''
-        this.isLayoutNone = token.name === 'layout' && fileTokens.length === 1 && firstText === 'none'
-        if (!this.isLayoutNone && fileTokens.length === 1 && firstText === ':') {
-            throw new Error(`illegal file path for liquid tag ${token.name}`)
-        }
-        parser.parseTokens([...fileTokens])
-        this.templates = token.name === 'layout' ? parser.parseTokens(remainTokens) : []
-    }
-
-    *render(ctx: Context, emitter: Emitter): Generator<unknown, void, unknown> {
-        if (this.isLayoutNone) {
-            yield this.liquid.renderer.renderTemplates(this.templates, ctx, emitter)
-            return
-        }
-        throw new Error(`liquid tag ${this.token.name} is not supported`)
-    }
-}
-
 // NOTE: This should be moved to common package but currently is a copy of nodejs/src/cdp/utils/liquid.ts
 // The worker's EMAIL_BODY_TAG_LIMIT, from nodejs/src/cdp/utils/liquid.ts.
 const MARKED_OUTPUT_LIMIT = 10_000
@@ -232,7 +200,6 @@ export class LiquidRenderer {
             // Render partials from an in-memory map only: this disables LiquidJS's filesystem-backed
             // partial loading, so user-controlled templates can't read local files via include/render/layout.
             templates: Object.create(null),
-            dynamicPartials: false,
             // Previews render while the page draws, so a runaway loop must fail fast instead of freezing the tab.
             // The worker's budgets, from nodejs/src/cdp/utils/liquid.ts.
             parseLimit: 5_000_000,
@@ -246,9 +213,6 @@ export class LiquidRenderer {
             liquid.registerFilter(name, () => {
                 throw new Error(`liquid filter ${name} is not supported`)
             })
-        }
-        for (const name of ['include', 'render', 'layout']) {
-            liquid.registerTag(name, UnsupportedPartialTag)
         }
         liquid.registerTag('unsubscribe_url', UnsubscribeUrlTag)
         return liquid
@@ -359,19 +323,13 @@ export class LiquidRenderer {
     // while the template runs, so checking them against the context would wrongly report them missing.
     private static readonly LOOP_GLOBALS = ['forloop', 'tablerowloop']
 
-    private static outputsOf(templates: unknown[]): {
-        outputs: Output[]
-        locals: Set<string>
-    } {
+    private static outputsOf(templates: unknown[]): { outputs: Output[]; locals: Set<string> } {
         const found: Output[] = []
         const locals = new Set<string>(this.LOOP_GLOBALS)
         const visit = (nodes: unknown[]): void => {
             for (const node of nodes) {
                 if (node instanceof Tag) {
-                    const { key, variable } = node as unknown as {
-                        key?: unknown
-                        variable?: unknown
-                    }
+                    const { key, variable } = node as unknown as { key?: unknown; variable?: unknown }
                     for (const name of [key, variable]) {
                         if (typeof name === 'string') {
                             locals.add(name)
@@ -393,10 +351,7 @@ export class LiquidRenderer {
             }
         }
         visit(templates)
-        return {
-            outputs: found.sort((a, b) => (a.token as any).begin - (b.token as any).begin),
-            locals,
-        }
+        return { outputs: found.sort((a, b) => (a.token as any).begin - (b.token as any).begin), locals }
     }
 
     /**
@@ -421,11 +376,7 @@ export class LiquidRenderer {
         const { outputs, locals } = this.outputsOf(this.liquid.parse(decoded))
         // Each output costs a lookup outside the render budget, so past the worker's tag limit nothing is marked.
         for (const node of outputs.length > MARKED_OUTPUT_LIMIT ? [] : outputs) {
-            const { begin, end, content } = node.token as unknown as {
-                begin: number
-                end: number
-                content: string
-            }
+            const { begin, end, content } = node.token as unknown as { begin: number; end: number; content: string }
             const expression = content.trim()
             const root = expression.split(/[.[\s]/)[0]
             if (!VARIABLE_PATH.test(expression) || locals.has(root) || this.resolvesDecoded(expression, context)) {
