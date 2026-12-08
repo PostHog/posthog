@@ -105,6 +105,17 @@ export const Stale: Story = {
     ],
 }
 
+// The test arm of the prominence experiment: the collapsed bar gets an accent box and a primary button.
+// Expanded, the strip goes back to the default box.
+export const ProminentCollapsed: Story = {
+    parameters: {
+        stripCollapsed: true,
+        featureFlags: { [FEATURE_FLAGS.SCOUT_SUGGESTIONS_PROMINENT]: 'test' },
+        testOptions: { waitForLoadersToDisappear: false, snapshotBrowsers: [] },
+    },
+    decorators: [mswDecorator({ get: { [SUGGESTIONS_URL]: () => [200, mockScoutSuggestionSet()] } })],
+}
+
 // A pick from a batch stored before goals existed, with its evidence open: the row falls back to the
 // first sentence of the evidence, and the full text keeps its cited link.
 export const EvidenceOpen: Story = {
