@@ -116,10 +116,11 @@ def record_conversion_goals(
         for key, (goal, event_names) in goals.items()
     ]
     if live_at is None:
-        signed_rows = [row for row in rows if any(key in row.goal for key in GOAL_SIGNATURE_KEYS)]
-        unsigned_rows = [row for row in rows if not any(key in row.goal for key in GOAL_SIGNATURE_KEYS)]
-        # A goal stored before signing gains its signatures when the workflow is saved again. An unsigned goal
-        # shares its hash with the signed one, so it only moves the time and never strips the signatures.
+        keys = current_signing_keys()
+        signed_rows = [row for row in rows if goal_is_signed(team_id, row.goal, keys)]
+        unsigned_rows = [row for row in rows if not goal_is_signed(team_id, row.goal, keys)]
+        # A goal stored before signing gains its signatures when the workflow is saved again. A goal that does not
+        # fully verify shares its hash with the signed one, so it only moves the time and never strips signatures.
         for batch, update_fields in ((signed_rows, ["last_live_at", "goal"]), (unsigned_rows, ["last_live_at"])):
             if batch:
                 HogFlowConversionGoal.objects.unscoped().bulk_create(
@@ -211,7 +212,7 @@ def sign_stored_conversion_goals(
         goals = signed_goals(flow.team_id, [flow.conversion, *revisions.values_list("content__conversion", flat=True)])
         for row in goal_rows:
             goal = goals.get(row.goal_hash)
-            if goal is None or not goal_is_signed(row.team_id, goal):
+            if goal is None or not goal_is_signed(row.team_id, goal, current_signing_keys()):
                 left_unsigned.append(UnsignedConversionGoal(team_id=row.team_id, hog_flow_id=flow_id, goal_id=row.id))
                 continue
             signed += 1
