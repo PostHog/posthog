@@ -214,6 +214,10 @@ def calculate_cost(object, marked: set | None = None) -> int:
     return COST_PER_UNIT
 
 
+class HogVMOperandError(HogVMException, TypeError):
+    pass
+
+
 def check_integer_bits(value: int) -> None:
     if value.bit_length() > MAX_INTEGER_BITS:
         raise HogVMException("Integer is too large")
@@ -221,7 +225,7 @@ def check_integer_bits(value: int) -> None:
 
 def _require_numeric(value: Any, operator_name: str) -> int | float:
     if not isinstance(value, int | float):
-        raise TypeError(f"Operator {operator_name} requires numeric operands, got {type(value).__name__}")
+        raise HogVMOperandError(f"Operator {operator_name} requires numeric operands, got {type(value).__name__}")
     if isinstance(value, int):
         check_integer_bits(value)
     return value

@@ -1344,6 +1344,9 @@ def _split_by_string_memory_cost(args: list[Any]) -> int:
     if max_parts is not None and max_parts >= 0:
         if max_parts == 0:
             return COST_PER_UNIT
+        if max_parts > len(string):
+            count = string.count(separator)
+            return COST_PER_UNIT + (count + 1) * COST_PER_UNIT + max(0, len(string) - count * len(separator))
         sep_len = len(separator)
         pos = 0
         parts = 0
@@ -1355,6 +1358,8 @@ def _split_by_string_memory_cost(args: list[Any]) -> int:
                 chars += len(string) - pos
                 break
             chars += idx - pos
+            if COST_PER_UNIT + parts * COST_PER_UNIT + chars > MAX_MEMORY:
+                return MAX_MEMORY + 1
             pos = idx + sep_len
         return COST_PER_UNIT + parts * COST_PER_UNIT + chars
     count = string.count(separator)

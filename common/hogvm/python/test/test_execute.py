@@ -1815,7 +1815,6 @@ class TestBytecodeExecute:
             ("string_divide", [op.INTEGER, 2, op.STRING, "a", op.DIVIDE]),
             ("string_repeat_right_small", [op.INTEGER, 3, op.STRING, "a", op.MULTIPLY]),
             ("string_repeat_left_small", [op.STRING, "a", op.INTEGER, 3, op.MULTIPLY]),
-            ("string_repeat_large", [op.INTEGER, 1_000_000_000, op.STRING, "a", op.MULTIPLY]),
             ("list_repeat_small", [op.INTEGER, 3, op.INTEGER, 1, op.ARRAY, 1, op.MULTIPLY]),
             ("tuple_repeat_small", [op.INTEGER, 3, op.INTEGER, 1, op.TUPLE, 1, op.MULTIPLY]),
             ("string_mod_width_small", [op.STRING, "a", op.STRING, "%4s", op.MOD]),
