@@ -35,6 +35,7 @@ The one exception is a kill switch on a live feature. Ask whether its flag start
 Recommend on, with the key the person named or the feature's name with no purpose suffix, such as `file-preview-panel`. Turning it off hides the feature, and the key reads clearly in code.
 The other way is a `disable-` flag that starts off and hides the feature when turned on.
 Mention flag loading in the question: until flags load, the app reads the flag as off and hides the feature, unless the code passes a default of on. A `disable-` flag keeps the feature showing if flags fail to load.
+For a switch that has to stop something in a security incident, recommend the on flag checked on the server with no default of on, so the operation runs only when the flag is on.
 Give the flag a name that says it's a kill switch, such as "Kill switch: file preview panel".
 
 Ask only when the request leaves open something that changes the flag:
