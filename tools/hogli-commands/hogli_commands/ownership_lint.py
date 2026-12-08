@@ -17,6 +17,8 @@ HINT = (
 )
 
 
+# The `repo_invariants` path filter in .depot/workflows/ci-backend.yml must match the same files,
+# or `repo-checks` does not run for a pull request that only adds a story.
 _STORY_FILE = re.compile(r"\.stories\.[jt]sx?$")
 
 

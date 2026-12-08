@@ -363,7 +363,3 @@ rules:
       owners: platform-ux
     - match: '/playwright/e2e/sql-editor.spec.ts'
       owners: team-data-tools
-    - match: '/nodejs/src/common/utils/request-http2.test.*'
-      owners: team-workflows
-    - match: '/nodejs/src/common/utils/event-loop-yield.test.*'
-      owners: team-ingestion
