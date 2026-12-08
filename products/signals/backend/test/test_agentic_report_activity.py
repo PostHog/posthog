@@ -2822,7 +2822,9 @@ async def test_run_multi_turn_research_ends_session_when_followup_fails():
         ),
     ],
 )
-async def test_run_multi_turn_research_survives_a_failed_supersede_turn(supersede_outcome):
+async def test_run_multi_turn_research_survives_a_failed_supersede_turn(
+    supersede_outcome: RuntimeError | ImplementationAssessment,
+) -> None:
     """The supersede turn is asked last, after every finding, judgment, title and summary is in
     hand, and the decision is optional downstream. A raise there used to end the session as failed
     and discard a research run whose activity budget is four hours."""
@@ -2851,8 +2853,15 @@ async def test_run_multi_turn_research_survives_a_failed_supersede_turn(supersed
     }
 
     async def fake_send_followup(
-        message, model, *, label="", validation_context=None, json_retry_prompt=None, max_json_retries=1
-    ):
+        message: str,
+        model: type[object],
+        *,
+        label: str = "",
+        validation_context: dict[str, object] | None = None,
+        json_retry_prompt: str | None = None,
+        max_json_retries: int = 1,
+        fallback_from_text: Callable[[str], object] | None = None,
+    ) -> object:
         outcome = by_label[label]
         if isinstance(outcome, Exception):
             raise outcome
@@ -2910,7 +2919,9 @@ async def test_run_multi_turn_research_survives_a_failed_supersede_turn(supersed
         (ActionabilityChoice.NOT_ACTIONABLE, False),
     ],
 )
-async def test_run_multi_turn_research_only_asks_about_the_pr_when_actionable(actionability, expects_supersede_turn):
+async def test_run_multi_turn_research_only_asks_about_the_pr_when_actionable(
+    actionability: ActionabilityChoice, expects_supersede_turn: bool
+) -> None:
     """Auto-start is the decision's only consumer and it takes immediately-actionable reports only,
     so asking on the other two outcomes buys a sandbox turn nothing can read."""
     signals = _build_signals()
@@ -2947,8 +2958,15 @@ async def test_run_multi_turn_research_only_asks_about_the_pr_when_actionable(ac
     asked_labels: list[str] = []
 
     async def fake_send_followup(
-        message, model, *, label="", validation_context=None, json_retry_prompt=None, max_json_retries=1
-    ):
+        message: str,
+        model: type[object],
+        *,
+        label: str = "",
+        validation_context: dict[str, object] | None = None,
+        json_retry_prompt: str | None = None,
+        max_json_retries: int = 1,
+        fallback_from_text: Callable[[str], object] | None = None,
+    ) -> object:
         asked_labels.append(label)
         return by_label[label]
 
@@ -3288,3 +3306,53 @@ async def test_implementation_chooses_from_the_finished_report_and_respects_late
     )
     assert latest is not None
     assert latest.repository == ("example/corrected" if target_replaced else "example/app")
+
+
+@pytest.mark.parametrize("code_available", [False, True])
+@pytest.mark.parametrize("bad_signal", [0, 1])
+@pytest.mark.parametrize("corrected", [False, True])
+async def test_research_recovers_prose_signal_turns(code_available: bool, bad_signal: int, corrected: bool) -> None:
+    signals = _build_signals()[:2]
+    findings = [
+        SignalFinding(
+            signal_id=signal.signal_id, relevant_code_paths=[], data_queried="Checked evidence", verified=True
+        )
+        for signal in signals
+    ]
+    replies = []
+    for index, finding in enumerate(findings):
+        envelope = json.dumps({"previous_finding_correct": False, "finding": finding.model_dump()})
+        replies.extend(
+            ["Unstructured conclusion"] * 2 + [envelope if corrected else "Final unstructured conclusion"]
+            if index == bad_signal
+            else [envelope]
+        )
+    replies.extend(
+        [
+            json.dumps(
+                {"explanation": "Insufficient evidence", "actionability": "not_actionable", "already_addressed": False}
+            ),
+            json.dumps({"title": "Research result", "summary": "Research completed"}),
+        ]
+    )
+    session = MultiTurnSession(task=Mock(id="research-task"), task_run=Mock(id="research-run"))
+    initial = replies.pop(0)
+    with (
+        patch.object(MultiTurnSession, "start_raw", AsyncMock(return_value=(session, initial))),
+        patch.object(MultiTurnSession, "send_followup_raw", AsyncMock(side_effect=replies)),
+        patch.object(MultiTurnSession, "end", AsyncMock()),
+    ):
+        context = Mock(team_id=1, repository="example/app" if code_available else None, repositories=[])
+        result = await run_multi_turn_research(signals, context)
+    recovered = result.effective_findings()
+    assert len(recovered) == 2
+    assert recovered[1 - bad_signal] == findings[1 - bad_signal]
+    if corrected:
+        assert recovered[bad_signal] == findings[bad_signal]
+    else:
+        assert recovered[bad_signal].signal_id == signals[bad_signal].signal_id
+        assert recovered[bad_signal].verified is False
+        assert recovered[bad_signal].relevant_code_paths == []
+        assert recovered[bad_signal].relevant_commit_hashes == {}
+        assert "Final unstructured conclusion" in recovered[bad_signal].data_queried
+    assert result.summary == "Research completed"

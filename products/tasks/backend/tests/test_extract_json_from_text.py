@@ -55,9 +55,13 @@ class TestExtractJsonFromText:
             ),
         ]
     )
-    def test_classifies_unparseable_text(self, _name, text, expected_message, required_keys=None):
-        with pytest.raises(ValueError, match=expected_message):
+    def test_classifies_unparseable_text(
+        self, _name: str, text: str, expected_message: str, required_keys: set[str] | None = None
+    ) -> None:
+        with pytest.raises(ValueError, match=expected_message) as raised:
             extract_json_from_text(text, label="initial turn", required_keys=required_keys)
+        if _name == "prose_only":
+            assert str(raised.value) == "No JSON in initial turn: end-turn text was prose with no JSON object"
 
     @parameterized.expand(
         [

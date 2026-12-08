@@ -1650,7 +1650,12 @@ class TestMultiTurnSessionRetry:
         poll = AsyncMock(side_effect=responses)
         with patch("products.tasks.backend.logic.services.custom_prompt_multi_turn_runner.poll_for_turn", new=poll):
             with pytest.raises(type(failure)) as raised:
-                await session.send_followup("question", _Resp, json_retry_prompt="Return valid JSON")
+                await session.send_followup(
+                    "question",
+                    _Resp,
+                    json_retry_prompt="Return valid JSON",
+                    fallback_from_text=lambda text: _Resp(value=text),
+                )
 
         assert raised.value is failure
         assert poll.await_count == len(responses)
@@ -2518,7 +2523,9 @@ class TestMultiTurnSessionStartFallback:
         ]
     )
     @pytest.mark.asyncio
-    async def test_json_retry_prompt_asks_once_on_the_same_session(self, _name, retry_reply, expected):
+    async def test_json_retry_prompt_asks_once_on_the_same_session(
+        self, _name: str, retry_reply: str, expected: _Resp | None
+    ) -> None:
         session = self._fake_session()
         followup_mock = AsyncMock(return_value=retry_reply)
         session.send_followup_raw = followup_mock  # type: ignore[method-assign]
@@ -2537,21 +2544,25 @@ class TestMultiTurnSessionStartFallback:
 
         followup_mock.assert_awaited_once()
         assert followup_mock.await_args is not None
-        assert followup_mock.await_args.args[0] == "JSON"
+        assert followup_mock.await_args.args[0].startswith("JSON")
+        assert "Return only JSON" in followup_mock.await_args.args[0]
         if expected is None:
             assert session.end.await_args.kwargs.get("status") == "failed"  # type: ignore[attr-defined]
         else:
             session.end.assert_not_awaited()  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
-    async def test_failed_json_retry_turn_never_salvages(self):
+    @pytest.mark.parametrize(
+        "failure", [RuntimeError("poll timed out"), ValueError("poll failed"), asyncio.CancelledError()]
+    )
+    async def test_failed_json_retry_turn_never_salvages(self, failure: BaseException) -> None:
         # A retry turn that times out is an execution failure, so the fallback must not turn it into a result.
         session = self._fake_session()
-        session.send_followup_raw = AsyncMock(side_effect=RuntimeError("poll timed out"))  # type: ignore[method-assign]
+        session.send_followup_raw = AsyncMock(side_effect=failure)  # type: ignore[method-assign]
         fallback = MagicMock()
 
         with patch.object(MultiTurnSession, "start_raw", new=AsyncMock(return_value=(session, "prose only"))):
-            with pytest.raises(RuntimeError):
+            with pytest.raises(type(failure)):
                 await MultiTurnSession.start(
                     prompt="x",
                     context=MagicMock(),

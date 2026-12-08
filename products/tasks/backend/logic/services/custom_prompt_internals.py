@@ -1526,4 +1526,4 @@ def extract_json_from_text(text: str | None, label: str, required_keys: Collecti
         raise TruncatedAgentOutputError(label)
     if "```" in text:
         raise ValueError(f"No valid JSON in {label}: text has a code fence but its contents did not parse as JSON")
-    raise ValueError(f"No JSON in {label}: end-turn text was prose with no JSON object (starts with {stripped[:60]!r})")
+    raise ValueError(f"No JSON in {label}: end-turn text was prose with no JSON object")

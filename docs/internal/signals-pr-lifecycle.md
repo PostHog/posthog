@@ -125,8 +125,10 @@ Qualitative findings can omit metrics.
 Research presentation drops invalid observation metrics individually and keeps the report prose and valid metrics.
 A snapshot series without a paired value and measurement time is cleared while its live query remains available.
 
-Each structured research follow-up gets one JSON correction turn in the same session if its reply cannot be parsed or fails schema validation.
-The correction uses the same schema and validation context. A second invalid reply propagates to the caller's existing failure handling; execution failures and cancellation propagate without a JSON retry.
+Each signal finding gets up to two JSON correction turns in the same session if its reply cannot be parsed or fails schema validation.
+If both corrections fail, research records the last reply as an unverified finding with no code or commit evidence and continues with the remaining signals.
+Other structured research follow-ups get one correction turn, unless their caller sets a different budget.
+Corrections use the same schema and validation context. Execution failures and cancellation propagate without a JSON retry or text fallback.
 
 Observation metrics support HogQL filters that compare direct event fields or event properties with literal values.
 Boolean operations, arithmetic, and literal lists are supported; other function calls and subqueries remain unreadable.

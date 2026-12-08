@@ -51,6 +51,19 @@ def _required_model_keys(model: type[BaseModel]) -> set[str]:
     return {key for key, required in keys.items() if required} or set(keys)
 
 
+def _json_correction_prompt(prompt: str, error: ValueError, model: type[BaseModel]) -> str:
+    if isinstance(error, ValidationError):
+        return (
+            prompt
+            + "\n\nCorrect these validation errors in your previous output:\n"
+            + json.dumps(error.errors(include_input=False, include_context=False, include_url=False))
+        )
+    return (
+        prompt + "\n\nYour last reply could not be read as the required JSON object. "
+        "Return only JSON that matches this schema:\n" + json.dumps(model.model_json_schema())
+    )
+
+
 def turn_failure_error_type(error: BaseException) -> str | None:
     if isinstance(error, TurnPollTimeout):
         return "poll_timeout"
@@ -105,6 +118,7 @@ class MultiTurnSession:
         max_poll_seconds: int | None = None,
         fallback_from_text: Callable[[str], _ModelT] | None = None,
         json_retry_prompt: str | None = None,
+        max_json_retries: int = 1,
         workflow_id_prefix: str | None = None,
         mcp_credential_owner_id: int | None = None,
         mcp_gateway_server_ids: list[str] | None = None,
@@ -129,11 +143,13 @@ class MultiTurnSession:
         free-text markdown close-out) use this so an unparseable end-turn no longer
         discards the entire run and its scan-position close-out.
 
-        `json_retry_prompt`, if given, is sent once as a follow-up turn on the same
+        `json_retry_prompt`, if given, is sent up to `max_json_retries` times on the same
         session when the first turn does not parse/validate against `model`. The agent
         keeps its context, so it can restate its answer as JSON without a new sandbox
         run. `fallback_from_text` applies only if the retry turn fails too.
         """
+        if max_json_retries < 0:
+            raise ValueError("max_json_retries must not be negative")
         session, last_message = await cls.start_raw(
             prompt=prompt,
             context=context,
@@ -161,21 +177,27 @@ class MultiTurnSession:
         # A retry turn that fails to run is not a parse failure, so it must never reach the salvage path.
         salvageable = True
         try:
-            try:
-                parsed = cls._parse_and_validate(last_message, model, label="initial turn")
-            except Exception as e:
-                if json_retry_prompt is None:
-                    raise
-                logger.warning(
-                    "multi_turn: end-turn did not validate against %s for run=%s, asking for JSON once (%s)",
-                    model.__name__,
-                    session.task_run.id,
-                    e,
-                )
-                salvageable = False
-                last_message = await session.send_followup_raw(json_retry_prompt, label="initial turn json retry")
-                salvageable = True
-                parsed = cls._parse_and_validate(last_message, model, label="initial turn json retry")
+            for retry_count in range(max_json_retries + 1):
+                try:
+                    parsed = cls._parse_and_validate(last_message, model, label="initial turn")
+                    break
+                except ValueError as error:
+                    if json_retry_prompt is None or retry_count >= max_json_retries:
+                        raise
+                    logger.warning(
+                        "multi_turn: initial turn did not validate against %s for run=%s, "
+                        "asking for corrected JSON (retry %d/%d, %s)",
+                        model.__name__,
+                        session.task_run.id,
+                        retry_count + 1,
+                        max_json_retries,
+                        type(error).__name__,
+                    )
+                    salvageable = False
+                    last_message = await session.send_followup_raw(
+                        _json_correction_prompt(json_retry_prompt, error, model), label="initial turn json retry"
+                    )
+                    salvageable = True
         except (Exception, asyncio.CancelledError) as e:
             # Salvage path: the agent produced text but it didn't parse/validate. Rather
             # than discarding the whole run, build the model from the raw text so the caller
@@ -184,6 +206,7 @@ class MultiTurnSession:
             if (
                 fallback_from_text is not None
                 and salvageable
+                and isinstance(e, ValueError)
                 and last_message is not None
                 and not isinstance(e, asyncio.CancelledError)
             ):
@@ -348,6 +371,7 @@ class MultiTurnSession:
         validation_context: dict[str, object] | None = None,
         json_retry_prompt: str | None = None,
         max_json_retries: int = 1,
+        fallback_from_text: Callable[[str], _ModelT] | None = None,
     ) -> _ModelT:
         """Correct invalid structured output on the same session, within the caller's retry budget."""
         if max_json_retries < 0:
@@ -363,6 +387,11 @@ class MultiTurnSession:
                 )
             except ValueError as error:
                 if json_retry_prompt is None or retry_count >= max_json_retries:
+                    if fallback_from_text is not None:
+                        logger.warning(
+                            "multi_turn: salvaging followup text for run=%s label=%s", self.task_run.id, label
+                        )
+                        return fallback_from_text(last_message)
                     raise
                 retry_count += 1
                 logger.warning(
@@ -375,11 +404,7 @@ class MultiTurnSession:
                     max_json_retries,
                     type(error).__name__,
                 )
-                turn_message = json_retry_prompt
-                if isinstance(error, ValidationError):
-                    turn_message += "\n\nCorrect these validation errors in your previous output:\n" + json.dumps(
-                        error.errors(include_input=False, include_context=False, include_url=False)
-                    )
+                turn_message = _json_correction_prompt(json_retry_prompt, error, model)
                 turn_label = f"{label or 'followup'} json retry {retry_count}"
 
     async def send_followup_raw(

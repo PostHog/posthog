@@ -5,6 +5,7 @@ import json
 import asyncio
 import logging
 from collections.abc import Sequence
+from functools import partial
 from html import escape
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
@@ -100,7 +101,7 @@ MAX_REPORT_LAYERS = 6
 MAX_REPORT_LAYER_TITLE_LENGTH = 96
 MAX_REPORT_LAYER_SCOPE_LENGTH = 2_000
 
-# Sent once when the research agent ends its first turn with prose instead of the finding JSON.
+# Sent when a research turn does not match its response schema.
 RESEARCH_JSON_RETRY_PROMPT = (
     "Your last reply did not contain the JSON object the task asks for. "
     "Reply now with only that JSON object, matching the schema above. Do not add prose or code fences."
@@ -1958,6 +1959,21 @@ def _enforce_signal_id(finding: SignalFinding, expected_id: str) -> SignalFindin
     return finding
 
 
+def _finding_from_text(text: str, signal_id: str, model: type[SignalFindingUpdate]) -> SignalFindingUpdate:
+    return model.model_validate(
+        {
+            "previous_finding_correct": False,
+            "finding": {
+                "signal_id": signal_id,
+                "verified": False,
+                "relevant_code_paths": [],
+                "relevant_commit_hashes": {},
+                "data_queried": "Structured research output could not be recovered. Unverified agent reply:\n" + text,
+            },
+        }
+    )
+
+
 def _resolve_finding_response(
     response: SignalFinding | SignalFindingUpdate,
     previous_finding: SignalFinding | None,
@@ -2088,6 +2104,8 @@ async def run_multi_turn_research(
         branch=branch,
         step_name="report_research",
         json_retry_prompt=RESEARCH_JSON_RETRY_PROMPT,
+        max_json_retries=2,
+        fallback_from_text=partial(_finding_from_text, signal_id=signals[0].signal_id, model=finding_model),
         verbose=verbose,
         output_fn=output_fn,
         profile=RESEARCH if signal_report_id else RESEARCH_WITHOUT_REPORT,
@@ -2155,6 +2173,8 @@ async def run_multi_turn_research(
                 finding_model,
                 label=f"signal_{i}_of_{total}",
                 json_retry_prompt=RESEARCH_JSON_RETRY_PROMPT,
+                max_json_retries=2,
+                fallback_from_text=partial(_finding_from_text, signal_id=signal.signal_id, model=finding_model),
             )
             finding, is_new = _resolve_finding_response(response, previous_finding, signal.signal_id)
             (new_artefacts if is_new else old_artefacts).append(finding)
