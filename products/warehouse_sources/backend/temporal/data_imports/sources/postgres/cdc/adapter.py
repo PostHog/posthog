@@ -201,6 +201,7 @@ class PostgresCDCAdapter:
             PgCDCConnectionParams,
             PgCDCStreamReader,
         )
+
         cdc_config = self.parse_cdc_config(target)
         config = cast(PostgresSourceConfig, target.config)
         params = PgCDCConnectionParams(

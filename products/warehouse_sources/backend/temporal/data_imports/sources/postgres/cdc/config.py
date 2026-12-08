@@ -25,9 +25,6 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.types import (
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
-    from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.postgres import (
-        PostgresSourceConfig,
-    )
 
 DEFAULT_LAG_WARNING_THRESHOLD_MB = 512
 DEFAULT_LAG_CRITICAL_THRESHOLD_MB = 2048
@@ -46,23 +43,6 @@ class PostgresSetupNames:
             slot_name=setup.get("cdc_slot_name") or None,
             publication_name=setup.get("cdc_publication_name") or None,
         )
-
-
-@frozen
-class PostgresCDCTarget:
-    """The values a CDC management call reads from the source, resolved before the call.
-
-    A call that takes it opens its connection from these values alone, so it can run in a process
-    that has no database access.
-    """
-
-    source_id: str
-    team_id: int
-    config: PostgresSourceConfig = dataclasses.field(repr=False)
-    require_ssl: bool
-    # The source's stored `cdc_*` inputs, as `PostgresCDCConfig.from_dict` reads them.
-    cdc_settings: Mapping[str, Any] = dataclasses.field(default_factory=dict)
-    default_schema: str = "public"
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)

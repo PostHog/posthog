@@ -1,23 +1,23 @@
 """`RemoteExecutor` runs each `ConnectorExecutor` call in the connector gateway, and `remote_executor_for` picks it.
 
-Django resolves the config and refreshes OAuth tokens (`resolve.py`), the client mints a scoped token for
-each call (`client.py`), and the router sends the call to a worker. A failed call raises the same exception
-type and text as the in-process call, so the views give the same status and message on both paths.
+Django resolves the config and refreshes OAuth tokens (`resolve.py`), the client mints a scoped token for each call
+(`client.py`), and the router sends the call to a worker. Each call builds the typed args of its action and decodes
+the typed result. A failed call raises the same exception type and text as the in-process call, so the views give
+the same status and message on both paths.
 
 Two kinds of call stay in this process even when the flag is on, because the worker cannot serve them:
 
-- A config whose `aws_auth` uses an IAM role. `common/aws_auth.py` calls AWS STS inside the source call, and
-  the worker has no AWS role.
-- A credential check or a preview of a Custom source with OAuth2 credentials. It stores rotated secrets in the
-  database, which the worker lacks.
+- A config whose `aws_auth` uses an IAM role. `common/aws_auth.py` calls AWS STS inside the source call, and the
+  worker has no AWS role.
+- A Custom source with OAuth2 credentials. It adopts and rotates the secrets in a database row, which the worker
+  lacks.
 """
 
-import re
 import sys
 import uuid
 import functools
 from collections.abc import Callable, Collection, Mapping
-from typing import Any, Optional
+from typing import Any, Literal, Optional, cast
 
 from django.conf import settings
 
@@ -27,27 +27,66 @@ from prometheus_client import Counter
 from posthog.models.team import Team
 from posthog.ph_client import feature_enabled_or_false
 
-from products.batch_exports.backend.facade.contracts import DestinationTestStep
-from products.warehouse_sources.backend.connector_gateway.client import TLS_SCHEME, get_client
-from products.warehouse_sources.backend.connector_gateway.codecs import (
-    decode_accounts,
-    decode_connection_metadata,
-    decode_credential_check,
-    decode_endpoint_permissions,
-    decode_optional_schema,
-    decode_preview_result,
-    decode_schemas,
+from products.batch_exports.backend.facade.contracts import (
+    DestinationTestStep,
+    DestinationTestStepResult as BatchExportTestStepResult,
 )
+from products.warehouse_sources.backend.connector_gateway.cdc_args import (
+    CdcAlterTablesArgs,
+    CdcCheckPrerequisitesArgs,
+    CdcRecreateStreamArgs,
+    CdcSetupResourcesArgs,
+)
+from products.warehouse_sources.backend.connector_gateway.client import PLAINTEXT_SCHEME, get_client
 from products.warehouse_sources.backend.connector_gateway.contract import (
     ACTIONS,
-    ActionRequest,
+    CUSTOM_SOURCE_TYPE,
+    AccountKind,
+    ActionArgs,
+    ActionResult,
+    CdcAlterTablesArgs as ContractCdcAlterTablesArgs,
+    CdcCheckPrerequisitesArgs as ContractCdcCheckPrerequisitesArgs,
+    CdcPrerequisitesResult,
+    CdcRecreateStreamArgs as ContractCdcRecreateStreamArgs,
+    CdcSetupResourcesArgs as ContractCdcSetupResourcesArgs,
+    CdcSourceArgs,
+    CdcSourceFieldsResult,
+    CdcStatusResult,
+    ConnectionMetadataArgs,
+    ConnectionMetadataResult,
     ConnectorAction,
     ContractError,
-    GatewayError,
-    GatewayErrorKind,
-    JsonValue,
+    DescribeSchemaArgs,
+    DescribeSchemaResult,
+    DestinationCheckResult,
+    DestinationTestStepArgs,
+    DestinationTestStepResult,
+    DiscoverSchemasArgs,
+    DiscoverSchemasResult,
+    EndpointPermissionsArgs,
+    EndpointPermissionsResult,
+    ListAccountsArgs,
+    ListAccountsResult,
+    NoArgs,
+    NoResult,
+    PreviewResourceArgs,
+    PreviewResourceResult,
     ResolvedConfig,
+    SourceError,
+    SourceErrorCode,
     TeamContext,
+    TokenRefreshError,
+    TransportError,
+    TransportErrorKind,
+    ValidateArgs,
+    ValidateResult,
+    WebhookArgs,
+    WebhookCreateResult,
+    WebhookInfoResult,
+    WebhookInputsUpdatedArgs,
+    WebhookOutcomeResult,
+    WebhookSyncEventsArgs,
+    build_request,
 )
 from products.warehouse_sources.backend.connector_gateway.executor import LocalExecutor
 from products.warehouse_sources.backend.connector_gateway.minting import CONNECTOR_GATEWAY_PURPOSE
@@ -57,30 +96,11 @@ from products.warehouse_sources.backend.connector_gateway.resolve import (
     resolve_config,
     snapshot_integrations,
 )
-from products.warehouse_sources.backend.connector_gateway.source_args import (
-    PREVIEW_DEFAULT_ROWS,
-    DescribePinnedSchemaArgs,
-    GetConnectionMetadataArgs,
-    GetEndpointPermissionsArgs,
-    GetSchemasArgs,
-    ListCredentialAccountsArgs,
-    ListOAuthAccountsArgs,
-    PreviewResourceArgs,
-    ValidateCredentialsArgs,
-)
-from products.warehouse_sources.backend.connector_gateway.source_calls import _CUSTOM_OAUTH2_FIELDS
-from products.warehouse_sources.backend.connector_gateway.webhook_cdc_destination_codecs import (
-    decode_cdc_fields,
-    decode_cdc_prerequisites,
-    decode_cdc_setup,
-    decode_destination_check,
-    decode_destination_test_step,
-    decode_nothing,
-    decode_webhook_creation,
-    decode_webhook_deletion,
-    decode_webhook_info,
-    decode_webhook_inputs_updated,
-    decode_webhook_sync,
+from products.warehouse_sources.backend.connector_gateway.source_models import (
+    accounts_from_contract,
+    preview_from_contract,
+    schema_from_contract,
+    to_json_object,
 )
 from products.warehouse_sources.backend.facade.contracts import (
     CONNECTOR_GATEWAY_TIMEOUT_MESSAGE,
@@ -88,6 +108,8 @@ from products.warehouse_sources.backend.facade.contracts import (
     ConnectorGatewayError,
     ConnectorGatewayUnavailableError,
 )
+from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import CDCUnsupportedSourceTypeError
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import CDCTarget
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     ExternalWebhookInfo,
     WebhookCreationResult,
@@ -97,12 +119,14 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.bas
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccount,
+    IntegrationAccountListingError,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.custom.preview_result import PreviewResult
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.custom import CustomSourceConfig
-from products.warehouse_sources.backend.types import ExternalDataSourceType, SourceKey
+from products.warehouse_sources.backend.types import SourceKey
 
 logger = structlog.get_logger(__name__)
 
@@ -110,19 +134,28 @@ CONNECTOR_GATEWAY_FLAG = "connector-gateway-web"
 # The actions that are not idempotent (`ACTIONS[action].idempotent` is False) need this flag as well.
 CONNECTOR_GATEWAY_MUTATIONS_FLAG = "connector-gateway-web-mutations"
 
-# A worker that runs out of time, crashes, hits a limit, is full or shuts down did not finish the call.
+# The job input fields that hold the OAuth2 secrets of a Custom source, or the id of their database row.
+_CUSTOM_OAUTH2_INPUTS = ("auth_oauth2_integration_id", "auth_oauth2_client_secret", "auth_oauth2_refresh_token")
+
+# A worker that is full, shuts down, crashes or hits a limit did not finish the call, and neither did a call
+# whose token the gateway refused.
 _UNFINISHED_KINDS = frozenset(
     {
-        GatewayErrorKind.CHILD_CRASHED,
-        GatewayErrorKind.RESOURCE_LIMIT,
-        GatewayErrorKind.BUSY,
-        GatewayErrorKind.DRAINING,
-        GatewayErrorKind.UNAUTHENTICATED,
+        TransportErrorKind.BUSY,
+        TransportErrorKind.DRAINING,
+        TransportErrorKind.CHILD_CRASHED,
+        TransportErrorKind.RESOURCE_LIMIT,
+        TransportErrorKind.UNAUTHENTICATED,
     }
 )
-# `TokenRefreshRequired` names the integration in its message.
-_REFRESH_INTEGRATION_ID = re.compile(r"^Integration (\d+) needs an access token refresh")
-_UNICODE_ENCODE_ERROR = re.compile(r"^'([^']+)' codec can't encode")
+# The exception that the in-process call raises for each code that a view handles by type. Used only when the
+# worker's exception class cannot be rebuilt here.
+_EXCEPTION_OF_CODE: Mapping[SourceErrorCode, type[Exception]] = {
+    SourceErrorCode.SOURCE_UNAVAILABLE: NotImplementedError,
+    SourceErrorCode.HOST_NOT_ALLOWED: HostNotAllowedError,
+    SourceErrorCode.ACCOUNT_LISTING_FAILED: IntegrationAccountListingError,
+    SourceErrorCode.CDC_UNSUPPORTED_SOURCE_TYPE: CDCUnsupportedSourceTypeError,
+}
 
 CONNECTOR_GATEWAY_EXECUTOR_CHOICE = Counter(
     "posthog_connector_gateway_executor_choice_total",
@@ -140,8 +173,8 @@ def remote_executor_for(team_id: int, organization_id: str | None = None) -> "Re
     """`RemoteExecutor` when the gateway is configured and `connector-gateway-web` is on for the team, else None.
 
     None means the caller runs the calls in this process. That covers self-hosted deployments, a deployment
-    without the URL or the signing keys, the flag off, and a flag check that failed. A configured gateway with
-    the flag on never falls back to this process, so a gateway outage is an error.
+    without the URL or the signing keys, a URL that is not plaintext gRPC, the flag off, and a flag check that
+    failed. A configured gateway with the flag on never falls back to this process, so a gateway outage is an error.
     """
     reason = _not_configured_reason()
     if reason is not None:
@@ -166,28 +199,22 @@ def remote_executor_for(team_id: int, organization_id: str | None = None) -> "Re
 
 
 def _not_configured_reason() -> str | None:
-    has_url = bool(settings.CONNECTOR_GATEWAY_URL)
+    url = settings.CONNECTOR_GATEWAY_URL
     has_keys = CONNECTOR_GATEWAY_PURPOSE.enabled()
-    if not has_url and not has_keys:
+    if not url and not has_keys:
         return "unconfigured"
-    if has_url != has_keys:
-        _warn_half_configured("CONNECTOR_GATEWAY_JWT_SECRETS" if has_url else "CONNECTOR_GATEWAY_URL")
+    if bool(url) != has_keys:
+        _warn_misconfigured("CONNECTOR_GATEWAY_JWT_SECRETS is empty" if url else "CONNECTOR_GATEWAY_URL is empty")
         return "half_configured"
-    # The URL scheme picks TLS. A CA file with a plaintext URL asks for TLS that the URL does not give, so the calls
-    # stay in process instead of going out in plaintext.
-    if settings.CONNECTOR_GATEWAY_TLS_CA_FILE and not settings.CONNECTOR_GATEWAY_URL.startswith(TLS_SCHEME):
-        _warn_half_configured(f"a {TLS_SCHEME} CONNECTOR_GATEWAY_URL for CONNECTOR_GATEWAY_TLS_CA_FILE")
-        return "half_configured"
+    if not url.startswith(PLAINTEXT_SCHEME):
+        _warn_misconfigured(f"CONNECTOR_GATEWAY_URL must start with {PLAINTEXT_SCHEME}")
+        return "unsupported_url"
     return None
 
 
 @functools.cache
-def _warn_half_configured(missing: str) -> None:
-    logger.warning(
-        "connector_gateway_half_configured_running_locally",
-        missing=missing,
-        detail="Set both CONNECTOR_GATEWAY_URL and CONNECTOR_GATEWAY_JWT_SECRETS, or neither.",
-    )
+def _warn_misconfigured(problem: str) -> None:
+    logger.warning("connector_gateway_misconfigured_running_locally", problem=problem)
 
 
 def _flag_enabled(flag: str, team_id: int, organization_id: str) -> bool:
@@ -209,74 +236,49 @@ class RemoteExecutor:
         self._local = LocalExecutor()
         self._teams: dict[int, Team] = {}
 
-    def validate_credentials(
+    def validate(
         self,
         source_type: SourceKey,
         config: Config,
         team_id: int,
         *,
+        access_method: str | None = None,
         schema_name: Optional[str] = None,
         api_version: str | None = None,
         source_id: Optional[str] = None,
         owner_user_id: Optional[int] = None,
+        require_ssl: bool = False,
     ) -> tuple[bool, str | None]:
+        args = ValidateArgs(
+            access_method=access_method,
+            schema_name=schema_name,
+            source_id=source_id,
+            owner_user_id=owner_user_id,
+            require_ssl=require_ssl,
+        )
         return self._source_call(
-            ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
+            ConnectorAction.SOURCE_VALIDATE,
             source_type,
             config,
             team_id,
-            ValidateCredentialsArgs(
-                schema_name=schema_name, api_version=api_version, source_id=source_id, owner_user_id=owner_user_id
-            ).as_args(),
-            decode_credential_check,
+            args,
+            ValidateResult,
+            lambda result: (result.valid, result.message),
             api_version=api_version,
-            local=lambda: self._local.validate_credentials(
+            local=lambda: self._local.validate(
                 source_type,
                 config,
                 team_id,
+                access_method=access_method,
                 schema_name=schema_name,
                 api_version=api_version,
                 source_id=source_id,
                 owner_user_id=owner_user_id,
-            ),
-        )
-
-    def validate_credentials_for_access_method(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        access_method: str,
-        *,
-        schema_name: Optional[str] = None,
-        api_version: str | None = None,
-        require_ssl: bool = False,
-    ) -> tuple[bool, str | None]:
-        return self._source_call(
-            ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
-            source_type,
-            config,
-            team_id,
-            ValidateCredentialsArgs(
-                schema_name=schema_name,
-                api_version=api_version,
-                access_method=str(access_method),
-                require_ssl=require_ssl,
-            ).as_args(),
-            decode_credential_check,
-            api_version=api_version,
-            local=lambda: self._local.validate_credentials_for_access_method(
-                source_type,
-                config,
-                team_id,
-                access_method,
-                schema_name=schema_name,
-                api_version=api_version,
                 require_ssl=require_ssl,
             ),
         )
 
-    def get_schemas(
+    def discover_schemas(
         self,
         source_type: SourceKey,
         config: Config,
@@ -287,21 +289,20 @@ class RemoteExecutor:
         api_version: str | None = None,
     ) -> list[SourceSchema]:
         return self._source_call(
-            ConnectorAction.SOURCE_GET_SCHEMAS,
+            ConnectorAction.SOURCE_DISCOVER_SCHEMAS,
             source_type,
             config,
             team_id,
-            GetSchemasArgs(
-                names=None if names is None else list(names), force_refresh=force_refresh, api_version=api_version
-            ).as_args(),
-            decode_schemas,
+            DiscoverSchemasArgs(names=None if names is None else list(names), force_refresh=force_refresh),
+            DiscoverSchemasResult,
+            lambda result: [schema_from_contract(schema) for schema in result.schemas],
             api_version=api_version,
-            local=lambda: self._local.get_schemas(
+            local=lambda: self._local.discover_schemas(
                 source_type, config, team_id, names=names, force_refresh=force_refresh, api_version=api_version
             ),
         )
 
-    def describe_pinned_schema(
+    def describe_schema(
         self,
         source_type: SourceKey,
         config: Config,
@@ -310,13 +311,14 @@ class RemoteExecutor:
         schema_metadata: Mapping[str, Any],
     ) -> SourceSchema | None:
         return self._source_call(
-            ConnectorAction.SOURCE_DESCRIBE_PINNED_SCHEMA,
+            ConnectorAction.SOURCE_DESCRIBE_SCHEMA,
             source_type,
             config,
             team_id,
-            DescribePinnedSchemaArgs(name=name, schema_metadata=dict(schema_metadata)).as_args(),
-            decode_optional_schema,
-            local=lambda: self._local.describe_pinned_schema(source_type, config, team_id, name, schema_metadata),
+            DescribeSchemaArgs(name=name, schema_metadata=to_json_object(schema_metadata)),
+            DescribeSchemaResult,
+            lambda result: None if result.source_schema is None else schema_from_contract(result.source_schema),
+            local=lambda: self._local.describe_schema(source_type, config, team_id, name, schema_metadata),
         )
 
     def get_endpoint_permissions(
@@ -333,8 +335,9 @@ class RemoteExecutor:
             source_type,
             config,
             team_id,
-            GetEndpointPermissionsArgs(endpoints=list(endpoints), api_version=api_version).as_args(),
-            decode_endpoint_permissions,
+            EndpointPermissionsArgs(endpoints=list(endpoints)),
+            EndpointPermissionsResult,
+            lambda result: dict(result.permissions),
             api_version=api_version,
             local=lambda: self._local.get_endpoint_permissions(
                 source_type, config, team_id, endpoints, api_version=api_version
@@ -349,44 +352,58 @@ class RemoteExecutor:
             source_type,
             config,
             team_id,
-            GetConnectionMetadataArgs(require_ssl=require_ssl).as_args(),
-            decode_connection_metadata,
+            ConnectionMetadataArgs(require_ssl=require_ssl),
+            ConnectionMetadataResult,
+            lambda result: None if result.metadata is None else dict(result.metadata),
             local=lambda: self._local.get_connection_metadata(source_type, config, team_id, require_ssl=require_ssl),
         )
 
-    def list_oauth_accounts(
-        self, source_type: SourceKey, integration_id: int, team_id: int, *, search: str | None = None
+    def list_accounts(
+        self,
+        source_type: SourceKey,
+        team_id: int,
+        *,
+        kind: Literal["oauth", "credential"],
+        integration_id: int | None = None,
+        search: str | None = None,
+        config: Config | None = None,
+        api_version: str | None = None,
     ) -> list[IntegrationAccount]:
-        action = ConnectorAction.SOURCE_LIST_OAUTH_ACCOUNTS
+        action = ConnectorAction.SOURCE_LIST_ACCOUNTS
+        if kind == "credential" and config is not None:
+            return self._source_call(
+                action,
+                source_type,
+                config,
+                team_id,
+                ListAccountsArgs(kind=AccountKind.CREDENTIAL),
+                ListAccountsResult,
+                lambda result: accounts_from_contract(result.accounts),
+                api_version=api_version,
+                local=lambda: self._local.list_accounts(
+                    source_type, team_id, kind=kind, config=config, api_version=api_version
+                ),
+            )
+        if kind != "oauth" or integration_id is None:
+            # The in-process call raises the same `ValueError` for a call that misses its arguments.
+            return self._local.list_accounts(
+                source_type, team_id, kind=kind, integration_id=integration_id, search=search, config=config
+            )
+        # An OAuth listing reads only the integration, so the request carries that row and no source config.
         team = self._team(team_id)
-        # The method reads only the integration, so the request carries that row and no source config.
-        config = ResolvedConfig(
+        resolved = ResolvedConfig(
             source_type=str(source_type),
             job_inputs={},
             integrations=snapshot_integrations(team_id, [integration_id], action=action),
-            api_version=None,
         )
-        return self._send(
+        listed = self._send(
             action,
             build_team_context(team, source_type=source_type),
-            config,
-            ListOAuthAccountsArgs(integration_id=integration_id, search=search).as_args(),
-            decode_accounts,
+            resolved,
+            ListAccountsArgs(kind=AccountKind.OAUTH, integration_id=integration_id, search=search),
+            ListAccountsResult,
         )
-
-    def list_credential_accounts(
-        self, source_type: SourceKey, config: Config, team_id: int, *, api_version: str | None = None
-    ) -> list[IntegrationAccount]:
-        return self._source_call(
-            ConnectorAction.SOURCE_LIST_CREDENTIAL_ACCOUNTS,
-            source_type,
-            config,
-            team_id,
-            ListCredentialAccountsArgs(api_version=api_version).as_args(),
-            decode_accounts,
-            api_version=api_version,
-            local=lambda: self._local.list_credential_accounts(source_type, config, team_id, api_version=api_version),
-        )
+        return accounts_from_contract(listed.accounts)
 
     def preview_resource(
         self,
@@ -394,7 +411,7 @@ class RemoteExecutor:
         config: CustomSourceConfig,
         team_id: int,
         resource_name: str,
-        max_rows: int = PREVIEW_DEFAULT_ROWS,
+        max_rows: int = PreviewResourceArgs.model_fields["max_rows"].default,
         *,
         owner_user_id: Optional[int] = None,
     ) -> PreviewResult:
@@ -403,14 +420,15 @@ class RemoteExecutor:
             source_type,
             config,
             team_id,
-            PreviewResourceArgs(resource_name=resource_name, max_rows=max_rows, owner_user_id=owner_user_id).as_args(),
-            decode_preview_result,
+            PreviewResourceArgs(resource_name=resource_name, max_rows=max_rows, owner_user_id=owner_user_id),
+            PreviewResourceResult,
+            preview_from_contract,
             local=lambda: self._local.preview_resource(
                 source_type, config, team_id, resource_name, max_rows, owner_user_id=owner_user_id
             ),
         )
 
-    def get_webhook_info(
+    def webhook_get_info(
         self,
         source_type: SourceKey,
         config: Config,
@@ -424,15 +442,16 @@ class RemoteExecutor:
             source_type,
             config,
             team_id,
-            {"webhook_url": webhook_url, "api_version": api_version},
-            decode_webhook_info,
+            WebhookArgs(webhook_url=webhook_url),
+            WebhookInfoResult,
+            _webhook_info,
             api_version=api_version,
-            local=lambda: self._local.get_webhook_info(
+            local=lambda: self._local.webhook_get_info(
                 source_type, config, team_id, webhook_url, api_version=api_version
             ),
         )
 
-    def create_webhook(
+    def webhook_create(
         self,
         source_type: SourceKey,
         config: Config,
@@ -446,15 +465,16 @@ class RemoteExecutor:
             source_type,
             config,
             team_id,
-            {"webhook_url": webhook_url, "api_version": api_version},
-            decode_webhook_creation,
+            WebhookArgs(webhook_url=webhook_url),
+            WebhookCreateResult,
+            _webhook_creation,
             api_version=api_version,
-            local=lambda: self._local.create_webhook(
+            local=lambda: self._local.webhook_create(
                 source_type, config, team_id, webhook_url, api_version=api_version
             ),
         )
 
-    def sync_webhook_events(
+    def webhook_sync_events(
         self,
         source_type: SourceKey,
         config: Config,
@@ -469,19 +489,16 @@ class RemoteExecutor:
             source_type,
             config,
             team_id,
-            {
-                "webhook_url": webhook_url,
-                "eligible_schema_names": list(eligible_schema_names),
-                "api_version": api_version,
-            },
-            decode_webhook_sync,
+            WebhookSyncEventsArgs(webhook_url=webhook_url, eligible_schema_names=list(eligible_schema_names)),
+            WebhookOutcomeResult,
+            lambda result: WebhookSyncResult(success=result.success, error=result.error),
             api_version=api_version,
-            local=lambda: self._local.sync_webhook_events(
+            local=lambda: self._local.webhook_sync_events(
                 source_type, config, team_id, webhook_url, eligible_schema_names, api_version=api_version
             ),
         )
 
-    def delete_webhook(
+    def webhook_delete(
         self,
         source_type: SourceKey,
         config: Config,
@@ -495,10 +512,11 @@ class RemoteExecutor:
             source_type,
             config,
             team_id,
-            {"webhook_url": webhook_url, "api_version": api_version},
-            decode_webhook_deletion,
+            WebhookArgs(webhook_url=webhook_url),
+            WebhookOutcomeResult,
+            lambda result: WebhookDeletionResult(success=result.success, error=result.error),
             api_version=api_version,
-            local=lambda: self._local.delete_webhook(
+            local=lambda: self._local.webhook_delete(
                 source_type, config, team_id, webhook_url, api_version=api_version
             ),
         )
@@ -518,8 +536,9 @@ class RemoteExecutor:
             source_type,
             config,
             team_id,
-            {"webhook_url": webhook_url, "inputs": dict(inputs), "api_version": api_version},
-            decode_webhook_inputs_updated,
+            WebhookInputsUpdatedArgs(webhook_url=webhook_url, inputs=to_json_object(inputs)),
+            WebhookOutcomeResult,
+            lambda result: (result.success, result.error),
             api_version=api_version,
             local=lambda: self._local.webhook_inputs_updated(
                 source_type, config, team_id, webhook_url, inputs, api_version=api_version
@@ -527,296 +546,199 @@ class RemoteExecutor:
         )
 
     def cdc_check_prerequisites(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        *,
-        management_mode: str,
-        tables: list[str],
-        setup: Mapping[str, Any],
-        require_ssl: bool = True,
-        source_id: str | None = None,
-        schema: str = "public",
+        self, source_type: SourceKey, target: CDCTarget, args: CdcCheckPrerequisitesArgs
     ) -> list[str]:
         return self._source_call(
             ConnectorAction.CDC_CHECK_PREREQUISITES,
             source_type,
-            config,
-            team_id,
-            {
-                "management_mode": str(management_mode),
-                "tables": list(tables),
-                "setup": dict(setup),
-                "require_ssl": require_ssl,
-                "source_id": source_id,
-                "schema": schema,
-            },
-            decode_cdc_prerequisites,
-            local=lambda: self._local.cdc_check_prerequisites(
-                source_type,
-                config,
-                team_id,
-                management_mode=management_mode,
-                tables=tables,
-                setup=setup,
-                require_ssl=require_ssl,
-                source_id=source_id,
-                schema=schema,
+            target.config,
+            target.team_id,
+            ContractCdcCheckPrerequisitesArgs(
+                management_mode=args.management_mode,
+                tables=list(args.tables),
+                setup=to_json_object(args.setup),
+                require_ssl=target.require_ssl,
+                source_id=target.source_id,
+                default_schema=args.schema,
             ),
+            CdcPrerequisitesResult,
+            lambda result: list(result.errors),
+            local=lambda: self._local.cdc_check_prerequisites(source_type, target, args),
         )
 
-    def cdc_get_status(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        *,
-        source_id: str,
-        cdc_settings: Mapping[str, Any],
-        require_ssl: bool,
-    ) -> dict[str, Any]:
+    def cdc_get_status(self, source_type: SourceKey, target: CDCTarget) -> dict[str, Any]:
         return self._source_call(
             ConnectorAction.CDC_GET_STATUS,
             source_type,
-            config,
-            team_id,
-            {"source_id": source_id, "cdc_settings": dict(cdc_settings), "require_ssl": require_ssl},
-            decode_cdc_fields,
-            local=lambda: self._local.cdc_get_status(
-                source_type, config, team_id, source_id=source_id, cdc_settings=cdc_settings, require_ssl=require_ssl
-            ),
+            target.config,
+            target.team_id,
+            _cdc_source_args(target),
+            CdcStatusResult,
+            lambda result: result.model_dump(),
+            local=lambda: self._local.cdc_get_status(source_type, target),
         )
 
     def cdc_setup_resources(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        *,
-        source_id: str,
-        setup: Mapping[str, Any],
-        require_ssl: bool,
+        self, source_type: SourceKey, target: CDCTarget, args: CdcSetupResourcesArgs
     ) -> tuple[dict[str, Any], str | None]:
         return self._source_call(
             ConnectorAction.CDC_SETUP_RESOURCES,
             source_type,
-            config,
-            team_id,
-            {"source_id": source_id, "setup": dict(setup), "require_ssl": require_ssl},
-            decode_cdc_setup,
-            local=lambda: self._local.cdc_setup_resources(
-                source_type, config, team_id, source_id=source_id, setup=setup, require_ssl=require_ssl
+            target.config,
+            target.team_id,
+            ContractCdcSetupResourcesArgs(
+                source_id=_existing_source_id(target), setup=to_json_object(args.setup), require_ssl=target.require_ssl
             ),
+            CdcSourceFieldsResult,
+            lambda result: (dict(result.source_fields), result.error),
+            local=lambda: self._local.cdc_setup_resources(source_type, target, args),
         )
 
-    def cdc_cleanup_resources(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        *,
-        source_id: str,
-        cdc_settings: Mapping[str, Any],
-        require_ssl: bool,
-    ) -> None:
+    def cdc_cleanup_resources(self, source_type: SourceKey, target: CDCTarget) -> None:
         self._source_call(
             ConnectorAction.CDC_CLEANUP_RESOURCES,
             source_type,
-            config,
-            team_id,
-            {"source_id": source_id, "cdc_settings": dict(cdc_settings), "require_ssl": require_ssl},
-            decode_nothing,
-            local=lambda: self._local.cdc_cleanup_resources(
-                source_type, config, team_id, source_id=source_id, cdc_settings=cdc_settings, require_ssl=require_ssl
-            ),
+            target.config,
+            target.team_id,
+            _cdc_source_args(target),
+            NoResult,
+            lambda result: None,
+            local=lambda: self._local.cdc_cleanup_resources(source_type, target),
         )
 
     def cdc_recreate_stream(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        *,
-        source_id: str,
-        cdc_settings: Mapping[str, Any],
-        default_schema: str,
-        tables: list[str],
-        require_ssl: bool,
+        self, source_type: SourceKey, target: CDCTarget, args: CdcRecreateStreamArgs
     ) -> dict[str, Any]:
         return self._source_call(
             ConnectorAction.CDC_RECREATE_STREAM,
             source_type,
-            config,
-            team_id,
-            {
-                "source_id": source_id,
-                "cdc_settings": dict(cdc_settings),
-                "default_schema": default_schema,
-                "tables": list(tables),
-                "require_ssl": require_ssl,
-            },
-            decode_cdc_fields,
-            local=lambda: self._local.cdc_recreate_stream(
-                source_type,
-                config,
-                team_id,
-                source_id=source_id,
-                cdc_settings=cdc_settings,
-                default_schema=default_schema,
-                tables=tables,
-                require_ssl=require_ssl,
+            target.config,
+            target.team_id,
+            ContractCdcRecreateStreamArgs(
+                **_cdc_source_args(target).model_dump(),
+                default_schema=target.default_schema,
+                tables=list(args.tables),
             ),
+            CdcSourceFieldsResult,
+            lambda result: dict(result.source_fields),
+            local=lambda: self._local.cdc_recreate_stream(source_type, target, args),
         )
 
-    def cdc_alter_tables(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        *,
-        source_id: str,
-        cdc_settings: Mapping[str, Any],
-        default_schema: str,
-        require_ssl: bool,
-        schema: str,
-        table: str,
-        add: bool,
-        active_cdc_tables: list[str],
-    ) -> None:
+    def cdc_alter_tables(self, source_type: SourceKey, target: CDCTarget, args: CdcAlterTablesArgs) -> None:
         self._source_call(
             ConnectorAction.CDC_ALTER_TABLES,
             source_type,
-            config,
-            team_id,
-            {
-                "source_id": source_id,
-                "cdc_settings": dict(cdc_settings),
-                "default_schema": default_schema,
-                "require_ssl": require_ssl,
-                "schema": schema,
-                "table": table,
-                "add": add,
-                "active_cdc_tables": list(active_cdc_tables),
-            },
-            decode_nothing,
-            local=lambda: self._local.cdc_alter_tables(
-                source_type,
-                config,
-                team_id,
-                source_id=source_id,
-                cdc_settings=cdc_settings,
-                default_schema=default_schema,
-                require_ssl=require_ssl,
-                schema=schema,
-                table=table,
-                add=add,
-                active_cdc_tables=active_cdc_tables,
+            target.config,
+            target.team_id,
+            ContractCdcAlterTablesArgs(
+                **_cdc_source_args(target).model_dump(),
+                default_schema=target.default_schema,
+                table_schema=args.schema,
+                table=args.table,
+                add=args.add,
+                active_cdc_tables=list(args.active_cdc_tables),
             ),
+            NoResult,
+            lambda result: None,
+            local=lambda: self._local.cdc_alter_tables(source_type, target, args),
         )
 
-    def destination_check_postgres(self, config: Mapping[str, Any], team_id: int) -> str | None:
+    def destination_check_connection(
+        self, destination_type: str, config: Mapping[str, Any], team_id: int
+    ) -> str | None:
         return self._destination_call(
-            ConnectorAction.DESTINATION_CHECK_POSTGRES, "postgres", config, team_id, {}, decode_destination_check
-        )
-
-    def destination_check_motherduck(self, config: Mapping[str, Any], team_id: int) -> str | None:
-        return self._destination_call(
-            ConnectorAction.DESTINATION_CHECK_MOTHERDUCK, "motherduck", config, team_id, {}, decode_destination_check
+            ConnectorAction.DESTINATION_CHECK_CONNECTION,
+            ResolvedConfig(source_type=destination_type, job_inputs=to_json_object(config)),
+            team_id,
+            NoArgs(),
+            DestinationCheckResult,
+            lambda result: None if result.failure is None else result.failure.value,
+            local=lambda: self._local.destination_check_connection(destination_type, config, team_id),
         )
 
     def destination_run_test_step(
-        self,
-        destination_type: str,
-        config: Mapping[str, object],
-        team_id: int,
-        *,
-        integration_id: int | None,
-        step: int,
+        self, destination_type: str, resolved_config: Mapping[str, object], team_id: int, *, step: int
     ) -> DestinationTestStep:
         return self._destination_call(
             ConnectorAction.DESTINATION_RUN_TEST_STEP,
-            destination_type,
-            config,
+            ResolvedConfig(source_type=destination_type, job_inputs={}),
             team_id,
-            {"destination_type": destination_type, "integration_id": integration_id, "step": step},
-            decode_destination_test_step,
-            integration_ids=[] if integration_id is None else [integration_id],
+            DestinationTestStepArgs(
+                destination_type=destination_type, config=to_json_object(resolved_config), step=step
+            ),
+            DestinationTestStepResult,
+            _destination_test_step,
+            local=lambda: self._local.destination_run_test_step(destination_type, resolved_config, team_id, step=step),
         )
 
-    def _source_call[T](
+    def _source_call[R: ActionResult, T](
         self,
         action: ConnectorAction,
         source_type: SourceKey,
         config: Config,
         team_id: int,
-        args: dict[str, Any],
-        decode: Callable[[JsonValue], T],
+        args: ActionArgs,
+        result_model: type[R],
+        decode: Callable[[R], T],
         *,
         local: Callable[[], T],
         api_version: str | None = None,
     ) -> T:
         if not ACTIONS[action].idempotent and not self._run_mutations_remotely:
             return self._run_locally(action, "mutations_off", local)
-        job_inputs: dict[str, Any] = {}
-        local_reason = _aws_role_reason(config)
-        if local_reason is None:
-            job_inputs = SourceRegistry.get_source(source_type).serialize_config(config)
-            local_reason = _custom_oauth2_reason(action, source_type, job_inputs)
-        if local_reason is not None:
-            return self._run_locally(action, local_reason, local)
+        if _uses_aws_role(config):
+            return self._run_locally(action, "aws_role", local)
+        job_inputs = SourceRegistry.get_source(source_type).serialize_config(config)
+        if str(source_type) == CUSTOM_SOURCE_TYPE and any(job_inputs.get(name) for name in _CUSTOM_OAUTH2_INPUTS):
+            return self._run_locally(action, "custom_oauth2", local)
         team = self._team(team_id)
         resolved = resolve_config(team, source_type, job_inputs, action=action, api_version=api_version)
-        return self._send(action, build_team_context(team, source_type=source_type), resolved, args, decode)
+        return decode(
+            self._send(action, build_team_context(team, source_type=source_type), resolved, args, result_model)
+        )
 
-    def _destination_call[T](
+    def _destination_call[R: ActionResult, T](
         self,
         action: ConnectorAction,
-        destination_type: str,
-        config: Mapping[str, Any],
+        config: ResolvedConfig,
         team_id: int,
-        args: dict[str, Any],
-        decode: Callable[[JsonValue], T],
+        args: ActionArgs,
+        result_model: type[R],
+        decode: Callable[[R], T],
         *,
-        integration_ids: Collection[int] = (),
+        local: Callable[[], T],
     ) -> T:
-        # The destination config travels where a source config does, so it gets the same protection.
-        resolved = ResolvedConfig(
-            source_type=f"destination:{destination_type}",
-            job_inputs=dict(config),
-            integrations=snapshot_integrations(team_id, integration_ids, action=action) if integration_ids else [],
-            api_version=None,
-        )
-        return self._send(action, build_team_context(self._team(team_id)), resolved, args, decode)
+        if not ACTIONS[action].idempotent and not self._run_mutations_remotely:
+            return self._run_locally(action, "mutations_off", local)
+        return decode(self._send(action, build_team_context(self._team(team_id)), config, args, result_model))
 
     def _run_locally[T](self, action: ConnectorAction, reason: str, local: Callable[[], T]) -> T:
         CONNECTOR_GATEWAY_LOCAL_CALLS.labels(action=str(action), reason=reason).inc()
         return local()
 
-    def _send[T](
+    def _send[R: ActionResult](
         self,
         action: ConnectorAction,
         team: TeamContext,
         config: ResolvedConfig,
-        args: dict[str, Any],
-        decode: Callable[[JsonValue], T],
-    ) -> T:
+        args: ActionArgs,
+        result_model: type[R],
+    ) -> R:
         request = _request(action, team, config, args)
         response = get_client().call(request)
-        if response.error is not None and response.error.kind == GatewayErrorKind.TOKEN_REFRESH_REQUIRED:
+        if isinstance(response.error, TokenRefreshError):
             config = refresh_integrations(
-                team.team_id, config, integration_ids=_refresh_integration_ids(response.error.message)
+                team.team_id, config, integration_ids=_refreshable_ids([response.error.integration_id])
             )
             request = _request(action, team, config, args)
             response = get_client().call(request)
         if response.error is not None:
             raise exception_for(response.error, request_id=request.request_id)
-        try:
-            return decode(response.result)
-        except ContractError as error:
+        if not isinstance(response.result, result_model):
             raise ConnectorGatewayError(
-                f"The connector gateway sent a malformed result for {action}: {error}", request_id=request.request_id
-            ) from error
+                f"The connector gateway answered {action} with another result", request_id=request.request_id
+            )
+        return response.result
 
     def _team(self, team_id: int) -> Team:
         if team_id not in self._teams:
@@ -824,87 +746,121 @@ class RemoteExecutor:
         return self._teams[team_id]
 
 
-def _request(action: ConnectorAction, team: TeamContext, config: ResolvedConfig, args: dict[str, Any]) -> ActionRequest:
+def _request(action: ConnectorAction, team: TeamContext, config: ResolvedConfig, args: ActionArgs) -> Any:
     # Each attempt gets its own id, because the router and the worker treat an id as one call.
-    return ActionRequest(
-        request_id=uuid.uuid4().hex,
-        action=action,
-        team=team,
-        config=config,
-        args=args,
-        deadline_seconds=ACTIONS[action].timeout_seconds,
+    try:
+        return build_request(action=action, args=args, request_id=uuid.uuid4().hex, team=team, config=config)
+    except ContractError as error:
+        raise ConnectorGatewayError(f"The request for {action} is not valid: {error}") from error
+
+
+def _webhook_info(result: WebhookInfoResult) -> ExternalWebhookInfo | None:
+    return None if result.info is None else ExternalWebhookInfo(**result.info.model_dump())
+
+
+def _webhook_creation(result: WebhookCreateResult) -> WebhookCreationResult:
+    return WebhookCreationResult(
+        success=result.success,
+        error=result.error,
+        extra_inputs=dict(result.extra_inputs),
+        pending_inputs=list(result.pending_inputs),
     )
 
 
-def _aws_role_reason(config: Config) -> str | None:
+def _destination_test_step(result: DestinationTestStepResult) -> DestinationTestStep:
+    outcome = result.result
+    return DestinationTestStep(
+        name=result.name,
+        description=result.description,
+        result=None
+        if outcome is None
+        else BatchExportTestStepResult(status=outcome.status.value, message=outcome.message),
+    )
+
+
+def _cdc_source_args(target: CDCTarget) -> CdcSourceArgs:
+    return CdcSourceArgs(
+        source_id=_existing_source_id(target),
+        cdc_settings=to_json_object(target.cdc_settings),
+        require_ssl=target.require_ssl,
+    )
+
+
+def _existing_source_id(target: CDCTarget) -> str:
+    if target.source_id is None:
+        raise ValueError("This CDC operation needs a source that exists")
+    return target.source_id
+
+
+def _uses_aws_role(config: Config) -> bool:
     aws_auth = getattr(config, "aws_auth", None)
-    if aws_auth is not None and getattr(aws_auth, "selection", None) == "role":
-        return "aws_role"
-    return None
+    return aws_auth is not None and getattr(aws_auth, "selection", None) == "role"
 
 
-# The worker refuses these calls for a Custom source with OAuth2 secrets, because they adopt or rotate the secrets
-# in a database row (`guard_custom_oauth2` in `source_actions.py`).
-_CUSTOM_OAUTH2_DATABASE_ACTIONS = frozenset(
-    {ConnectorAction.SOURCE_VALIDATE_CREDENTIALS, ConnectorAction.SOURCE_PREVIEW_RESOURCE}
-)
+def _refreshable_ids(ids: Collection[int | str]) -> list[int] | None:
+    # A str id names a Custom source OAuth2 row, which `refresh_integrations` does not hold. Those sources run in
+    # this process, so None (every OAuth row of the call) is only a fallback.
+    integer_ids = [item for item in ids if isinstance(item, int)]
+    return integer_ids or None
 
 
-def _custom_oauth2_reason(action: ConnectorAction, source_type: SourceKey, job_inputs: Mapping[str, Any]) -> str | None:
-    if (
-        action in _CUSTOM_OAUTH2_DATABASE_ACTIONS
-        and source_type == ExternalDataSourceType.CUSTOM
-        and any(job_inputs.get(name) for name in _CUSTOM_OAUTH2_FIELDS)
-    ):
-        return "custom_oauth2"
-    return None
-
-
-def _refresh_integration_ids(message: str) -> list[int] | None:
-    match = _REFRESH_INTEGRATION_ID.match(message)
-    return None if match is None else [int(match.group(1))]
-
-
-def exception_for(error: GatewayError, *, request_id: str | None = None) -> Exception:
+def exception_for(
+    error: TransportError | SourceError | TokenRefreshError, *, request_id: str | None = None
+) -> Exception:
     """The exception that the in-process call would raise for this error, as far as this process can rebuild it.
 
-    A source failure comes back as the source's own exception type with the same text, so a view's
-    `except` clauses and its text classifiers (`_classify_refresh_schemas_error`, `get_non_retryable_errors()`)
-    see what they see in process. A failure of the gateway itself is a `ConnectorGatewayUnavailableError`.
+    A `SourceError` comes back as the source's own exception type with the same text, so a view's `except`
+    clauses and its text classifiers (`_classify_refresh_schemas_error`, `get_non_retryable_errors()`) see what
+    they see in process. A failure of the gateway itself is a `ConnectorGatewayUnavailableError`.
     """
-    if error.kind == GatewayErrorKind.TIMEOUT:
-        return ConnectorGatewayUnavailableError(
-            CONNECTOR_GATEWAY_TIMEOUT_MESSAGE, gateway_error=error, request_id=request_id
+    if isinstance(error, TransportError):
+        return _transport_exception(error, request_id)
+    if isinstance(error, TokenRefreshError):
+        return ConnectorGatewayError(
+            f"Integration {error.integration_id} still needs an access token refresh", request_id=request_id
         )
+    return _source_exception(error, request_id)
+
+
+def _transport_exception(error: TransportError, request_id: str | None) -> ConnectorGatewayError:
+    logger.warning(
+        "connector_gateway_transport_error",
+        kind=str(error.kind),
+        request_id=request_id,
+        message=error.message,
+        detail=error.detail[:500],
+    )
+    if error.kind == TransportErrorKind.TIMEOUT:
+        return ConnectorGatewayUnavailableError(CONNECTOR_GATEWAY_TIMEOUT_MESSAGE, request_id=request_id)
     if error.kind in _UNFINISHED_KINDS:
-        logger.warning(
-            "connector_gateway_call_not_finished", kind=str(error.kind), request_id=request_id, detail=error.message
-        )
-        return ConnectorGatewayUnavailableError(
-            CONNECTOR_GATEWAY_UNAVAILABLE_MESSAGE, gateway_error=error, request_id=request_id
-        )
-    # An internal error is a gap or a defect of the gateway, such as a source that reads the database there.
-    # The in-process call would not fail that way, so the source's exception type is not rebuilt.
-    if error.kind != GatewayErrorKind.INTERNAL and error.exception_type is not None:
-        rebuilt = _rebuild(error.exception_type, error.message)
-        if rebuilt is not None:
-            rebuilt.__cause__ = ConnectorGatewayError(
-                f"{error.kind} in the connector gateway", gateway_error=error, request_id=request_id
-            )
-            return rebuilt
-        return _stand_in_class(error.exception_type)(error.message, gateway_error=error, request_id=request_id)
-    return ConnectorGatewayError(error.message, gateway_error=error, request_id=request_id)
+        return ConnectorGatewayUnavailableError(CONNECTOR_GATEWAY_UNAVAILABLE_MESSAGE, request_id=request_id)
+    # A bad request or an internal error is a defect of Django or of the gateway, not of the customer's system.
+    return ConnectorGatewayError(error.message, request_id=request_id)
+
+
+def _source_exception(error: SourceError, request_id: str | None) -> Exception:
+    name = (error.exception_type or "").rpartition(".")[2]
+    prefix = f"{name}: "
+    message = error.detail[len(prefix) :] if name and error.detail.startswith(prefix) else error.detail
+    message = message or error.user_message
+    rebuilt = _rebuild(error.exception_type, message) if error.exception_type else None
+    if rebuilt is None and error.code in _EXCEPTION_OF_CODE:
+        rebuilt = _construct(_EXCEPTION_OF_CODE[error.code], message)
+    if rebuilt is not None:
+        rebuilt.__cause__ = ConnectorGatewayError(f"{error.code} in the connector gateway", request_id=request_id)
+        return rebuilt
+    return _stand_in_class(name)(message, request_id=request_id)
 
 
 def _rebuild(exception_type: str, message: str) -> Exception | None:
     """An instance of the named exception class with `message`, or None when that is not safe or not possible.
 
-    Only a class that this process has already imported is used, so a response can never make this process
-    import a module. The class must be an `Exception` whose one-argument instance has `message` as its text,
-    so a class with a different constructor or text format is not rebuilt with wrong text.
+    Only a class that this process has already imported is used, so a response can never make this process import
+    a module.
     """
     module_name, _, qualname = exception_type.rpartition(".")
-    module = sys.modules.get(module_name)
+    # The worker names an exception that no rule classifies by its bare class name.
+    module = sys.modules.get(module_name or "builtins")
     if module is None or not qualname:
         return None
     found: Any = module
@@ -913,31 +869,28 @@ def _rebuild(exception_type: str, message: str) -> Exception | None:
     if not isinstance(found, type) or not issubclass(found, Exception):
         return None
     if found is UnicodeEncodeError:
-        return _rebuild_unicode_encode_error(message)
+        # Its constructor takes five values and the text holds only some of them. The credential check reads only
+        # the type (`_credentials_validation_failed`), so the instance keeps the original text as its reason.
+        return UnicodeEncodeError("utf-8", message, 0, len(message), message)
+    return _construct(cast(type[Exception], found), message)
+
+
+def _construct(exception_class: type[Exception], message: str) -> Exception | None:
+    # A class whose one-argument instance shows other text would give the classifiers wrong text.
     try:
-        instance = found(message)
+        instance = exception_class(message)
     except Exception:
         return None
-    if str(instance) != message:
-        return None
-    return instance
-
-
-def _rebuild_unicode_encode_error(message: str) -> UnicodeEncodeError:
-    # Its constructor takes five values and the message holds only some of them. The credential check reads
-    # only the type (`_credentials_validation_failed`), so the text keeps the encoding and the original message.
-    match = _UNICODE_ENCODE_ERROR.match(message)
-    return UnicodeEncodeError(match.group(1) if match else "utf-8", message, 0, len(message), message)
+    return instance if str(instance) == message else None
 
 
 @functools.cache
-def _stand_in_class(exception_type: str) -> type[ConnectorGatewayError]:
+def _stand_in_class(name: str) -> type[ConnectorGatewayError]:
     """A `ConnectorGatewayError` subclass with the class name of the remote exception.
 
-    The text classifiers read `type(error).__name__`, for example "ConnectTimeout" matches "timeout", so the
-    stand-in keeps the name. The set of names is bounded by the exception classes of the sources.
+    The text classifiers read `type(error).__name__`, for example "ConnectTimeout" matches "timeout", so the stand-in
+    keeps the name. The set of names is bounded by the exception classes of the sources.
     """
-    name = exception_type.rpartition(".")[2]
     if not name.isidentifier():
         return ConnectorGatewayError
     return type(name, (ConnectorGatewayError,), {"__module__": __name__, "__qualname__": name})
