@@ -164,7 +164,8 @@ class BrevoImportProvider(ImportProvider):
     api_key_url = "https://app.brevo.com/settings/keys/api"
     not_imported = (
         "Automations, SMS and WhatsApp campaigns, webhooks, send history and stats stay in Brevo. Images in your "
-        "templates still load from Brevo, so copy them before you close your account."
+        "templates still load from Brevo, so copy them before you close your account. Open and click tracking choices "
+        "don't carry over either, so check the tracking setting on each template before you send it."
     )
     next_steps = (
         "Add each sending domain in PostHog, unless the import added it, and publish its DNS records. PostHog signs "
@@ -394,7 +395,13 @@ def _translated_errors() -> Iterator[None]:
     except BrevoKeyCannotRead as e:
         raise ImportCredentialsInvalid(TOO_LITTLE_ACCESS_MESSAGE) from e
     except BrevoRateLimited as e:
-        raise ImportProviderUnavailable(RATE_LIMITED_MESSAGE) from e
+        if e.retry_after is None or e.retry_after <= 60:
+            raise ImportProviderUnavailable(RATE_LIMITED_MESSAGE) from e
+        minutes = max(1, round(e.retry_after / 60))
+        raise ImportProviderUnavailable(
+            f"Brevo's rate limit resets in about {minutes} minutes. PostHog tries this step again from where it "
+            "stopped."
+        ) from e
     except BrevoResponseTooLarge as e:
         raise ImportTooLarge(str(e)) from e
     except BrevoAPIError as e:
@@ -428,21 +435,22 @@ def _to_category(group: Mapping[str, Any]) -> ImportedCategory | None:
 
 def _consent_groups(client: BrevoClient) -> list[dict[str, Any]] | None:
     """Every consent group, or None when the account has them turned off."""
+    groups: list[dict[str, Any]] = []
     try:
-        return [
-            group
-            for page in client.pages(
-                "/contacts/consent-groups",
-                "consentGroups",
-                limit=CONSENT_GROUPS_PAGE_SIZE,
-                total_key="total",
-                sortable=False,
-            )
-            for group in page.items
-            if isinstance(group, dict)
-        ]
+        pages = client.pages(
+            "/contacts/consent-groups",
+            "consentGroups",
+            limit=CONSENT_GROUPS_PAGE_SIZE,
+            total_key="total",
+            sortable=False,
+        )
+        for page in pages:
+            groups.extend(group for group in page.items if isinstance(group, dict))
+            if len(groups) > MAX_CONSENT_GROUPS:
+                raise ImportTooLarge(TOO_MANY_CONSENT_GROUPS_MESSAGE)
     except BrevoFeatureOff:
         return None
+    return groups
 
 
 def _fetch_consent_groups(client: BrevoClient, context: ImportContext) -> Iterator[ImportPage]:
@@ -559,8 +567,6 @@ def _fetch_opt_outs(
     groups = (
         None if listed is None else {str(group.get("id")): group for group in listed if group.get("id") is not None}
     )
-    if groups is not None and len(groups) > MAX_CONSENT_GROUPS:
-        raise ImportTooLarge(TOO_MANY_CONSENT_GROUPS_MESSAGE)
     last_id = checkpoint.get("last_id") if checkpoint else None
     for page in _contact_pages_after(client, _offset(checkpoint), None if last_id is None else str(last_id)):
         yield ImportPage(
@@ -745,6 +751,8 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     list_names = {str(contact_list["id"]): clean_text(contact_list.get("name")) for contact_list in lists}
     contacts = ContactCollector()
     members: dict[str, list[dict[str, str]]] = {list_id: [] for list_id in list_names}
+    # A list's cohort sends no person updates, so its rows only need the email. One per contact, so a repeat merges.
+    membership_rows: dict[int, dict[str, str]] = {}
     left_list: dict[str, set[str]] = {list_id: set() for list_id in list_names}
     blocklisted: set[str] = set()
     # Spelled as Brevo has them, because an opt-out matches the address a send names exactly.
@@ -754,7 +762,11 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     for page in client.pages("/contacts", "contacts", limit=CONTACTS_PAGE_SIZE):
         read += len(page.items)
         for contact in page.items:
-            row = contacts.add(contact.get("email"), contact_properties(contact, attributes))
+            properties = contact_properties(contact, attributes)
+            if contact.get("smsBlacklisted") is True:
+                # Brevo sends them no SMS, so their number doesn't carry over to where a workflow could text it.
+                properties.pop("SMS", None)
+            row = contacts.add(contact.get("email"), properties)
             if row is None:
                 continue
             address = row["email"].lower()
@@ -767,7 +779,7 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
                 memberships += 1
                 if memberships > MAX_CONTACT_MEMBERSHIPS:
                     raise ImportTooLarge(TOO_MANY_CONTACTS_MESSAGE)
-                members[list_id].append(row)
+                members[list_id].append(membership_rows.setdefault(id(row), {"email": row["email"]}))
                 # Only a list's own rows can leave its cohort, which keeps this within the memberships limit.
                 if list_id in left:
                     left_list[list_id].add(address)
@@ -997,8 +1009,8 @@ def _save_emails(context: ImportContext, emails: list[_Email], not_selected: int
             continue
         taken.add(source.key)
         # A transactional send carries no person properties, so contact conditions can't decide what it shows.
-        converted = convert_email(source.subject, source.html, person_data=not source.transactional)
-        preview = convert_text(source.preview, allows_raw=False, person_data=not source.transactional)
+        converted = convert_email(source.subject, source.html, transactional=source.transactional)
+        preview = convert_text(source.preview, allows_raw=False, transactional=source.transactional)
         if converted.unconvertible or preview.unconvertible or len(converted.html) > MAX_CONVERTED_HTML_CHARS:
             counts["too_large"] += 1
             items.append(

@@ -209,10 +209,10 @@ class TestBrevoImport(BaseTest):
             "COMPANY": "Analytical Engines",
         }
         assert by_email["Zoe.Unicode@example.com"]["properties"]["first_name"] == "Zoë 🌸"
-        assert by_email["sms-only@example.com"]["properties"] == {
-            "email": "sms-only@example.com",
-            "SMS": "+15555550100",
-        }
+        # Brevo blocks SMS to this contact, so the number stays behind.
+        assert by_email["sms-only@example.com"]["properties"] == {"email": "sms-only@example.com"}
+        # A list's cohort sends no person updates, so it stores only each contact's email.
+        assert all(set(person.get("properties") or {}) <= {"email"} for person in [*newsletter, *beta])
         # A blocklisted contact becomes a person but stays out of every cohort, and a contact who left a list stays
         # out of that list's cohort.
         assert by_email["blocked@example.com"]["member"] is False
@@ -314,6 +314,14 @@ class TestBrevoImport(BaseTest):
 
         assert run.status == "completed"
         assert [call.args[0] for call in self.sleep.call_args_list] == waits
+
+    def test_a_reset_too_far_away_stops_the_step_to_retry_later_instead_of_waiting(self) -> None:
+        self.fake.fail(r"/smtp/templates", 429, times=2, headers={"x-sib-ratelimit-reset": "3600"})
+
+        run = self._run(["templates"])
+
+        assert not self.sleep.call_args_list
+        assert run.progress["templates"]["last_error"].startswith("Brevo's rate limit resets in about 60 minutes.")
 
     @parameterized.expand(
         [
@@ -463,13 +471,15 @@ class TestBrevoImport(BaseTest):
         notes = {item["label"]: item["notes"] for item in run.progress["blocked_contacts"]["items"]}
         assert "blocked-domain.example.com" in notes["Blocked domains"][0]
 
-    def test_too_many_consent_groups_fail_the_opt_out_step_instead_of_writing_part_of_them(self) -> None:
+    @parameterized.expand([("consent_groups",), ("opt_outs",)])
+    def test_too_many_consent_groups_fail_the_step_instead_of_writing_part_of_them(self, step: str) -> None:
         self._patch("products.messaging.backend.provider_imports.brevo.MAX_CONSENT_GROUPS", 1)
 
-        run = self._run(["opt_outs"])
+        run = self._run([step])
 
-        assert run.progress["opt_outs"]["status"] == "failed"
+        assert run.progress[step]["status"] == "failed"
         assert not self._opt_outs()
+        assert not MessageCategory.objects.filter(team_id=self.team.id).exists()
 
     def test_a_copy_of_the_global_bounce_list_becomes_the_teams_own_block(self) -> None:
         MessageSuppression.objects.for_team(self.team.id).create(
