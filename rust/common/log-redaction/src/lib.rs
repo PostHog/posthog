@@ -274,8 +274,7 @@ fn rewrite<'a>(
     Cow::Owned(output)
 }
 
-// A header holds several cookies, and a quote can hide where it ends, so the rest of the header goes too.
-// A line that starts with a space or tab continues the header.
+// A quote can hide where a cookie header ends, so the rest of the header goes too, folded lines included.
 fn header_end(text: &str, mut from: usize) -> usize {
     while let Some(offset) = text[from..].find(['\r', '\n']) {
         let line_end = from + offset;

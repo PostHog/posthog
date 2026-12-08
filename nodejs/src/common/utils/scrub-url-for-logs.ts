@@ -74,8 +74,7 @@ const QUOTE_GAP = /["']\s+$/
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
-// A header holds several cookies, and a quote can hide where it ends, so the rest of the header goes too.
-// A line that starts with a space or tab continues the header.
+// A quote can hide where a cookie header ends, so the rest of the header goes too, folded lines included.
 const LINE_END = /\r?\n(?![ \t])|\r(?![\n \t])/g
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
 const URL_SEPARATOR = /=|%3D/i

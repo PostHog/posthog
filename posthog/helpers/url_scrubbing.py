@@ -41,8 +41,7 @@ _PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-
 # A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
 _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
-# A header holds several cookies, and a quote can hide where it ends, so the rest of the header goes too.
-# A line that starts with a space or tab continues the header.
+# A quote can hide where a cookie header ends, so the rest of the header goes too, folded lines included.
 _LINE_END = re.compile(r"\r?\n(?![ \t])|\r(?![\n \t])")
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
