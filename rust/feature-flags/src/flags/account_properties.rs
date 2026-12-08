@@ -147,7 +147,7 @@ pub async fn fetch_for_request(
 /// Reads the values of every fetch on one connection. Each account's map holds the definitions
 /// it has a value for, keyed by the definition id. An account without a row, or without values,
 /// gets an empty map, because both mean that its properties are unset.
-pub async fn fetch_account_custom_properties(
+async fn fetch_account_custom_properties(
     reader: PostgresReader,
     team_id: TeamId,
     fetches: Vec<AccountFetch>,

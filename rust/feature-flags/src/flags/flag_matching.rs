@@ -3408,7 +3408,7 @@ impl FeatureFlagMatcher {
     }
 
     /// The accounts that the evaluated flags read, one per account group type that the request
-    /// has a key for. None when the request allows only person property overrides, so that its
+    /// has a key for. Empty when the request allows only person property overrides, so that its
     /// account filters fail closed like its group filters.
     fn account_fetches(&self, flags: &[&FeatureFlag]) -> Vec<AccountFetch> {
         if self.only_use_override_person_properties {
