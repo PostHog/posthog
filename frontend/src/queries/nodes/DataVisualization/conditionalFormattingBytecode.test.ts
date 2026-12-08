@@ -22,6 +22,18 @@ const CUSTOM_PROGRAMS: [string, unknown[], { value: unknown; input: unknown }, u
         true,
     ],
     [
+        'ifNull(value, 0) > 0',
+        ['_H', 1, 33, 0, 32, 'value', 1, 1, 47, 3, 35, 33, 0, 13, 38],
+        { value: 5, input: '' },
+        true,
+    ],
+    [
+        'ifNull(value, 0) > 0 on an empty cell',
+        ['_H', 1, 33, 0, 32, 'value', 1, 1, 47, 3, 35, 33, 0, 13, 38],
+        { value: null, input: '' },
+        false,
+    ],
+    [
         'match(value, input)',
         ['_H', 1, 32, 'value', 1, 1, 32, 'input', 1, 1, 2, 'match', 2, 38],
         { value: 'a1', input: '^a\\d$' },
@@ -142,7 +154,6 @@ const CUSTOM_PROGRAMS: [string, unknown[], { value: unknown; input: unknown }, u
 const REJECTED_PROGRAMS: [string, unknown][] = [
     ['while loop', ['_H', 1, 33, 0, 33, 3, 36, 0, 15, 40, 9, 33, 1, 36, 0, 6, 37, 0, 39, -16, 29, 38, 35]],
     ['function and closure', ['_H', 1, 52, 'f', 0, 0, 2, 29, 38, 53, 0, 36, 0, 54, 0, 38, 35]],
-    ['nullish jump', ['_H', 1, 32, 'value', 1, 1, 47, 5, 35, 32, 'input', 1, 1, 38]],
     ['backward jump', ['_H', 1, 29, 39, -3]],
     ['backward jump that keeps the stack balanced', ['_H', 1, 29, 35, 39, -4]],
     ['backward jump through a huge offset', ['_H', 1, 29, 39, -Number.MAX_SAFE_INTEGER]],
@@ -193,6 +204,7 @@ const REJECTED_PROGRAMS: [string, unknown][] = [
 ]
 
 const ALLOWED_OPS = new Set([
+    'JUMP_IF_STACK_NOT_NULL',
     'GET_GLOBAL',
     'CALL_GLOBAL',
     'AND',

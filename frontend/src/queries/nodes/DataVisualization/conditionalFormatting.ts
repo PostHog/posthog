@@ -11,6 +11,10 @@ import { ColumnScalar } from './types'
 
 const invalidFormattingRules = new WeakSet<ConditionalFormattingRule>()
 const failedFormattingRules = new WeakSet<ConditionalFormattingRule>()
+const limitFailures = new WeakMap<ConditionalFormattingRule, number>()
+// A rule that hits the VM's time or memory ceiling usually hits it on every cell, and each try costs the
+// whole budget. A few tries leave room for one oversized cell before the rule stops running.
+const MAX_LIMIT_FAILURES = 3
 const ruleBytecode = new WeakMap<ConditionalFormattingRule, unknown[] | null>()
 
 function bytecodeFor(rule: ConditionalFormattingRule): unknown[] | null {
@@ -68,7 +72,14 @@ export function conditionalFormattingColor(
                     throw result.error
                 }
                 return { rule: n, result: result.result }
-            } catch {
+            } catch (error) {
+                if ((error as { kind?: string } | undefined)?.kind === 'limit') {
+                    const failures = (limitFailures.get(n) ?? 0) + 1
+                    limitFailures.set(n, failures)
+                    if (failures >= MAX_LIMIT_FAILURES) {
+                        invalidFormattingRules.add(n)
+                    }
+                }
                 // A failure on one cell, such as text too long for replaceAll, leaves the rule on for the others.
                 if (!failedFormattingRules.has(n)) {
                     failedFormattingRules.add(n)

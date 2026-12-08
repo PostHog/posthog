@@ -22,6 +22,8 @@ const JUMP_IF_FALSE = 40
 const ARRAY = 43
 const TUPLE = 44
 const GET_PROPERTY = 45
+// What the compiler emits for ifNull(a, b): jumps past b when a is not null, leaving a on the stack.
+const JUMP_IF_STACK_NOT_NULL = 47
 const GET_PROPERTY_NULLISH = 48
 
 const BINARY_OPS = new Set([6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26])
@@ -210,12 +212,16 @@ function decode(bytecode: unknown[]): Instruction[] | null {
             instruction = { parts: [POP], pops: 1 }
         } else if (op === RETURN) {
             instruction = { parts: [RETURN], pops: 1, ends: true }
-        } else if (op === JUMP || op === JUMP_IF_FALSE) {
+        } else if (op === JUMP || op === JUMP_IF_FALSE || op === JUMP_IF_STACK_NOT_NULL) {
             if (!isCount(operand)) {
                 return null
             }
-            const conditional = op === JUMP_IF_FALSE
-            instruction = { parts: [op, operand], pops: conditional ? 1 : 0, jump: { offset: operand, conditional } }
+            const conditional = op !== JUMP
+            instruction = {
+                parts: [op, operand],
+                pops: op === JUMP_IF_FALSE ? 1 : 0,
+                jump: { offset: operand, conditional },
+            }
         } else {
             return null
         }
