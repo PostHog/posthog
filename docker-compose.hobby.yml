@@ -61,6 +61,12 @@ x-single-temporal-queue: &single-temporal-queue
 x-batch-exports: &batch-exports
     BATCH_EXPORTS_ENABLED: ${BATCH_EXPORTS_ENABLED:-false}
 
+# Warehouse sources are off unless .env turns them on, because imports connect to hosts that users
+# choose and parse what those hosts return. Web and both workers must agree, so that web offers no
+# source that no worker imports.
+x-warehouse-sources: &warehouse-sources
+    WAREHOUSE_SOURCES_ENABLED: ${WAREHOUSE_SOURCES_ENABLED:-false}
+
 x-instance-config: &instance-config
     EMAIL_ENABLED: ${EMAIL_ENABLED:-}
     EMAIL_HOST: ${EMAIL_HOST:-}
@@ -218,7 +224,15 @@ services:
             HEATMAP_BROWSERLESS_URL: 'http://browserless:3000'
             HEATMAP_BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: ${HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED:-false}
-            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture, *recording-storage]
+            <<:
+                [
+                    *single-temporal-queue,
+                    *batch-exports,
+                    *warehouse-sources,
+                    *instance-config,
+                    *internal-capture,
+                    *recording-storage,
+                ]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -306,7 +320,15 @@ services:
             PERSONHOG_WRITE_PATH: 'leader'
             PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture, *recording-storage]
+            <<:
+                [
+                    *single-temporal-queue,
+                    *batch-exports,
+                    *warehouse-sources,
+                    *instance-config,
+                    *internal-capture,
+                    *recording-storage,
+                ]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -997,7 +1019,7 @@ services:
             PERSONHOG_WRITE_PATH: 'leader'
             PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture]
+            <<: [*single-temporal-queue, *batch-exports, *warehouse-sources, *instance-config, *internal-capture]
             # The worker imports only the data warehouse sources that this install has, because
             # importing every source's vendor SDK costs memory that a small host needs.
             TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES: ${TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES:-false}

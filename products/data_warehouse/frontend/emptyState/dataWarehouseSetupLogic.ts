@@ -1,6 +1,7 @@
 import { router } from 'kea-router'
 
 import { createSetupDetectionLogic } from 'lib/components/ProductEmptyState/setupDetectionLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { ProductKey } from '~/queries/schema/schema-general'
@@ -22,7 +23,9 @@ export const dataWarehouseSetupLogic = createSetupDetectionLogic({
     recheckActionTypes: () => [router.actionTypes.locationChanged],
     detect: async () => {
         const [sources, tables] = await Promise.all([
-            externalDataSourcesExistsRetrieve(String(teamLogic.values.currentTeamId)),
+            preflightLogic.findMounted()?.values.warehouseSourcesEnabled === false
+                ? { exists: false }
+                : externalDataSourcesExistsRetrieve(String(teamLogic.values.currentTeamId)),
             warehouseTablesList(String(teamLogic.values.currentTeamId), { limit: 1, include_columns: false }),
         ])
         return sources.exists || tables.results.length > 0 ? 'has-data' : 'needs-setup'

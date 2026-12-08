@@ -1,3 +1,5 @@
+from django.conf import settings
+
 from posthog.api.routing import RouterRegistry
 
 from products.warehouse_sources.backend.presentation.views import (
@@ -11,6 +13,10 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
 
 
 def register_routes(routers: RouterRegistry) -> None:
+    # No worker runs an import while sources are off, so the API is absent, not half working.
+    if not settings.WAREHOUSE_SOURCES_ENABLED:
+        return
+
     routers.projects.register(
         r"external_data_sources",
         ExternalDataSourceViewSet,

@@ -996,6 +996,7 @@ export const productConfiguration: Record<string, any> = {
         docsHref: 'https://posthog.com/docs/sql',
     },
     Sources: {
+        needsWarehouseSources: true,
         projectBased: true,
         name: 'Sources',
         description:
@@ -1003,18 +1004,28 @@ export const productConfiguration: Record<string, any> = {
         activityScope: ActivityScope.HOG_FUNCTION,
         iconType: 'data_pipeline',
     },
-    DataWarehouseSource: { projectBased: true, name: 'Data warehouse source' },
-    DataWarehouseSourceNew: { projectBased: true, name: 'New data warehouse source' },
-    DataWarehouseSourceConnect: { projectBased: true, name: 'Connect data warehouse source', layout: 'plain' },
-    DataWarehouseMigrationConnect: { projectBased: true, name: 'Import from Fivetran' },
-    DataWarehouseSourceSchema: { projectBased: true, name: 'Data warehouse schema' },
+    DataWarehouseSource: { needsWarehouseSources: true, projectBased: true, name: 'Data warehouse source' },
+    DataWarehouseSourceNew: { needsWarehouseSources: true, projectBased: true, name: 'New data warehouse source' },
+    DataWarehouseSourceConnect: {
+        needsWarehouseSources: true,
+        projectBased: true,
+        name: 'Connect data warehouse source',
+        layout: 'plain',
+    },
+    DataWarehouseMigrationConnect: { needsWarehouseSources: true, projectBased: true, name: 'Import from Fivetran' },
+    DataWarehouseSourceSchema: { needsWarehouseSources: true, projectBased: true, name: 'Data warehouse schema' },
     WarehouseDestinations: {
+        needsWarehouseSources: true,
         projectBased: true,
         name: 'Warehouse destinations',
         description: 'Manage where your warehouse sources write the rows they sync.',
         iconType: 'data_warehouse',
     },
-    WarehouseDestinationConnect: { projectBased: true, name: 'Connect warehouse destination' },
+    WarehouseDestinationConnect: {
+        needsWarehouseSources: true,
+        projectBased: true,
+        name: 'Connect warehouse destination',
+    },
     Warehouse: {
         name: 'Warehouse',
         projectBased: true,
@@ -1462,6 +1473,7 @@ export const productConfiguration: Record<string, any> = {
     VisualReviewSnapshotOverview: { name: 'Snapshots', projectBased: true, iconType: 'visual_review' },
     VisualReviewFlakiness: { name: 'Flakiness', projectBased: true, iconType: 'visual_review' },
     PipelineOverview: {
+        needsWarehouseSources: true,
         projectBased: true,
         name: 'ELT',
         description: 'Every source you import from and every destination you write to, with the health of each.',

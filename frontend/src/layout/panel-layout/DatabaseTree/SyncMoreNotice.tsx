@@ -4,6 +4,7 @@ import { router } from 'kea-router'
 import { IconX } from '@posthog/icons'
 import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
 
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { queryDatabaseLogic } from 'scenes/data-warehouse/editor/sidebar/queryDatabaseLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -20,8 +21,9 @@ export const SyncMoreNotice = (): JSX.Element | null => {
     const { setSyncMoreNoticeDismissed } = useActions(queryDatabaseLogic)
     const { addProductIntent } = useActions(teamLogic)
     const { showLayoutPanel, clearActivePanelIdentifier } = useActions(panelLayoutLogic)
+    const { warehouseSourcesEnabled } = useValues(preflightLogic)
 
-    if (hasNonPosthogSources || syncMoreNoticeDismissed || databaseLoading) {
+    if (!warehouseSourcesEnabled || hasNonPosthogSources || syncMoreNoticeDismissed || databaseLoading) {
         return null
     }
 

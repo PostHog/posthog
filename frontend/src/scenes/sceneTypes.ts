@@ -395,6 +395,8 @@ export interface SceneConfig {
     canvasBackground?: boolean
     /** Self-hosted installs open the Move to PostHog Cloud page instead, and the scene's logic never mounts */
     cloudOnly?: boolean
+    /** An instance that runs no warehouse sources opens the Move to PostHog Cloud page instead, as for cloudOnly */
+    needsWarehouseSources?: boolean
 }
 
 // Map scenes to their access control resource types

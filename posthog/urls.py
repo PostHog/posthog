@@ -256,9 +256,10 @@ urlpatterns = [
         "api/public_hog_function_templates",
         hog_function_template.PublicHogFunctionTemplateViewSet.as_view({"get": "list"}),
     ),
-    opt_slash_path(
-        "api/public_source_configs",
-        PublicSourceConfigViewSet.as_view({"get": "list"}),
+    *(
+        [opt_slash_path("api/public_source_configs", PublicSourceConfigViewSet.as_view({"get": "list"}))]
+        if settings.WAREHOUSE_SOURCES_ENABLED
+        else []
     ),
     # Internal agent-proxy side-effect callback (auth: sandbox event ingest JWT)
     path(

@@ -2,6 +2,7 @@ import { MakeLogicType, actions, kea, listeners, path, reducers } from 'kea'
 import { loaders } from 'kea-loaders'
 
 import api, { ApiMethodOptions, PaginatedResponse } from 'lib/api'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { ExternalDataSource, ExternalDataSourceRevenueAnalyticsConfig } from '~/types'
 
@@ -133,6 +134,10 @@ export const sourcesDataLogic = kea<sourcesDataLogicType>([
             null as PaginatedResponse<ExternalDataSource> | null,
             {
                 loadSources: async (_, breakpoint) => {
+                    if (preflightLogic.findMounted()?.values.warehouseSourcesEnabled === false) {
+                        cache.abortController = null
+                        return { results: [], count: 0, next: null, previous: null }
+                    }
                     await breakpoint(300)
                     actions.abortAnyRunningQuery()
 

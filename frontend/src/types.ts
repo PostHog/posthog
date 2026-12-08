@@ -4563,6 +4563,8 @@ export interface PreflightStatus {
     cloud: boolean
     /** False on an instance that runs no batch exports, where their API is absent. */
     batch_exports_enabled?: boolean
+    /** False on an instance that runs no warehouse sources, where their API is absent. */
+    warehouse_sources_enabled?: boolean
     /** Whether this is a managed demo environment. */
     demo: boolean
     celery: boolean

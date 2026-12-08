@@ -231,9 +231,16 @@ function isProjectAccessDenied(sceneId: string, pathname: string, isCurrentProje
 }
 
 // `isHobby` is true until preflight loads, so a cloud user must not be redirected before it loads
-function isCloudOnlySceneOnSelfHosted(sceneId: string | null): boolean {
+function isSceneUnavailableOnThisInstance(sceneId: string | null): boolean {
     const { preflight, isHobby } = preflightLogic.values
-    return !!sceneId && !!sceneConfigurations[sceneId]?.cloudOnly && !!preflight && isHobby
+    if (!sceneId || !preflight) {
+        return false
+    }
+    const config = sceneConfigurations[sceneId]
+    return (
+        (!!config?.cloudOnly && isHobby) ||
+        (!!config?.needsWarehouseSources && preflight.warehouse_sources_enabled === false)
+    )
 }
 
 function isFirstProjectWithoutData(user: UserType): boolean {
@@ -858,7 +865,7 @@ export const sceneLogic = kea<sceneLogicType>([
             }
         },
         [preflightLogic.actionTypes.loadPreflightSuccess]: () => {
-            if (isCloudOnlySceneOnSelfHosted(values.loadingScene ?? values.sceneId)) {
+            if (isSceneUnavailableOnThisInstance(values.loadingScene ?? values.sceneId)) {
                 router.actions.replace(urls.moveToPostHogCloud())
             }
         },
@@ -1030,7 +1037,7 @@ export const sceneLogic = kea<sceneLogicType>([
                 router.actions.replace(urls.projectRoot())
                 return
             }
-            if (isCloudOnlySceneOnSelfHosted(sceneId)) {
+            if (isSceneUnavailableOnThisInstance(sceneId)) {
                 router.actions.replace(urls.moveToPostHogCloud())
                 return
             }

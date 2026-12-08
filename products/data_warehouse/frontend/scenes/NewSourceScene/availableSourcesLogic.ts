@@ -2,6 +2,7 @@ import { MakeLogicType, actions, afterMount, kea, path, reducers } from 'kea'
 import { loaders } from 'kea-loaders'
 
 import api from 'lib/api'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { SourceConfigResponseApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
@@ -48,6 +49,9 @@ export const availableSourcesLogic = kea<availableSourcesLogicType>([
             null as Record<string, SourceConfigResponseApi> | null,
             {
                 load: async () => {
+                    if (preflightLogic.findMounted()?.values.warehouseSourcesEnabled === false) {
+                        return {}
+                    }
                     try {
                         return await api.externalDataSources.wizard()
                     } catch (e: any) {
