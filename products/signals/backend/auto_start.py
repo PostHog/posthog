@@ -66,7 +66,6 @@ from products.signals.backend.quota import (
 from products.signals.backend.recurrence import recurrence_rejects_repository
 from products.signals.backend.report_assignments import release_claim
 from products.signals.backend.report_claims import get_active_claim
-from products.signals.backend.report_content_gates import team_may_be_in_research_reviewer_selection
 from products.signals.backend.report_generation.research import (
     ActionabilityAssessment,
     ActionabilityChoice,
@@ -1304,7 +1303,6 @@ def _resolve_autostart_assignee(
     team_default_priority: Priority,
     live_owner_identities: ReviewerIdentitySet | None = None,
     confirmed_research_user_uuids: set[str] | None = None,
-    exclude_scout_picks: bool = False,
 ) -> User | None:
     """Return the first suggested reviewer whose effective priority threshold allows auto-start.
 
@@ -1323,13 +1321,10 @@ def _resolve_autostart_assignee(
     identity time) is excluded too — an owner added after the stamp must not slip through as a stale
     ``False``.
 
-    A scout's best-match pick (its ``reason`` starts with `BEST_MATCH_REASON_PREFIX`) is excluded
-    too: it names someone near the affected file or team, not someone tied to the behavior, so it
-    routes the report without becoming the runner.
-
-    With *exclude_scout_picks* (teams that may be in the reviewer-selection trial, which includes a
-    team whose flag read failed), every entry a scout run wrote (``source_skill`` set) is excluded. The trial lets a scout route on weaker evidence, and
-    the label above is scout-written, so a pick that omits it must not select the runner either.
+    Every entry a scout run wrote (``source_skill`` set) is excluded too, for every team. A scout pick
+    has no commit-authorship or ownership confirmation behind it, so it routes the report without
+    becoming the runner. That covers a scout's best-match pick (its ``reason`` starts with
+    `BEST_MATCH_REASON_PREFIX`), and the prefix check below still excludes one whose stamp is missing.
 
     Walks *reviewers_content* in order (most relevant first). A reviewer's effective threshold is
     their personal autonomy setting when present, otherwise the team default from
@@ -1347,7 +1342,7 @@ def _resolve_autostart_assignee(
         if not r.get("is_skill_owner")
         and not r.get("is_default_owner")
         and not (r.get("reason") or "").lstrip().lower().startswith(BEST_MATCH_REASON_PREFIX.lower())
-        and not (exclude_scout_picks and r.get("source_skill"))
+        and not r.get("source_skill")
         and (not r.get("is_research_selected") or r.get("user_uuid") in confirmed_uuids)
         and not owners.covers(user_uuid=r.get("user_uuid"), github_login=r.get("github_login"))
     ]
@@ -1676,8 +1671,9 @@ async def maybe_autostart_implementation_task(
 
     team = await Team.objects.select_related("organization").aget(pk=team_id)
 
-    # A user-triggered auto-start runs as the triggering user; otherwise resolve a trusted
-    # (commit-authorship) reviewer. Either way the task's user is never an attacker-named colleague.
+    # A user-triggered auto-start runs as the triggering user. Otherwise resolve a trusted
+    # (commit-authorship) reviewer, and never a reviewer a scout named, so the task's user is never
+    # a colleague someone else named.
     runner_source = "triggering_user" if triggering_user_id is not None else "reviewer"
     if triggering_user_id is not None:
         task_user = await database_sync_to_async(_resolve_triggering_user, thread_sensitive=False)(
@@ -1701,9 +1697,6 @@ async def maybe_autostart_implementation_task(
             if repository and any(entry.get("is_research_selected") for entry in reviewers_content)
             else set()
         )
-        exclude_scout_picks = any(entry.get("source_skill") for entry in reviewers_content) and (
-            await database_sync_to_async(team_may_be_in_research_reviewer_selection, thread_sensitive=False)(team_id)
-        )
         task_user = await database_sync_to_async(_resolve_autostart_assignee, thread_sensitive=False)(
             team_id,
             priority.priority,
@@ -1711,7 +1704,6 @@ async def maybe_autostart_implementation_task(
             team_default_priority,
             live_owner_identities,
             confirmed_uuids,
-            exclude_scout_picks,
         )
         if task_user is None and _report_meets_team_autostart_threshold(priority.priority, team_default_priority):
             # No suggested reviewer resolved to a connected-GitHub member, but the report meets the

@@ -31,6 +31,8 @@ from products.signals.backend.models import (
     SignalReportArtefact,
     SignalReportCheck,
     SignalSourceConfig,
+    SignalTeamConfig,
+    SignalUserAutonomyConfig,
 )
 from products.signals.backend.report_brief import MAX_REPORT_BRIEF_LENGTH
 from products.signals.backend.report_generation.resolve_reviewers import ReviewerIdentitySet
@@ -67,6 +69,7 @@ from products.signals.backend.temporal.types import SignalData, render_signal_to
 from products.signals.backend.test.report_metric_test_fixtures import trends_metric_query
 from products.signals.backend.test.test_scout_harness_api import _authenticate_as_scout, _make_run
 from products.skills.backend.models.skills import LLMSkill, LLMSkillOwner
+from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.repo_selection import RepoSelectionResult
 from products.tasks.backend.models import Task, TaskRun
 
@@ -2338,6 +2341,70 @@ class TestScoutReportAPI(APIBaseTest):
         # resolves the touching scouts from it, so a tally recorded after the hand-off would leave
         # the editing scout's own owners out of the exclusion.
         assert tally_at_autostart == [[report_id]]
+
+    @parameterized.expand(
+        [
+            ("emit_by_login", "emit", "github_login"),
+            ("emit_by_uuid", "emit", "user_uuid"),
+            ("edit_by_login", "edit", "github_login"),
+            ("edit_by_uuid", "edit", "user_uuid"),
+        ]
+    )
+    def test_scout_picked_reviewer_keeps_the_report_but_autostart_runs_as_the_fallback(
+        self, _name: str, tool: str, named_by: str
+    ) -> None:
+        SignalSourceConfig.objects.filter(team=self.team).update(created_by=self.user)
+        SignalTeamConfig.objects.create(team=self.team, autostart_enabled=True, default_autostart_priority="P4")
+        picked = User.objects.create(email="picked@example.com")
+        OrganizationMembership.objects.create(user=picked, organization=self.organization)
+        UserSocialAuth.objects.create(user=picked, provider="github", uid="gh-picked", extra_data={"login": "picked"})
+        SignalUserAutonomyConfig.objects.create(user=picked, autostart_priority="P4")
+        reviewer = {"github_login": "picked"} if named_by == "github_login" else {"user_uuid": str(picked.uuid)}
+        run = _make_run(self.team)
+        payload = self._payload(
+            repository="acme/widgets", priority="P2", priority_explanation="Checkout is a revenue path."
+        )
+
+        def create_task(**kwargs):
+            task = Task.objects.create(team=self.team, title=kwargs["title"], created_by_id=kwargs["user_id"])
+            return MagicMock(task_id=task.id, latest_run=TaskRun.objects.create(team=self.team, task=task))
+
+        with (
+            _safe_judge(),
+            patch(EMBED_PATH),
+            patch(
+                "products.signals.backend.github_optional.ResearchAccessPolicy.repository_available", return_value=True
+            ),
+            patch(
+                "products.signals.backend.auto_start.database_sync_to_async",
+                side_effect=lambda f, **kw: sync_to_async(f, thread_sensitive=True),
+            ),
+            patch.object(tasks_facade, "create_and_run_task", side_effect=create_task) as create,
+        ):
+            if tool == "emit":
+                response = self.client.post(
+                    self._emit_url(str(run.id)), data={**payload, "suggested_reviewers": [reviewer]}, format="json"
+                )
+                report_id = response.json()["report_id"]
+            else:
+                with patch(AUTOSTART_PATH, new=AsyncMock()):
+                    report_id = self.client.post(self._emit_url(str(run.id)), data=payload, format="json").json()[
+                        "report_id"
+                    ]
+                response = self.client.post(
+                    self._edit_url(str(run.id)),
+                    data={"report_id": report_id, "suggested_reviewers": [reviewer]},
+                    format="json",
+                )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        artefact = self._latest_artefact(report_id, SignalReportArtefact.ArtefactType.SUGGESTED_REVIEWERS)
+        assert artefact is not None
+        [stored] = json.loads(artefact.content)
+        assert stored[named_by] == reviewer[named_by]
+        assert stored["source_skill"] == run.skill_name
+        create.assert_called_once()
+        assert create.call_args.kwargs["user_id"] == self.user.id
 
     def test_edit_report_repoints_a_live_report_at_another_repository(self) -> None:
         # The correction path: a report that surfaced against the wrong codebase is repointed in place.

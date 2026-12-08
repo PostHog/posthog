@@ -505,9 +505,18 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("in_trial", [False, True], ids=["outside_trial", "in_trial"])
+@pytest.mark.parametrize(
+    ("source_skill", "named_by", "expected_runner"),
+    [
+        ("signals-scout-errors", "github_login", "fallback"),
+        ("signals-scout-errors", "user_uuid", "fallback"),
+        (None, "github_login", "picked"),
+        (None, "user_uuid", "picked"),
+    ],
+    ids=["scout_login", "scout_uuid", "pipeline_login", "pipeline_uuid"],
+)
 @pytest.mark.usefixtures("reachable_implementation_repository")
-def test_reviewer_selection_trial_never_runs_as_an_unlabeled_scout_pick(organization, team, in_trial):
+def test_autostart_never_runs_as_a_scout_picked_reviewer(organization, team, source_skill, named_by, expected_runner):
     picked = _create_org_member_with_github("picked@example.com", organization, "pickedcat")
     fallback = _create_org_member_with_github("fallback@example.com", organization, "fallback")
     SignalSourceConfig.objects.create(
@@ -527,7 +536,6 @@ def test_reviewer_selection_trial_never_runs_as_an_unlabeled_scout_pick(organiza
             "products.signals.backend.auto_start.database_sync_to_async",
             side_effect=lambda f, **kw: sync_to_async(f, thread_sensitive=True),
         ),
-        patch("products.signals.backend.auto_start.team_may_be_in_research_reviewer_selection", return_value=in_trial),
         patch.object(tasks_facade, "create_and_run_task", side_effect=create_task) as create,
     ):
         outcome = async_to_sync(maybe_autostart_implementation_task)(
@@ -544,15 +552,16 @@ def test_reviewer_selection_trial_never_runs_as_an_unlabeled_scout_pick(organiza
             priority=PriorityAssessment(explanation="Affects the component.", priority=Priority.P2),
             reviewers_content=[
                 _reviewer(
-                    "pickedcat",
-                    source_skill="signals-scout-errors",
+                    "pickedcat" if named_by == "github_login" else None,
+                    user_uuid=str(picked.uuid) if named_by == "user_uuid" else None,
+                    source_skill=source_skill,
                     reason="Authored a change to the affected file.",
                 )
             ],
         )
 
     assert outcome.status == "started"
-    assert create.call_args.kwargs["user_id"] == (fallback if in_trial else picked).id
+    assert create.call_args.kwargs["user_id"] == {"picked": picked, "fallback": fallback}[expected_runner].id
 
 
 @pytest.mark.django_db
