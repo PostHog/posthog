@@ -74,6 +74,7 @@ def _detect_gated_action(flag: "FeatureFlag", payload: dict[str, Any], user) -> 
     # this module — eager imports would create a circular import at startup.
     from products.feature_flags.backend.api.feature_flag import (  # noqa: PLC0415
         FLAG_WRITE_APPROVAL_ACTIONS,
+        SCHEDULED_FLAG_CHANGE_APPLY,
         FeatureFlagSerializer,
     )
 
@@ -102,6 +103,9 @@ def _detect_gated_action(flag: "FeatureFlag", payload: dict[str, Any], user) -> 
         "project_id": team.project_id,
         "get_team": lambda: team,
         "get_organization": lambda: organization,
+        # Saving a schedule checks its payload for property access. The dispatcher applies the payload without that check.
+        # Detection skips the check too. Otherwise it disagrees with the dispatcher about which changes need approval.
+        SCHEDULED_FLAG_CHANGE_APPLY: True,
     }
     serializer = FeatureFlagSerializer(instance=flag, data=serializer_data, partial=True, context=context)
     if not serializer.is_valid():

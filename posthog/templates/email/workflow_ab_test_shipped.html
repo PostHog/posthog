@@ -1,0 +1,24 @@
+{% extends "email/base.html" %}
+{% block heading %}Your A/B test has a winner{% endblock %}
+{% block section %}
+    <!-- prettier-ignore -->
+    <p>
+        The A/B test in <b>{{ workflow_name }}</b> found a significant winner: <b>{{ variant }}</b>.
+    </p>
+    {% if refused %}
+        <p>It couldn't ship automatically, so new people still get both branches. Ship it from the experiment.</p>
+    {% else %}
+        <p>New people who reach the test now get the winning variant. People already on a branch finish it.</p>
+        {% if note %}<p>{{ note }}</p>{% endif %}
+    {% endif %}
+    <div class="mb mt text-center">
+        <a class="button" href="{% absolute_uri workflow_path %}">See the results</a>
+    </div>
+    <div class="mt">
+        <p>
+            If the button above doesn't work, paste this link into your browser:
+            <br />
+            <a href="{% absolute_uri workflow_path %}">{% absolute_uri workflow_path %}</a>
+        </p>
+    </div>
+{% endblock %}

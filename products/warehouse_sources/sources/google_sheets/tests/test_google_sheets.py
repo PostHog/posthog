@@ -755,13 +755,16 @@ def test_google_sheets_source_reads_the_worksheet_again_when_rows_move_during_th
     ],
 )
 def test_google_sheets_source_fails_the_sync_when_the_date_read_stays_unreliable(read_sheet_kwargs, expected_error):
-    with pytest.raises(expected_error):
+    with pytest.raises(expected_error) as exc_info:
         _read_sheet(
             ["value"],
             [["13-10"], ["14-10"]],
             first_column_formats=[("DATE", _SERIAL_2026_10_13), ("DATE", _SERIAL_2026_10_13 + 1)],
             **read_sheet_kwargs,
         )
+
+    retryable_errors = GoogleSheetsSource().get_retryable_errors()
+    assert any(key in str(exc_info.value) for key in retryable_errors)
 
 
 @pytest.mark.parametrize(

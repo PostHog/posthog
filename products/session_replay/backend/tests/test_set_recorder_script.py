@@ -99,7 +99,7 @@ class TestSetRecorderScriptCommand(BaseTest):
         with self.assertRaises(CommandError) as cm:
             call_command(
                 "set_recorder_script",
-                f"--script=test-recorder",
+                "--script=test-recorder",
                 f"--sample-rate={sample_rate}",
             )
 

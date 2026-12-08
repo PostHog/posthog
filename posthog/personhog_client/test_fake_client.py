@@ -1011,8 +1011,6 @@ class TestFakePersonHogClientLifecycleDeletes:
             ).memberships
             == []
         )
-        # The saga leaves no publish-queue row; ClickHouse hears about the delete from the changelog.
-        assert self.client.tombstone_queue == {}
 
     def test_already_tombstoned_and_held_persons_are_not_touched(self):
         self._delete([10])

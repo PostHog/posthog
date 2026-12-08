@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.amplitude.settings import (
     COMPOSITION_ENDPOINT,
     DASHBOARD_LOOKBACK_DAYS,
     DEPLOYMENTS_ENDPOINT,
+    EVENTS_DEFAULT_LOOKBACK_DAYS,
     EVENTS_ENDPOINT,
     EXPERIMENTS_ENDPOINT,
     FLAGS_ENDPOINT,
@@ -246,6 +247,8 @@ class AmplitudeSource(ResumableSource[AmplitudeSourceConfig, AmplitudeResumeConf
                 supports_append=endpoint.supports_append,
                 incremental_fields=endpoint.incremental_fields,
                 description=SCHEMA_DESCRIPTIONS.get(endpoint.name),
+                # The events export starts this far back whenever it has no cursor, a resync included.
+                resync_history_limit_days=EVENTS_DEFAULT_LOOKBACK_DAYS if endpoint.name == EVENTS_ENDPOINT else None,
             )
             for endpoint in AMPLITUDE_ENDPOINTS.values()
         ]

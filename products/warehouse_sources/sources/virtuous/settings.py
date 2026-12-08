@@ -36,6 +36,8 @@ class VirtuousEndpointConfig:
     supports_incremental: bool = False
     partition_key: str | None = None
     page_size: int = PAGE_SIZE
+    # False for routes that return a bare JSON array with no `skip`/`take`.
+    paginated: bool = True
     fanout: DependentEndpointConfig | None = None
 
     @property
@@ -114,6 +116,21 @@ ENDPOINTS: dict[str, VirtuousEndpointConfig] = {
             ),
         ),
         _query("projects", "/api/Project/Query"),
+        # Notes don't carry their project, so the project id comes from the parent row. The note
+        # id is global: `GET /api/ProjectNote/:noteId` reads a note without its project.
+        VirtuousEndpointConfig(
+            name="project_notes",
+            path="/api/ProjectNote/ByProject/{project_id}",
+            method="GET",
+            is_query=False,
+            partition_key="createDateTimeUtc",
+            fanout=DependentEndpointConfig(
+                parent_name="projects",
+                resolve_param="project_id",
+                resolve_field="id",
+                include_from_parent=["id"],
+            ),
+        ),
         _query("events", "/api/Event/Query"),
         _query("event_attendees", "/api/EventAttendee/Query"),
         VirtuousEndpointConfig(
@@ -124,6 +141,23 @@ ENDPOINTS: dict[str, VirtuousEndpointConfig] = {
             partition_key="createDateTimeUtc",
         ),
         _query("volunteer_opportunities", "/api/VolunteerOpportunity/Query"),
+        # One request per volunteer sign-up. Each sign-up row carries its opportunity id.
+        VirtuousEndpointConfig(
+            name="volunteer_attendance",
+            path="/api/VolunteerOpportunity/{volunteer_opportunity_id}/Volunteers/{volunteer_id}/Attendance",
+            method="GET",
+            primary_keys=["volunteerOpportunityId", "id"],
+            is_query=False,
+            partition_key="createDateTimeUtc",
+            paginated=False,
+            fanout=DependentEndpointConfig(
+                parent_name="volunteers",
+                resolve_param="volunteer_opportunity_id",
+                resolve_field="volunteerOpportunityId",
+                include_from_parent=[],
+                child_params={"volunteer_id": {"type": "resolve", "resource": "volunteers", "field": "id"}},
+            ),
+        ),
         _query("grants", "/api/Grant/Query"),
         _query("tasks", "/api/Task/Query", incremental=False, partition_key=None),
         VirtuousEndpointConfig(name="tags", path="/api/Tag", method="GET", is_query=False),

@@ -39,6 +39,8 @@ from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 from posthog.test.persons import create_person
 
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import ReplaySummarySeed
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.logic.recording_listing import RecordingsListingResult
 from products.session_replay.backend.models import SessionRecording
@@ -208,6 +210,45 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert result["distinct_id"] == "test_user"
         assert result["viewed"] is False
 
+    def test_list_recordings_payload_includes_person_data(self) -> None:
+        create_person(team=self.team, distinct_ids=["payload_user"], properties={"email": "payload@example.com"})
+        self.produce_replay_summary(
+            "payload_user", "payload_session", (now() - relativedelta(days=1)).replace(microsecond=0)
+        )
+
+        payload = session_replay_api.list_recordings_payload(team=self.team, user=self.user, query=RecordingsQuery())
+
+        results = cast(list[dict], payload["results"])
+        assert [(r["id"], r["person"]["name"]) for r in results] == [("payload_session", "payload@example.com")]
+
+    def test_seeded_replay_summary_is_listed_with_its_activity(self) -> None:
+        start = (now() - relativedelta(days=1)).replace(microsecond=0)
+        _create_event(
+            team=self.team, distinct_id="seeded_user", event="$pageview", properties={"$session_id": "seeded"}
+        )
+        session_replay_api.seed_replay_summary(
+            team_id=self.team.pk,
+            summary=ReplaySummarySeed(
+                session_id="seeded",
+                distinct_id="seeded_user",
+                first_timestamp=start,
+                last_timestamp=start + relativedelta(minutes=5),
+                first_url="https://example.com/seeded",
+                click_count=7,
+                keypress_count=3,
+                console_error_count=2,
+            ),
+        )
+        flush_persons_and_events()
+
+        payload = session_replay_api.list_recordings_payload(team=self.team, user=self.user, query=RecordingsQuery())
+
+        results = cast(list[dict], payload["results"])
+        assert [
+            (r["id"], r["distinct_id"], r["start_url"], r["click_count"], r["keypress_count"], r["console_error_count"])
+            for r in results
+        ] == [("seeded", "seeded_user", "https://example.com/seeded", 7, 3, 2)]
+
     @parameterized.expand(
         [
             # originally for this table all order by was DESCENDING
@@ -288,11 +329,11 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         )
 
         base_time = (now() - relativedelta(days=1)).replace(microsecond=0)
-        session_id_one = f"test_get_session_recordings-1"
+        session_id_one = "test_get_session_recordings-1"
         self.produce_replay_summary("user_one_0", session_id_one, base_time)
         self.produce_replay_summary("user_one_1", session_id_one, base_time + relativedelta(seconds=10))
         self.produce_replay_summary("user_one_2", session_id_one, base_time + relativedelta(seconds=30))
-        session_id_two = f"test_get_session_recordings-2"
+        session_id_two = "test_get_session_recordings-2"
         self.produce_replay_summary("user2", session_id_two, base_time + relativedelta(seconds=20))
 
         response = self.client.get(f"/api/projects/{self.team.id}/session_recordings")
@@ -1530,7 +1571,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
     def test_400_when_invalid_list_query(self) -> None:
         query_params = "&".join(
             [
-                f'session_ids="invalid"',
+                'session_ids="invalid"',
                 "hogql_filtering=1",
                 "tomato=potato",
                 "version=2",

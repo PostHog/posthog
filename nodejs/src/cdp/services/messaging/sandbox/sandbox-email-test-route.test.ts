@@ -283,9 +283,15 @@ describe('sandbox email test sends', () => {
             { status: 'accepted', message_id: 'ses-1' },
         ],
         [
+            'SES never received it',
+            () => Promise.resolve(world.sesNeverReachedOnce()),
+            { status: 'pending', reason: 'ses_transient' },
+            { status: 'accepted', message_id: 'ses-1' },
+        ],
+        [
             'SES failed in a way that may have sent it',
             () => Promise.resolve(world.ses.replyNext(SES_SERVER_ERROR)),
-            { status: 'pending', reason: 'ses_transient' },
+            { status: 'failed', reason: 'ses_outcome_unknown' },
             { status: 'skipped', reason: 'daily_cap_reached' },
         ],
     ])(

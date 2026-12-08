@@ -585,6 +585,11 @@ class CDCExtractActivity:
 
             self._load_pk_columns()
             self._read_changes_loop()
+            # After a failover the reconnected peek can read a promoted standby whose WAL ends below the
+            # pre-read position. A commit that lands there between the peek and the advance would
+            # then sit below the release target and be skipped, so release only what the read decoded.
+            if self.reader.reconnected:
+                self._pre_read_position = None
             # A read that got this far proves the slot is back, so a reset held for it can finish on
             # the next run even if recovery never runs again, and a marker that reports the slot lost is stale.
             for schema in self.cdc_schemas:
@@ -1415,8 +1420,17 @@ class CDCExtractActivity:
         last commit is flushed. Confirming that commit rather than the last event also moves past
         trailing transactions with no row events. A TRUNCATE on its own is one: this run already
         handled it, and reading it again would reset the table a second time.
+
+        A drained read also examined every record up to the pre-read position, so when that sits
+        past the last commit the slot moves there too. Otherwise the WAL that tables outside the
+        publication wrote after the last commit stays pinned, and a source that writes a lot of it
+        reaches the lag safety net although every run succeeds.
         """
         target = self.reader.last_commit_position or self.last_end_lsn
+        if self._backlog_drained and self._pre_read_position is not None:
+            # The slot cannot move backwards, so a mid-run advance past the pre-read position wins.
+            positions = [p for p in (target, self.last_confirmed_lsn, self._pre_read_position) if p is not None]
+            target = max(positions, key=self.adapter.position_to_seq)
         if target is not None and target != self.last_confirmed_lsn:
             self._confirm_position(target)
             self.last_end_lsn = target
@@ -2080,7 +2094,6 @@ def cleanup_orphan_slots_activity() -> None:
     metrics.get_sweeper_sources_checked_metric().add(sources_checked)
     metrics.get_sweeper_duration_metric().record(time.monotonic() - sweep_started_mono)
     metrics.record_sweep_progress(processed=sources_checked, errored=sources_errored)
-    metrics.record_sweep_completed()
     log.info(
         "cleanup_orphan_slots_completed",
         sources_checked=sources_checked,

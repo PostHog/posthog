@@ -1,27 +1,19 @@
 """Shadow labelers for AI visibility sentiment.
 
-The live pass labels each brand mention with the tweet sentiment model. Behind the `aeo-sentiment-shadow` flag, two
-candidate labelers read the same mentions after the live scores are written: an aspect sentiment model that scores
-each (sentence, brand) pair, and Jev, PostHog's decision model, with one four-way choice per mention. Their labels
-are captured into the team's own project as one `aeo sentiment shadow` event per answer, next to the live label, so
-the three can be compared before one replaces the live model. Nothing here writes to the check rows, and nothing
-here raises into the live pass.
-
-The thresholds come from a benchmark on 42 labelled answers: tuned on one half, checked on the other.
+The live pass labels each brand mention with the aspect sentiment model and stores mixed as positive. Behind the
+`aeo-sentiment-shadow` flag, two labelers read the same mentions after the live scores are written: the aspect model's
+four-way label, mixed kept, taken from the probabilities the live pass already computed, and Jev, PostHog's decision model, with one four-way choice per mention. Their labels are
+captured into the team's own project as one `aeo sentiment shadow` event per answer, next to the live label, so they
+can be compared with it. Nothing here writes to the check rows, and nothing here raises into the live pass.
 """
 
 from __future__ import annotations
 
-import os
 import time
 import uuid
 import asyncio
-import threading
-import contextvars
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any, Literal
 
 import structlog
@@ -30,13 +22,14 @@ from posthog.api.capture import capture_internal
 from posthog.dataclasses import frozen
 from posthog.llm.gateway_client import team_distinct_id
 from posthog.models.team import Team
-from posthog.onnx_model_integrity import verify_model_files
 from posthog.ph_client import get_feature_flag_or_none
 from posthog.sync import database_sync_to_async
 from posthog.temporal.ai_observability.team_capture import get_team_api_token
 
+from products.aeo.backend import aspect_model
 from products.aeo.backend.jev import AI_PRODUCT, QUESTIONS_PER_REQUEST, STATE_TEXT_CHARS
 from products.aeo.backend.models import AEOCitationCheck
+from products.aeo.backend.sentiment import aspect_label
 from products.ml_inference.backend.facade import api as ml_inference
 from products.ml_inference.backend.facade.contracts import (
     DEFAULT_DECISION_MODEL,
@@ -52,14 +45,6 @@ FLAG = "aeo-sentiment-shadow"
 EVENT = "aeo sentiment shadow"
 EVENT_SOURCE = "aeo_shadow"
 
-ASPECT_MODEL = "yangheng/deberta-v3-base-absa-v1.1"
-# Dockerfile.aeo bakes the exported model here, next to the live sentiment model.
-ASPECT_MODEL_CACHE = Path(os.environ.get("POSTHOG_ASPECT_SENTIMENT_MODEL_CACHE", "/tmp/posthog-aspect-sentiment-onnx"))
-ASPECT_MAX_TOKENS = 256
-# A mention is positive when any of its sentences reaches ASPECT_POSITIVE, negative when any reaches
-# ASPECT_NEGATIVE, and mixed when both happen.
-ASPECT_POSITIVE = 0.35
-ASPECT_NEGATIVE = 0.95
 JEV_POSITIVE = 0.45
 JEV_MIXED = 0.25
 JEV_TIMEOUT_SECONDS = 30.0
@@ -100,6 +85,10 @@ class ShadowMention:
     sentences: tuple[str, ...]
     live_label: str
     live_score: float
+    # The aspect model's output per sentence from the live pass, for the same sentences and brand. The shadow reads
+    # its label from these, so it never runs the local model again for a mention.
+    sentence_probabilities: tuple[Mapping[str, float], ...] = ()
+    latency_ms: int = 0
 
 
 @frozen
@@ -142,9 +131,8 @@ async def _record(team_id: int, mentions: list[ShadowMention], *, deadline: floa
     if not mentions:
         return 0
     trace_id = str(uuid.uuid4())
-    aspect, jev = await asyncio.gather(
-        _aspect_labels(mentions, deadline=deadline), _jev_labels(team_id, mentions, trace_id, deadline=deadline)
-    )
+    aspect = _aspect_labels(mentions)
+    jev = await _jev_labels(team_id, mentions, trace_id, deadline=deadline)
     progress = _CaptureProgress()
     try:
         await asyncio.wait_for(
@@ -191,8 +179,6 @@ def _event_properties(
     jev: list[_Label],
     trace_id: str,
 ) -> dict[str, Any]:
-    from posthog.temporal.ai_observability.sentiment.constants import MODEL_NAME  # noqa: PLC0415 -- ONNX deps
-
     brands = []
     for index in indexes:
         mention = mentions[index]
@@ -216,8 +202,8 @@ def _event_properties(
         "aeo_run_id": check.get("run_id"),
         "aeo_engine": check.get("engine"),
         "aeo_trace_id": trace_id,
-        "aeo_live_model": MODEL_NAME,
-        "aeo_aspect_model": ASPECT_MODEL,
+        "aeo_live_model": aspect_model.ASPECT_MODEL,
+        "aeo_aspect_model": aspect_model.ASPECT_MODEL,
         "aeo_jev_model": DEFAULT_DECISION_MODEL,
         "aeo_brands": brands,
         "aeo_brand_count": len(brands),
@@ -248,15 +234,6 @@ def _capture(team_id: int, properties: dict[str, Any]) -> int:
         return 0
 
 
-def aspect_label(sentence_probabilities: Sequence[Mapping[str, float]]) -> str:
-    """The mention's label from its sentences' probabilities."""
-    positive = any(p.get("positive", 0.0) >= ASPECT_POSITIVE for p in sentence_probabilities)
-    negative = any(p.get("negative", 0.0) >= ASPECT_NEGATIVE for p in sentence_probabilities)
-    if positive and negative:
-        return "mixed"
-    return "positive" if positive else "negative" if negative else "neutral"
-
-
 def jev_label(probabilities: Mapping[str, float]) -> str:
     if probabilities.get("positive", 0.0) >= JEV_POSITIVE:
         return "positive"
@@ -265,27 +242,22 @@ def jev_label(probabilities: Mapping[str, float]) -> str:
     return "negative" if probabilities.get("negative", 0.0) > probabilities.get("neutral", 0.0) else "neutral"
 
 
-async def _aspect_labels(mentions: list[ShadowMention], *, deadline: float) -> list[_Label]:
+def _aspect_labels(mentions: list[ShadowMention]) -> list[_Label]:
     labels: list[_Label] = []
     for mention in mentions:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            labels.append(_Label(label=None, probabilities={}, latency_ms=0, error="deadline"))
-            continue
-        started = time.monotonic()
-        try:
-            sentence_probabilities = await asyncio.wait_for(_run_aspect(mention), timeout=remaining)
-        except Exception as error:
-            labels.append(
-                _Label(label=None, probabilities={}, latency_ms=_elapsed_ms(started), error=type(error).__name__)
-            )
+        if not mention.sentence_probabilities:
+            labels.append(_Label(label=None, probabilities={}, latency_ms=0, error="no_probabilities"))
             continue
         summary = {
-            "positive": round(max(p["positive"] for p in sentence_probabilities), 4),
-            "negative": round(max(p["negative"] for p in sentence_probabilities), 4),
+            "positive": round(max(p["positive"] for p in mention.sentence_probabilities), 4),
+            "negative": round(max(p["negative"] for p in mention.sentence_probabilities), 4),
         }
         labels.append(
-            _Label(label=aspect_label(sentence_probabilities), probabilities=summary, latency_ms=_elapsed_ms(started))
+            _Label(
+                label=aspect_label(mention.sentence_probabilities),
+                probabilities=summary,
+                latency_ms=mention.latency_ms,
+            )
         )
     return labels
 
@@ -367,68 +339,3 @@ def _jev_chunks(lengths: Sequence[int]) -> list[range]:
 
 def _elapsed_ms(started: float) -> int:
     return round(1000 * (time.monotonic() - started))
-
-
-# The aspect model runs on its own single thread, so it never takes the live model's inference thread, and one
-# fast tokenizer is enough: the Rust tokenizer cannot be shared across threads.
-_aspect_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aeo-aspect-sentiment")
-_aspect_lock = threading.Lock()
-_aspect_cache: dict[str, _AspectModel] = {}
-
-
-@frozen
-class _AspectModel:
-    session: Any
-    tokenizer: Any
-
-
-async def _run_aspect(mention: ShadowMention) -> list[dict[str, float]]:
-    context = contextvars.copy_context()
-    return await asyncio.get_running_loop().run_in_executor(
-        _aspect_executor, context.run, classify_aspect, list(mention.sentences), mention.brand
-    )
-
-
-def classify_aspect(sentences: list[str], aspect: str) -> list[dict[str, float]]:
-    """Per sentence, the probability that it speaks of `aspect` negatively, neutrally or positively."""
-    import numpy as np  # noqa: PLC0415 -- the worker image's ML dependencies
-
-    aspect_model = _aspect_model()
-    model = aspect_model.session
-    encoded = aspect_model.tokenizer(
-        sentences,
-        [aspect] * len(sentences),
-        return_tensors="np",
-        truncation=True,
-        max_length=ASPECT_MAX_TOKENS,
-        padding=True,
-    )
-    logits = np.asarray(model(**encoded).logits)
-    exp = np.exp(logits - logits.max(axis=-1, keepdims=True))
-    probabilities = exp / exp.sum(axis=-1, keepdims=True)
-    labels = {int(index): name.lower() for index, name in model.config.id2label.items()}
-    return [{labels[i]: float(row[i]) for i in labels} for row in probabilities]
-
-
-def _aspect_model() -> _AspectModel:
-    with _aspect_lock:
-        if "model" not in _aspect_cache:
-            onnx_path = ASPECT_MODEL_CACHE / "model.onnx"
-            if not onnx_path.exists():
-                raise FileNotFoundError(f"Aspect sentiment model not found at {onnx_path}")
-            # Raises ModelIntegrityError when a file differs from the bake's manifest, before ONNX Runtime parses it.
-            verify_model_files(ASPECT_MODEL_CACHE)
-            from onnxruntime import SessionOptions  # noqa: PLC0415 -- the worker image's ML dependencies
-            from optimum.onnxruntime import ORTModelForSequenceClassification  # noqa: PLC0415
-            from transformers import AutoTokenizer  # noqa: PLC0415
-
-            options = SessionOptions()
-            options.intra_op_num_threads = 1
-            options.inter_op_num_threads = 1
-            _aspect_cache["model"] = _AspectModel(
-                session=ORTModelForSequenceClassification.from_pretrained(
-                    str(ASPECT_MODEL_CACHE), session_options=options
-                ),
-                tokenizer=AutoTokenizer.from_pretrained(str(ASPECT_MODEL_CACHE)),
-            )
-        return _aspect_cache["model"]

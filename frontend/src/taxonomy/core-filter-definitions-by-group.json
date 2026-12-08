@@ -3678,6 +3678,10 @@
             "description": "Automatically captured web vitals data. One event only carries the metrics that were ready when it was sent, so LCP, FCP, INP, and CLS are spread over different events.",
             "label": "Web vitals"
         },
+        "$workflows_ab_test_assigned": {
+            "description": "Fires each time a person reaches an A/B test step in a workflow and takes the branch of their variant. `$feature/<flag key>` holds the variant, and `$workflow_action_id` names the step. It is the exposure event of the step's experiment.",
+            "label": "Workflow A/B test assigned"
+        },
         "$workflows_email_blocked": {
             "description": "Fires when a recipient reports a workflow email as spam. Despite the event name, this does not count blocked mail: it counts spam complaints that mailbox providers pass back through their feedback loops. Gmail does not send those reports, so a Gmail user marking an email as spam is not counted here. Workflow metrics show the same count as \"Marked as spam\".",
             "label": "Workflow email marked as spam"

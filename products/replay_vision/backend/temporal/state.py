@@ -11,7 +11,7 @@ from pydantic import BaseModel, ValidationError
 from redis import asyncio as aioredis
 from temporalio.exceptions import ApplicationError
 
-from posthog.redis import get_async_client
+from posthog.redis import get_async_client, get_client
 
 from products.replay_vision.backend.temporal.network_capture import SessionNetworkPayload
 from products.replay_vision.backend.temporal.types import ScannerLlmInputs
@@ -34,6 +34,13 @@ class StateActivitiesEnum(Enum):
 def generate_state_key(label: StateActivitiesEnum, state_id: str) -> str:
     """Deterministic key for inter-activity Redis state, namespaced by observation."""
     return f"{KEY_BASE}:{label.value}:{state_id}"
+
+
+def clear_observation_state(observation_id: str) -> None:
+    """Drop the stashed session inputs, so a retry of the same observation fetches them afresh."""
+    get_client(settings.REPLAY_VISION_REDIS_URL).delete(
+        *(generate_state_key(label=label, state_id=observation_id) for label in StateActivitiesEnum)
+    )
 
 
 def get_redis_state_client(label: StateActivitiesEnum, state_id: str) -> tuple[aioredis.Redis, str]:

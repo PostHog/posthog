@@ -57,6 +57,7 @@ from products.feature_flags.backend.api.feature_flag import (
     _describe_runtime,
     _runtime,
     _runtime_supports_dependency,
+    reject_unreadable_scheduled_change,
 )
 from products.feature_flags.backend.dependency_formats import parse_flag_reference
 from products.feature_flags.backend.encrypted_flag_payloads import (
@@ -1802,6 +1803,26 @@ class OrganizationFeatureFlagView(
                 schedule_dependency_warnings.append(
                     "Skipped scheduled change because one or more flag dependencies could not be safely remapped."
                 )
+                continue
+
+            try:
+                reject_unreadable_scheduled_change(target_flag, updated_payload, user)
+            except DRFValidationError as error:
+                codes = error.get_codes()
+                codes = codes if isinstance(codes, list) else []
+                if "cohort_does_not_exist" in codes:
+                    warning = (
+                        "Skipped a scheduled change because it uses a cohort that doesn't exist or has been deleted."
+                    )
+                elif "invalid" in codes:
+                    warning = (
+                        "Skipped a scheduled change because it would make the flag's release conditions too large."
+                    )
+                else:
+                    warning = (
+                        "Skipped a scheduled change because it uses properties or cohorts you don't have access to."
+                    )
+                schedule_dependency_warnings.append(warning)
                 continue
 
             # Gate the copied schedule against the target flag's policies, same as a directly

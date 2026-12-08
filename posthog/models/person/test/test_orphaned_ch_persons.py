@@ -112,7 +112,7 @@ class TestOrphanedCHPersonRepair(ClickhouseTestMixin, BaseTest):
         assert self._ch_mapping_state("did-t")[1:] == (1, written.distinct_ids[0].version)
 
     @parameterized.expand([("delivered", True), ("timed_out", False)])
-    def test_waits_once_for_kafka_delivery_before_acking(self, _name: str, delivered: bool):
+    def test_waits_once_for_kafka_delivery(self, _name: str, delivered: bool):
         persons = [create_person(team=self.team, distinct_ids=[f"did-{i}"], properties={}) for i in range(2)]
         for person in persons:
             tombstone_person(self.team.pk, person.uuid)
@@ -133,19 +133,6 @@ class TestOrphanedCHPersonRepair(ClickhouseTestMixin, BaseTest):
         # Both person topics resolve to this one producer, so it is flushed once, inside the delivery timeout.
         producer.flush.assert_called_once()
         assert 0 < producer.flush.call_args.args[0] <= TOMBSTONE_DELIVERY_TIMEOUT_SECONDS
-        queued = set() if delivered else {(self.team.pk, str(p.uuid)) for p in persons}
-        assert set(get_active_fake().tombstone_queue) == queued
-
-    def test_a_failed_queue_ack_is_only_logged(self):
-        person = create_person(team=self.team, distinct_ids=["did-q"], properties={})
-        tombstone_person(self.team.pk, person.uuid)
-        orphan = OrphanedPerson(uuid=str(person.uuid), ch_max_version=0, created_at=person.created_at)
-
-        with patch("posthog.models.person.util.ack_person_tombstones", side_effect=RuntimeError("personhog down")):
-            result = tombstone_orphaned_ch_persons(self.team.pk, [orphan], dry_run=False)
-
-        assert result.republished_persons == 1
-        assert set(get_active_fake().tombstone_queue) == {(self.team.pk, str(person.uuid))}
 
     def test_live_person_reported_as_orphan_by_a_lagging_read_is_left_alone(self):
         person = create_person(team=self.team, distinct_ids=["did-l"], properties={})

@@ -1,3 +1,4 @@
+import { assertEmailBodiesNotStrippedWhereSent } from '~/cdp/services/hogflows/hogflow-manager.service'
 import { IntegrationManagerService } from '~/cdp/services/managers/integration-manager.service'
 import { PostgresIntegrationSource } from '~/cdp/services/managers/postgres-integration-source'
 import { initializePrometheusLabels } from '~/common/api/router'
@@ -110,6 +111,7 @@ export class PluginServer implements NodeServer {
         initializePrometheusLabels()
 
         const capabilities = getPluginServerCapabilities(this.config)
+        assertEmailBodiesNotStrippedWhereSent(this.config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES, capabilities)
 
         const needsCdp = !!(
             capabilities.cdpProcessedEvents ||
@@ -613,8 +615,8 @@ export class PluginServer implements NodeServer {
         this.pubsub = new PubSub(this.redisPool)
         await this.pubsub.start()
 
-        // The CDP consumers fail the batch on a retriable lookup error, so an un-absorbed blip
-        // restarts the pod. The hog function and hog flow managers already retry in place.
+        // The CDP consumers hold the batch on a retriable lookup error, so an un-absorbed blip
+        // stalls the batch. The hog function and hog flow managers already retry in place.
         const teamManager = new TeamManager(this.postgres, { loaderRetry: DEFAULT_LOADER_RETRY })
 
         return { teamManager }
