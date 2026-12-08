@@ -6,7 +6,7 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.logger import get_write_only_logger
 
-from products.session_replay.backend.data_retention import (
+from products.session_replay.backend.logic.data_retention import (
     parse_feature_to_entitlement,
     retention_violates_entitlement,
     validate_retention_period,

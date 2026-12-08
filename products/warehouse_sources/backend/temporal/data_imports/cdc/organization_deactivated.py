@@ -15,6 +15,7 @@ import typing
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.cdc.broken import mark_cdc_broken
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import management_connection_for_source
 from products.warehouse_sources.backend.temporal.data_imports.organization_state import ORGANIZATION_DEACTIVATED_REASON
 
 if typing.TYPE_CHECKING:
@@ -59,11 +60,11 @@ def stop_cdc_for_deactivated_organization(
     """
     if cdc_config.management_mode != "posthog":
         return False
-    with adapter.management_connection(source, connect_timeout=10) as conn:
-        adapter.drop_stream(conn, source)
+    with management_connection_for_source(adapter, source, connect_timeout=10) as (conn, target):
+        adapter.drop_stream(conn, target)
         # drop_stream is best-effort: it logs a refused drop (an active slot, a missing grant)
         # instead of raising.
-        if adapter.stream_exists(conn, source):
+        if adapter.stream_exists(conn, target):
             raise RuntimeError(f"Replication slot {cdc_config.stream_name} still exists after the drop")
     mark_cdc_broken(source, ORGANIZATION_DEACTIVATED_REASON, _SLOT_DROPPED_MESSAGE, notify=False)
     return True

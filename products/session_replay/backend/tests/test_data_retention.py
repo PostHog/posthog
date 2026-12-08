@@ -2,7 +2,7 @@ import pytest
 
 from posthog.models.organization import ProductFeature
 
-from products.session_replay.backend.data_retention import (
+from products.session_replay.backend.logic.data_retention import (
     parse_feature_to_entitlement,
     retention_violates_entitlement,
     validate_retention_period,

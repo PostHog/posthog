@@ -36,6 +36,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import CDCErrorCategory, cdc_error_info
 from products.warehouse_sources.backend.temporal.data_imports.cdc.repair import repair_lock
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import management_connection_for_source
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.create_job_model import (
     _build_schema_snapshot,
 )
@@ -235,8 +236,8 @@ def mark_lost_slot_broken(source: ExternalDataSource, adapter: CDCSourceAdapter[
     with repair_lock(source) as acquired:
         if not acquired or tables_wait_for_repair(source):
             return False
-        with adapter.management_connection(source, connect_timeout=10) as conn:
-            if adapter.stream_exists(conn, source):
+        with management_connection_for_source(adapter, source, connect_timeout=10) as (conn, target):
+            if adapter.stream_exists(conn, target):
                 return False
         category = CDCErrorCategory.SLOT_MISSING
         # Capture has already stopped, so pausing gains nothing, and a capture run that recovers the slot later
