@@ -1774,6 +1774,8 @@ class TestDataQualityCheckAPI(APIBaseTest):
             column_name="",
             config={"query": "SELECT 1 FROM customers"},
         )
+        author = self._create_user("definition-author@example.com")
+        DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=author)
         concurrent_config = {"query": "SELECT 1 FROM orders"}
         concurrent_fingerprint = api.compute_fingerprint(
             subject_type=check.subject_type,
@@ -1808,7 +1810,7 @@ class TestDataQualityCheckAPI(APIBaseTest):
         assert check.config == concurrent_config
         assert check.fingerprint == concurrent_fingerprint
         assert check.description == ""
-        assert check.definition_author == self.user
+        assert check.definition_author == author
 
     def _suite_with_two_runs(self, allowed: DataWarehouseSavedQuery) -> DataQualitySuiteRun:
         suite = DataQualitySuiteRun.objects.for_team(self.team.id).create(
