@@ -412,13 +412,18 @@ class HighlightRankConsumer:
             else:
                 outcomes.update(zip((index for index, _ in team_requests), team_outcomes))
         # Retrying alone in poll order keeps one bad message from holding back other teams or the rest of its own.
-        for index, request in sorted(alone, key=lambda pair: pair[0]):
+        outcomes.update(await self._rank_alone(sorted(alone, key=lambda pair: pair[0]), batch_deadline))
+        return outcomes
+
+    async def _rank_alone(self, requests: list[tuple[int, RankRequest]], batch_deadline: float) -> dict[int, Outcome]:
+        """Outcomes by message index for requests ranked one at a time, up to the first deferred or interrupted one."""
+        outcomes: dict[int, Outcome] = {}
+        for index, request in requests:
             if self._stop.is_set():
                 break
-            outcome = await self._handle_request(request, batch_deadline)
+            outcomes[index] = await self._handle_request(request, batch_deadline)
             self._liveness.record_heartbeat()
-            outcomes[index] = outcome
-            if outcome in ("deferred", "interrupted"):
+            if outcomes[index] in ("deferred", "interrupted"):
                 break
         return outcomes
 
