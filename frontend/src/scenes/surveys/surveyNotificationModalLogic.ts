@@ -144,14 +144,18 @@ function getQuestionLabelLiteral(question: SurveyQuestionForNotification, index:
     return escapeHogTemplateLiteral(getQuestionLabel(question, index))
 }
 
-function getQuestionLine(question: SurveyQuestionForNotification, index: number): string {
-    return `- ${getQuestionLabelLiteral(question, index)}: ${getResponseToken(question.id!)}`
+type QuestionWithResponseToken = SurveyQuestionForNotification & { id: string }
+
+export function hasResponseToken<Q extends SurveyQuestionForNotification>(question: Q): question is Q & { id: string } {
+    return question.type !== SurveyQuestionType.Link && /^[\w-]+$/.test(question.id ?? '')
+}
+
+function getQuestionLine(question: QuestionWithResponseToken, index: number): string {
+    return `- ${getQuestionLabelLiteral(question, index)}: ${getResponseToken(question.id)}`
 }
 
 export function getDefaultSurveyMessage(questions: SurveyQuestionForNotification[] = []): string {
-    const exampleQuestions = questions
-        .filter((question) => question.id && question.type !== SurveyQuestionType.Link)
-        .slice(0, MAX_EXAMPLE_QUESTIONS)
+    const exampleQuestions = questions.filter(hasResponseToken).slice(0, MAX_EXAMPLE_QUESTIONS)
 
     return [
         `*Survey update on ${SURVEY_NAME_TOKEN}*`,
@@ -164,7 +168,7 @@ export function getDefaultSurveyMessage(questions: SurveyQuestionForNotification
 }
 
 export function appendQuestionToken(value: string, question: SurveyQuestionForNotification, index: number): string {
-    if (!question.id) {
+    if (!hasResponseToken(question)) {
         return value
     }
 
@@ -247,12 +251,10 @@ export function buildWebhookBodyTemplate(questions: SurveyQuestionForNotificatio
             email: RESPONDENT_EMAIL_TOKEN,
             url: '{person.url}',
         },
-        responses: questions
-            .filter((question) => question.id && question.type !== SurveyQuestionType.Link)
-            .map((question, index) => ({
-                question: getQuestionLabelLiteral(question, index),
-                answer: getResponseToken(question.id!),
-            })),
+        responses: questions.filter(hasResponseToken).map((question, index) => ({
+            question: getQuestionLabelLiteral(question, index),
+            answer: getResponseToken(question.id),
+        })),
     }
 }
 
@@ -547,7 +549,7 @@ function replaceSurveyResponseKeys(
     }
     for (const sourceKey of unmappedResponseKeys) {
         nextValue = nextValue.replace(
-            new RegExp(`\\{event\\.properties\\[['"]${escapeRegExp(sourceKey)}['"]\\]\\}`, 'g'),
+            new RegExp(`(?<!\\\\)\\{event\\.properties\\[['"]${escapeRegExp(sourceKey)}['"]\\]\\}`, 'g'),
             ''
         )
         nextValue = nextValue.replaceAll(sourceKey, '')
@@ -557,8 +559,8 @@ function replaceSurveyResponseKeys(
 
 export function remapSurveyResponseProperties<T>(value: T, survey: SurveyNotificationContext): T {
     const targetResponseKeys = survey.questions
-        .filter((question) => question.id && question.type !== SurveyQuestionType.Link)
-        .map((question) => getSurveyIdBasedResponseKey(question.id!))
+        .filter(hasResponseToken)
+        .map((question) => getSurveyIdBasedResponseKey(question.id))
     const sourceResponseKeys = getSurveyResponseKeysInOrder(value)
     const responseKeyMap = new Map<string, string>()
     const unmappedResponseKeys = new Set<string>()

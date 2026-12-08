@@ -23,11 +23,12 @@ import {
     getDefaultSurveyMessage,
     getMessageFieldForDestination,
     getQuestionLabel,
+    hasResponseToken,
     surveyNotificationModalLogic,
 } from 'scenes/surveys/surveyNotificationModalLogic'
 import { urls } from 'scenes/urls'
 
-import { CyclotronJobTestInvocationResult, SurveyQuestionType } from '~/types'
+import { CyclotronJobTestInvocationResult } from '~/types'
 
 function TestResultPanel({
     loading,
@@ -143,7 +144,7 @@ function MessageFormattingActions({
     onInsertRespondentDetails,
     onInsertQuestion,
 }: MessageFormattingActionProps): JSX.Element {
-    const applicableQuestions = questions.filter((question) => question.id && question.type !== SurveyQuestionType.Link)
+    const applicableQuestions = questions.filter(hasResponseToken)
 
     return (
         <div className="space-y-3">
