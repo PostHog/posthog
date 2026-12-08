@@ -1202,6 +1202,7 @@ describe('Tool Filtering - Feature Flags', () => {
             'mcp-feature-flag-restore-version',
             'platform-alerts-source-warehouse',
             'platform-alerts-source-error-tracking',
+            'platform-alerts-source-data-quality',
             'dwh-custom-source-ai-builder',
             'data-warehouse-rename-saved-view',
             'signals-source-filters',

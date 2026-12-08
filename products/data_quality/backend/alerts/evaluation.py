@@ -16,6 +16,7 @@ from posthog.models import Team, User
 from products.alerts_platform.backend.facade.api import due_checks, has_incident_destination, slot_of
 from products.alerts_platform.backend.facade.contracts import (
     AlertDeliveryRequest,
+    IncidentAction,
     InstanceCheckState,
     PlatformAlertCheckInput,
     PlatformAlertOutcome,
@@ -215,7 +216,7 @@ def _decide(
         query_duration_ms=None,
         results_cut=reading.truncated,
     )
-    return recorded, _request(check, recorded, _incident_moves(decision), sends_messages=_sends_messages(decision))
+    return recorded, _request(check, recorded, _incident_actions(decision), sends_messages=_sends_messages(decision))
 
 
 def _resolved(key: str, labels: dict[str, str]) -> GroupObservation:
@@ -263,7 +264,7 @@ def _creator_gone(check: PlatformAlertCheckInput, *, now: datetime, muted: bool)
     return recorded, _request(
         check,
         recorded,
-        {"": (snapshot.state, outcome.new_state)},
+        _taken({"": decide_incident_action(snapshot.state, outcome.new_state, policy=POLICY)}),
         sends_messages=outcome.notification != NotificationAction.NONE,
     )
 
@@ -283,10 +284,19 @@ def _snapshot(check: PlatformAlertCheckInput, instance: InstanceCheckState) -> A
     )
 
 
-def _incident_moves(decision: GroupDecision) -> dict[str, tuple[AlertState, AlertState]]:
-    return {
-        verdict.group.grouping_key: (verdict.snapshot.state, verdict.outcome.new_state) for verdict in decision.verdicts
-    }
+def _incident_actions(decision: GroupDecision) -> dict[str, IncidentAction]:
+    return _taken(
+        {
+            verdict.group.grouping_key: decide_incident_action(
+                verdict.snapshot.state, verdict.outcome.new_state, policy=POLICY
+            )
+            for verdict in decision.verdicts
+        }
+    )
+
+
+def _taken(actions: Mapping[str, IncidentAction | None]) -> dict[str, IncidentAction]:
+    return {key: action for key, action in actions.items() if action is not None}
 
 
 def _sends_messages(decision: GroupDecision) -> bool:
@@ -296,16 +306,11 @@ def _sends_messages(decision: GroupDecision) -> bool:
 def _request(
     check: PlatformAlertCheckInput,
     recorded: PlatformAlertOutcome,
-    moves: Mapping[str, tuple[AlertState, AlertState]],
+    actions: dict[str, IncidentAction],
     *,
     sends_messages: bool,
 ) -> AlertDeliveryRequest | None:
     """The delivery for a recorded outcome, or None when it neither announces nor moves a firing."""
-    actions = {
-        key: action
-        for key, (before, after) in moves.items()
-        if (action := decide_incident_action(before, after, policy=POLICY)) is not None
-    }
     if actions and not has_incident_destination(team_id=check.team_id, configuration_id=check.id):
         actions = {}
     if not sends_messages and not actions:

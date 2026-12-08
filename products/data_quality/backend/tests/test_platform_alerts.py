@@ -391,13 +391,14 @@ class TestDataQualityAlerts(APIBaseTest):
         response = self.client.get(f"/api/projects/{self.team.id}/data_quality_checks/{check.id}/failure_alerts/")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert sorted(response.json(), key=lambda alert: alert["id"]) == sorted(
-            [
-                {"id": str(by_id), "name": "Failing checks", "destinations": [{"type": "slack", "name": "data"}]},
-                {"id": str(by_tag), "name": "Failing checks", "destinations": []},
-            ],
-            key=lambda alert: alert["id"],
-        )
+        assert {alert["id"]: alert for alert in response.json()} == {
+            str(by_id): {
+                "id": str(by_id),
+                "name": "Failing checks",
+                "destinations": [{"type": "slack", "name": "data"}],
+            },
+            str(by_tag): {"id": str(by_tag), "name": "Failing checks", "destinations": []},
+        }
 
     def _inactive_user(self) -> User:
         user = User.objects.create_and_join(self.organization, "inactive@example.com", None)
