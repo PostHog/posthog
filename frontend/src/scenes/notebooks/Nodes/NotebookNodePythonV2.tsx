@@ -1,5 +1,5 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 
 import { useNotebookJupyterCommands, useNotebookJupyterStoreValue } from 'lib/components/MarkdownNotebook/jupyterMode'
 import { CodeEditorResizeable } from 'lib/monaco/CodeEditorResizable'
@@ -17,7 +17,7 @@ import { NotebookJupyterCellOutput } from './components/NotebookJupyterCellOutpu
 import { NotebookRunDownstreamBanner } from './components/NotebookRunDownstreamBanner'
 import { NotebookStaleCellBanner } from './components/NotebookStaleCellBanner'
 import { notebookNodeLogic } from './notebookNodeLogic'
-import { countTextLines, initialSizedRunId, outputHeightForShape } from './notebookNodeOutputHeight'
+import { countTextLines, outputHeightForShape, useSizedRunIdRef } from './notebookNodeOutputHeight'
 import type { NotebookNodeSQLV2Result } from './NotebookNodeSQLV2'
 import { SQL_V2_DEFAULT_PAGE_SIZE } from './notebookNodeSQLV2Logic'
 import { NotebookDataframeResult } from './pythonExecution'
@@ -109,10 +109,11 @@ const Component = ({
     // manual resize. Sized to what came back — a printed value stays compact, a table or figure
     // grows up to a cap. Only grows, and only for a run we haven't sized yet, so a deliberate
     // resize is left untouched.
-    const [firstSizedRunId] = useState(() =>
-        initialSizedRunId({ hasResult: !!result, height: attributes.height, runId: attributes.runId ?? null })
-    )
-    const sizedRunIdRef = useRef<string | null | undefined>(firstSizedRunId)
+    const sizedRunIdRef = useSizedRunIdRef({
+        hasResult: !!result,
+        height: attributes.height,
+        runId: attributes.runId ?? null,
+    })
     useEffect(() => {
         const runId = attributes.runId ?? null
         // A read-only notebook lays the node out from its content, so there is no fixed height to

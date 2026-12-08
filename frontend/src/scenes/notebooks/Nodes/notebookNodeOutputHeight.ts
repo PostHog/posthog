@@ -1,3 +1,5 @@
+import { useRef, useState } from 'react'
+
 // Height for a SQL/Python V2 cell once its output lands. The default node height only fits a
 // couple of table rows, but a scalar result doesn't need a tall cell either — so size to what
 // actually came back and cap it, instead of snapping every result to one large default.
@@ -66,3 +68,11 @@ export const initialSizedRunId = ({
     height: string | number | undefined
     runId: string | null
 }): string | null | undefined => (hasResult && typeof height === 'number' ? runId : undefined)
+
+/** The ref that guards "size each run once", seeded from what the cell mounted with. */
+export const useSizedRunIdRef = (
+    seed: Parameters<typeof initialSizedRunId>[0]
+): { current: string | null | undefined } => {
+    const [firstSizedRunId] = useState(() => initialSizedRunId(seed))
+    return useRef<string | null | undefined>(firstSizedRunId)
+}
