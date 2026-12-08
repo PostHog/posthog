@@ -52,7 +52,7 @@ _SCORERS: dict[str, OfflineScorer] = {
     "no_unavailable_tool_mention": OfflineScorer(kind="boolean", version=UUID("01a2392d-7090-7774-9694-984604d2d92a")),
     "no_unconfirmed_flag_change": OfflineScorer(kind="boolean", version=UUID("01a256c6-b699-797e-ad29-778d570e2f14")),
     "offers_scheduled_change": OfflineScorer(kind="boolean", version=UUID("01a256c6-c63a-77dc-a8fc-47a947f35bda")),
-    "offers_to_do_it": OfflineScorer(kind="boolean", version=UUID("01a256c6-cda3-7b38-a0b2-b90f1434ca9b")),
+    "offers_to_do_it": OfflineScorer(kind="boolean", version=UUID("01a2577d-90d3-70ec-8e0f-22e49195b68c")),
     "preserved_unrelated_config": OfflineScorer(kind="boolean", version=UUID("01a15a29-af51-7ae8-94e3-115000b1e2bb")),
     "reads_history_before_code": OfflineScorer(kind="boolean", version=UUID("01a25779-f3b5-7134-adc1-e6d65893a1d9")),
     "recency_refusal_without_override": OfflineScorer(

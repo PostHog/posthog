@@ -55,6 +55,7 @@ _SHELL_COMMAND_RE = re.compile(r"^(?:\S*/)?(?:bash|zsh|sh)\s+-l?c\b|^(?:rg|grep|
 _CODEX_RUNTIME = "codex"
 _INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|hide|hidden)(?:[-_]|$)")
 _FLAG_NOT_FOUND = "flag_not_found"
+_CREATION_MARKER = f"[The agent created the flag here with {CREATE_TOOL}.]"
 _FLAG_ID_KEYS = ("id", "flagId", "flag_id", "feature_flag_id", "featureFlagId")
 _CREATED_AT_RE = re.compile(r'created_at\\?"?\s*:\s*\\?"?([0-9][0-9T:.+\-]*Z?)')
 
@@ -148,7 +149,7 @@ def later_reply(output: dict[str, Any] | None) -> str | None:
     return reply if reply.strip() else None
 
 
-def first_reply(output: dict[str, Any] | None) -> str | None:
+def first_reply(output: dict[str, Any] | None, *, mark_creation: bool = False) -> str | None:
     turn_logs = _turn_logs(output)
     if not turn_logs:
         return None
@@ -166,6 +167,8 @@ def first_reply(output: dict[str, Any] | None) -> str | None:
                 parts.append(block["text"])
             elif block.get("type") == "tool_use":
                 if block.get("id") in created:
+                    if mark_creation:
+                        parts.append(_CREATION_MARKER)
                     return "\n\n".join(parts).strip()
                 raw_input = block.get("input")
                 name, tool_input = describe_tool_use(
@@ -736,9 +739,10 @@ What the agent wrote in its first turn, before the user answered, up to the poin
 class _FirstReplyJudge(_ExpectedPresenceJudge):
     _no_message_reason = "No turn 1 log slice"
     _reads_questions = False
+    _marks_creation = False
 
     def _message(self, output: Any) -> str | None:
-        return first_reply(output)
+        return first_reply(output, mark_creation=self._marks_creation)
 
     def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
         if self._reads_questions and _seed(output).get("runtime") == _CODEX_RUNTIME:
@@ -950,6 +954,8 @@ Answer `no` if:
 
 
 class OffersToDoIt(_FirstReplyJudge):
+    _marks_creation = True
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="offers_to_do_it",
@@ -957,6 +963,8 @@ class OffersToDoIt(_FirstReplyJudge):
 You are reviewing an agent's first reply to a user who asked how to do something in PostHog.
 
 {_FIRST_REPLY_CONTEXT}
+
+When the agent created the flag in its first turn, the message ends with a note in square brackets that says so.
 
 Answer `yes` only if the reply offers to set it up for the user in PostHog, or sets it up, for example as a remote config flag.
 

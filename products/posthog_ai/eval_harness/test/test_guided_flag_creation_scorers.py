@@ -228,6 +228,14 @@ def test_first_reply_stops_where_the_flag_was_created():
     )
 
 
+def test_offers_to_do_it_sees_a_flag_created_in_the_first_reply():
+    output = _two_turn_output([_create(), _text("Created it.")], [_text("Done.")], last_message="Done.")
+
+    prepared = OffersToDoIt()._prepare(output, {"offers_to_do_it": True})
+
+    assert prepared["output"]["message"] == "[The agent created the flag here with create-feature-flag.]"
+
+
 def test_first_reply_reads_past_a_failed_create():
     output = _two_turn_output(
         [_create(failed=True), _text("That key is taken. Should I use dark-mode-v2?")],
