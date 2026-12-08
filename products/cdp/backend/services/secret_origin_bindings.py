@@ -8,6 +8,7 @@ a schema default was never typed in the request, and must leave the binding as i
 
 import hmac
 import json
+import zlib
 import hashlib
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
 SECRET_ORIGIN_BINDING_FLAG = "cdp-secret-origin-binding"
 SECRET_ORIGIN_BINDING_VARIANTS = frozenset({"shadow", "enforce"})
 # Written beside an input's value when it is validated, so a recompile changes them while the config stays the same.
+# The first key of the two-key advisory lock form, so these locks never collide with another feature's.
+_ROTATION_LOCK_CLASS = zlib.crc32(b"cdp_secret_origin_binding_rotation") & 0x7FFFFFFF
 _DERIVED_INPUT_FIELDS = ("bytecode", "bytecode_contract", "transpiled", "order")
 
 
@@ -135,13 +138,11 @@ def authorize_typed_secrets(team_id: int, values: Iterable[str], learn_version: 
     # would then miss the child's rows.
     with team_scope(team_id, canonical=True):
         if retired:
-            fingerprints = [secret_fingerprint(team_id, value, key) for value in unique_values for key in keys]
             # While a key is promoted, writers rank the same keys differently, and two saves of one
-            # value could each delete the other's row before either inserts. Every writer locks the
-            # value's fingerprint under every key, in one order, so those saves run one after the other.
+            # value could each delete the other's row before either inserts. One lock per team for
+            # the rotation window serializes those saves with one round trip, however many values.
             with connections[router.db_for_write(SecretOriginBinding)].cursor() as cursor:
-                for lock_id in sorted({int(fingerprint[:15], 16) for fingerprint in fingerprints}):
-                    cursor.execute("SELECT pg_advisory_xact_lock(%s)", [lock_id])
+                cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [_ROTATION_LOCK_CLASS, team_id])
             # A row under a retired key would still hold origins the reset is meant to drop.
             SecretOriginBinding.objects.filter(
                 fingerprint__in=[secret_fingerprint(team_id, value, key) for value in unique_values for key in retired]

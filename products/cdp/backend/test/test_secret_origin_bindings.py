@@ -103,7 +103,7 @@ class TestSecretInputsChanged(SimpleTestCase):
 
 
 class TestBindsSecretOrigins(SimpleTestCase):
-    @parameterized.expand([("definitions_loaded", {"flags": []}, True), ("definitions_not_loaded", None, False)])
+    @parameterized.expand([("definitions_loaded", [], True), ("definitions_not_loaded", None, False)])
     def test_reads_the_flag_only_from_loaded_definitions(self, _name: str, definitions: Any, expected: bool) -> None:
         team = Team(id=1, uuid=uuid4(), organization_id=uuid4())
         with (

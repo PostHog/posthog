@@ -9551,7 +9551,7 @@ class TestHogFlowSecretOriginBindings(SecretFlowTestCase):
         flag = patch(_BINDING_FLAG_PATH, return_value="enforce")
         self.flag = flag.start()
         self.addCleanup(flag.stop)
-        definitions = patch(_BINDING_DEFINITIONS_PATH, return_value={"flags": []})
+        definitions = patch(_BINDING_DEFINITIONS_PATH, return_value=[])
         definitions.start()
         self.addCleanup(definitions.stop)
 
@@ -9646,6 +9646,19 @@ class TestHogFlowSecretOriginBindings(SecretFlowTestCase):
         assert HogFlow.objects.get(id=flow_id).version == before + bump
         expected = {"origins": [], "learn_version": self._version_name(flow_id)} if variant else None
         assert self._binding("ROTATED-SECRET") == expected
+
+    def test_restoring_and_publishing_a_revision_leaves_the_binding(self):
+        flow_id = self._create()
+        self._save_url(flow_id, {"secret": True})
+        self._learned("SUPER-SECRET")
+
+        restore = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/revisions/1/restore", {})
+        assert restore.status_code == 200, restore.json()
+        self._publish_confirmed(flow_id)
+
+        live_inputs = next(a for a in HogFlow.objects.get(id=flow_id).actions if a["id"] == "action_1")["config"]
+        assert live_inputs["inputs"]["url"]["value"] == "https://example.com"
+        assert self._binding("SUPER-SECRET") == _LEARNED_BINDING
 
     def test_a_resave_that_only_rederives_a_secret_keeps_the_version(self):
         flow_id = self._create()

@@ -856,7 +856,7 @@ class TestSecretOriginBindingsOnSave(DraftTestCase):
         flag = patch(FLAG_PATH, return_value="shadow")
         self.flag = flag.start()
         self.addCleanup(flag.stop)
-        definitions = patch(DEFINITIONS_PATH, return_value={"flags": []})
+        definitions = patch(DEFINITIONS_PATH, return_value=[])
         definitions.start()
         self.addCleanup(definitions.stop)
 
