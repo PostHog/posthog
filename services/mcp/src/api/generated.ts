@@ -34697,6 +34697,10 @@ export namespace Schemas {
       head_sha: string;
     }
 
+    export interface ContinueWithoutGithub {
+      disconnect_id: string;
+    }
+
     export type ConversationMessagesItem = { [key: string]: unknown };
 
     export type ConversationPendingApprovalsItem = { [key: string]: unknown };
@@ -70832,6 +70836,12 @@ export namespace Schemas {
     }
 
     export interface InboxOnboardingState {
+      can_confirm_github_disconnect?: boolean;
+      /**
+         * The disconnect awaiting a project decision, if any.
+         * @nullable
+         */
+      github_disconnect_id?: string | null;
       /** Whether this project can activate Self-driving without connecting GitHub. */
       github_optional_available?: boolean;
       /** Canonical scout skill names that quick setup enables for this project, with the general scout first. */
@@ -161221,6 +161231,7 @@ export namespace Schemas {
      * * `survey` - survey
      * * `early_access_feature` - early_access_feature
      * * `hog_flow` - hog_flow
+     * * `canvas` - canvas
      */
     export type SearchListEntitiesItem = typeof SearchListEntitiesItem[keyof typeof SearchListEntitiesItem];
 
@@ -161240,6 +161251,7 @@ export namespace Schemas {
       Survey: 'survey',
       EarlyAccessFeature: 'early_access_feature',
       HogFlow: 'hog_flow',
+      Canvas: 'canvas',
     } as const;
 
     export type SessionRecordingPlaylistsListParams = {
