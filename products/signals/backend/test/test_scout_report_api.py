@@ -22,7 +22,7 @@ from posthog.models import Organization, Team, User
 from posthog.models.integration import GitHubIntegration
 from posthog.models.organization import OrganizationMembership
 
-from products.signals.backend.artefact_schemas import AutostartSkip, SuggestedReviewers, TaskRunArtefact
+from products.signals.backend.artefact_schemas import AutostartSkip, SourceIssue, SuggestedReviewers, TaskRunArtefact
 from products.signals.backend.auto_start import _evaluate_link_gates, maybe_autostart_from_report_artefacts
 from products.signals.backend.models import (
     MAX_SCOUT_CONTENT_REVISIONS,
@@ -32,7 +32,9 @@ from products.signals.backend.models import (
     SignalReportCheck,
     SignalSourceConfig,
 )
+from products.signals.backend.report_brief import MAX_REPORT_BRIEF_LENGTH
 from products.signals.backend.report_generation.resolve_reviewers import ReviewerIdentitySet
+from products.signals.backend.report_prompts import MAX_SUGGESTED_PROMPT_LENGTH
 from products.signals.backend.scout_harness.serializers import EditReportRequestSerializer, EmitReportRequestSerializer
 from products.signals.backend.scout_harness.tools.emit import remediation_for_skip
 from products.signals.backend.scout_harness.tools.report import (
@@ -57,6 +59,7 @@ from products.signals.backend.scout_harness.tools.report import (
 from products.signals.backend.scout_harness.tools.report_author import USER_REPORT_DAILY_LIMIT, ScoutRunReportAuthor
 from products.signals.backend.scout_report import ScoutReportSignal
 from products.signals.backend.scout_report.judge import SAFETY_REFUSAL_EXPLANATION
+from products.signals.backend.source_issues import append_source_issues
 from products.signals.backend.task_run_artefacts import record_implementation_task
 from products.signals.backend.temporal.llm import LLMRefusalError
 from products.signals.backend.temporal.report_safety_judge import SafetyJudgeResponse
@@ -560,16 +563,23 @@ class TestScoutReportAPI(APIBaseTest):
             emitted = self.client.post(
                 self._emit_url(str(run.id)),
                 data=self._payload(
-                    title="fix(checkout): p99 regressed", summary="## Problem\\n\\nThe \\`/checkout\\` p99 doubled."
+                    title="fix(checkout): p99 regressed",
+                    summary="## Problem\\n\\nThe \\`/checkout\\` p99 doubled.",
+                    brief="x" * (MAX_REPORT_BRIEF_LENGTH + 1),
+                    suggested_prompts=["Which teams are affected?", "x" * (MAX_SUGGESTED_PROMPT_LENGTH + 1)],
                 ),
                 format="json",
             ).json()
             report = SignalReport.objects.get(id=emitted["report_id"])
             assert report.summary == "## Problem\n\nThe `/checkout` p99 doubled."
+            assert report.brief is None
+            assert report.suggested_prompts == ["Which teams are affected?"]
             assert [(h["check_id"], h["severity"]) for h in emitted["quality_hints"]] == [
                 ("literal_newline_escapes", "repair"),
                 ("escaped_backticks", "repair"),
                 ("pr_style_title", "hint"),
+                ("brief_too_long", "repair"),
+                ("suggested_prompt_too_long", "repair"),
             ]
             edited = self.client.post(
                 self._edit_url(str(run.id)),
@@ -588,8 +598,75 @@ class TestScoutReportAPI(APIBaseTest):
             ("emit_report", "literal_newline_escapes", run.skill_name),
             ("emit_report", "escaped_backticks", run.skill_name),
             ("emit_report", "pr_style_title", run.skill_name),
+            ("emit_report", "brief_too_long", run.skill_name),
+            ("emit_report", "suggested_prompt_too_long", run.skill_name),
             ("edit_report", "literal_newline_escapes", run.skill_name),
         ]
+
+    def test_brief_lifecycle_through_emit_and_edit(self) -> None:
+        run = _make_run(self.team)
+        brief = "Checkout p99 doubled after the 4.2 deploy. Needs an owner for the checkout handler."
+        with (
+            _safe_judge() as judge,
+            patch(EMBED_PATH),
+            patch(CAPTURE_PATH) as capture,
+            patch("products.signals.backend.scout_harness.tools.report.queue_configured_scout_slack_delivery") as queue,
+        ):
+            without = self.client.post(self._emit_url(str(run.id)), data=self._payload(), format="json").json()
+            emitted = self.client.post(
+                self._emit_url(str(run.id)), data=self._payload(title="Second report", brief=brief), format="json"
+            ).json()
+            emit_judge_input = "\n".join(signal.content for signal in judge.await_args.kwargs["signals"])
+            summary_only = self.client.post(
+                self._edit_url(str(run.id)),
+                data={"report_id": emitted["report_id"], "summary": "The /checkout p99 tripled."},
+                format="json",
+            ).json()
+            queue.reset_mock()
+            brief_only = self.client.post(
+                self._edit_url(str(run.id)),
+                data={"report_id": emitted["report_id"], "brief": "Checkout p99 tripled. Needs an owner."},
+                format="json",
+            ).json()
+            # The Slack post leads with the brief, so a brief-only edit re-delivers the full report.
+            queue.assert_called_once_with(
+                run_id=run.id, output_type="report", output_id=emitted["report_id"], edit_note=None
+            )
+            edit_judge_input = "\n".join(signal.content for signal in judge.await_args.kwargs["signals"])
+            cleared = self.client.post(
+                self._edit_url(str(run.id)), data={"report_id": emitted["report_id"], "brief": ""}, format="json"
+            ).json()
+
+        assert SignalReport.objects.get(id=without["report_id"]).brief is None
+        assert [h["check_id"] for h in without["quality_hints"]] == ["missing_brief"]
+        assert emitted["quality_hints"] == []
+        assert brief in emit_judge_input
+        # A summary rewrite with no brief keeps the stored brief and warns that it may no longer match.
+        assert [h["check_id"] for h in summary_only["quality_hints"]] == ["brief_may_be_stale"]
+        assert brief_only["updated_fields"] == ["brief"]
+        assert brief_only["is_content_revision"] is False
+        assert "Checkout p99 tripled. Needs an owner." in edit_judge_input
+        assert cleared["updated_fields"] == ["brief"]
+        assert SignalReport.objects.get(id=emitted["report_id"]).brief is None
+
+        events = [c.kwargs for c in capture.call_args_list if c.kwargs["event"].startswith("signals_scout_report_e")]
+        assert [(e["event"], e["properties"]["has_brief"]) for e in events] == [
+            ("signals_scout_report_emitted", False),
+            ("signals_scout_report_emitted", True),
+            ("signals_scout_report_edited", True),
+            ("signals_scout_report_edited", True),
+            ("signals_scout_report_edited", False),
+        ]
+
+    def test_report_api_returns_the_brief(self) -> None:
+        run = _make_run(self.team)
+        with _safe_judge(), patch(EMBED_PATH):
+            emitted = self.client.post(
+                self._emit_url(str(run.id)), data=self._payload(brief="Checkout p99 doubled."), format="json"
+            ).json()
+        response = self.client.get(f"/api/projects/{self.team.id}/signals/reports/{emitted['report_id']}/")
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["brief"] == "Checkout p99 doubled."
 
     def test_edit_report_writes_typed_links_and_rejects_a_cycle(self) -> None:
         # A scout that splits one finding into a stack has to be able to record the order, and the
@@ -751,6 +828,57 @@ class TestScoutReportAPI(APIBaseTest):
             "https://github.com/acme/widgets/issues/42",
             "https://github.com/acme/widgets/issues/43",
         ]
+
+    @parameterized.expand(
+        [
+            ("no link", SignalReport.Status.READY, None, False),
+            ("duplicate_of link", SignalReport.Status.READY, "duplicate_of", False),
+            ("follow_up_of link", SignalReport.Status.READY, "follow_up_of", True),
+            ("part_of link", SignalReport.Status.READY, "part_of", True),
+            ("depends_on link", SignalReport.Status.READY, "depends_on", True),
+            ("recurrence_of link", SignalReport.Status.READY, "recurrence_of", True),
+            ("closed report", SignalReport.Status.RESOLVED, None, True),
+        ]
+    )
+    def test_emit_report_for_an_issue_an_open_report_names_returns_that_report(
+        self, _name: str, existing_status: SignalReport.Status, link_kind: str | None, creates: bool
+    ) -> None:
+        run = _make_run(self.team)
+        existing = SignalReport.objects.create(team=self.team, status=existing_status, title="From the GitHub source")
+        with transaction.atomic():
+            append_source_issues(
+                team_id=self.team.id,
+                report_id=str(existing.id),
+                issues=[SourceIssue.github("acme/widgets", 42)],
+                attribution=ArtefactAttribution.system(),
+            )
+        links = [{"kind": link_kind, "report_id": str(existing.id)}] if link_kind else []
+        with _safe_judge() as judge, patch(EMBED_PATH), patch(CAPTURE_PATH) as capture:
+            response = self.client.post(
+                self._emit_url(str(run.id)),
+                data=self._payload(source_issues=[{"url": "https://github.com/Acme/Widgets/issues/42"}], links=links),
+                format="json",
+            )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        body = response.json()
+        event = next(c for c in capture.call_args_list if c.kwargs["event"] == "signals_scout_report_emitted")
+        if creates:
+            assert body["skipped_reason"] is None
+            assert body["report_id"] != str(existing.id)
+            assert SignalReport.objects.filter(team=self.team).count() == 2
+            return
+        assert (body["report_id"], body["report_status"], body["emitted"], body["skipped_reason"]) == (
+            str(existing.id),
+            SignalReport.Status.READY,
+            False,
+            "source_issue_already_reported",
+        )
+        assert str(existing.id) in body["remediation"]
+        assert SignalReport.objects.filter(team=self.team).count() == 1
+        judge.assert_not_awaited()
+        assert event.kwargs["properties"]["outcome"] == "already_reported"
+        assert event.kwargs["properties"]["skipped_reason"] == "source_issue_already_reported"
+        self.capture_internal_mock.assert_not_called()
 
     def test_source_issue_authors_who_are_organization_members_become_reviewers(self) -> None:
         run = _make_run(self.team)
@@ -3005,6 +3133,7 @@ class TestScoutReportAPI(APIBaseTest):
             ("omitted", {}, 1, None),
             ("null", {"suggested_prompts": None}, 1, None),
             ("empty_list", {"suggested_prompts": []}, 0, 0),
+            ("only_too_long", {"suggested_prompts": ["x" * (MAX_SUGGESTED_PROMPT_LENGTH + 1)]}, 1, None),
         ]
     )
     def test_edit_suggested_prompts_distinguishes_untouched_from_cleared(
@@ -3049,6 +3178,17 @@ class TestScoutReportAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert SignalReport.objects.get(id=created["report_id"]).suggested_prompts == []
+
+    def test_an_edit_left_empty_by_the_prompt_repair_names_the_bound(self) -> None:
+        run = _make_run(self.team)
+        response = self.client.post(
+            self._edit_url(str(run.id)),
+            data={"report_id": str(uuid4()), "suggested_prompts": ["x" * (MAX_SUGGESTED_PROMPT_LENGTH + 1)]},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert f"longer than {MAX_SUGGESTED_PROMPT_LENGTH} characters" in str(response.json())
 
     @parameterized.expand(
         [
@@ -3595,7 +3735,6 @@ class TestUserReportCreateAPI(APIBaseTest):
         super().setUp()
         self.organization.is_ai_data_processing_approved = True
         self.organization.save(update_fields=["is_ai_data_processing_approved"])
-        self.flag_mock = patch("products.signals.backend.views.feature_enabled_or_false", return_value=True).start()
         patch(CAPTURE_INTERNAL_PATH).start()
         self.addCleanup(patch.stopall)
 
@@ -3636,6 +3775,8 @@ class TestUserReportCreateAPI(APIBaseTest):
             outcome = async_to_sync(maybe_autostart_from_report_artefacts)(team_id=self.team.id, report_id=report_id)
 
         assert response.json()["report_status"] == SignalReport.Status.READY
+        # A member cannot send a brief, so the missing-brief hint is for scouts only.
+        assert response.json()["quality_hints"] == []
         assert outcome.status == "blocked"
         start_task.assert_not_awaited()
         dispatch.assert_not_called()
@@ -3686,14 +3827,6 @@ class TestUserReportCreateAPI(APIBaseTest):
         with _safe_judge() as judge, patch(EMBED_PATH):
             response = self.client.post(self._url(), self._payload(), format="json")
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
-        judge.assert_not_awaited()
-        assert not SignalReport.objects.filter(team=self.team).exists()
-
-    def test_create_is_refused_while_the_flag_is_off(self) -> None:
-        self.flag_mock.return_value = False
-        with _safe_judge() as judge, patch(EMBED_PATH):
-            response = self.client.post(self._url(), self._payload(), format="json")
-        assert response.status_code == status.HTTP_403_FORBIDDEN
         judge.assert_not_awaited()
         assert not SignalReport.objects.filter(team=self.team).exists()
 

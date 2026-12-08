@@ -9,7 +9,7 @@ import { urls } from 'scenes/urls'
 import { formatErrorRate, formatLLMCost, formatLLMLatency, formatTokens } from '../utils'
 import { ClusterDescription } from './ClusterDescriptionComponents'
 import { ClusterTraceList } from './ClusterTraceList'
-import { NOISE_CLUSTER_ID } from './constants'
+import { CLUSTERED_ITEM_LABELS, NOISE_CLUSTER_ID } from './constants'
 import { Cluster, ClusterMetrics, ClusteringLevel, TraceSummary } from './types'
 
 interface ClusterCardProps {
@@ -39,8 +39,7 @@ export function ClusterCard({
 }: ClusterCardProps): JSX.Element {
     const percentage = totalTraces > 0 ? Math.round((cluster.size / totalTraces) * 100) : 0
     const isOutlierCluster = cluster.cluster_id === NOISE_CLUSTER_ID
-    const itemLabel =
-        clusteringLevel === 'generation' ? 'generations' : clusteringLevel === 'evaluation' ? 'evaluations' : 'traces'
+    const itemLabel = CLUSTERED_ITEM_LABELS[clusteringLevel]
 
     const clusterColor = isOutlierCluster ? undefined : getSeriesColor(cluster.cluster_id)
 

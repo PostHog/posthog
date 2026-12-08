@@ -36,8 +36,9 @@ from posthog.hogql import ast
 from posthog.hogql.ast import SelectQuery, SelectSetNode, SelectSetQuery
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.errors import BaseHogQLError
+from posthog.hogql.errors import BaseHogQLError, QueryError
 from posthog.hogql.flag_called_warnings import count_flag_calls_read_from_events
+from posthog.hogql.functions.insight_selection import InsightSelectionFinder
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.property import get_property_type
@@ -301,7 +302,11 @@ class HogQLCohortQuery:
             raise ValueError("HogQLCohortQuery requires either a cohort or properties")
 
     def get_query_executor(
-        self, *, user: Optional[User] = None, bypass_warehouse_access_control: bool = False
+        self,
+        *,
+        user: Optional[User] = None,
+        bypass_warehouse_access_control: bool = False,
+        bypass_property_access_control: bool = False,
     ) -> HogQLQueryExecutor:
         return HogQLQueryExecutor(
             query_type="HogQLCohortQuery",
@@ -311,11 +316,20 @@ class HogQLCohortQuery:
             limit_context=LimitContext.COHORT_CALCULATION,
             settings=HogQLGlobalSettings(),
             user=user,
-            bypass_warehouse_access_control=bypass_warehouse_access_control,
+            context=HogQLContext(
+                team_id=self.team.pk,
+                user=user,
+                bypass_warehouse_access_control=bypass_warehouse_access_control,
+                restricted_properties=set() if bypass_property_access_control else None,
+            ),
         )
 
     def get_query(self) -> SelectQuery | SelectSetQuery:
-        return self._get_conditions()
+        query = self._get_conditions()
+        selection = InsightSelectionFinder(query)
+        if selection.found or selection.has_query_tags:
+            raise QueryError("Cohort definitions cannot contain insight selections or embedded query tags")
+        return query
 
     def query_str(self, dialect: Literal["hogql", "clickhouse"]):
         return prepare_and_print_ast(self.get_query(), self.hogql_context, dialect, pretty=True)[0]
@@ -823,7 +837,9 @@ def batch_flag_call_reads(cohort: Cohort, team: Team) -> FlagCallReads:
     It compiles the cohort the way the batch calculation does, so it follows the rewrite's rules and its fallback to
     events when a field doesn't resolve on flag_evaluations. It raises whatever the compile raises.
     """
-    executor = HogQLCohortQuery(cohort=cohort, team=team).get_query_executor(bypass_warehouse_access_control=True)
+    executor = HogQLCohortQuery(cohort=cohort, team=team).get_query_executor(
+        bypass_warehouse_access_control=True, bypass_property_access_control=True
+    )
     _, context = executor.generate_clickhouse_sql()
     prepared = executor.clickhouse_prepared_ast
     return FlagCallReads(

@@ -7,8 +7,8 @@ import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedAr
 import { type FeatureFlagKey, TeamMembershipLevel } from 'lib/constants'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { useWizardCommand } from 'lib/onboarding/useWizardCommand'
 import { cn } from 'lib/utils/css-classes'
-import { useWizardCommand } from 'scenes/onboarding/shared/useWizardCommand'
 import { isAuthenticatedTeam, teamLogic } from 'scenes/teamLogic'
 
 import { ProductEmptyStateFooter } from './ProductEmptyStateFooter'
@@ -180,12 +180,16 @@ export function ProductEmptyState({ config: baseConfig, mode, preview = false }:
                         <span className="text-xs text-tertiary uppercase tracking-wide">or</span>
                         <div className="h-px flex-1 bg-border-primary" />
                     </div>
-                    {config.PrimaryAction ? <config.PrimaryAction /> : guardedPrimaryAction}
+                    {config.PrimaryAction ? (
+                        <config.PrimaryAction mode={mode} preview={preview} />
+                    ) : (
+                        guardedPrimaryAction
+                    )}
                 </>
             ) : null}
         </>
     ) : config.PrimaryAction ? (
-        <config.PrimaryAction />
+        <config.PrimaryAction mode={mode} preview={preview} />
     ) : guardedPrimaryAction ? (
         guardedPrimaryAction
     ) : manualUrl && mode === 'needs-setup' ? (

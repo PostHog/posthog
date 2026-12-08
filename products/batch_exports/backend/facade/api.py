@@ -23,6 +23,7 @@ those may be imported from here.
 
 import datetime as dt
 from collections.abc import Mapping, Sequence
+from time import monotonic
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -31,8 +32,10 @@ from django.db.models import Count, F, Q, Sum
 from django.db.models.functions import Coalesce
 
 import structlog
+from pydantic import JsonValue
 
 from posthog.integrations import IntegrationManager
+from posthog.models.team import Team
 from posthog.paging import CursorPageRequest, Page, PageRequest
 
 from products.batch_exports.backend import (
@@ -79,6 +82,7 @@ __all__ = [
     "delete_batch_exports_for_teams",
     "describe_destination_test",
     "drop_unknown_hogql_modifiers",
+    "execute_destination_test_step",
     "exports_bill_as_rows_synced",
     "find_hogql_interval_placeholders",
     "get_batch_export",
@@ -102,6 +106,7 @@ __all__ = [
     "list_supported_intervals",
     "organization_has_custom_events_schema_exports",
     "pause_batch_export",
+    "resolve_destination_test_config",
     "retry_batch_export_run",
     "run_destination_test_step",
     "start_file_download",
@@ -136,6 +141,8 @@ FAILED_BACKFILL_STATUSES = frozenset(
 
 # An on-demand export has no name of its own, so a failure list labels it generically.
 ON_DEMAND_EXPORT_NAME = "On-demand batch export"
+
+DEFAULT_CANCELLATION_TIMEOUT_SECONDS = 60
 
 
 class MultipleBatchExportsError(Exception):
@@ -368,25 +375,58 @@ def get_teams_with_active_batch_exports() -> list[contracts.TeamTotal]:
     return [contracts.TeamTotal(team_id=row["team_id"], total=row["total"]) for row in rows]
 
 
-def delete_batch_exports_for_teams(team_ids: Sequence[int]) -> None:
-    """Delete the batch exports of deleted teams, and the Temporal schedules behind them.
+def delete_batch_exports_for_teams(
+    team_ids: Sequence[int], *, cancellation_timeout_seconds: float = DEFAULT_CANCELLATION_TIMEOUT_SECONDS
+) -> None:
+    """Delete the batch exports of deleted teams.
 
-    A CASCADE delete of the team would leave the schedules running, so each export is
-    deleted with its destination and its schedule together.
+    Deleting a batch export involves: deleting the schedule from Temporal,
+    cancelling any active runs, and removing all database rows that reference
+    the batch export.
+
+    A CASCADE delete in the database would leave the stuff in Temporal alive,
+    so we have to clean that up separately.
+
+    Cancellation of any active runs is a best-effort: We cannot wait forever for
+    cancellation to be delivered.
     """
+    from products.batch_exports.backend.logic.team_deletion import (  # noqa: PLC0415 - keeps Temporal off the startup path
+        cancel_batch_export_workflows,
+    )
+
+    cancellation_deadline = monotonic() + cancellation_timeout_seconds
+    batch_exports = list(BatchExport.objects.filter(team_id__in=team_ids, deleted=False))
+    if not batch_exports:
+        return
+
     service = _service()
     temporal = _get_temporal_client()
 
-    for batch_export in BatchExport.objects.filter(team_id__in=team_ids, deleted=False):
+    for batch_export in batch_exports:
         schedule_id = batch_export.id
-
-        batch_export.delete()
-        batch_export.destination.delete()
 
         try:
             service.batch_export_delete_schedule(temporal, str(schedule_id))
         except service.BatchExportServiceScheduleNotFound as e:
             logger.warning("Schedule not found during team deletion", schedule_id=e.schedule_id)
+
+    try:
+        remaining_seconds = cancellation_deadline - monotonic()
+        if remaining_seconds <= 0:
+            raise TimeoutError
+        cancel_batch_export_workflows(temporal, batch_exports, cancellation_timeout_seconds=remaining_seconds)
+    except TimeoutError:
+        logger.warning(
+            "Batch export workflow cancellation budget expired during team deletion",
+            team_ids=team_ids,
+            cancellation_timeout_seconds=cancellation_timeout_seconds,
+        )
+    except Exception:
+        logger.exception("Failed to cancel batch export workflows during team deletion", team_ids=team_ids)
+
+    for batch_export in batch_exports:
+        batch_export.delete()
+        batch_export.destination.delete()
 
 
 def get_batch_export_by_name(team_id: int, name: str, destination_type: str) -> contracts.BatchExportDetail | None:
@@ -648,6 +688,70 @@ def describe_destination_test(destination_type: str) -> contracts.DestinationTes
     return contracts.DestinationTest(steps=tuple(_to_destination_test_step(step) for step in destination_test.steps))
 
 
+def resolve_destination_test_config(
+    team_id: int,
+    *,
+    destination_type: str,
+    config: Mapping[str, object],
+    integration_id: int | None,
+    export_id: UUID | None = None,
+) -> dict[str, JsonValue]:
+    """Resolve the config that ``execute_destination_test_step`` needs, reading what it must from the database.
+
+    ``config`` is a destination config that already passed validation. With ``export_id``, the
+    test runs against that export: ``config`` may be partial, and the export's stored config
+    fills the fields it leaves out. When the destination authenticates through an integration,
+    the integration's config and secrets override any key of the same name in ``config``, and
+    the integration's values and its organization ID also go under the ``integration`` key. The
+    result holds only JSON-serializable values. Raises ``contracts.UnsupportedDestinationTestError``
+    when the destination has no connection test, ``contracts.BatchExportNotFoundError`` when the
+    team has no such live export, and ``contracts.InvalidDestinationConfigError`` when the merged
+    config is not complete.
+    """
+    destination_tests.get_destination_test(destination=destination_type)
+
+    test_configuration: dict[str, Any] = dict(config)
+    if export_id is not None:
+        # The stored config holds the destination's credentials, so it is merged here and never
+        # leaves the product.
+        # TODO: once inline credentials are gone, a request can send the full config. Then remove
+        # this merge, the `export_id` parameter and `get_destination_test_config`.
+        stored_config = _import_exports().get_destination_test_config(team_id, export_id)
+        test_configuration = validate_destination_config(destination_type, {**stored_config, **config}, partial=False)
+    if integration_id is not None:
+        integration = IntegrationManager.kinds(*BATCH_EXPORT_INTEGRATION_KINDS).get(team_id, integration_id)
+        organization_id = Team.objects.values_list("organization_id", flat=True).get(id=integration.team_id)
+        integration_values: destination_tests.base.IntegrationValues = {
+            "config": dict(integration.config),
+            "sensitive_config": dict(integration.sensitive_config),
+            "organization_id": str(organization_id),
+        }
+        test_configuration = {
+            **test_configuration,
+            **integration.config,
+            **integration.sensitive_config,
+            "integration": integration_values,
+        }
+    return test_configuration
+
+
+def execute_destination_test_step(
+    *,
+    destination_type: str,
+    config: Mapping[str, object],
+    step: int,
+) -> contracts.DestinationTestStep:
+    """Run one step of a destination's connection test, and return that step with its result.
+
+    ``config`` is the output of ``resolve_destination_test_config``. The step reaches the
+    destination over the network and makes no database query. Raises
+    ``contracts.UnsupportedDestinationTestError`` when the destination has no connection test.
+    """
+    destination_test = destination_tests.get_destination_test(destination=destination_type)
+    destination_test.configure(**config)
+    return _to_destination_test_step(destination_test.run_step(step))
+
+
 def run_destination_test_step(
     team_id: int,
     *,
@@ -659,35 +763,17 @@ def run_destination_test_step(
 ) -> contracts.DestinationTestStep:
     """Run one step of a destination's connection test, and return that step with its result.
 
-    ``config`` is a destination config that already passed validation. With ``export_id``, the
-    test runs against that export: ``config`` may be partial, and the export's stored config
-    fills the fields it leaves out. The step reaches the destination over the network. When the
-    destination authenticates through an integration, the integration's config and secrets
-    override any key of the same name in ``config``. Raises ``contracts.BatchExportNotFoundError``
-    when the team has no such live export, and ``contracts.InvalidDestinationConfigError`` when
-    the merged config is not complete.
+    It resolves the config with ``resolve_destination_test_config``, then runs the step with
+    ``execute_destination_test_step``. Raises the errors of both.
     """
-    destination_test = destination_tests.get_destination_test(destination=destination_type)
-
-    test_configuration = dict(config)
-    if export_id is not None:
-        # The stored config holds the destination's credentials, so it is merged here and never
-        # leaves the product.
-        # TODO: once inline credentials are gone, a request can send the full config. Then remove
-        # this merge, the `export_id` parameter and `get_destination_test_config`.
-        stored_config = _import_exports().get_destination_test_config(team_id, export_id)
-        test_configuration = validate_destination_config(destination_type, {**stored_config, **config}, partial=False)
-    if integration_id is not None:
-        integration = IntegrationManager.kinds(*BATCH_EXPORT_INTEGRATION_KINDS).get(team_id, integration_id)
-        test_configuration = {
-            **test_configuration,
-            **integration.config,
-            **integration.sensitive_config,
-            "integration": integration,
-        }
-
-    destination_test.configure(**test_configuration)
-    return _to_destination_test_step(destination_test.run_step(step))
+    test_configuration = resolve_destination_test_config(
+        team_id,
+        destination_type=destination_type,
+        config=config,
+        integration_id=integration_id,
+        export_id=export_id,
+    )
+    return execute_destination_test_step(destination_type=destination_type, config=test_configuration, step=step)
 
 
 def drop_unknown_hogql_modifiers(stored: Mapping[str, Any]) -> dict[str, Any]:

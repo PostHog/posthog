@@ -23,14 +23,19 @@
 //         IMPACTED_TARGETS — the JSON uploaded to Trunk, {"impactedTargets": ...}
 // Output: JSON object of event properties on stdout
 
+const crypto = require('crypto')
 const fs = require('fs')
+const path = require('path')
 const {
     ALL,
     allKnownTargets,
     buildContext,
+    computeTargets,
+    extendContext,
     findDeletedFiles,
     isTripwire,
     tripwireDomain,
+    withoutHoglint,
     REPO_ROOT,
 } = require('./trunk-impacted-targets')
 const { crossLaneFiles } = require('./trunk-cross-lane')
@@ -140,10 +145,10 @@ function summarizeLane(changedFiles, impactedTargets, context, deletedFiles = nu
     let crossLane = null
     if (context) {
         try {
-            crossLane = crossLaneFiles(changedFiles, {
-                ...context,
-                deletedFiles: deletedFiles ?? findDeletedFiles(changedFiles),
-            })
+            crossLane = crossLaneFiles(
+                changedFiles,
+                extendContext(context, { deletedFiles: deletedFiles ?? findDeletedFiles(changedFiles) })
+            )
         } catch (error) {
             console.error(
                 `Could not classify the change set by lane side (${error.message}); cross_lane reports unknown`
@@ -153,7 +158,69 @@ function summarizeLane(changedFiles, impactedTargets, context, deletedFiles = nu
     return buildProperties(changedFiles, impactedTargets, universe, crossLane, context?.semgrepDomains)
 }
 
-module.exports = { buildProperties, summarizeLane }
+// Bump when a field changes meaning, so a reader of old artifacts can tell the shapes apart.
+const CLAIMS_FORMAT = 1
+
+// The lane rules a claim was computed with. Two runs with the same value applied the same rules,
+// so their claims can be compared even when their head SHAs differ. hoglint_run.py pins the
+// Hoglint version, which decides the import graph, and resolve-changed-files.sh decides which
+// files a claim starts from.
+const POLICY_FILES = ['trunk-impacted-targets.js', 'hoglint-evidence.js', 'hoglint_run.py', 'resolve-changed-files.sh']
+
+function policyRevision() {
+    const hash = crypto.createHash('sha256')
+    for (const file of POLICY_FILES) {
+        hash.update(fs.readFileSync(path.join(__dirname, file)))
+    }
+    return hash.digest('hex').slice(0, 16)
+}
+
+// The lanes each file claims on its own, its dependent cascade included, grouped by identical
+// claim, so a widened PR shows the files that widened it. Rules over the whole change set, such as
+// the rust crate closure, can make the PR's targets differ from the union of these, so the
+// top-level targets stay the record of what was uploaded.
+function attributeFiles(changedFiles, context, hoglint) {
+    const fileContext = hoglint.watched_status === '' ? withoutHoglint(context) : context
+    const groups = new Map()
+    for (const file of changedFiles) {
+        let targets
+        try {
+            targets = computeTargets([file], fileContext)
+        } catch (error) {
+            // The same answer the target script gives when its computation fails.
+            targets = ALL
+        }
+        const key = JSON.stringify(targets)
+        if (!groups.has(key)) {
+            groups.set(key, { targets, files: [] })
+        }
+        groups.get(key).files.push(file)
+    }
+    return [...groups.values()]
+}
+
+// The full record of a lane decision, for the claims artifact: every target, the rules and the
+// Hoglint answer it was computed with, and the files behind each claim. `hoglint` is
+// watchedTelemetry's answer, with an empty status when no Hoglint run happened.
+function describeClaims(changedFiles, impactedTargets, context, hoglint) {
+    let universe = null
+    try {
+        universe = context ? allKnownTargets(context) : null
+    } catch (error) {
+        console.error(`Could not enumerate the target universe (${error.message}); is_all reports the sentinel only`)
+    }
+    const targets = Array.isArray(impactedTargets) ? impactedTargets : []
+    return {
+        format: CLAIMS_FORMAT,
+        policy: policyRevision(),
+        targets: impactedTargets,
+        is_all: impactedTargets === ALL || (Boolean(universe) && targets.length === universe.length),
+        hoglint,
+        by_file: context && changedFiles.length > 0 ? attributeFiles(changedFiles, context, hoglint) : null,
+    }
+}
+
+module.exports = { buildProperties, describeClaims, summarizeLane }
 
 if (require.main === module) {
     const changedFiles = fs

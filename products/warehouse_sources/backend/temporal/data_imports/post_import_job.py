@@ -5,7 +5,7 @@ semantic enrichment, column statistics, table size, DuckLake copy). On V3 the
 `external-data-job` workflow ends at extraction: batches land on S3 and a separate load
 consumer writes them into Delta Lake, so these steps can't run from that workflow
 without racing the load — the load consumer starts this workflow after the final batch
-is loaded and the job is completed (see pipelines/pipeline_v3/load/processor.py). On V2
+is loaded and the job is completed (see pipelines/pipeline_v3/load/run_completion.py). On V2
 (and zero-batch V3), `external-data-job` starts this workflow after writing the
 COMPLETED job status.
 
@@ -156,11 +156,19 @@ def _enrichment_gate(gate: PostImportGateContext) -> bool:
     # Same gates create_external_data_job_model_activity applies for V2, but evaluated
     # post-register: columns this sync added are already visible, so enrichment picks
     # them up now instead of on the next sync. Both children re-check and are idempotent.
-    return gate.ai_data_processing_approved and _enrichment_pending(gate.team_id, gate.schema.table, gate.schema)
+    table = gate.schema.table
+    # Post-register, a missing table means this sync wrote nothing, so the child would only skip.
+    if table is None:
+        return False
+    return gate.ai_data_processing_approved and _enrichment_pending(gate.team_id, table, gate.schema)
 
 
 def _statistics_gate(gate: PostImportGateContext) -> bool:
-    return bool(gate.team is not None and _statistics_stale(gate.team_id, gate.schema.table))
+    table = gate.schema.table
+    if gate.team is None or table is None:
+        return False
+    # A `None` row count predates row counting, so it counts as written.
+    return _statistics_stale(gate.team_id, table, wrote_rows=gate.job.rows_synced != 0)
 
 
 def _ducklake_copy_gate(gate: PostImportGateContext) -> bool:
@@ -398,7 +406,7 @@ def resolve_post_import_context_activity(inputs: PostImportWorkflowInputs) -> Po
         )
         return PostImportContext(steps=[])
 
-    # The consumer triggers after _mark_job_completed, but the Completed write is suppressed
+    # The consumer triggers after mark_job_completed, but the Completed write is suppressed
     # when the job was cancelled after the final batch passed the gate — don't emit signals
     # or run the fan-out for a job that didn't actually complete.
     if job.status != ExternalDataJob.Status.COMPLETED:

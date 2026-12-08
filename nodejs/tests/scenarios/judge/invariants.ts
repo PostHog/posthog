@@ -58,10 +58,24 @@ export const deliveryKey = (unitId: string, actionId: string): string => `${unit
 
 const ERROR_TYPES_THE_EMAIL_SERVICE_RETRIES = ['TooManyRequestsException', 'ThrottlingException']
 
-const isAccepted = (status: number): boolean => status >= 200 && status < 300
+const SES_THROTTLE_STATUS = 429
 
-const isNotRetriedByTheEmailService = ({ status, detail }: TruthRecord): boolean =>
-    status >= 400 && status < 500 && !ERROR_TYPES_THE_EMAIL_SERVICE_RETRIES.includes(detail.errorType ?? '')
+export const isAccepted = (status: number): boolean => status >= 200 && status < 300
+
+export const isThrottled = ({ status, detail }: TruthRecord): boolean =>
+    status === SES_THROTTLE_STATUS || ERROR_TYPES_THE_EMAIL_SERVICE_RETRIES.includes(detail.errorType ?? '')
+
+const UNANSWERED = 0
+
+const isNotRetriedByTheEmailService = (record: TruthRecord): boolean =>
+    record.status === UNANSWERED || (record.status >= 400 && record.status < 500 && !isThrottled(record))
+
+const endedUnanswered = (records: readonly TruthRecord[]): boolean => {
+    const last = records.at(-1)
+    return last?.kind === 'ses.send' && last.status === UNANSWERED
+}
+
+const mayHaveSent = ({ status }: TruthRecord): boolean => status === UNANSWERED || isAccepted(status) || status >= 500
 
 const isNotRetriedByFetch = (status: number): boolean => !RETRIABLE_STATUS_CODES.includes(status)
 
@@ -161,6 +175,39 @@ export const duplicateSends: InvariantDefinition = {
                     journal,
                     duplicated.map(({ record, extra }) => ({ unitId: record.unitId, count: extra })),
                     janitorResets + (gate ?? 0)
+                )
+            ),
+        }
+    },
+}
+
+export const resentAfterPossibleSend: InvariantDefinition = {
+    name: 'resent_after_possible_send',
+    params: z.object({}).strict(),
+    check: ({ journal, truth, janitorResets }, gate) => {
+        const resent = [...recordsByDelivery(truth).values()]
+            .flatMap((records) => [...Map.groupBy(records, ({ flowId }) => flowId).values()])
+            .filter(([first]) => first.kind === 'ses.send')
+            .map((records) => {
+                const firstPossibleSend = records.findIndex(mayHaveSent)
+                return { record: records[0], extra: firstPossibleSend < 0 ? 0 : records.length - firstPossibleSend - 1 }
+            })
+            .filter(({ extra }) => extra > 0)
+        const observed = resent.reduce((sum, { extra }) => sum + extra, 0)
+        const [first] = resent
+        const allowed = janitorResets + (gate ?? 0)
+        return {
+            passed: observed <= allowed,
+            observed,
+            violation:
+                first &&
+                `${first.record.unitId} ${first.record.actionId}: sent to SES ${plural(first.extra, 'more time')} after a request that may have sent it; ${plural(observed, 'resend')} against ${plural(janitorResets, 'job')} the janitor reset${gate ? ` plus a gate of ${gate}` : ''}`,
+            unitIds: firstUnitIds(resent.map(({ record }) => record.unitId)),
+            ...crossing(
+                crossedByOf(
+                    journal,
+                    resent.map(({ record, extra }) => ({ unitId: record.unitId, count: extra })),
+                    allowed
                 )
             ),
         }
@@ -320,18 +367,27 @@ export const bouncedSuppressed: InvariantDefinition = {
     },
 }
 
+export const truthGapOf = (truth: readonly TruthRecord[], truthFrom: number): string | undefined => {
+    const gap = truth.findIndex(({ seq }, i) => seq !== truthFrom + i + 1)
+    return gap < 0 ? undefined : `the truth skips from seq ${truth[gap - 1]?.seq ?? truthFrom} to ${truth[gap].seq}`
+}
+
 const runOf = (unitId: string): string => unitId.slice(0, unitId.lastIndexOf('-'))
 
-function unjudgedNoLoss({ journal, truth, boundary }: JudgeEvidence): string | undefined {
+export function unjudgedNoLossOf(
+    journal: readonly JournalEntry[],
+    truth: readonly TruthRecord[],
+    boundary: Pick<RunBoundary, 'truthFrom' | 'unread' | 'unsettled' | 'unobserved'>
+): string | undefined {
     if (boundary.unread !== undefined) {
         return `the truth could not be read: ${boundary.unread}`
     }
     if (boundary.unsettled !== undefined) {
         return boundary.unsettled
     }
-    const gap = truth.findIndex(({ seq }, i) => seq !== boundary.truthFrom + i + 1)
-    if (gap >= 0) {
-        return `the truth skips from seq ${truth[gap - 1]?.seq ?? boundary.truthFrom} to ${truth[gap].seq}`
+    const gap = truthGapOf(truth, boundary.truthFrom)
+    if (gap !== undefined) {
+        return gap
     }
     if (boundary.unobserved.length > 0) {
         return boundary.unobserved.join('; ')
@@ -369,13 +425,41 @@ function boundsOf({ answer, followUp, expect }: JournalEntry, actionId: string, 
     return { min: flows, max: flows }
 }
 
-type Effect = { recipient: string; flowId?: string }
+export const owedOf = (journal: readonly JournalEntry[], actionId: string, horizonAt: number): number =>
+    journal.reduce((sum, entry) => sum + boundsOf(entry, actionId, horizonAt).min, 0)
 
-const effectsOf = ({ kind, detail, flowId }: DeliveryRecord): Effect[] =>
-    (kind === 'webhook'
-        ? [detail.request?.host ?? '']
-        : addressesOf([...(detail.message?.to ?? []), ...(detail.message?.cc ?? []), ...(detail.message?.bcc ?? [])])
-    ).map((recipient) => ({ recipient, flowId }))
+type Effect = { recipient: string; flowId?: string; request: DeliveryRecord }
+
+const effectsOf = (request: DeliveryRecord): Effect[] =>
+    (request.kind === 'webhook'
+        ? [request.detail.request?.host ?? '']
+        : addressesOf([
+              ...(request.detail.message?.to ?? []),
+              ...(request.detail.message?.cc ?? []),
+              ...(request.detail.message?.bcc ?? []),
+          ])
+    ).map((recipient) => ({ recipient, flowId: request.flowId, request }))
+
+const REPEAT = 'a lease reclaim, a retry inside the job, or a new job under the same id'
+
+function resentPathOf(sends: readonly Effect[]): string | undefined {
+    const requests = [...new Set(sends.map(({ request }) => request))]
+    const byJob = Map.groupBy(requests, ({ invocationId }) => invocationId)
+    if (requests.length < 2 || byJob.has(undefined)) {
+        return undefined
+    }
+    const repeated = [...byJob.values()].filter(({ length }) => length > 1).length
+    if (repeated === 0) {
+        return `${byJob.size} invocation ids sent it: a replay before the queue`
+    }
+    if (byJob.size === 1) {
+        return `one invocation id sent it each time: ${REPEAT}`
+    }
+    const repeaters = repeated === 1 ? 'one of them' : `${repeated} of them`
+    return `${byJob.size} invocation ids sent it, ${repeaters} more than once: a replay before the queue, and ${REPEAT}`
+}
+
+const requestsOf = (sends: readonly Effect[]): number => new Set(sends.map(({ request }) => request)).size
 
 type Shortfall = { unitId: string; actionId: string; recipient?: string; flows: number; expected: number }
 
@@ -387,13 +471,14 @@ type Excess = {
     accepted: number
     expected: number
     excess: number
+    path?: string
 }
 
 const shortfallOf = ({ unitId, actionId, recipient, flows, expected }: Shortfall): string =>
     `${unitId} ${actionId}${recipient === undefined ? '' : ` to ${recipient}`}: accepted ${expected > 1 ? `from ${plural(flows, 'flow')}` : plural(flows, 'time')} by the recovery horizon, expected ${expected}`
 
-const excessOf = ({ unitId, actionId, recipient, flowId, accepted, expected }: Excess): string =>
-    `${unitId} ${actionId} to ${recipient}${flowId === undefined ? '' : ` from ${flowId}`}: accepted ${plural(accepted, 'time')}, expected ${expected}`
+const excessOf = ({ unitId, actionId, recipient, flowId, accepted, expected, path }: Excess): string =>
+    `${unitId} ${actionId} to ${recipient}${flowId === undefined ? '' : ` from ${flowId}`}: accepted ${plural(accepted, 'time')}, expected ${expected}${path === undefined ? '' : ` (${path})`}`
 
 export const noLoss: InvariantDefinition = {
     name: 'no_loss',
@@ -408,7 +493,7 @@ export const noLoss: InvariantDefinition = {
                 `the run reached no recovery horizon: the last convergence read failed: ${horizon.unread}`
             )
         }
-        const unjudged = unjudgedNoLoss(evidence)
+        const unjudged = unjudgedNoLossOf(evidence.journal, evidence.truth, evidence.boundary)
         if (unjudged !== undefined) {
             return unjudgedOf(unjudged)
         }
@@ -421,7 +506,15 @@ export const noLoss: InvariantDefinition = {
             const seen = (actionsByUnit.get(unitId) ?? []).map(({ actionId }) => actionId)
             for (const actionId of new Set([...entry.expect.deliveries, ...seen])) {
                 const records = byDelivery.get(deliveryKey(unitId, actionId)) ?? []
-                const { min, max } = boundsOf(entry, actionId, horizon.at)
+                const bounds = boundsOf(entry, actionId, horizon.at)
+                const unansweredFlows = [
+                    ...Map.groupBy(
+                        records.filter(({ seq }) => seq <= horizon.seq),
+                        ({ flowId }) => flowId
+                    ).values(),
+                ].filter((flow) => endedUnanswered(flow) && !flow.some(({ status }) => isAccepted(status))).length
+                const min = Math.max(0, bounds.min - unansweredFlows)
+                const { max } = bounds
                 const accepted = records.filter(({ status }) => isAccepted(status))
                 const byRecipient = Map.groupBy(accepted.flatMap(effectsOf), ({ recipient }) => recipient)
                 const dueByRecipient = Map.groupBy(
@@ -441,13 +534,15 @@ export const noLoss: InvariantDefinition = {
                     const byFlow = [...Map.groupBy(sends, ({ flowId }, i) => flowId ?? i)]
                     const repeats = byFlow.reduce((sum, [, { length }]) => sum + length - 1, 0)
                     const excess = repeats + Math.max(0, byFlow.length - max)
-                    const resent = byFlow.find(([flowId, { length }]) => typeof flowId === 'string' && length > 1)
+                    const repeating = byFlow.filter(([flowId, { length }]) => typeof flowId === 'string' && length > 1)
+                    const resent = repeating.find(([, flowSends]) => requestsOf(flowSends) > 1) ?? repeating[0]
                     if (excess > 0) {
                         extra.push({
                             unitId,
                             actionId,
                             recipient,
                             excess,
+                            path: resent && resentPathOf(resent[1]),
                             ...(resent
                                 ? { flowId: String(resent[0]), accepted: resent[1].length, expected: 1 }
                                 : { accepted: sends.length, expected: max }),
@@ -460,7 +555,7 @@ export const noLoss: InvariantDefinition = {
             missing.reduce((sum, { flows, expected }) => sum + expected - flows, 0) +
             extra.reduce((sum, { excess }) => sum + excess, 0)
         const [lost] = missing
-        const [resent] = extra
+        const resent = extra.find(({ path }) => path !== undefined) ?? extra[0]
         const violation = [lost && shortfallOf(lost), resent && excessOf(resent)].filter(Boolean).join('; ')
         return {
             passed: observed === 0,
@@ -476,6 +571,7 @@ export const noLoss: InvariantDefinition = {
 export const INVARIANTS: InvariantDefinition[] = [
     atLeastOnce,
     duplicateSends,
+    resentAfterPossibleSend,
     refusedAtIntake,
     bouncedSuppressed,
     residentBacklogIntact,

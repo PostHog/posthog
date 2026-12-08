@@ -1,4 +1,4 @@
-import { api } from 'lib/api.mock'
+import { MOCK_TEAM_ID, api } from 'lib/api.mock'
 
 import { router } from 'kea-router'
 import { expectLogic, partial } from 'kea-test-utils'
@@ -7,8 +7,10 @@ import { v4 as uuidv4 } from 'uuid'
 
 import { ApiError } from 'lib/api-error'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { scrollToFormError } from 'lib/forms/scrollToFormError'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { cohortBlockingWorkflowsModalLogic } from 'scenes/cohorts/cohortBlockingWorkflowsModalLogic'
 import { CohortLogicProps, cohortEditLogic } from 'scenes/cohorts/cohortEditLogic'
@@ -72,6 +74,7 @@ const mockUsedInResponse: CohortUsedInResponseApi = {
     cohorts: { results: [], total: 0, hidden: 0, has_more: false },
     test_account_filters: { results: [], total: 0, has_more: false },
     workflows: { results: [], total: 0, hidden: 0, has_more: false },
+    experiments: { results: [], total: 0, hidden: 0, has_more: false },
 }
 
 describe('cohortEditLogic', () => {
@@ -323,6 +326,76 @@ describe('cohortEditLogic', () => {
         })
 
         it.each([
+            {
+                name: 'a turn-on with notifications on',
+                startsOn: false,
+                notifications: true,
+                state: 'building',
+                promises: true,
+            },
+            {
+                name: 'a turn-on with notifications off',
+                startsOn: false,
+                notifications: false,
+                state: 'building',
+                promises: false,
+            },
+            {
+                name: '"Try again" on a cohort that is on',
+                startsOn: true,
+                notifications: true,
+                state: 'building',
+                promises: false,
+            },
+            {
+                name: 'a turn-on the server reports ready',
+                startsOn: false,
+                notifications: true,
+                state: 'ready',
+                promises: false,
+            },
+        ] as const)(
+            'after $name, promises a notification: $promises',
+            async ({ startsOn, notifications, state, promises }) => {
+                const before: CohortRealtimeReadinessApi = startsOn
+                    ? { ...readyRealtime, state: 'needs_attention', ready_at: null }
+                    : { ...readyRealtime, state: 'off', ready_at: null }
+                const after = state === 'building' ? buildingRealtime : readyRealtime
+                useMocks({
+                    get: {
+                        '/api/projects/:team_id/cohorts/:id/': {
+                            ...mockCohort,
+                            realtime_enabled: startsOn,
+                            realtime: before,
+                        },
+                    },
+                    post: {
+                        '/api/projects/:team_id/cohorts/:id/realtime/': {
+                            ...mockCohort,
+                            realtime_enabled: true,
+                            realtime: after,
+                        },
+                    },
+                })
+                await initCohortLogic({ id: 1 })
+                featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.REAL_TIME_NOTIFICATIONS]: notifications })
+                logic.actions.setCohort({ ...mockCohort, realtime_enabled: startsOn, realtime: before })
+
+                await expectLogic(logic, () => {
+                    logic.actions.switchRealtime(true)
+                })
+                    .toDispatchActions(['switchRealtimeSuccess'])
+                    .toFinishAllListeners()
+
+                expect((lemonToast.success as jest.Mock).mock.calls).toEqual(
+                    promises
+                        ? [["Real-time is on, and PostHog is preparing this cohort. We'll notify you when it's ready."]]
+                        : []
+                )
+            }
+        )
+
+        it.each([
             // A cohort that is on holds a slot of the plan's limit, so it has to be possible to free it.
             { state: 'is on', realtimeEnabled: true, expected: 'turn_off' },
             { state: 'is off', realtimeEnabled: false, expected: null },
@@ -338,6 +411,19 @@ describe('cohortEditLogic', () => {
                         realtime: { ...readyRealtime, state: 'person_properties', ready_at: null },
                     })
                 }).toMatchValues({ realtimeSwitchAction: expected })
+            }
+        )
+
+        it.each(['unsupported_time_range', 'history_over_limit'] as const)(
+            'offers no turn-on for a cohort that is off with the reason %s',
+            async (reason) => {
+                await initCohortLogic({ id: 1 })
+                await expectLogic(logic, () => {
+                    logic.actions.setCohort({
+                        ...mockCohort,
+                        realtime: { ...readyRealtime, state: 'off', ready_at: null, reason },
+                    })
+                }).toMatchValues({ realtimeSwitchAction: null })
             }
         )
 
@@ -1366,7 +1452,10 @@ describe('cohortEditLogic', () => {
             }).toDispatchActions(['submitCohortFailure'])
 
             expect(mockScrollToFormError).toHaveBeenCalledWith({
-                extraErrorSelectors: ['.CohortCriteriaRow__Criteria--error'],
+                extraErrorSelectors: [
+                    '.CohortCriteriaRow__Criteria--error',
+                    '.CohortCriteriaGroups__matching-group__error',
+                ],
                 fallbackErrorMessage:
                     'There was an error submitting this cohort. Make sure the cohort filters are correct.',
             })
@@ -1879,14 +1968,18 @@ describe('cohortEditLogic', () => {
                 logic.actions.duplicateCohort(true)
             }).toFinishAllListeners()
 
-            expect(api.create).toHaveBeenCalledWith('api/cohort', {
-                is_static: true,
-                name: 'Static Cohort (static copy)',
-                query: {
-                    kind: NodeKind.HogQLQuery,
-                    query: 'SELECT person_id FROM static_cohort_people WHERE cohort_id = 1',
+            expect(api.create).toHaveBeenCalledWith(
+                `/api/projects/${MOCK_TEAM_ID}/cohorts/`,
+                {
+                    is_static: true,
+                    name: 'Static Cohort (static copy)',
+                    query: {
+                        kind: NodeKind.HogQLQuery,
+                        query: 'SELECT person_id FROM static_cohort_people WHERE cohort_id = 1',
+                    },
                 },
-            })
+                expect.anything()
+            )
         })
 
         it('duplicate dynamic cohort as static', async () => {
@@ -1913,14 +2006,18 @@ describe('cohortEditLogic', () => {
                 logic.actions.duplicateCohort(true)
             }).toFinishAllListeners()
 
-            expect(api.create).toHaveBeenCalledWith('api/cohort', {
-                is_static: true,
-                name: 'Dynamic Cohort (static copy)',
-                query: {
-                    kind: NodeKind.HogQLQuery,
-                    query: 'SELECT person_id FROM cohort_people WHERE cohort_id = 1',
+            expect(api.create).toHaveBeenCalledWith(
+                `/api/projects/${MOCK_TEAM_ID}/cohorts/`,
+                {
+                    is_static: true,
+                    name: 'Dynamic Cohort (static copy)',
+                    query: {
+                        kind: NodeKind.HogQLQuery,
+                        query: 'SELECT person_id FROM cohort_people WHERE cohort_id = 1',
+                    },
                 },
-            })
+                expect.anything()
+            )
         })
 
         it('duplicate dynamic cohort as dynamic', async () => {

@@ -47,6 +47,10 @@ import {
 import { confirmPendingSelfManagedSync } from 'products/data_warehouse/frontend/shared/confirmPendingSelfManagedSync'
 import { isFileUploadSource } from 'products/data_warehouse/frontend/shared/fileUploadSources'
 import {
+    confirmResyncHistoryLimit,
+    resyncHistoryLimitNote,
+} from 'products/data_warehouse/frontend/shared/resyncHistoryLimit'
+import {
     IncrementalSyncBlockedMessageMap,
     StatusTagSetting,
     SyncFrequencyLabelMap,
@@ -63,6 +67,7 @@ import {
 import type {
     ExternalDataSchemaApi,
     IncrementalFieldTypeEnumApi,
+    SettableSyncFrequencyEnumApi,
 } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { ApiVersionDeprecationBanner } from '../SourceScene/SourceScene'
@@ -532,6 +537,8 @@ function SyncMethodSection({ sourceId, schema }: { sourceId: string; schema: Ext
         incrementalFieldLookbackSeconds?: number | null
     ): void => {
         const noIncrementalField = syncType === 'full_refresh' || syncType === 'cdc' || syncType === 'xmin'
+        // Set only for a migrated table that this save turns on, from the frequency picked in the confirm dialog.
+        let pendingSelfManagedSyncFrequency: DataWarehouseSyncInterval | undefined
 
         const applyUpdate = async ({
             dropHistoryTable = false,
@@ -555,6 +562,10 @@ function SyncMethodSection({ sourceId, schema }: { sourceId: string; schema: Ext
                             : null,
                     ...((syncType === 'cdc' || syncType === 'incremental') && cdcTableMode
                         ? { cdc_table_mode: cdcTableMode }
+                        : {}),
+                    // The picker offers only the allowed frequencies.
+                    ...(pendingSelfManagedSyncFrequency
+                        ? { sync_frequency: pendingSelfManagedSyncFrequency as SettableSyncFrequencyEnumApi }
                         : {}),
                     ...(dropHistoryTable ? { drop_history_table: true } : {}),
                     ...(copyAccessRulesToHistory ? { copy_access_rules_to_history: true } : {}),
@@ -654,7 +665,10 @@ function SyncMethodSection({ sourceId, schema }: { sourceId: string; schema: Ext
         }
 
         if (!schema.should_sync && schema.pending_self_managed_table) {
-            confirmPendingSelfManagedSync(askAboutHistoryThenApply)
+            confirmPendingSelfManagedSync(syncType, (syncFrequency) => {
+                pendingSelfManagedSyncFrequency = syncFrequency
+                askAboutHistoryThenApply()
+            })
             return
         }
 
@@ -697,6 +711,10 @@ function SyncMethodSection({ sourceId, schema }: { sourceId: string; schema: Ext
                                 cdc_available: schemaIncrementalFields.cdc_available,
                                 xmin_available: schemaIncrementalFields.xmin_available,
                                 incremental_history_available: schemaIncrementalFields.incremental_history_available,
+                                incremental_history_unavailable_reason:
+                                    schemaIncrementalFields.incremental_history_unavailable_reason,
+                                history_only_unavailable_reason:
+                                    schemaIncrementalFields.history_only_unavailable_reason,
                                 cdc_table_mode: schema.cdc_table_mode,
                                 incremental_fields: schemaIncrementalFields.incremental_fields,
                                 supports_webhooks: schemaIncrementalFields.supports_webhooks ?? false,
@@ -817,6 +835,7 @@ function ApiVersionSection({
                         previous API version. Vendors can rename or remove fields between versions, so future syncs may
                         not line up with the existing rows. A full resync is recommended.
                     </p>
+                    {resyncHistoryLimitNote([schema]) && <p>{resyncHistoryLimitNote([schema])}</p>}
                     {isRunning && <p>The sync currently running will be canceled when you save.</p>}
                 </div>
             ),
@@ -1019,6 +1038,7 @@ function ColumnsAndRowFiltersSection({
                             or unmasked in place. A masked column no longer matches the same values in tables where it
                             isn't masked.
                         </span>
+                        {resyncHistoryLimitNote([schema]) && <span>{resyncHistoryLimitNote([schema])}</span>}
                         {isRunning && syncType !== 'cdc' && (
                             <span>The sync currently running will be canceled when you save.</span>
                         )}
@@ -1082,6 +1102,7 @@ function ColumnsAndRowFiltersSection({
                         <code>{syncType}</code> table. Existing rows will be backfilled with <code>NULL</code> for the
                         new column(s) unless you full-resync the table.
                     </span>
+                    {resyncHistoryLimitNote([schema]) && <span>{resyncHistoryLimitNote([schema])}</span>}
                     {added.length <= 6 && (
                         <span className="text-xs text-muted">Added: {added.map((c) => `"${c}"`).join(', ')}</span>
                     )}
@@ -1680,7 +1701,7 @@ function DangerZoneSection({
                                     <LemonButton
                                         type="secondary"
                                         status="danger"
-                                        onClick={() => resyncSchema(schema)}
+                                        onClick={() => confirmResyncHistoryLimit(schema, () => resyncSchema(schema))}
                                         loading={resyncingSchema}
                                         disabledReason={disabledReason}
                                     >

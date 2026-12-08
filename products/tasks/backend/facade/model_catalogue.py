@@ -7,7 +7,7 @@ picker and model-override classifier) import from here rather than reaching into
 `logic/services/`.
 """
 
-from products.tasks.backend.logic.services.gateway_model_pin import model_allowed_by_product_pin
+from products.tasks.backend.logic.services.gateway_model_pin import FREE_TIER_PIN_KEY, model_allowed_by_product_pin
 from products.tasks.backend.logic.services.model_catalogue import (
     COST_BASELINE_MODEL,
     REASONING_EFFORT_DISPLAY_NAMES,
@@ -17,20 +17,22 @@ from products.tasks.backend.logic.services.model_catalogue import (
     ModelChoice,
     RuntimeGroup,
     available_model_choices,
-    catalog_model_choices,
     display_name_for_model,
     filter_unsupported_effort,
     find_model_choice,
     group_by_runtime,
     label_for,
     offered_model_choices,
+    plan_model_choices,
+    product_model_choices,
     runtime_adapter_for,
 )
-from products.tasks.backend.model_catalog import CAPABILITY_LADDER_BY_RUNTIME_ADAPTER, normalize_model_id
+from products.tasks.backend.model_catalog import CAPABILITY_LADDER_BY_RUNTIME_ADAPTER, model_line, normalize_model_id
 
 __all__ = [
     "CAPABILITY_LADDER_BY_RUNTIME_ADAPTER",
     "COST_BASELINE_MODEL",
+    "FREE_TIER_PIN_KEY",
     "REASONING_EFFORT_DISPLAY_NAMES",
     "RUNTIME_ADAPTER_DISPLAY_NAMES",
     "TASK_RUN_GATEWAY_PRODUCT",
@@ -38,14 +40,16 @@ __all__ = [
     "ModelChoice",
     "RuntimeGroup",
     "available_model_choices",
-    "catalog_model_choices",
     "display_name_for_model",
     "filter_unsupported_effort",
     "find_model_choice",
     "group_by_runtime",
     "label_for",
     "model_allowed_by_product_pin",
+    "model_line",
     "normalize_model_id",
     "offered_model_choices",
+    "plan_model_choices",
+    "product_model_choices",
     "runtime_adapter_for",
 ]

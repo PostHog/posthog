@@ -3,7 +3,6 @@ SALESFORCE_ACCOUNTS_CACHE_KEY: str = "salesforce-enrichment:global:accounts"
 SALESFORCE_ORG_MAPPINGS_CACHE_KEY: str = "salesforce-enrichment:global:org_mappings"
 SALESFORCE_STRIPE_ENRICHMENT_WATERMARK_KEY: str = "salesforce-enrichment:stripe:last_watermark"
 ORG_MAPPINGS_CACHE_MISSING_ERROR_TYPE: str = "OrgMappingsCacheMissing"
-HARMONIC_BASE_URL: str = "https://api.harmonic.ai"
 YC_INVESTOR_NAME: str = "y combinator"
 HARMONIC_REQUEST_TIMEOUT_SECONDS: int = 30
 HARMONIC_BATCH_SIZE: int = 100
@@ -130,12 +129,13 @@ HARMONIC_ACCOUNT_ENRICHMENT_QUERY = (
     + _HARMONIC_ENRICHMENT_QUERY_TAIL
 )
 
-# Canonical Account fields that the Harmonic enrichment writes only when they hold no value. The job reads their
-# current values immediately before it writes.
+# Canonical Account fields that the Harmonic enrichment writes only when they hold no value, or for Description the
+# job's own unedited copy. The job reads their current values immediately before it writes.
 ACCOUNT_FILL_FIELDS: tuple[str, ...] = (
     "Industry",
     "NumberOfEmployees",
     "Company_LinkedIn__c",
+    "Description",
     "LinkedIn_Engineer_Count__c",
     "LinkedIn_Rolecount__c",
 )

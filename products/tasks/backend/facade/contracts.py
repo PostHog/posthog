@@ -15,6 +15,7 @@ cross the boundary through sibling facade submodules (``sandbox``, ``warm``,
 their data results.
 """
 
+from dataclasses import field
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal
@@ -185,6 +186,7 @@ class TaskRunSpend:
     run_id: UUID
     task_id: UUID
     cost_microusd: int | None
+    standard_cost_microusd: int | None
     complete: bool
     is_terminal: bool
     stage: str
@@ -552,6 +554,7 @@ class TaskCommentEntryDTO:
     id: UUID
     content: str
     content_truncated: bool
+    content_offset: int
     content_next_offset: int | None
     author: str | None
     created_at: datetime
@@ -603,6 +606,10 @@ class TaskSummaryDTO:
 
 class TaskAnalysisError(Exception):
     """A task analysis could not be created or recorded; ``message`` is safe to surface."""
+
+
+class TaskRunContextUnreadable(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -682,7 +689,7 @@ class SlackThreadContextRepoResearchDTO:
     task_processing_workflow_url: str | None
     sandbox_url: str | None
     task_view_url: str
-    log_url: str | None
+    log_entries_url: str | None
 
 
 @dataclass(frozen=True)
@@ -701,7 +708,7 @@ class SlackThreadContextRunDTO:
     mention_workflow_id: str | None
     mention_workflow_url: str | None
     task_view_url: str
-    log_url: str | None
+    log_entries_url: str
     admin_url: str
     repo_research: SlackThreadContextRepoResearchDTO | None = None
 
@@ -842,6 +849,34 @@ class TaskRunLogSliceDTO:
     turns_before: int = 0
     origin: str = ""
     sliced: bool = True
+
+
+@dataclass(frozen=True)
+class TaskRunLogFilter:
+    after: datetime | None = None
+    event_types: frozenset[str] = frozenset()
+    exclude_types: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class TaskRunLogPageDTO:
+    content: str
+    offset: int
+    count: int
+    origin: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class TaskRunContextViewer:
+    user_id: int | None
+    token_scopes: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class TaskRunLogObjectPageDTO:
+    entries: list[dict[str, object]]
+    total_count: int
+    matching_count: int
 
 
 @dataclass(frozen=True)
@@ -1137,7 +1172,6 @@ class SweptRunRow:
 @dataclass(frozen=True)
 class FencedRunTokensRow:
     profile: str
-    outcome: str
     count: int
 
 
@@ -1145,6 +1179,13 @@ class FencedRunTokensRow:
 class ReopenedSweptRunsRow:
     outcome: str
     count: int
+
+
+@dataclass(frozen=True)
+class StaleResumeSnapshotCleanup:
+    task_count: int
+    snapshot_count: int
+    failed_snapshot_external_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1167,10 +1208,18 @@ class TaskRunStateMetricsDTO:
     terminal_recently: list[TaskRunGaugeRow] = Field(default_factory=list)
 
 
+class ComputeBillingMeter(LabeledStrEnum):
+    """The credits meter that bills a task's sandbox compute. The task's origin decides it."""
+
+    POSTHOG_CODE = "posthog_code", "PostHog Desktop credits"
+    AI_CREDITS = "ai_credits", "PostHog AI credits"
+
+
 class ComputeQuotaDenialReason(StrEnum):
     """Why a compute request was refused. The value is the denial code the API returns."""
 
     COMPUTE_QUOTA_EXHAUSTED = "posthog_code_billing_limit_exceeded"
+    AI_CREDITS_EXHAUSTED = "ai_credits_billing_limit_exceeded"
     ORGANIZATION_DEACTIVATED = "organization_deactivated"
 
 
@@ -1245,6 +1294,15 @@ class AgentEgressRegistrationDTO:
     region: str
     lease_expires_at: datetime
     revoked: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class AgentEgressGitGrantDTO:
+    registration: AgentEgressRegistrationDTO
+    repository: str
+    credential_version: UUID
+    expires_at: datetime
+    token: str = field(repr=False)
 
 
 @dataclass(frozen=True, kw_only=True)

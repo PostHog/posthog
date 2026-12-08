@@ -78,7 +78,11 @@ class CalComEndpointConfig:
     # Max items per page. Cal.com caps this per endpoint and rejects larger values with 400: the
     # bookings `limit` maxes at 100, while the webhooks `take` allows up to 250.
     page_size: int = 100
+    # Where the rows sit in the `{"status": "success", "data": ...}` envelope.
+    data_selector: str = "data"
     windowed_backfill: bool = False
+    # Cal.com serves most organization lists to org admins only; attributes are readable by any member.
+    requires_org_admin: bool = True
     fanout: Optional[DependentEndpointConfig] = None
 
     @property
@@ -212,6 +216,72 @@ CAL_COM_ENDPOINTS: dict[str, CalComEndpointConfig] = {
         default_incremental_field="bookingUpdatedAt",
         sort_mode="desc",
     ),
+    # The org-wide team list; `teams` only holds the teams the key's own user belongs to.
+    "organization_teams": CalComEndpointConfig(
+        name="organization_teams",
+        path="/organizations/{orgId}/teams",
+        pagination="offset",
+        page_size=ORG_PAGE_SIZE,
+    ),
+    "organization_attributes": CalComEndpointConfig(
+        name="organization_attributes",
+        path="/organizations/{orgId}/attributes",
+        pagination="offset",
+        page_size=ORG_PAGE_SIZE,
+        requires_org_admin=False,
+    ),
+    "organization_attribute_options": CalComEndpointConfig(
+        name="organization_attribute_options",
+        path="/organizations/{orgId}/attributes/{attributeId}/options",
+        primary_keys=["attributeId", "id"],
+        requires_org_admin=False,
+        fanout=DependentEndpointConfig(
+            parent_name="organization_attributes",
+            resolve_param="attributeId",
+            resolve_field="id",
+            include_from_parent=[],
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+    # Out-of-office entries have no creation or update timestamp, and no server-side filter, so
+    # both tables are full refresh. Sorting on `start` keeps the offset walk stable.
+    "out_of_office": CalComEndpointConfig(
+        name="out_of_office",
+        path="/me/ooo",
+        pagination="offset",
+        page_size=ORG_PAGE_SIZE,
+        default_sort_param="sortStart",
+    ),
+    # One org-wide list, so there is no fan-out over `/organizations/{orgId}/users/{userId}/ooo`.
+    "organization_out_of_office": CalComEndpointConfig(
+        name="organization_out_of_office",
+        path="/organizations/{orgId}/ooo",
+        pagination="offset",
+        page_size=ORG_PAGE_SIZE,
+        default_sort_param="sortStart",
+    ),
+    # The history endpoint requires `cal-api-version: 2026-06-12`. A dependent resource sends one
+    # set of client headers for both hops, so the event types are listed at that version too. The
+    # fan-out only reads their `id`, which every version returns.
+    "event_type_history": CalComEndpointConfig(
+        name="event_type_history",
+        path="/event-types/{eventTypeId}/history",
+        api_version="2026-06-12",
+        pagination="cursor",
+        page_size=50,
+        data_selector="data.auditLogs",
+        primary_keys=["eventTypeId", "id"],
+        partition_key="timestamp",
+        fanout=DependentEndpointConfig(
+            parent_name="event_types",
+            resolve_param="eventTypeId",
+            resolve_field="id",
+            include_from_parent=["id"],
+            # An audit log row does not carry the id of its event type.
+            parent_field_renames={"id": "eventTypeId"},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
 }
 
 # The one fan-out the shared dependent-resource helper cannot serve: the child requires
@@ -219,6 +289,10 @@ CAL_COM_ENDPOINTS: dict[str, CalComEndpointConfig] = {
 # one set of client headers for both hops.
 BOOKING_ATTENDEES_ENDPOINT = "booking_attendees"
 BOOKING_ATTENDEES_PARENT = "bookings"
+
+
+def endpoint_requires_org_admin(name: str) -> bool:
+    return endpoint_requires_organization(name) and CAL_COM_ENDPOINTS[name].requires_org_admin
 
 
 def endpoint_requires_organization(name: str) -> bool:

@@ -162,7 +162,10 @@ class TestQueryNewRecords:
         assert "(created_at = {last_synced_at} AND toString(id) > {resume_after_id})" in query_arg
         assert "ORDER BY created_at ASC, toString(id) ASC" in query_arg
         assert mock_parse.call_args.kwargs["placeholders"]["resume_after_id"] == ast.Constant(value="0")
-        assert records == [{"id": 1, "description": "a"}, {"id": 2, "description": "b"}]
+        assert records == [
+            {"id": 1, "description": "a", "_signal_observed_at": datetime(2026, 1, 1, tzinfo=UTC)},
+            {"id": 2, "description": "b", "_signal_observed_at": datetime(2026, 1, 1, tzinfo=UTC)},
+        ]
         assert (context["window_end"], context["window_end_id"], context["window_capped"]) == (
             datetime(2026, 1, 1, tzinfo=UTC),
             "2",
@@ -172,8 +175,8 @@ class TestQueryNewRecords:
     def test_continuous_sync_uses_partition_field_and_placeholders(self):
         config = _make_config(partition_field="updated_at")
         mock_result = MagicMock()
-        mock_result.columns = ["id", "name"]
-        mock_result.results = [(1, "alice")]
+        mock_result.columns = ["id", "name", "__signal_window_position"]
+        mock_result.results = [(1, "alice", 1767225600000)]
 
         with patch(f"{FETCHER_MODULE_PATH}.execute_hogql_query", return_value=mock_result):
             with patch(f"{FETCHER_MODULE_PATH}.parse_select", return_value="parsed") as mock_parse:
@@ -189,13 +192,13 @@ class TestQueryNewRecords:
         assert mock_parse.call_args.kwargs["placeholders"]["last_synced_at"] == ast.Constant(
             value=datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
         )
-        assert records == [{"id": 1, "name": "alice"}]
+        assert records == [{"id": 1, "name": "alice", "_signal_observed_at": datetime(2026, 1, 1, tzinfo=UTC)}]
 
     def test_continuous_sync_wraps_string_partition_field(self):
         config = _make_config(partition_field="updated_at", partition_field_is_datetime_string=True)
         mock_result = MagicMock()
-        mock_result.columns = ["id", "name"]
-        mock_result.results = [(1, "alice")]
+        mock_result.columns = ["id", "name", "__signal_window_position"]
+        mock_result.results = [(1, "alice", 1767225600000)]
 
         with patch(f"{FETCHER_MODULE_PATH}.execute_hogql_query", return_value=mock_result):
             with patch(f"{FETCHER_MODULE_PATH}.parse_select", return_value="parsed") as mock_parse:
@@ -288,7 +291,7 @@ class TestQueryNewRecords:
                 )
 
         query_arg = mock_parse.call_args[0][0]
-        assert "time > now() - interval 14 day" in query_arg
+        assert "time > now() - interval 2 day" in query_arg
         assert "parseDateTimeBestEffort" not in query_arg
         assert "placeholders" not in mock_parse.call_args.kwargs
 
@@ -309,7 +312,7 @@ class TestQueryNewRecords:
                 )
 
         query_arg = mock_parse.call_args[0][0]
-        assert "parseDateTimeBestEffort(toString(time)) > now() - interval 14 day" in query_arg
+        assert "parseDateTimeBestEffort(toString(time)) > now() - interval 2 day" in query_arg
 
     @pytest.mark.parametrize(
         "table_name,expected_chain",
@@ -403,8 +406,8 @@ def test_saved_filter_applies_before_the_limit_and_drops_malformed_rows() -> Non
         fields={"id": StringDatabaseField(name="id"), "labels": StringDatabaseField(name="labels")}
     )
     mock_result = MagicMock()
-    mock_result.columns = ["id", "description", "__signal_filter_malformed"]
-    mock_result.results = [(1, "kept", 0), (2, "malformed labels", 1)]
+    mock_result.columns = ["id", "description", "__signal_filter_malformed", "__signal_window_position"]
+    mock_result.results = [(1, "kept", 0, 1767225600000), (2, "malformed labels", 1, 1767225600000)]
     saved = {"expression": "NOT has(label_names, 'internal')", "catalog_version": 1}
 
     with (
@@ -421,7 +424,7 @@ def test_saved_filter_applies_before_the_limit_and_drops_malformed_rows() -> Non
             },
         )
 
-    assert records == [{"id": 1, "description": "kept"}]
+    assert records == [{"id": 1, "description": "kept", "_signal_observed_at": datetime(2026, 1, 1, tzinfo=UTC)}]
     query = mock_execute.call_args.kwargs["query"]
     assert isinstance(query.limit, ast.Constant) and query.limit.value == 10
     assert isinstance(query.where.exprs[-1], ast.Or)
@@ -968,24 +971,6 @@ class TestCheckActionability:
         assert is_actionable is True
 
     @pytest.mark.asyncio
-    async def test_passes_team_attribution_headers(self):
-        mock_client = MagicMock()
-        mock_client.messages.create = AsyncMock(return_value=_make_llm_response("ACTIONABLE"))
-
-        output = _make_output(source_id="42")
-        await check_actionability(mock_client, 7, output, "Is this actionable? {description}")
-
-        call_kwargs = mock_client.messages.create.call_args.kwargs
-        assert call_kwargs["metadata"]["user_id"] == "team-7"
-        headers = call_kwargs["extra_headers"]
-        assert headers["x-posthog-property-ai_stage"] == "actionability"
-        assert headers["x-posthog-property-source_product"] == output.source_product
-        assert headers["x-posthog-property-source_type"] == output.source_type
-        # ai_product and $ai_billable are owned by the gateway product config, not headers
-        assert "x-posthog-property-ai_product" not in headers
-        assert "x-posthog-property-$ai_billable" not in headers
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "model,expected_output_config,trial",
         [
@@ -1016,7 +1001,7 @@ class TestCheckActionability:
 
     @pytest.mark.asyncio
     @override_settings(AI_GATEWAY_URL="https://ai-gateway.example/v1", AI_GATEWAY_API_KEY="phs_test")
-    async def test_gateway_mode_labels_ride_on_properties_blob(self):
+    async def test_labels_and_team_ride_on_properties_blob(self):
         mock_client = MagicMock()
         mock_client.messages.create = AsyncMock(return_value=_make_llm_response("ACTIONABLE"))
 
@@ -1038,13 +1023,13 @@ class TestCheckActionability:
         ):
             await check_actionability(mock_client, 7, output, "Is this actionable? {description}")
 
-        headers = mock_client.messages.create.call_args.kwargs["extra_headers"]
+        call_kwargs = mock_client.messages.create.call_args.kwargs
+        assert call_kwargs["metadata"]["user_id"] == "team-7"
+        headers = call_kwargs["extra_headers"]
         decision_request = decide.call_args.args[0]
         assert headers["X-PostHog-Trace-Id"] == decision_request.trace_id
-        # The Go gateway reads labels only from X-PostHog-Properties; the per-key headers are gone.
         # The blob owns ai_product (no product route) and team_id (the customer team the usage
         # report attributes to), since the per-call blob replaces the client default.
-        assert "x-posthog-property-ai_stage" not in headers
         assert json.loads(headers["X-PostHog-Properties"]) == {
             "$ai_prompt_name": "signals-actionability-test_product-test",
             "ai_product": "signals_emission",
@@ -1194,11 +1179,14 @@ class TestSummarizeDescription:
 
         call_kwargs = client.messages.create.call_args.kwargs
         assert call_kwargs["metadata"]["user_id"] == "team-42"
-        headers = call_kwargs["extra_headers"]
-        assert headers["x-posthog-property-ai_stage"] == "summarization"
-        # ai_product and $ai_billable are owned by the gateway product config, not headers
-        assert "x-posthog-property-ai_product" not in headers
-        assert "x-posthog-property-$ai_billable" not in headers
+        assert json.loads(call_kwargs["extra_headers"]["X-PostHog-Properties"]) == {
+            "ai_product": "signals_emission",
+            "ai_stage": "summarization",
+            "source_id": output.source_id,
+            "source_product": output.source_product,
+            "source_type": output.source_type,
+            "team_id": "42",
+        }
 
 
 class TestSummarizeLongDescriptions:
@@ -1259,6 +1247,7 @@ class TestEmitSignals:
             sync_with_source=False,
             source_match_signal_id=None,
             source_match_report_id=None,
+            observed_at=None,
         )
 
     @pytest.mark.asyncio
@@ -1370,6 +1359,16 @@ class TestExistingSourceOnlyOutputs:
             content=Dismissal(state="suppressed", reason="already_fixed").model_dump_json(),
         )
 
+        open_dismissals = {}
+        for reason in ("other", "wontfix_intentional"):
+            open_dismissals[reason] = SignalReport.objects.create(team=team, status=SignalReport.Status.SUPPRESSED)
+            SignalReportArtefact.objects.create(
+                team=team,
+                report=open_dismissals[reason],
+                type=SignalReportArtefact.ArtefactType.DISMISSAL,
+                content=Dismissal(state="suppressed", reason=reason).model_dump_json(),
+            )
+
         merge_survivor = SignalReport.objects.create(team=team, status=SignalReport.Status.READY)
         merged_source = SignalReport.objects.create(team=team, status=SignalReport.Status.SUPPRESSED)
         SignalReportArtefact.objects.create(
@@ -1405,13 +1404,19 @@ class TestExistingSourceOnlyOutputs:
             {
                 str(resolved.id),
                 str(fixed_dismissal.id),
+                *(str(report.id) for report in open_dismissals.values()),
                 str(merged_source.id),
                 str(recurrence_parent.id),
                 str(failed.id),
             },
         )
 
-        assert closed == {str(resolved.id), str(fixed_dismissal.id), str(failed.id)}
+        assert closed == {
+            str(resolved.id),
+            str(fixed_dismissal.id),
+            str(open_dismissals["other"].id),
+            str(failed.id),
+        }
 
         direct_reports = SignalReport.objects.bulk_create(
             [SignalReport(team=team, status=SignalReport.Status.RESOLVED) for _ in range(20)]

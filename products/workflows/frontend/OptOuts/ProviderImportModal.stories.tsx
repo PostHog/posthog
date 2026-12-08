@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 
 import { useStorybookMocks } from '~/mocks/browser'
 
+import type { EmailDomainStatusApi } from 'products/integrations/frontend/generated/api.schemas'
 import type { ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import type { OptOutSyncConfigResponse } from './customerIOImportLogic'
@@ -298,6 +299,9 @@ ImportRunning.args = {
                 items: [],
                 warnings_omitted: 0,
                 items_omitted: 0,
+                total: null,
+                seconds_left: null,
+                skipped: false,
             },
             {
                 key: 'suppressions',
@@ -311,6 +315,9 @@ ImportRunning.args = {
                 items: [],
                 warnings_omitted: 0,
                 items_omitted: 0,
+                total: null,
+                seconds_left: null,
+                skipped: false,
             },
             {
                 key: 'opt_outs',
@@ -324,6 +331,9 @@ ImportRunning.args = {
                 items: [],
                 warnings_omitted: 0,
                 items_omitted: 0,
+                total: null,
+                seconds_left: null,
+                skipped: false,
             },
         ]),
     ],
@@ -352,6 +362,9 @@ ImportStepFailed.args = {
                 items: [],
                 warnings_omitted: 0,
                 items_omitted: 0,
+                total: null,
+                seconds_left: null,
+                skipped: false,
             },
             {
                 key: 'opt_outs',
@@ -365,6 +378,9 @@ ImportStepFailed.args = {
                 items: [],
                 warnings_omitted: 0,
                 items_omitted: 0,
+                total: null,
+                seconds_left: null,
+                skipped: false,
             },
         ]),
     ],
@@ -398,12 +414,51 @@ const resendProvider = {
     ],
 }
 
+const domainStatusEndpoint = '/api/projects/:team_id/integrations/:id/email/status/'
+
+const pendingDomainStatus: EmailDomainStatusApi = {
+    status: 'pending',
+    verified: false,
+    checked_at: '2026-04-13T10:30:00Z',
+    steps: [],
+    records: [
+        {
+            kind: 'verification',
+            hostname: '_amazonses.example.com',
+            type: 'TXT',
+            value: 'example-verification-token',
+            priority: null,
+            status: 'pending',
+        },
+        {
+            kind: 'dkim',
+            hostname: 'token1._domainkey.example.com',
+            type: 'CNAME',
+            value: 'token1.dkim.amazonses.com',
+            priority: null,
+            status: 'found',
+        },
+        {
+            kind: 'mail_from_mx',
+            hostname: 'feedback.example.com',
+            type: 'MX',
+            value: 'feedback-smtp.us-east-1.amazonses.com',
+            priority: 10,
+            status: 'pending',
+        },
+    ],
+}
+
 const ResendTemplate: StoryFn<StoryProps> = ({ importRuns }) => {
     useStorybookMocks({
         get: {
             [syncConfigEndpoint]: emptySyncConfig,
             [importRunsEndpoint]: importRuns ?? [],
             [importProvidersEndpoint]: [...importProviders, resendProvider],
+            [domainStatusEndpoint]: (req) =>
+                req.params.id === '102'
+                    ? [200, { ...pendingDomainStatus, status: 'verified', verified: true, records: [] }]
+                    : [200, pendingDomainStatus],
         },
     })
     const { openImportModal } = useActions(providerImportLogic)
@@ -444,6 +499,9 @@ ResendFinishedWithNotes.args = {
                     items: [],
                     warnings_omitted: 0,
                     items_omitted: 0,
+                    total: null,
+                    seconds_left: null,
+                    skipped: false,
                 },
                 {
                     key: 'templates',
@@ -472,6 +530,9 @@ ResendFinishedWithNotes.args = {
                     ],
                     warnings_omitted: 0,
                     items_omitted: 0,
+                    total: null,
+                    seconds_left: null,
+                    skipped: false,
                 },
             ]),
             provider: 'resend',
@@ -481,4 +542,97 @@ ResendFinishedWithNotes.args = {
 ResendFinishedWithNotes.parameters = {
     mockDate: '2026-04-13 10:30:00',
     testOptions: { waitForSelector: '[data-attr="resend-import-next-steps"]', snapshotBrowsers: [] },
+}
+
+export const ResendFinishedWithSkippedStep: StoryFn<StoryProps> = ResendTemplate.bind({})
+ResendFinishedWithSkippedStep.args = {
+    syncConfig: emptySyncConfig,
+    importRuns: [
+        {
+            ...importRun('completed', [
+                {
+                    key: 'suppressions',
+                    label: 'Suppression list',
+                    status: 'completed',
+                    processed: 3,
+                    imported: 3,
+                    warnings: [],
+                    last_error: null,
+                    counts: [],
+                    items: [],
+                    warnings_omitted: 0,
+                    items_omitted: 0,
+                    total: null,
+                    seconds_left: null,
+                    skipped: false,
+                },
+                {
+                    key: 'templates',
+                    label: 'Templates',
+                    status: 'completed',
+                    processed: 0,
+                    imported: 0,
+                    warnings: ["Skipped, because this key can't read templates. Give it access, then import again."],
+                    last_error: null,
+                    counts: [],
+                    items: [],
+                    warnings_omitted: 0,
+                    items_omitted: 0,
+                    total: null,
+                    seconds_left: null,
+                    skipped: true,
+                },
+            ]),
+            provider: 'resend',
+        },
+    ],
+}
+ResendFinishedWithSkippedStep.parameters = {
+    mockDate: '2026-04-13 10:30:00',
+    testOptions: { waitForSelector: '[data-attr="resend-import-run-progress"]', snapshotBrowsers: [] },
+}
+
+export const ResendFinishedWithSendingDomains: StoryFn<StoryProps> = ResendTemplate.bind({})
+ResendFinishedWithSendingDomains.args = {
+    syncConfig: emptySyncConfig,
+    importRuns: [
+        {
+            ...importRun('completed', [
+                {
+                    key: 'domain_setup',
+                    label: 'Add sending domains',
+                    status: 'completed',
+                    processed: 2,
+                    imported: 2,
+                    warnings: [],
+                    last_error: null,
+                    counts: [{ key: 'created', label: 'Added to PostHog', value: 2 }],
+                    items: [
+                        {
+                            label: 'example.com',
+                            status: 'created',
+                            url: '/workflows/channels/email/101',
+                            notes: ['Publish the DNS records below so PostHog can verify this domain.'],
+                        },
+                        {
+                            label: 'mail.example.org',
+                            status: 'created',
+                            url: '/workflows/channels/email/102',
+                            notes: ['Publish the DNS records below so PostHog can verify this domain.'],
+                        },
+                    ],
+                    warnings_omitted: 0,
+                    items_omitted: 0,
+                    total: null,
+                    seconds_left: null,
+                    skipped: false,
+                },
+            ]),
+            provider: 'resend',
+        },
+    ],
+}
+ResendFinishedWithSendingDomains.parameters = {
+    mockDate: '2026-04-13 10:30:00',
+    testOptions: { waitForSelector: '[data-attr="imported-domain-records"] table', snapshotBrowsers: [] },
 }

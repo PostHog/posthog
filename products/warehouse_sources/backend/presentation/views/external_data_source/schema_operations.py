@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterable
-from typing import Any, cast
+from typing import Any
 
 from django.db import connection, models, transaction
 from django.db.models import Q
@@ -24,9 +24,12 @@ from posthog.llm.system_one_client import GATEWAY_MAX_CHOICE_OPTIONS
 from posthog.permissions import is_service_auth
 
 from products.access_control.backend.facade.user_access_control import access_level_satisfied_for_resource
+from products.data_modeling.backend.facade import api as data_modeling_api
 from products.data_warehouse.backend.facade.api import get_direct_query_engine, get_namespaced_resource_adapter
 from products.warehouse_sources.backend.facade.added_tables import added_table_access_refusal
+from products.warehouse_sources.backend.facade.api import webhook_issues
 from products.warehouse_sources.backend.facade.column_sensitivity import classify_column_sensitivity
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor, get_executor
 from products.warehouse_sources.backend.facade.contracts import AddedTableLocationError
 from products.warehouse_sources.backend.facade.incremental_field_model import (
     MAX_COLUMNS_PER_CALL,
@@ -63,8 +66,12 @@ from products.warehouse_sources.backend.facade.source_management import (
 from products.warehouse_sources.backend.presentation.sync_frequency_field import SYNC_FREQUENCY_HELP_TEXT
 from products.warehouse_sources.backend.presentation.views.external_data_schema import (
     FULL_REFRESH_TIME_OF_DAY_HELP_TEXT,
+    VIEW_CADENCE_SNAPSHOTS_CONTEXT_KEY,
+    WEBHOOK_EVENT_RECONCILES_CONTEXT_KEY,
+    WEBHOOK_ISSUES_CONTEXT_KEY,
     ExternalDataSchemaSerializer,
     RowFiltersField,
+    xmin_unavailable_errors,
 )
 
 from . import base, credential_store, helpers
@@ -391,6 +398,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
                 status=status.HTTP_400_BAD_REQUEST,
                 data={"message": "Source has no configuration."},
             )
+        executor = get_executor(self.team_id)
         source: AnySource | None = None
         try:
             source_type = known_source_key(instance.source_type)
@@ -398,8 +406,12 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
             config = source.parse_config(source_inputs)
             # Explicit user action — bypass any cached schema discovery so newly added
             # upstream resources (e.g. Slack channels) appear immediately.
-            schemas = source.get_schemas(
-                config, self.team_id, force_refresh=True, api_version=source.resolve_api_version(instance.api_version)
+            schemas = executor.discover_schemas(
+                source_type,
+                config,
+                self.team_id,
+                force_refresh=True,
+                api_version=source.resolve_api_version(instance.api_version),
             )
             connection_metadata = (
                 helpers.get_direct_connection_metadata(
@@ -408,6 +420,8 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
                     team_id=self.team_id,
                     source_model=instance,
                     fallback=instance.connection_metadata,
+                    executor=executor,
+                    source_type=source_type,
                 )
                 if is_direct_capable(instance)
                 else instance.connection_metadata
@@ -592,6 +606,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
             return define_added_table_metadata(
                 instance.source_type,
                 source_inputs,
+                instance.team_id,
                 data["name"],
                 data["path"],
                 data["file_format"],
@@ -644,7 +659,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
 
     @extend_schema(request=credential_store.DatabaseSchemaRequestSerializer)
     @action(methods=["POST"], detail=False)
-    def database_schema(self, request: Request, *arg: Any, **kwargs: Any):
+    def database_schema(self, request: Request, *arg: Any, **kwargs: Any) -> Response:
         source_type = request.data.get("source_type", None)
 
         if source_type is None:
@@ -677,6 +692,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
             return resolved.error_response
         payload = resolved.payload
 
+        executor = get_executor(self.team_id)
         source = base.SourceRegistry.get_source(source_type_model)
         is_valid, errors = source.validate_config(payload)
         if not is_valid:
@@ -689,21 +705,22 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
         access_method = payload.get("access_method", ExternalDataSource.AccessMethod.WAREHOUSE)
         try:
             if isinstance(source, (PostgresSource, MySQLSource)):
-                credentials_valid, credentials_error = source.validate_credentials_for_access_method(
-                    cast(Any, source_config),
+                credentials_valid, credentials_error = executor.validate(
+                    source_type_model,
+                    source_config,
                     self.team_id,
-                    access_method,
+                    access_method=access_method,
                     require_ssl=new_source_requires_ssl(source_config),
                 )
             elif isinstance(source, CustomSource):
                 # Schema discovery for an as-yet-uncreated source: an integration-backed manifest may only use
                 # an unbound integration owned by the requester, or the probe could send another source's token
                 # to the submitted host.
-                credentials_valid, credentials_error = source.validate_credentials(
-                    source_config, self.team_id, owner_user_id=self.request.user.id
+                credentials_valid, credentials_error = executor.validate(
+                    source_type_model, source_config, self.team_id, owner_user_id=self.request.user.id
                 )
             else:
-                credentials_valid, credentials_error = source.validate_credentials(source_config, self.team_id)
+                credentials_valid, credentials_error = executor.validate(source_type_model, source_config, self.team_id)
         except Exception as e:
             credentials_valid, credentials_error = helpers._credentials_validation_failed(source, self.team_id, e)
         if not credentials_valid:
@@ -713,7 +730,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
             )
 
         try:
-            schemas = source.get_schemas(source_config, self.team_id)
+            schemas = executor.discover_schemas(source_type_model, source_config, self.team_id)
         except NotImplementedError:
             # Source doesn't implement schema discovery (e.g. an unreleased source), so there are
             # no tables to list — a caller mistake, not a server error worth capturing. Mirrors `setup`.
@@ -732,8 +749,8 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
 
         # Best-effort per-endpoint scope probe — transient failure falls back to "available".
         try:
-            endpoint_permissions = source.get_endpoint_permissions(
-                source_config, self.team_id, [schema.name for schema in schemas]
+            endpoint_permissions = executor.get_endpoint_permissions(
+                source_type_model, source_config, self.team_id, [schema.name for schema in schemas]
             )
         except Exception as e:
             base.capture_exception(e, {"source_type": source_type, "team_id": self.team_id})
@@ -787,6 +804,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
         source: ExternalDataSource,
         schema_updates: list[dict[str, Any]],
         source_schemas_by_id: dict[uuid.UUID, ExternalDataSchema],
+        executor: ConnectorExecutor,
         # nosemgrep: tuple-return-prefer-dataclass -- grandfathered backlog
     ) -> tuple[dict[str, tuple[str, str]], set[str]]:
         """Fill default sync settings into bulk-update items that ask for them.
@@ -814,7 +832,8 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
         try:
             source_impl = base.SourceRegistry.get_source(source.source_type)
             config = source_impl.parse_config(SourceInputsStore.load(source))
-            discovered = source_impl.get_schemas(
+            discovered = executor.discover_schemas(
+                source.source_type,
                 config,
                 self.team_id,
                 names=None if source_impl.uses_stable_schema_resource_ids else names,
@@ -859,6 +878,25 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
             defaulted_schema_ids.add(str(schema.id))
         return failures, defaulted_schema_ids
 
+    def _seed_xmin_checks(
+        self,
+        source: ExternalDataSource,
+        serialized: list[tuple[ExternalDataSchema, ExternalDataSchemaSerializer]],
+    ) -> None:
+        """Check every table that moves to xmin with one discovery call per API version, before the
+        per-schema transactions, so a bulk switch does not connect to the source once per table."""
+        if not base.SourceRegistry.get_source(source.source_type).supports_xmin:
+            return
+        by_api_version: dict[str | None, list[tuple[ExternalDataSchema, ExternalDataSchemaSerializer]]] = {}
+        for schema, schema_serializer in serialized:
+            if schema_serializer.xmin_check_applies():
+                api_version = schema_serializer.xmin_probe_api_version(schema)
+                by_api_version.setdefault(api_version, []).append((schema, schema_serializer))
+        for api_version, group in by_api_version.items():
+            errors = xmin_unavailable_errors(source, [schema for schema, _ in group], api_version)
+            for schema, schema_serializer in group:
+                schema_serializer.seed_xmin_check(errors[str(schema.id)])
+
     @extend_schema(
         request=ExternalDataSourceBulkUpdateSchemasSerializer,
         responses={200: ExternalDataSchemaSerializer(many=True)},
@@ -873,14 +911,24 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
         schema_updates: list[dict[str, Any]] = serializer.validated_data["schemas"]
         # Built once: the context builds the team's HogQL database.
         serializer_context = self.get_serializer_context()
-        updated_schemas = self._apply_schema_updates(source, schema_updates, serializer_context)
+        # Shared by every schema's serializer, so a source's provider events are reconciled once per request.
+        serializer_context[WEBHOOK_EVENT_RECONCILES_CONTEXT_KEY] = {}
+        serializer_context[VIEW_CADENCE_SNAPSHOTS_CONTEXT_KEY] = []
+        updated_schemas = self._apply_schema_updates(
+            source, schema_updates, serializer_context, get_executor(self.team_id)
+        )
+        serializer_context[WEBHOOK_ISSUES_CONTEXT_KEY] = webhook_issues(self.team_id, updated_schemas)
         return Response(
             ExternalDataSchemaSerializer(updated_schemas, many=True, context=serializer_context).data,
             status=status.HTTP_200_OK,
         )
 
     def _apply_schema_updates(
-        self, source: ExternalDataSource, schema_updates: list[dict[str, Any]], serializer_context: dict[str, Any]
+        self,
+        source: ExternalDataSource,
+        schema_updates: list[dict[str, Any]],
+        serializer_context: dict[str, Any],
+        executor: ConnectorExecutor,
     ) -> list[ExternalDataSchema]:
         """Save each schema update in its own transaction, then run its Temporal schedule changes."""
         schema_ids = [schema_update["id"] for schema_update in schema_updates]
@@ -905,7 +953,7 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
         # filled in up front. Tables that can't get defaults (dropped from the source, webhook-only)
         # fail individually and are skipped below, without blocking the rest of the batch.
         failed_schemas, defaulted_schema_ids = self._fill_default_sync_settings(
-            source, schema_updates, source_schemas_by_id
+            source, schema_updates, source_schemas_by_id, executor
         )
         only_validation_errors = True
 
@@ -938,12 +986,15 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
                 # Defaults discovery already confirmed these tables aren't webhook-only; seed the
                 # cache so the warm step below doesn't re-probe the source once per schema.
                 schema_serializer.seed_webhook_only_check(False)
+            prepared.append((schema, schema_serializer, schema_post_commit_actions))
+
+        self._seed_xmin_checks(source, [(schema, schema_serializer) for schema, schema_serializer, _ in prepared])
+        for schema, schema_serializer, _ in prepared:
             # Do the webhook source-discovery calls (e.g. Google Ads token refresh + field query)
             # here, before the per-schema transaction below. Running it inside update()'s transaction
             # held the DB connection idle-in-transaction long enough for the server to close it.
             # update() reads the cached result, so it still validates and fails per-schema.
             schema_serializer.warm_webhook_only_check(schema)
-            prepared.append((schema, schema_serializer, schema_post_commit_actions))
 
         # Commit each schema in its own transaction. A single atomic block around the whole batch
         # meant one schema's failure rolled back every schema and failed the request, so the user
@@ -996,6 +1047,10 @@ class ExternalDataSourceSchemaOperationsMixin(base.ExternalDataSourceViewSetBase
                     schema_id=str(action_schema.id),
                     exc_info=e,
                 )
+
+        data_modeling_api.reschedule_views_if_cadence_changed(
+            self.team_id, serializer_context.get(VIEW_CADENCE_SNAPSHOTS_CONTEXT_KEY) or []
+        )
 
         # Report save failures first so a schedule-update failure can't mask which schemas didn't
         # save, then fail the request on the schedule-update failure.

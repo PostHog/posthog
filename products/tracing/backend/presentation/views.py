@@ -47,6 +47,7 @@ from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import PydanticModelMixin, ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.clickhouse.query_tagging import Feature, tag_queries
+from posthog.clickhouse.traces.stored_traces import find_stored_trace_id
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
@@ -78,7 +79,7 @@ from ..facade.api import (
     summarize_trace,
 )
 from ..facade.enums import ServiceHealthStatus
-from ..has_spans_query_runner import find_stored_trace_id, team_has_spans
+from ..has_spans_query_runner import team_has_spans
 from ..logic import (
     _ROW_LIMIT,
     DEFAULT_AGGREGATION_ROW_LIMIT,
@@ -117,6 +118,14 @@ def _serialize_compare_rows(compare_rows: list | None) -> list[dict] | None:
 # Serializers below are used exclusively for OpenAPI spec generation via
 # drf-spectacular. They are NOT used for request validation — the existing
 # manual parsing in SpansViewSet is unchanged.
+
+
+_SESSION_ID_MAX_LENGTH = 200
+
+_SESSION_ID_HELP_TEXT = (
+    "Only include spans whose session id equals this value, read from any of the project's session id "
+    "attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope."
+)
 
 
 class _TracingDateRangeSerializer(serializers.Serializer):
@@ -227,6 +236,13 @@ class _TracingQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     statusCodes = serializers.ListField(
         child=serializers.IntegerField(),
         required=False,
@@ -326,6 +342,13 @@ class _TracingTimeseriesQueryBodySerializer(serializers.Serializer):
         child=serializers.CharField(),
         required=False,
         help_text="Filter by service names.",
+    )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
     )
     statusCodes = serializers.ListField(
         child=serializers.IntegerField(),
@@ -663,6 +686,13 @@ class _TracingAggregationQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     filterGroup = serializers.ListField(
         child=_SpanPropertyFilterSerializer(),
         required=False,
@@ -831,6 +861,13 @@ class _TracingAttributeBreakdownQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     filterGroup = serializers.ListField(
         child=_SpanPropertyFilterSerializer(),
         required=False,
@@ -893,6 +930,13 @@ class _TracingTreeQueryBodySerializer(serializers.Serializer):
         child=serializers.CharField(),
         required=False,
         help_text="Filter by service names.",
+    )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
     )
     filterGroup = serializers.ListField(
         child=_SpanPropertyFilterSerializer(),
@@ -1211,6 +1255,13 @@ class _TracingCountBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     statusCodes = serializers.ListField(
         child=serializers.IntegerField(),
         required=False,
@@ -1425,6 +1476,15 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         return query_data
 
     @staticmethod
+    def _session_id(query_data: dict) -> str | None:
+        session_id = query_data.get("sessionId")
+        if session_id is not None and not isinstance(session_id, str):
+            raise ParseError("`sessionId` must be a string.")
+        if session_id is not None and len(session_id) > _SESSION_ID_MAX_LENGTH:
+            raise ParseError(f"`sessionId` must be at most {_SESSION_ID_MAX_LENGTH} characters.")
+        return session_id
+
+    @staticmethod
     def _parse_positive_int(value: object, default: int, *, minimum: int) -> int:
         """Coerce an untrusted JSON value to an int no smaller than `minimum`, falling back to `default`."""
         if not isinstance(value, int | str | float) or isinstance(value, bool):
@@ -1589,6 +1649,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         spans_query = TraceSpansQuery(
             dateRange=date_range,
             serviceNames=query_data.get("serviceNames", None),
+            sessionId=self._session_id(query_data),
             statusCodes=query_data.get("statusCodes", None),
             orderBy=order_by,
             orderDirection=order_direction,
@@ -1702,6 +1763,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
                 team=self.team,
                 date_range=date_range,
                 service_names=query_data.get("serviceNames", None),
+                session_id=self._session_id(query_data),
                 status_codes=query_data.get("statusCodes", None),
                 filter_group=filter_group,
             )
@@ -1834,6 +1896,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         spans_query = TraceSpansQuery(
             dateRange=date_range,
             serviceNames=query_data.get("serviceNames", None),
+            sessionId=self._session_id(query_data),
             statusCodes=query_data.get("statusCodes", None),
             filterGroup=filter_group,
             rootSpans=query_data.get("rootSpans", False),
@@ -1870,6 +1933,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             team=self.team,
             date_range=date_range,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
             status_codes=query_data.get("statusCodes", None),
             filter_group=filter_group,
             root_spans=root_spans,
@@ -1913,6 +1977,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             team=self.team,
             date_range=date_range,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
             status_codes=query_data.get("statusCodes", None),
             filter_group=filter_group,
             root_spans=query_data.get("rootSpans", True),
@@ -1943,6 +2008,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             team=self.team,
             date_range=date_range,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
             status_codes=query_data.get("statusCodes", None),
             filter_group=filter_group,
         )
@@ -1981,6 +2047,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             compare_filter=compare_filter,
             filter_group=filter_group,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
             limit=min(limit + 1, _ROW_LIMIT),
             offset=offset,
             include_impact=bool(query_data.get("includeImpact")),
@@ -2099,6 +2166,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             compare_filter=compare_filter,
             filter_group=filter_group,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
         )
 
         return Response(
@@ -2172,6 +2240,7 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             compare_filter=compare_filter,
             filter_group=filter_group,
             service_names=query_data.get("serviceNames", None),
+            session_id=self._session_id(query_data),
             exclude_breakdown_filter=bool(query_data.get("excludeBreakdownFilter")),
             facet_search=query_data.get("facetSearch") or None,
         )

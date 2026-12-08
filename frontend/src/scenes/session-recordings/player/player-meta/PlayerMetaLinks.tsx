@@ -31,12 +31,14 @@ import { personsModalLogic } from 'scenes/trends/persons-modal/personsModalLogic
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { PlayerMetaBreakpoints } from './PlayerMeta'
+import { useViewTracesMenuItem } from './useViewTracesMenuItem'
 
 export function PinToPlaylistButton({
     size = 'xsmall',
     type,
     labelled = false,
-}: Pick<LemonButtonProps, 'size' | 'type'> & { labelled?: boolean } = {}): JSX.Element {
+    iconOnly = false,
+}: Pick<LemonButtonProps, 'size' | 'type'> & { labelled?: boolean; iconOnly?: boolean } = {}): JSX.Element {
     const { logicProps } = useValues(sessionRecordingPlayerLogic)
 
     const tooltip = logicProps.pinned ? 'Remove from collection' : 'Add to collection'
@@ -67,7 +69,7 @@ export function PinToPlaylistButton({
                 size={size}
                 type={type}
             >
-                {description}
+                {iconOnly ? null : description}
             </PlaylistPopoverButton>
         </AccessControlAction>
     )
@@ -136,6 +138,7 @@ export const MenuActions = ({
         useActions(sessionRecordingPlayerLogic)
     const { skipInactivitySetting } = useValues(playerSettingsLogic)
     const { setSkipInactivitySetting } = useActions(playerSettingsLogic)
+    const viewTracesItem = useViewTracesMenuItem()
 
     // Creating an export requires editor access to the export resource.
     const exportAccessControlDisabledReason = getAccessControlDisabledReason(
@@ -173,6 +176,7 @@ export const MenuActions = ({
                 label: () => <AddToNotebookButton fullWidth={true} />,
             },
             ...extraItems,
+            viewTracesItem,
             {
                 label: 'Skip inactivity',
                 'data-attr': 'skip-inactivity-menu-item',
@@ -249,6 +253,7 @@ export const MenuActions = ({
         hasReachedExportFullVideoLimit,
         tooLongToExportReason,
         exportAccessControlDisabledReason,
+        viewTracesItem,
     ])
 
     return (

@@ -12,6 +12,7 @@ This module must not import the workflow module: the workflow imports it.
 
 from __future__ import annotations
 
+import os
 import time
 import uuid
 import datetime as dt
@@ -20,7 +21,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import field
 from functools import partial
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import requests
 import structlog
@@ -47,6 +48,7 @@ class GigahogConfig:
     client_id: str
     client_secret: str = field(repr=False)
     api_direct: bool = False
+    oauth_direct: bool = False
 
 
 @frozen
@@ -122,6 +124,17 @@ class GigahogCommit:
     ended_files: int | None
 
 
+@frozen
+class GigahogTableCreation:
+    operation_id: uuid.UUID
+    table_uuid: uuid.UUID
+    write_path: str
+    # prepared, committed, rejected or aborted. Only committed means the table is published.
+    state: str
+    reason: str | None
+    snapshot_id: int | None
+
+
 class GigahogError(Exception):
     def __init__(self, status_code: int, code: str, detail: str | None, *, after_ambiguous_send: bool = False) -> None:
         super().__init__(f"Gigahog answered HTTP {status_code} {code}" + (f": {detail}" if detail else ""))
@@ -185,6 +198,7 @@ def _exchange_for_team(config: GigahogConfig, team_id: int, session: requests.Se
             },
             headers={"User-Agent": _USER_AGENT},
             timeout=_REQUEST_TIMEOUT_SECONDS,
+            allow_redirects=not config.oauth_direct,
         ),
         target="token",
     )
@@ -215,15 +229,29 @@ class GigahogClient:
     """Gigahog calls for one team, with that team's token."""
 
     def __init__(self, config: GigahogConfig, *, team_id: int, session: requests.Session | None = None) -> None:
+        if config.oauth_direct:
+            try:
+                token_url = urlsplit(config.token_url)
+                port = token_url.port
+                valid = token_url.scheme == "https" and bool(token_url.hostname) and port != 0
+            except ValueError:
+                valid = False
+            if not valid:
+                raise GigahogTokenError(0, "invalid_token_url", "Direct OAuth requires a valid HTTPS URL")
         self._config = config
         self._team_id = team_id
         self._session = session or requests.Session()
         self._api_session = internal_requests_session() if config.api_direct else self._session
+        self._oauth_session = internal_requests_session() if config.oauth_direct else self._session
+        if config.oauth_direct:
+            self._oauth_session.verify = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE") or True
         self._base = f"{config.url.rstrip('/')}/v1/catalogs/{_segment(config.catalog)}"
 
     def close(self) -> None:
         if self._api_session is not self._session:
             self._api_session.close()
+        if self._oauth_session is not self._session:
+            self._oauth_session.close()
         self._session.close()
 
     def __enter__(self) -> GigahogClient:
@@ -234,7 +262,7 @@ class GigahogClient:
 
     def storage_session(self, *, fresh: bool = False) -> GigahogStorageSession:
         """The team's S3 session. A `fresh` one has its full lifetime, for a copy that may take long."""
-        return _team_credentials_for(self._config, self._team_id, self._session, renew=fresh).storage
+        return _team_credentials_for(self._config, self._team_id, self._oauth_session, renew=fresh).storage
 
     def namespace(self, namespace: str) -> GigahogNamespace:
         body = self._request("GET", f"/namespaces/{_segment(namespace)}")
@@ -301,17 +329,58 @@ class GigahogClient:
         )
         return GigahogCommit(snapshot_id=int(body["snapshot_id"]), ended_files=body.get("ended_files"))
 
+    def prepare_table_replacement(
+        self,
+        table: GigahogTable,
+        columns: Sequence[GigahogColumn],
+        *,
+        operation_id: uuid.UUID,
+        message: str,
+    ) -> GigahogTableCreation:
+        """Prepare a new definition of the table that replaces it when published, based on `table.read_snapshot_id`.
+
+        The same operation id with the same definition returns the same operation. The files of the new table go
+        below the `write_path` of the answer.
+        """
+        body = self._request(
+            "PUT",
+            f"/table-creations/{operation_id}",
+            json={
+                "namespace": table.namespace,
+                "name": table.name,
+                "columns": [column.to_wire() for column in columns],
+                "replacement": {"expected_table_uuid": str(table.table_uuid), "read_snapshot": table.read_snapshot_id},
+                "message": message,
+            },
+        )
+        return _table_creation_from_wire(body)
+
+    def publish_table_creation(self, operation_id: uuid.UUID, files: Sequence[GigahogFile]) -> GigahogTableCreation:
+        """Publish the prepared definition and `files` in one snapshot. Only a `committed` state is a success.
+
+        The identical ordered file list sent again returns the first receipt.
+        """
+        body = self._request(
+            "POST", f"/table-creations/{operation_id}/commit", json={"files": [file.to_wire() for file in files]}
+        )
+        return _table_creation_from_wire(body)
+
+    def abort_table_creation(self, operation_id: uuid.UUID) -> GigahogTableCreation:
+        """Fence the operation so it can no longer publish. A `committed` state means publication won the race."""
+        return _table_creation_from_wire(self._request("POST", f"/table-creations/{operation_id}/abort"))
+
     def _request(self, method: str, path: str, *, json: Any = None) -> Any:
         """Send the request, repeating it on a lost connection, a 5xx or a 429, and renewing the token on a 401.
 
         Every call this client makes is safe to repeat with the same body: a create answers `already_exists` when
-        the first attempt went through, and a commit carries an idempotency key. The author is left out, so the
+        the first attempt went through, a commit carries an idempotency key, and a table creation operation is
+        idempotent per operation id. The author is left out, so the
         server records the token's subject, which is the only author it accepts from a tenant token.
         """
         renewed = False
         ambiguous = False
         while True:
-            token = _team_credentials_for(self._config, self._team_id, self._session, renew=renewed).access_token
+            token = _team_credentials_for(self._config, self._team_id, self._oauth_session, renew=renewed).access_token
             response, ambiguous_send = _send_repeating_transient_failures(
                 partial(
                     self._api_session.request,
@@ -380,6 +449,18 @@ def _error_from_response(
             code = str(body.get("error") or code)
             detail = body.get("detail") or body.get("error_description")
     return error_type(response.status_code, code, detail, after_ambiguous_send=after_ambiguous_send)
+
+
+def _table_creation_from_wire(body: Mapping[str, Any]) -> GigahogTableCreation:
+    snapshot_id = body.get("snapshot_id")
+    return GigahogTableCreation(
+        operation_id=uuid.UUID(body["operation_id"]),
+        table_uuid=uuid.UUID(body["table_uuid"]),
+        write_path=body["write_path"],
+        state=body["state"],
+        reason=body.get("reason"),
+        snapshot_id=None if snapshot_id is None else int(snapshot_id),
+    )
 
 
 def _table_from_wire(body: Mapping[str, Any]) -> GigahogTable:

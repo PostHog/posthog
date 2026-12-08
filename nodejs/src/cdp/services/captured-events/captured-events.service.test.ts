@@ -47,6 +47,7 @@ describe('CapturedEventsService', () => {
         it('buffers events and emits them on flush via internalCaptureService', async () => {
             const events: InternalCaptureEvent[] = [
                 {
+                    team_id: 1,
                     team_token: 'token-a',
                     event: 'click',
                     distinct_id: 'u1',
@@ -54,6 +55,7 @@ describe('CapturedEventsService', () => {
                     properties: { x: 1 },
                 },
                 {
+                    team_id: 2,
                     team_token: 'token-b',
                     event: 'view',
                     distinct_id: 'u2',
@@ -73,6 +75,7 @@ describe('CapturedEventsService', () => {
         it('clears the buffer after flush so a second flush is a no-op', async () => {
             service.queue([
                 {
+                    team_id: 1,
                     team_token: 'token-a',
                     event: 'click',
                     distinct_id: 'u1',
@@ -89,8 +92,8 @@ describe('CapturedEventsService', () => {
         it('swallows errors from internalCaptureService.capture', async () => {
             internalCaptureService.capture.mockRejectedValueOnce(new Error('boom'))
             service.queue([
-                { team_token: 'token-a', event: 'a', distinct_id: 'u1' },
-                { team_token: 'token-b', event: 'b', distinct_id: 'u2' },
+                { team_id: 1, team_token: 'token-a', event: 'a', distinct_id: 'u1' },
+                { team_id: 2, team_token: 'token-b', event: 'b', distinct_id: 'u2' },
             ])
 
             await expect(service.flush()).resolves.toBeUndefined()
@@ -123,6 +126,7 @@ describe('CapturedEventsService', () => {
 
             expect(internalCaptureService.capture).toHaveBeenCalledTimes(3)
             expect(internalCaptureService.capture).toHaveBeenCalledWith({
+                team_id: 1,
                 team_token: 'token-team-1',
                 event: 'a',
                 distinct_id: 'u1',
@@ -130,6 +134,7 @@ describe('CapturedEventsService', () => {
                 properties: { foo: 'bar' },
             })
             expect(internalCaptureService.capture).toHaveBeenCalledWith({
+                team_id: 2,
                 team_token: 'token-team-2',
                 event: 'b',
                 distinct_id: 'u2',
@@ -137,11 +142,28 @@ describe('CapturedEventsService', () => {
                 properties: { foo: 'bar' },
             })
             expect(internalCaptureService.capture).toHaveBeenCalledWith({
+                team_id: 1,
                 team_token: 'token-team-1',
                 event: 'c',
                 distinct_id: 'u3',
                 timestamp: 't3',
                 properties: { foo: 'bar' },
+            })
+        })
+
+        it('queueEvent resolves the token and keeps the team id', async () => {
+            teamManager.getTeam.mockResolvedValue(buildTeam(7, 'token-team-7'))
+
+            await service.queueEvent({ team_id: 7, event: 'e', distinct_id: 'u', timestamp: 't', properties: { a: 1 } })
+            await service.flush()
+
+            expect(internalCaptureService.capture).toHaveBeenCalledWith({
+                team_id: 7,
+                team_token: 'token-team-7',
+                event: 'e',
+                distinct_id: 'u',
+                timestamp: 't',
+                properties: { a: 1 },
             })
         })
 

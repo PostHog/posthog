@@ -8,6 +8,7 @@ from posthog.hogql import ast
 from posthog.hogql.base import AST
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
+from posthog.hogql.functions.mapping import find_hogql_function
 from posthog.hogql.parser import parse_program
 from posthog.hogql.visitor import Visitor
 
@@ -226,12 +227,12 @@ class BytecodeCompiler(Visitor):
     def visit_not(self, node: ast.Not):
         return [*self.visit(node.expr), Operation.NOT]
 
-    def visit_compare_operation(self, node: ast.CompareOperation):
+    def visit_compare_operation(self, node: ast.CompareOperation) -> list[Any]:
         operation = COMPARE_OPERATIONS[node.op]
         if operation in [Operation.IN_COHORT, Operation.NOT_IN_COHORT]:
             if self.cohort_membership_supported:
                 if self.allowed_cohort_ids is not None:
-                    if not isinstance(node.right, ast.Constant) or not isinstance(node.right.value, int):
+                    if not isinstance(node.right, ast.Constant) or type(node.right.value) is not int:
                         raise QueryError("Cohort conditions require a constant cohort id.")
                     if node.right.value not in self.allowed_cohort_ids:
                         raise QueryError(
@@ -520,7 +521,31 @@ class BytecodeCompiler(Visitor):
                 f"Add a last value to fall back to.",
             )
 
+    def _is_library_function(self, name: str) -> bool:
+        return (
+            name in STL
+            or name in BYTECODE_STL
+            or name in self.supported_functions
+            or (self.context.allowed_functions is not None and name in self.context.allowed_functions)
+        )
+
+    def _with_resolved_function_case(self, node: ast.Call) -> ast.Call:
+        # The variable lookups here run only when the libraries cannot decide, because a lookup marks an outer
+        # variable of that name as captured, and the enclosing scope then closes it with CLOSE_UPVALUE instead of POP.
+        lowered = node.name.lower()
+        if (
+            lowered == node.name
+            or self._is_library_function(node.name)
+            or self._names_a_variable(node.name)
+            or not self._is_library_function(lowered)
+            or find_hogql_function(node.name) is None
+            or find_hogql_function(node.name) is not find_hogql_function(lowered)
+        ):
+            return node
+        return dataclasses.replace(node, name=lowered)
+
     def visit_call(self, node: ast.Call):
+        node = self._with_resolved_function_case(node)
         self._check_declared_call(node)
         if node.name in ("inCohort", "notInCohort") and not self._compiling_cohort_membership_call:
             raise QueryError(f"Can't call {node.name}() directly. Use a cohort property filter instead.")
@@ -617,7 +642,7 @@ class BytecodeCompiler(Visitor):
                     )
                 elif self.context.allowed_functions is not None:
                     pass  # checked by _check_declared_call
-                elif node.name in self.supported_functions or node.name in STL or node.name in BYTECODE_STL:
+                elif self._is_library_function(node.name):
                     pass
                 else:
                     self.context.add_error(

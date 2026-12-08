@@ -1,17 +1,18 @@
 import './EmailDocumentEditor.scss'
 
-import type { EditorEvents, EditorOptions } from '@tiptap/core'
+import type { EditorEvents, EditorOptions, JSONContent } from '@tiptap/core'
+import type { Schema } from '@tiptap/pm/model'
 import { EditorContent, useEditor } from '@tiptap/react'
 import clsx from 'clsx'
 import { useActions, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { IconRedo, IconUndo } from '@posthog/icons'
 import { LemonButton, LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
-import { emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
+import { emailTemplaterLogic, htmlAsSent } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 import { PreviewPerson } from 'scenes/hog-functions/email-templater/preview/emailPreviewPersonLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -27,18 +28,18 @@ import { EmailInsertToolbar } from './components/EmailInsertToolbar'
 import { EmailOwnPlainTextNotice } from './components/EmailOwnPlainTextNotice'
 import { EmailSelectionToolbar } from './components/EmailSelectionToolbar'
 import { EmailStylePanel } from './components/EmailStylePanel'
-import { EMAIL_BLOCK_OPTIONS } from './emailBlockCatalog'
+import { blockOptionsFor } from './emailBlockCatalog'
 import { EmailBlockKeymap, EmailLiquidHighlight, EmailVisibilityBadges } from './emailCanvasPlugins'
-import { hasUnsubscribeLink, insertBlock } from './emailCommands'
+import { AUTOMATIC_CHANGE_META, hasUnsubscribeLink, insertBlock } from './emailCommands'
 import { EmailBackgroundImage, emailDocumentFromValue, emailFontUrls, resolvePageStyle } from './emailDocument'
 import { EmailDragSource } from './emailDragDrop'
-import { createEmailEditorAdapter, isDocumentEdit } from './emailEditorAdapter'
+import { createEmailEditorAdapter, isDocumentEdit, sentDoc } from './emailEditorAdapter'
 import { EmailEditorContext, EmailEditorContextValue } from './emailEditorContext'
 import { buildEmailExtensions } from './emailExtensions'
 import { uploadEmailImage, uploadErrorText } from './emailMediaLibraryLogic'
 import { EmailSuggestionItem, createEmailSuggestion } from './emailSuggestionExtension'
 import { EmailVariableContext, EmailVariableOption, variableOptions as toVariableOptions } from './emailVariables'
-import { htmlSentAsWritten, renderEmailHtml, safeEmailDoc } from './renderEmailHtml'
+import { htmlSentAsWritten, lineHeightCss, safeEmailDoc, sentEmailHtml } from './renderEmailHtml'
 
 const PLACEHOLDER = 'Write something, type / for blocks or {{ for variables'
 const NARROW_WIDTH = 900
@@ -62,6 +63,15 @@ function backgroundImageStyle(image: EmailBackgroundImage): React.CSSProperties 
     }
 }
 
+/** A saved document as the editor holds it, with every attribute filled in. Null when there is none it can hold. */
+function normalizedDoc(schema: Schema, doc: JSONContent | undefined): JSONContent | null {
+    try {
+        return doc ? schema.nodeFromJSON(safeEmailDoc(doc)).toJSON() : null
+    } catch {
+        return null
+    }
+}
+
 /** The new email editor, for hosts that use `emailTemplaterLogic`. */
 export function EmailDocumentEditor(): JSX.Element {
     const templaterLogic = useMountedLogic(emailTemplaterLogic)
@@ -73,6 +83,8 @@ export function EmailDocumentEditor(): JSX.Element {
         documentEditorInitialDoc,
         convertedEmailDocument,
         templatingEngine,
+        activeContentTab,
+        emailVariableSyntax,
     } = useValues(emailTemplaterLogic)
     const { setEmailEditorRef, onEmailEditorReady, flushPendingDesignEdit } = useActions(emailTemplaterLogic)
     const { currentProjectId } = useValues(teamLogic)
@@ -84,6 +96,7 @@ export function EmailDocumentEditor(): JSX.Element {
     const [canvas, setCanvas] = useState<HTMLDivElement | null>(null)
     const [rootWidth, setRootWidth] = useState(1200)
     const rootRef = useRef<HTMLDivElement>(null)
+    const canvasScrollTop = useRef(0)
     const suggestionsOpenRef = useRef(false)
 
     const [linkEditorRequest, setLinkEditorRequest] = useState(0)
@@ -91,7 +104,13 @@ export function EmailDocumentEditor(): JSX.Element {
     const pickImageRef = useRef(pickImage)
     pickImageRef.current = pickImage
 
-    const variableOptions: EmailVariableOption[] = useMemo(() => toVariableOptions(mergeTags), [mergeTags])
+    const variableOptions: EmailVariableOption[] = useMemo(
+        () =>
+            toVariableOptions(mergeTags).filter(
+                (option) => emailVariableSyntax === 'liquid' || !option.expression.startsWith('unsubscribe')
+            ),
+        [mergeTags, emailVariableSyntax]
+    )
     const optionsRef = useRef(variableOptions)
     optionsRef.current = variableOptions
 
@@ -144,20 +163,22 @@ export function EmailDocumentEditor(): JSX.Element {
                 empty: 'No blocks match. Keep typing to write text.',
                 items: (query) => {
                     const lower = query.toLowerCase()
-                    return EMAIL_BLOCK_OPTIONS.filter(
-                        (option) => option.title.toLowerCase().includes(lower) || option.keywords.includes(lower)
-                    ).map(
-                        (option): EmailSuggestionItem => ({
-                            key: option.key,
-                            title: option.title,
-                            detail: option.detail,
-                            icon: option.icon,
-                            run: (editor, range) => {
-                                editor.chain().focus().deleteRange(range).run()
-                                insertBlockOption(editor, option, (onPicked) => pickImageRef.current(onPicked))
-                            },
-                        })
-                    )
+                    return blockOptionsFor(emailVariableSyntax)
+                        .filter(
+                            (option) => option.title.toLowerCase().includes(lower) || option.keywords.includes(lower)
+                        )
+                        .map(
+                            (option): EmailSuggestionItem => ({
+                                key: option.key,
+                                title: option.title,
+                                detail: option.detail,
+                                icon: option.icon,
+                                run: (editor, range) => {
+                                    editor.chain().focus().deleteRange(range).run()
+                                    insertBlockOption(editor, option, (onPicked) => pickImageRef.current(onPicked))
+                                },
+                            })
+                        )
                 },
             }),
             createEmailSuggestion({
@@ -283,9 +304,12 @@ export function EmailDocumentEditor(): JSX.Element {
     }, [editor])
 
     useEffect(() => {
+        // The trailing paragraph isn't added until the editor's first transaction. Left to the focus of a first click on
+        // an image or HTML block, it moves the email under that click and ProseMirror throws.
+        editor.view.dispatch(editor.state.tr.setMeta(AUTOMATIC_CHANGE_META, true).setMeta('addToHistory', false))
         const onBlur = (): void => flushPendingDesignEdit()
         editor.on('blur', onBlur)
-        const adapter = createEmailEditorAdapter(editor)
+        const adapter = createEmailEditorAdapter(editor, emailVariableSyntax)
         setEmailEditorRef({ editor: adapter } as any)
         onEmailEditorReady()
         // pinned: analytics event name and property, renaming breaks dashboards
@@ -331,6 +355,13 @@ export function EmailDocumentEditor(): JSX.Element {
         return () => observer.disconnect()
     }, [])
 
+    // Preview unmounts the canvas.
+    useLayoutEffect(() => {
+        if (canvas) {
+            canvas.scrollTop = canvasScrollTop.current
+        }
+    }, [canvas])
+
     const narrow = rootWidth < NARROW_WIDTH
     useEffect(() => {
         setPanelOpen(!narrow)
@@ -339,7 +370,22 @@ export function EmailDocumentEditor(): JSX.Element {
     const doc = editor.getJSON()
     const sentAsWritten = htmlSentAsWritten(doc) !== null
     const page = sentAsWritten ? PAGE_FOR_HTML_AS_WRITTEN : resolvePageStyle(doc.attrs?.page)
-    const html = mode === 'preview' ? renderEmailHtml(doc) : ''
+    const savedDoc =
+        mode === 'preview'
+            ? normalizedDoc(
+                  editor.schema,
+                  emailDocumentFromValue(logicProps.value).document?.doc ?? convertedEmailDocument?.doc
+              )
+            : null
+    const html =
+        mode === 'preview'
+            ? sentEmailHtml(sentDoc(doc, emailVariableSyntax), {
+                  html: logicProps.value?.html
+                      ? htmlAsSent(logicProps.type, logicProps.value.html)
+                      : logicProps.value?.html,
+                  doc: savedDoc && sentDoc(savedDoc, emailVariableSyntax),
+              })
+            : ''
 
     const context: EmailEditorContextValue = useMemo(
         () => ({
@@ -348,10 +394,11 @@ export function EmailDocumentEditor(): JSX.Element {
             pickImage,
             openLinkEditor: () => setLinkEditorRequest((request) => request + 1),
             sentAsWritten,
+            variableSyntax: emailVariableSyntax,
         }),
         // pickImage only sets state, so it stays valid between renders.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [variableContext, variableOptions, sentAsWritten]
+        [variableContext, variableOptions, sentAsWritten, emailVariableSyntax]
     )
 
     // A modal that only saves on Save holds its edits in the canvas, so its stored html is behind what it would save.
@@ -427,7 +474,8 @@ export function EmailDocumentEditor(): JSX.Element {
                         <EmailOwnPlainTextNotice editor={editor} />
                     ) : null}
                     <EmailEditorSwitch.ConvertedNotice />
-                    <EmailEditorFeedback />
+                    {/* The editor stays mounted behind the Plain text tab, where the prompt would count as shown */}
+                    {activeContentTab === 'visual' ? <EmailEditorFeedback /> : null}
                     <EmailEditorSwitch.UseOldButton />
                     {mode === 'edit' ? (
                         <LemonButton
@@ -446,10 +494,11 @@ export function EmailDocumentEditor(): JSX.Element {
                     <EmailDocumentPreview
                         html={html}
                         liquid={
+                            emailVariableSyntax === 'liquid' &&
                             (typeof logicProps.templating === 'string' ? logicProps.templating : templatingEngine) ===
-                            'liquid'
+                                'liquid'
                         }
-                        unsubscribeMissing={!!html && !hasUnsubscribeLink(html)}
+                        unsubscribeMissing={emailVariableSyntax === 'liquid' && !!html && !hasUnsubscribeLink(html)}
                         person={previewPerson}
                         onPersonChange={(person) => {
                             setPreviewPerson(person)
@@ -464,6 +513,7 @@ export function EmailDocumentEditor(): JSX.Element {
                     <div className="flex flex-1 min-h-0 relative">
                         <div
                             ref={setCanvas}
+                            onScroll={(event) => (canvasScrollTop.current = event.currentTarget.scrollTop)}
                             className="EmailDocumentEditor__scroll relative flex-1 min-w-0 overflow-auto"
                             style={{
                                 backgroundColor: page.backgroundColor,
@@ -500,8 +550,7 @@ export function EmailDocumentEditor(): JSX.Element {
                                             color: page.textColor,
                                             fontFamily: page.fontFamily,
                                             fontSize: page.fontSize,
-                                            // Unitless, because a percentage inherits as a fixed size and larger text would overlap.
-                                            lineHeight: page.lineHeight / 100,
+                                            lineHeight: lineHeightCss(page.lineHeight),
                                             padding: `${page.bodyPadding.top}px ${page.bodyPadding.right}px ${page.bodyPadding.bottom}px ${page.bodyPadding.left}px`,
                                             borderRadius: page.bodyBorderRadius || undefined,
                                             border: page.bodyBorderWidth

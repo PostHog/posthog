@@ -311,6 +311,25 @@ class TestOffsetPagination:
         assert result.requests[0].param("offset") == "200"
         assert result.requests[0].param("min_created_at") == "2026-01-01T00:00:00.000000Z"
 
+    def test_workspace_members_keep_oldest_first_sort_on_every_page(self):
+        # Newest-first offset paging skips a member when one is added mid-sync, so the ascending
+        # sort must reach every page, not only the first.
+        page_size = LANGSMITH_ENDPOINTS["workspace_members"].page_size
+        result = _driver().run(
+            "workspace_members",
+            [
+                ScriptedResponse(json=[{"id": f"m-{i}"} for i in range(page_size)]),
+                ScriptedResponse(json=[{"id": "m-last"}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v1/workspaces/current/members/active"] * 2
+        assert result.params("offset") == ["0", str(page_size)]
+        assert result.params("sort_by") == ["created_at", "created_at"]
+        assert result.params("sort_by_desc") == ["false", "false"]
+        assert len(_rows(result)) == page_size + 1
+
 
 class TestExamplesPagination:
     def test_no_datasets_in_workspace_skips_examples_entirely(self):
@@ -361,21 +380,41 @@ class TestExamplesPagination:
         assert result.saved_states[-1].offset == 0
 
 
-class TestAnnotationQueueRunsPagination:
-    def test_pages_each_queue_and_tags_rows_with_the_queue(self):
+class TestParentPathPagination:
+    @pytest.mark.parametrize(
+        "endpoint,child_rows,expected_url,expected_rows",
+        [
+            (
+                "annotation_queue_runs",
+                [{"id": "run-1", "queue_run_id": "qr-1", "name": "chain", "s3_urls": {"a": "signed"}}],
+                f"{BASE_URL}/api/v1/annotation-queues/parent%2F1/runs?",
+                [{"id": "run-1", "queue_run_id": "qr-1", "name": "chain", "queue_id": "parent/1"}],
+            ),
+            (
+                # A version has no id, so the dataset id is what keeps `as_of` unique across datasets.
+                "dataset_versions",
+                [{"as_of": "2026-03-01T00:00:00Z", "tags": ["prod"]}],
+                f"{BASE_URL}/api/v1/datasets/parent%2F1/versions?",
+                [{"as_of": "2026-03-01T00:00:00Z", "tags": '["prod"]', "dataset_id": "parent/1"}],
+            ),
+        ],
+    )
+    def test_pages_each_parent_and_tags_rows_with_the_parent(self, endpoint, child_rows, expected_url, expected_rows):
+        parent = LANGSMITH_ENDPOINTS[endpoint].parent
+        assert parent is not None
+        parent_path = LANGSMITH_ENDPOINTS[parent].path
+
         def answer(request: RecordedRequest) -> ScriptedResponse:
-            if "/runs" in request.path:
-                return ScriptedResponse(
-                    json=[{"id": "run-1", "queue_run_id": "qr-1", "name": "chain", "s3_urls": {"a": "signed"}}]
-                )
-            return ScriptedResponse(json=[{"id": "queue/1"}])
+            if request.path == parent_path:
+                return ScriptedResponse(json=[{"id": "parent/1"}])
+            return ScriptedResponse(json=child_rows)
 
-        result = _driver().run("annotation_queue_runs", answer)
+        result = _driver().run(endpoint, answer)
 
-        # The queue id comes from the host, so it must be encoded rather than extend the path.
+        # The parent id comes from the host, so it must be encoded rather than extend the path.
         assert result.raised is None
-        assert result.urls[1].startswith(f"{BASE_URL}/api/v1/annotation-queues/queue%2F1/runs?")
-        assert _rows(result) == [{"id": "run-1", "queue_run_id": "qr-1", "name": "chain", "queue_id": "queue/1"}]
+        assert result.urls[1].startswith(expected_url)
+        assert _rows(result) == expected_rows
 
 
 class TestThreadsPagination:

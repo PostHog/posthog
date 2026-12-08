@@ -1,30 +1,44 @@
-import type { Editor, EditorEvents } from '@tiptap/core'
+import type { Editor, EditorEvents, JSONContent } from '@tiptap/core'
 import posthog from 'posthog-js'
 
+import { AUTOMATIC_CHANGE_META } from './emailCommands'
 import {
     EMAIL_DOCUMENT_DESIGN_KEY,
-    EMAIL_DOCUMENT_VERSION,
     EmailDocument,
     emailDocumentFromValue,
+    emailDocumentVersion,
     isEmailDocEmpty,
 } from './emailDocument'
 import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
+import { EmailVariableSyntax, withCheckedHogUrls, withHogVariables } from './emailVariables'
 import { htmlToEmailText } from './htmlToEmailText'
 import { renderEmailHtml, renderEmailText, safeEmailDoc } from './renderEmailHtml'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 type Listener = () => void
 
+export function sentDoc(doc: JSONContent, variableSyntax: EmailVariableSyntax): JSONContent {
+    return variableSyntax === 'hog' ? withHogVariables(doc) : doc
+}
+
 /**
  * The saved form of a document: the same email as an old-editor design, so it stays editable there if the new editor
  * is turned off, with the document and the html it rendered alongside it.
  */
-export function designForDocument(doc: Record<string, any>, html: string): Record<string, any> | null {
+export function designForDocument(
+    doc: Record<string, any>,
+    html: string,
+    variableSyntax: EmailVariableSyntax = 'liquid'
+): Record<string, any> | null {
     if (isEmailDocEmpty(doc)) {
         return null
     }
-    const document: EmailDocument = { version: EMAIL_DOCUMENT_VERSION, doc, html }
-    return { ...emailDocumentToUnlayer(doc), [EMAIL_DOCUMENT_DESIGN_KEY]: document }
+    const document: EmailDocument = {
+        version: emailDocumentVersion(doc),
+        doc,
+        html,
+    }
+    return { ...emailDocumentToUnlayer(sentDoc(doc, variableSyntax)), [EMAIL_DOCUMENT_DESIGN_KEY]: document }
 }
 
 /**
@@ -32,9 +46,6 @@ export function designForDocument(doc: Record<string, any>, html: string): Recor
  * paragraph, and that fires `update`. A click isn't an edit: treating it as one would let a save replace a converted
  * email that nobody changed.
  */
-/** Set on a change the editor makes by itself, such as recording an image's size once it loads. */
-export const AUTOMATIC_CHANGE_META = 'emailAutomaticChange'
-
 export function isDocumentEdit({ transaction }: EditorEvents['update']): boolean {
     return transaction.docChanged && !transaction.getMeta(AUTOMATIC_CHANGE_META)
 }
@@ -43,7 +54,10 @@ export function isDocumentEdit({ transaction }: EditorEvents['update']): boolean
  * Gives `emailTemplaterLogic` the part of Unlayer's editor API it calls, so everything it does around saving
  * (no-op saves, debounced live changes, external edits, save as template) works the same for both editors.
  */
-export function createEmailEditorAdapter(editor: Editor): Record<string, any> {
+export function createEmailEditorAdapter(
+    editor: Editor,
+    variableSyntax: EmailVariableSyntax = 'liquid'
+): Record<string, any> {
     const listeners: Record<string, Listener[]> = {}
     const emit = (type: string): void => (listeners[type] ?? []).forEach((listener) => listener())
 
@@ -73,11 +87,12 @@ export function createEmailEditorAdapter(editor: Editor): Record<string, any> {
         },
         exportHtml: (callback: (data: { html: string; design: any }) => void) => {
             const doc = editor.getJSON()
-            const html = renderEmailHtml(doc)
-            callback({ html, design: designForDocument(doc, html) })
+            const rendered = renderEmailHtml(sentDoc(doc, variableSyntax))
+            const html = variableSyntax === 'hog' ? withCheckedHogUrls(rendered) : rendered
+            callback({ html, design: designForDocument(doc, html, variableSyntax) })
         },
         exportPlainText: (callback: (data: { text: string }) => void) => {
-            const doc = editor.getJSON()
+            const doc = sentDoc(editor.getJSON(), variableSyntax)
             try {
                 callback({ text: renderEmailText(doc) })
             } catch (error) {
@@ -97,6 +112,18 @@ export function createEmailEditorAdapter(editor: Editor): Record<string, any> {
                 loadDoc(doc)
                 emit('design:loaded')
             }
+        },
+        // Text written in the plain text tab belongs to the person, so edits to the email stop rewriting it. An empty
+        // canvas has no html to keep, so it answers false and the email stays text-only.
+        keepOwnPlainText: ({ quietly = false, checkOnly = false }: { quietly?: boolean; checkOnly?: boolean } = {}) => {
+            if (isEmailDocEmpty(editor.getJSON())) {
+                return false
+            }
+            if (!checkOnly && editor.state.doc.attrs.ownPlainText !== true) {
+                const tr = editor.state.tr.setDocAttribute('ownPlainText', true).setMeta('addToHistory', false)
+                editor.view.dispatch(quietly ? tr.setMeta(AUTOMATIC_CHANGE_META, true) : tr)
+            }
+            return true
         },
         loadDocument: (doc: Record<string, any>) => {
             loadDoc(doc)

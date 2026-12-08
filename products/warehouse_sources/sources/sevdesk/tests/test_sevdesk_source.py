@@ -52,7 +52,8 @@ def test_credential_probe_status_mapping(
     assert (error is None) if message is None else (error is not None and message in error)
     http.assert_called_once()
     request = http.call_args.args[0]
-    assert request.url == f"https://my.sevdesk.de/api/v1/{schema_name or 'Contact'}?limit=1&offset=0"
+    query = "limit=1&offset=0" if schema_name else "depth=1&limit=1&offset=0"
+    assert request.url == f"https://my.sevdesk.de/api/v1/{schema_name or 'Contact'}?{query}"
     assert request.headers["Authorization"] == source_config.api_token
     assert http.call_args.kwargs["timeout"] == REQUEST_TIMEOUT_SECONDS
 

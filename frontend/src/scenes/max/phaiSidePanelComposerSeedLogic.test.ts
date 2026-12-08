@@ -2,7 +2,10 @@ import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
 
+import { getCurrentTeamId, getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
+
 import { SIDE_PANEL_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -80,10 +83,6 @@ describe('phaiSidePanelComposerSeedLogic', () => {
         }
     })
 
-    // The org-level AI data-processing consent gate: an auto-run CTA (`!`-prefixed prompt) must never start
-    // an agent run before the org approved AI data processing — the legacy path blocks this in `askMax`, and
-    // dropping the `dataProcessingAccepted` check in the seed bridge would silently ship unconsented sandbox
-    // runs (the tasks backend has no server-side consent check).
     it('holds an auto-run seed as prefill and sends no task create/run when consent is missing', async () => {
         useMocks({
             get: {
@@ -111,10 +110,31 @@ describe('phaiSidePanelComposerSeedLogic', () => {
         expect(trackerLogic.values.activeCreation).toBeNull()
     })
 
-    // Control for the test above: with consent accepted the same CTA must create and run the task — proving
-    // the no-request assertion holds because of the gate, not because the bridge stopped forwarding seeds
-    // altogether. The org is passed explicitly since app context persists across tests in this file.
-    it('auto-submits an auto-run seed when consent is accepted', async () => {
+    it.each([true, false])('submits an in-app request only with consent %s', async (consent) => {
+        initKeaTests(true, undefined, undefined, {
+            ...MOCK_DEFAULT_ORGANIZATION,
+            is_ai_data_processing_approved: consent,
+        })
+        mountPanelLogics()
+        aiPromptLogic.actions.requestPrompt('sidepanel', {
+            id: 'in-app-request',
+            createdAt: Date.now(),
+            projectId: getCurrentTeamId(),
+            userId: getCurrentUserIdOrNone(),
+            prompt: 'Explain the demo chart',
+            autoSubmit: true,
+        })
+        sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max)
+        await expectLogic(trackerLogic).toFinishAllListeners()
+        expect(createCount).toBe(consent ? 1 : 0)
+        expect(runCount).toBe(consent ? 1 : 0)
+        expect(aiPromptLogic.values.pendingPrompts.sidepanel).toBeNull()
+        seedLogic.actions.applyInAppPrompt()
+        await expectLogic(trackerLogic).toFinishAllListeners()
+        expect(runCount).toBe(consent ? 1 : 0)
+    })
+
+    it('keeps a seed as a draft when consent is accepted', async () => {
         initKeaTests(true, undefined, undefined, {
             ...MOCK_DEFAULT_ORGANIZATION,
             is_ai_data_processing_approved: true,
@@ -124,8 +144,9 @@ describe('phaiSidePanelComposerSeedLogic', () => {
         sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max, '!Foo bar')
         await expectLogic(trackerLogic).toFinishAllListeners()
 
-        expect(createCount).toBe(1)
-        expect(runCount).toBe(1)
-        expect(trackerLogic.values.activeCreation).toMatchObject({ taskId: 'new-task', runId: 'run-1' })
+        expect(createCount).toBe(0)
+        expect(runCount).toBe(0)
+        expect(trackerLogic.values.newTaskData.description).toBe('Foo bar')
+        expect(trackerLogic.values.activeCreation).toBeNull()
     })
 })

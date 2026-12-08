@@ -40,7 +40,10 @@ export class PostHog {
 class _Emails:
     def send(self, **params):
         with open("sent.json", "w") as sent:
-            sent_params = {"idempotencyKey": params.get("idempotency_key")}
+            sent_params = {
+                "templateKey": params.get("template_key"),
+                "idempotencyKey": params.get("idempotency_key"),
+            }
             if "from_" in params:
                 sent_params["from"] = params["from_"]
             json.dump(sent_params, sent)
@@ -70,7 +73,8 @@ function sentParams(sdk: SendFromCodeSdk, code: string): Record<string, unknown>
             const idempotencyKey = headers
                 .find((header) => header.startsWith('Idempotency-Key: '))
                 ?.slice('Idempotency-Key: '.length)
-            return { ...JSON.parse(args[args.indexOf('-d') + 1]), idempotencyKey }
+            const body = JSON.parse(args[args.indexOf('-d') + 1])
+            return { ...body, templateKey: body.template_key, idempotencyKey }
         }
         const { file, module } = FAKE_SDKS[sdk]
         for (const [path, source] of Object.entries(module)) {
@@ -95,6 +99,23 @@ describe('sendFromCodeSnippet', () => {
             'welcome-jane-distinct-id'
         )
     })
+
+    test.each<SendFromCodeSdk>(['node', 'python', 'curl'])(
+        'sends the longest template key the API takes from %s, with an idempotency key the API accepts that differs for another template key',
+        (sdk) => {
+            const templateKey = 'k'.repeat(256)
+
+            const sent = sentParams(sdk, sendFromCodeSnippet(sdk, { ...input(null), templateKey }).code)
+            const other = sentParams(
+                sdk,
+                sendFromCodeSnippet(sdk, { ...input(null), templateKey: 'password-reset' }).code
+            )
+
+            expect(sent.templateKey).toEqual(templateKey)
+            expect(sent.idempotencyKey).toEqual(expect.stringMatching(/^[!-~]{1,255}$/))
+            expect(sent.idempotencyKey).not.toEqual(other.idempotencyKey)
+        }
+    )
 
     test.each<SendFromCodeSdk>(['node', 'python', 'curl'])('sends no sender from %s without one', (sdk) => {
         expect(sentParams(sdk, sendFromCodeSnippet(sdk, input(null)).code)).not.toHaveProperty('from')

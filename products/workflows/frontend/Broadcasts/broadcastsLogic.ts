@@ -103,6 +103,17 @@ export function isBroadcastShaped(actions: FlowStep[] | null | undefined): boole
     )
 }
 
+/**
+ * Whether a workflow opens on the broadcast page. Any workflow id resolves on that route. An unowned workflow shaped
+ * like a broadcast opens there like one, matching the list; a workflow another product owns, or any other shape, does not.
+ */
+export function opensAsBroadcast(broadcast: Pick<HogFlowApi, 'origin_product' | 'actions'>): boolean {
+    if (broadcast.origin_product === 'broadcasts') {
+        return true
+    }
+    return !broadcast.origin_product && isBroadcastShaped(broadcast.actions as FlowStep[])
+}
+
 type FlowEdge = { from?: string; to?: string }
 
 export type BroadcastChannel = 'email' | 'push'
@@ -180,6 +191,42 @@ export function canMoveToDraft(
         // Even a broadcast's own graph can be edited elsewhere, and the wizard would save over it.
         canEditInWizard(broadcast.actions, broadcast.edges)
     )
+}
+
+/**
+ * Mirrors the server's lock: a broadcast is the fixed record of what it sent once a run is sending, or a run
+ * started and no schedule has a send still to come. Null batch jobs means they haven't loaded.
+ */
+export function isSentBroadcast(
+    broadcast: { origin_product?: string | null; schedules?: readonly Pick<HogFlowScheduleApi, 'status'>[] },
+    batchJobs: Pick<HogFlowBatchJobApi, 'status'>[] | null
+): boolean | null {
+    if (broadcast.origin_product !== 'broadcasts') {
+        return false
+    }
+    if (batchJobs === null) {
+        return null
+    }
+    if (batchJobs.some((job) => ['waiting', 'queued', 'active'].includes(job.status ?? ''))) {
+        return true
+    }
+    return batchJobs.length > 0 && !(broadcast.schedules ?? []).some((schedule) => schedule.status !== 'completed')
+}
+
+/** Send now deletes the schedule before it dispatches, and the server refuses a dispatch once a run exists. */
+export function sendNowDisabledReason(
+    originProduct: string | null | undefined,
+    batchJobs: Pick<HogFlowBatchJobApi, 'status'>[] | null
+): string | undefined {
+    if (originProduct !== 'broadcasts') {
+        return undefined
+    }
+    if (batchJobs === null) {
+        return "Checking this broadcast's past sends."
+    }
+    return batchJobs.length > 0
+        ? 'This broadcast already started sending. To send it now, send it again as a new broadcast.'
+        : undefined
 }
 
 const RUN_STATUS: Record<string, BroadcastRunStatus> = {

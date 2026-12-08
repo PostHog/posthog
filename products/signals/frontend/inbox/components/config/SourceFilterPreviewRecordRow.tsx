@@ -6,6 +6,8 @@ import { TZLabel } from 'lib/components/TZLabel'
 
 import type { SourceFilterPreviewRecordApi } from 'products/signals/frontend/generated/api.schemas'
 
+import { SourceFilterPreviewFailedConditions } from './SourceFilterPreviewFailedConditions'
+
 export interface SourceFilterPreviewRecordRowProps {
     record: SourceFilterPreviewRecordApi
     /** What one record of the source is called, such as "issue". */
@@ -28,19 +30,30 @@ export function SourceFilterPreviewRecordRow({ record, noun }: SourceFilterPrevi
             ) : record.identifier ? (
                 <span className="shrink-0 font-mono text-xs text-secondary">{record.identifier}</span>
             ) : null}
-            <span
-                className={clsx('min-w-0 flex-1 truncate text-sm', !record.title && 'text-muted')}
-                title={record.title ?? undefined}
-            >
-                {record.title ?? 'Untitled'}
-            </span>
+            <div className="flex min-w-0 flex-1 flex-col">
+                <span
+                    className={clsx('truncate text-sm', !record.title && 'text-muted')}
+                    title={record.title ?? undefined}
+                >
+                    {record.title ?? 'Untitled'}
+                </span>
+                <SourceFilterPreviewFailedConditions conditions={record.failed_conditions} />
+            </div>
             {record.malformed && (
                 <Tooltip
-                    title={`A field this filter uses holds a value that can't be read, so this ${noun} never passes.`}
+                    title="This item is excluded because it contains values that can't be parsed by the filter."
+                    openOnClick
                 >
-                    <LemonTag type="warning" size="small" className="shrink-0">
-                        Unreadable
-                    </LemonTag>
+                    <button
+                        type="button"
+                        className="shrink-0 cursor-pointer"
+                        aria-label={`Why this ${noun} is unreadable`}
+                        data-attr="signal-source-filter-preview-unreadable"
+                    >
+                        <LemonTag type="warning" size="small">
+                            Unreadable
+                        </LemonTag>
+                    </button>
                 </Tooltip>
             )}
             {record.created_at && (

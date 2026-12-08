@@ -1,6 +1,7 @@
 import { expectLogic } from 'kea-test-utils'
 import { HttpResponse } from 'msw'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { getPropertyDisplayInfo, playerMetaLogic } from 'scenes/session-recordings/player/player-meta/playerMetaLogic'
 import { sessionRecordingDataCoordinatorLogic } from 'scenes/session-recordings/player/sessionRecordingDataCoordinatorLogic'
@@ -87,6 +88,39 @@ describe('playerMetaLogic', () => {
             logic.actions.loadPropertiesForSessionsSuccess([{ id: metaId, properties: sessionProperties }])
 
             expect(countryItem()?.value).toBe(expected)
+        })
+    })
+
+    describe('startedFromEmail', () => {
+        it.each([
+            ['an email entry medium', { $entry_utm_medium: 'email' }, true],
+            ['an email entry medium in any case', { $entry_utm_medium: 'Email' }, true],
+            ['another entry medium', { $entry_utm_medium: 'cpc' }, false],
+            ['a medium that only contains email', { $entry_utm_medium: 'newsletter-email' }, false],
+            ['no entry medium', { $entry_utm_medium: null }, false],
+        ])('reads %s', async (_, sessionProperties: Record<string, unknown>, expected) => {
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: 'control' })
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/query/:kind': async ({ request }) => {
+                        const { query } = (await request.json()) as { query: { query?: string } }
+                        if (!query.query?.includes('$session_id as session_id')) {
+                            return [200, recordingEventsJson]
+                        }
+                        const columns = [...query.query.matchAll(/ as (\$?\w+)/g)].map(([, column]) => column)
+                        const row = columns.map((column) =>
+                            column === 'session_id' ? recordingMetaJson.id : (sessionProperties[column] ?? null)
+                        )
+                        return [200, { results: [row] }]
+                    },
+                },
+            })
+
+            await expectLogic(logic, () => {
+                sessionRecordingDataCoordinatorLogic(playerProps).actions.loadRecordingMeta()
+            }).toDispatchActions(['loadRecordingMetaSuccess', 'loadPropertiesForSessionsSuccess'])
+
+            expect(logic.values.startedFromEmail).toBe(expected)
         })
     })
 

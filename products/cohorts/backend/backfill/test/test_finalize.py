@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.event_usage import groups
 from posthog.tasks.calculate_cohort import finalize_cohort_backfill_runs
 
 from products.cohorts.backend.backfill.finalize import _STAMP_BY_KIND, FLAGS_CACHE_TASK, finalize_backfill_runs
@@ -30,6 +31,11 @@ from products.cohorts.backend.models.backfill import (
 )
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.dependencies import _behavioral_cohort_ids_key
+from products.cohorts.backend.models.team_access import RealtimeCohortLevel, RealtimeCohortTeamAccess
+from products.notifications.backend.facade.api import NotificationData, create_notification
+from products.notifications.backend.facade.testing import stored_notifications_for_team
+
+_BYTECODE = ["_H", 1, 32, "matched", 32, "event", 1, 1, 11]
 
 
 class TestFinalizerKindCoverage(SimpleTestCase):
@@ -55,6 +61,17 @@ class TestBackfillFinalizer(BaseTest):
         self.mock_celery_app = celery_patch.start()
         self.addCleanup(celery_patch.stop)
 
+        capture_patch = mock.patch("products.cohorts.backend.backfill.finalize.ph_scoped_capture")
+        self.capture = capture_patch.start().return_value.__enter__.return_value
+        self.addCleanup(capture_patch.stop)
+
+    def _ready_events(self) -> list[dict]:
+        return [
+            call.kwargs["properties"]
+            for call in self.capture.call_args_list
+            if call.kwargs["event"] == "cohort realtime ready"
+        ]
+
     def _behavioral_filters(self) -> dict:
         return {
             "properties": {
@@ -65,7 +82,8 @@ class TestBackfillFinalizer(BaseTest):
                         "key": "$pageview",
                         "event_type": "events",
                         "value": "performed_event_multiple",
-                        "conditionHash": "same-condition-hash",
+                        "conditionHash": "same-condition00",
+                        "bytecode": _BYTECODE,
                         "time_value": 7,
                         "time_interval": "day",
                         "operator": "gte",
@@ -76,7 +94,8 @@ class TestBackfillFinalizer(BaseTest):
                         "key": "email",
                         "value": ["person@example.com"],
                         "operator": "exact",
-                        "conditionHash": "person-condition-hash",
+                        "conditionHash": "person-condition",
+                        "bytecode": _BYTECODE,
                     },
                 ],
             }
@@ -117,6 +136,14 @@ class TestBackfillFinalizer(BaseTest):
             # must refuse and supersede instead of opening readiness on a stale backfill.
             rows.update(reconcile_completed_at=now)
             Cohort.objects.filter(id=cohort.id).update(behavioral_filters_shape_hash="diverged-after-reconcile")
+        elif outcome == "completed_already_ready":
+            rows.update(reconcile_completed_at=now)
+            Cohort.objects.filter(id=cohort.id).update(
+                last_backfill_events_at=now, last_backfill_person_properties_at=now
+            )
+        elif outcome == "completed_malformed_definition":
+            rows.update(reconcile_completed_at=now)
+            Cohort.objects.filter(id=cohort.id).update(filters={"properties": {"type": "AND", "values": 3}})
         elif outcome == "shortfall":
             rows.update(error="markers short, retryable")
         elif outcome == "missing_outcome":
@@ -167,6 +194,13 @@ class TestBackfillFinalizer(BaseTest):
             # terminalize it on incomplete information.
             ("missing_outcome_holds", ["missing_outcome"], CohortBackfillRunStatus.RECONCILING, []),
             ("mixed_held_still_stamps", ["completed", "shortfall"], CohortBackfillRunStatus.RECONCILING, [0]),
+            ("ratifies_a_stamp_already_set", ["completed_already_ready"], CohortBackfillRunStatus.COMPLETED, [0]),
+            (
+                "malformed_definition_supersedes",
+                ["completed_malformed_definition"],
+                CohortBackfillRunStatus.SUPERSEDED,
+                [],
+            ),
         ]
     )
     def test_outcome_matrix(
@@ -186,6 +220,7 @@ class TestBackfillFinalizer(BaseTest):
             sorted(call.kwargs["cohort_id"] for call in ready_receiver.call_args_list),
             sorted(cohorts[index].pk for index in stamped_indices),
         )
+        self.assertEqual(self._ready_events(), [])
         for index, cohort in enumerate(cohorts):
             cohort.refresh_from_db()
             participation = CohortBackfillRunCohort.objects.for_team(self.team.id).get(run=run, cohort=cohort)
@@ -255,6 +290,7 @@ class TestBackfillFinalizer(BaseTest):
         self.assertIsNone(person_cohorts[0].last_backfill_events_at)
         self.assertFalse(behavioral_cohorts[0].is_flag_compatible)
         self.assertFalse(person_cohorts[0].is_flag_compatible)
+        self.assertEqual(self._ready_events(), [])
 
     def test_mixed_cohort_earns_both_stamps_from_two_runs_on_one_cohort(self) -> None:
         # The production shape `cohort_bfr_active_team_kind_uq` permits: one mixed cohort reached by
@@ -274,6 +310,234 @@ class TestBackfillFinalizer(BaseTest):
         self.assertIsNotNone(cohorts[0].last_backfill_events_at)
         self.assertIsNotNone(cohorts[0].last_backfill_person_properties_at)
         self.assertTrue(cohorts[0].is_flag_compatible)
+        self.assertEqual(
+            self._ready_events(),
+            [
+                {
+                    "cohort_id": cohorts[0].pk,
+                    "trigger_kind": CohortBackfillTrigger.TEAM_ENABLEMENT,
+                    "seconds_since_run_created": mock.ANY,
+                }
+            ],
+        )
+
+    def _turned_on_cohort_missing_only_its_events_stamp(self) -> tuple[CohortBackfillRun, Cohort]:
+        run, cohorts = self._make_run(["completed"], scope=CohortBackfillScope.COHORT)
+        now = timezone.now()
+        CohortBackfillRun.objects.for_team(self.team.id).filter(id=run.id).update(
+            created_at=now - timedelta(minutes=10)
+        )
+        Cohort.objects.filter(id=cohorts[0].id).update(
+            realtime_enabled_at=now - timedelta(hours=1), last_backfill_person_properties_at=now - timedelta(hours=2)
+        )
+        run.refresh_from_db()
+        return run, cohorts[0]
+
+    @parameterized.expand(
+        [
+            ("serving_team_reports", RealtimeCohortLevel.SERVING, True),
+            ("processing_team_stays_silent", RealtimeCohortLevel.PROCESSING, False),
+        ]
+    )
+    @override_settings(REALTIME_COHORT_TEAM_ALLOWLIST="none")
+    def test_first_build_reports_the_time_since_turn_on(
+        self, _name: str, level: RealtimeCohortLevel, reports: bool
+    ) -> None:
+        RealtimeCohortTeamAccess.objects.create(team_id=self.team.id, level=level, purpose="beta")
+        run, cohort = self._turned_on_cohort_missing_only_its_events_stamp()
+
+        finalize_backfill_runs()
+
+        cohort.refresh_from_db()
+        assert cohort.last_backfill_events_at is not None and cohort.realtime_enabled_at is not None
+        expected = mock.call(
+            distinct_id=str(self.team.uuid),
+            event="cohort realtime ready",
+            properties={
+                "cohort_id": cohort.pk,
+                "trigger_kind": CohortBackfillTrigger.COHORT_CREATED,
+                "seconds_since_run_created": (cohort.last_backfill_events_at - run.created_at).total_seconds(),
+                "seconds_since_turn_on": (cohort.last_backfill_events_at - cohort.realtime_enabled_at).total_seconds(),
+            },
+            groups=groups(team=self.team),
+        )
+        self.assertEqual(self.capture.call_args_list, [expected] if reports else [])
+
+    @parameterized.expand(
+        [
+            ("capture", "products.cohorts.backend.backfill.finalize.ph_scoped_capture"),
+            ("readiness_lookup", "products.cohorts.backend.models.cohort.team_honors_readiness_stamps"),
+        ]
+    )
+    def test_a_failing_ready_event_keeps_the_stamp(self, _name: str, target: str) -> None:
+        run, cohort = self._turned_on_cohort_missing_only_its_events_stamp()
+
+        with (
+            mock.patch(target, side_effect=RuntimeError("unavailable")),
+            mock.patch("products.cohorts.backend.backfill.finalize.logger") as mock_logger,
+        ):
+            result = finalize_backfill_runs()
+
+        run.refresh_from_db()
+        cohort.refresh_from_db()
+        mock_logger.exception.assert_called_once_with("cohort_backfill_finalizer_ready_event_failed", cohorts=1)
+        self.assertEqual(result.errored, 0)
+        self.assertEqual(run.status, CohortBackfillRunStatus.COMPLETED)
+        self.assertIsNotNone(cohort.last_backfill_events_at)
+
+    def _waiting_for(self, cohort: Cohort) -> Cohort:
+        Cohort.objects.filter(id=cohort.id).update(realtime_ready_notify_user_id=self.user.id)
+        cohort.refresh_from_db()
+        return cohort
+
+    def _notifications_enabled(self) -> mock._patch:
+        return mock.patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda flag, *a, **kw: flag == "real-time-notifications"
+        )
+
+    def test_tells_the_person_who_turned_realtime_on_once_flags_can_target_the_cohort_but_not_one_made_static(
+        self,
+    ) -> None:
+        _run, cohort = self._turned_on_cohort_missing_only_its_events_stamp()
+        Cohort.objects.filter(id=cohort.id).update(name="Weekly " * 20)
+        self._waiting_for(cohort)
+        made_static = Cohort.objects.create(
+            team=self.team,
+            cohort_type=CohortType.REALTIME,
+            is_static=True,
+            realtime_enabled_at=timezone.now(),
+            filters=self._behavioral_filters(),
+            realtime_ready_notify_user_id=self.user.id,
+        )
+
+        with self._notifications_enabled():
+            finalize_backfill_runs()
+
+        cohort.refresh_from_db()
+        made_static.refresh_from_db()
+        self.assertIsNone(cohort.realtime_ready_notify_user_id)
+        self.assertEqual(made_static.realtime_ready_notify_user_id, self.user.id)
+        self.assertEqual(
+            [
+                (n.notification_type, n.title, n.resolved_user_ids, n.resource_id, n.source_url)
+                for n in stored_notifications_for_team(self.team.id)
+            ],
+            [
+                (
+                    "cohort_realtime_ready",
+                    f"Cohort ready: {('Weekly ' * 20)[:85]}…",
+                    [self.user.id],
+                    str(cohort.id),
+                    f"/project/{self.team.project_id}/cohorts/{cohort.id}",
+                )
+            ],
+        )
+
+    def test_waits_for_the_cohorts_it_includes_before_telling_anyone(self) -> None:
+        included_run, (included,) = self._make_run(["completed"], scope=CohortBackfillScope.COHORT, observed=False)
+        filters = self._behavioral_filters()
+        filters["properties"]["values"].append({"type": "cohort", "key": "id", "value": included.id})
+        outer = Cohort.objects.create(
+            team=self.team,
+            cohort_type=CohortType.REALTIME,
+            realtime_enabled_at=timezone.now(),
+            filters=filters,
+            realtime_ready_notify_user_id=self.user.id,
+        )
+        ensure_filters_shape_hash(outer)
+        outer.refresh_from_db()
+        self._make_run(["completed"], scope=CohortBackfillScope.COHORT, cohorts=[outer])
+        stamped = timezone.now()
+        Cohort.objects.filter(id__in=[outer.id, included.id]).update(last_backfill_person_properties_at=stamped)
+
+        with self._notifications_enabled():
+            finalize_backfill_runs()
+            outer.refresh_from_db()
+            self.assertIsNotNone(outer.last_backfill_events_at)
+            self.assertEqual(stored_notifications_for_team(self.team.id), [])
+
+            CohortBackfillRun.objects.for_team(self.team.id).filter(id=included_run.id).update(
+                reconcile_observed_at=timezone.now()
+            )
+            finalize_backfill_runs()
+
+        outer.refresh_from_db()
+        self.assertIsNone(outer.realtime_ready_notify_user_id)
+        self.assertEqual([n.resource_id for n in stored_notifications_for_team(self.team.id)], [str(outer.id)])
+
+    def test_a_send_that_raises_does_not_stop_the_next_cohort_from_being_told(self) -> None:
+        _run, cohorts = self._make_run(["completed", "completed"])
+        Cohort.objects.filter(id__in=[each.id for each in cohorts]).update(
+            last_backfill_person_properties_at=timezone.now(), realtime_ready_notify_user_id=self.user.id
+        )
+        sends: list[str | None] = []
+
+        def first_send_raises(data: NotificationData) -> object:
+            sends.append(data.resource_id)
+            if len(sends) == 1:
+                raise RuntimeError("unavailable")
+            return create_notification(data)
+
+        with (
+            self._notifications_enabled(),
+            mock.patch("products.cohorts.backend.backfill.finalize.create_notification", side_effect=first_send_raises),
+        ):
+            finalize_backfill_runs()
+
+        recipients = {
+            str(cohort_id): user_id
+            for cohort_id, user_id in Cohort.objects.filter(id__in=[each.id for each in cohorts]).values_list(
+                "id", "realtime_ready_notify_user_id"
+            )
+        }
+        self.assertEqual(recipients, {sends[0]: self.user.id, sends[1]: None})
+        self.assertEqual([n.resource_id for n in stored_notifications_for_team(self.team.id)], [sends[1]])
+
+    def test_a_turn_on_that_commits_during_the_send_keeps_its_recipient(self) -> None:
+        _run, cohort = self._turned_on_cohort_missing_only_its_events_stamp()
+        self._waiting_for(cohort)
+        turned_on_again_at = timezone.now()
+
+        def turn_on_again_during_the_send(data: NotificationData) -> object:
+            Cohort.objects.filter(id=cohort.id).update(
+                realtime_enabled_at=turned_on_again_at, realtime_ready_notify_user_id=self.user.id
+            )
+            return create_notification(data)
+
+        with (
+            self._notifications_enabled(),
+            mock.patch(
+                "products.cohorts.backend.backfill.finalize.create_notification",
+                side_effect=turn_on_again_during_the_send,
+            ),
+        ):
+            finalize_backfill_runs()
+
+        cohort.refresh_from_db()
+        self.assertEqual(
+            (cohort.realtime_enabled_at, cohort.realtime_ready_notify_user_id), (turned_on_again_at, self.user.id)
+        )
+
+    @parameterized.expand(
+        [
+            ("raises_and_keeps_the_recipient_for_a_later_pass", RuntimeError("unavailable"), True),
+            ("is_dropped_and_clears_the_recipient", lambda *a, **kw: False, False),
+        ]
+    )
+    def test_a_notification_that_is_not_sent_keeps_the_stamp_and_the_ready_event(
+        self, _name: str, flag_check: object, keeps_recipient: bool
+    ) -> None:
+        _run, cohort = self._turned_on_cohort_missing_only_its_events_stamp()
+        self._waiting_for(cohort)
+
+        with mock.patch("posthoganalytics.feature_enabled", side_effect=flag_check):
+            finalize_backfill_runs()
+
+        cohort.refresh_from_db()
+        self.assertIsNotNone(cohort.last_backfill_events_at)
+        self.assertEqual([event["cohort_id"] for event in self._ready_events()], [cohort.id])
+        self.assertEqual(stored_notifications_for_team(self.team.id), [])
+        self.assertEqual(cohort.realtime_ready_notify_user_id, self.user.id if keeps_recipient else None)
 
     @override_settings(BEHAVIORAL_BACKFILL_PERSON_READINESS_ENABLED=False)
     def test_person_run_is_held_not_superseded_while_the_readiness_gate_is_off(self) -> None:

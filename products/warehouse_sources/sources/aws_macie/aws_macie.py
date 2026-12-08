@@ -6,7 +6,6 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
-from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from botocore.loaders import Loader
@@ -14,18 +13,20 @@ from botocore.model import ServiceModel
 from botocore.serialize import create_serializer
 
 from products.warehouse_sources.sources.aws_macie.settings import (
-    BUCKET_PAGE_SIZE,
     ERROR_MESSAGES,
     MACIE_API_VERSION,
     MACIE_ENDPOINTS,
     USAGE_TIME_RANGE,
+    MacieParent,
 )
 from products.warehouse_sources.sources.sdk import (
     BoundedRetry,
     SourceResponse,
+    aws_redact_values,
     frozen,
     make_tracked_session,
     probe_status_message,
+    sign_aws_request,
 )
 
 if TYPE_CHECKING:
@@ -38,7 +39,8 @@ class AwsMacieResumeConfig:
     next_token: str | None = None
     since_ms: int | None = None
     completed: bool = False
-    # The bucket ARNs of the page in progress, so a resume does not re-fetch a page that changed.
+    # The parent ids (bucket ARNs for bucket tables) of the page in progress,
+    # so a resume does not re-fetch a page that changed.
     bucket_arns: tuple[str, ...] = ()
     bucket_offset: int = 0
     bucket_page_token: str | None = None
@@ -52,12 +54,10 @@ class AwsMacieError(Exception):
 
 
 class AwsMacieClient:
-    def __init__(self, config: AwsMacieSourceConfig, api_version: str | None = None) -> None:
+    def __init__(self, config: AwsMacieSourceConfig, credentials: Credentials, api_version: str | None = None) -> None:
         version = api_version or MACIE_API_VERSION
         if version != MACIE_API_VERSION:
             raise ValueError(f"Unsupported AWS Macie API version: {version}")
-        if not config.aws_access_key_id or not config.aws_secret_access_key:
-            raise ValueError("Enter both an AWS access key ID and a secret access key.")
         if not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", config.region):
             raise ValueError("Enter an AWS region, such as us-east-1.")
         self.region = config.region
@@ -65,11 +65,7 @@ class AwsMacieClient:
         self._url = f"https://macie2.{self.region}.{suffix}"
         self._model = ServiceModel(Loader().load_service_model("macie2", "service-2", api_version=version))
         self._serializer = create_serializer(self._model.protocol)
-        self._signer = SigV4Auth(
-            Credentials(config.aws_access_key_id, config.aws_secret_access_key, config.aws_session_token or None),
-            "macie2",
-            self.region,
-        )
+        self._credentials = credentials
         self._session = make_tracked_session(
             retry=BoundedRetry(
                 total=3,
@@ -78,11 +74,7 @@ class AwsMacieClient:
                 allowed_methods=frozenset({"GET", "POST"}),
                 raise_on_status=False,
             ),
-            redact_values=tuple(
-                value
-                for value in (config.aws_access_key_id, config.aws_secret_access_key, config.aws_session_token)
-                if value
-            ),
+            redact_values=aws_redact_values(credentials),
         )
 
     def close(self) -> None:
@@ -96,7 +88,7 @@ class AwsMacieClient:
         request = AWSRequest(
             method=serialized["method"], url=url, data=serialized["body"], headers=serialized["headers"]
         )
-        self._signer.add_auth(request)
+        sign_aws_request(request, self._credentials, "macie2", self.region)
         response = self._session.request(
             serialized["method"],
             url,
@@ -130,6 +122,9 @@ def timestamp(value: dt.datetime | str) -> dt.datetime:
 def normalize_row(endpoint: str, item: dict[str, Any], region: str) -> dict[str, Any]:
     row = {re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key).lower(): value for key, value in item.items()}
     row["region"] = region
+    if endpoint == "classification_scopes":
+        excludes = (row.pop("s3", None) or {}).get("excludes") or {}
+        row["excluded_bucket_names"] = excludes.get("bucketNames") or []
     for column in MACIE_ENDPOINTS[endpoint].timestamp_columns:
         if row.get(column) is not None:
             row[column] = timestamp(row[column])
@@ -150,32 +145,36 @@ def list_payload(endpoint: str, since_ms: int | None, page_size: int | None) -> 
     return payload
 
 
-def bucket_page_payload(page_token: str | None, page_size: int = BUCKET_PAGE_SIZE) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "maxResults": page_size,
-        "sortCriteria": {"attributeName": "bucketName", "orderBy": "ASC"},
-    }
+def parent_page_payload(parent: MacieParent, page_token: str | None, page_size: int | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    if parent.page_size is not None:
+        payload["maxResults"] = page_size or parent.page_size
+    if parent.sort_by:
+        payload["sortCriteria"] = {"attributeName": parent.sort_by, "orderBy": "ASC"}
     if page_token:
         payload["nextToken"] = page_token
     return payload
 
 
-def request_bucket_profile(
-    client: AwsMacieClient, endpoint: str, bucket_arn: str, next_token: str | None, page_size: int | None
+def request_child(
+    client: AwsMacieClient, endpoint: str, parent_id: str, next_token: str | None, page_size: int | None
 ) -> dict[str, Any]:
-    payload = {"resourceArn": bucket_arn, **list_payload(endpoint, None, page_size)}
+    setting = MACIE_ENDPOINTS[endpoint]
+    assert setting.parent is not None
+    payload = {setting.parent.child_param: parent_id, **list_payload(endpoint, None, page_size)}
     if next_token:
         payload["nextToken"] = next_token
     try:
-        return client.request(MACIE_ENDPOINTS[endpoint].operation, payload)
+        return client.request(setting.operation, payload)
     except AwsMacieError as error:
-        # Macie has no profile for a bucket until automated discovery analyzes it.
+        # Macie has no profile for a bucket until automated discovery analyzes it,
+        # and an identifier or scope can be deleted after the list call.
         if error.code == "ResourceNotFoundException":
             return {}
         raise
 
 
-def get_bucket_rows(
+def get_fan_out_rows(
     client: AwsMacieClient,
     endpoint: str,
     manager: ResumableSourceManager[AwsMacieResumeConfig],
@@ -183,28 +182,30 @@ def get_bucket_rows(
     region: str,
 ) -> Iterator[list[dict[str, Any]]]:
     setting = MACIE_ENDPOINTS[endpoint]
-    bucket_arns = list(state.bucket_arns)
+    parent = setting.parent
+    assert parent is not None
+    parent_ids = list(state.bucket_arns)
     offset, child_token = state.bucket_offset, state.next_token
-    # With saved bucket ARNs this is the token after that page, otherwise the token of the page to fetch.
+    # With saved parent ids this is the token after that page, otherwise the token of the page to fetch.
     page_token = state.bucket_page_token
-    page_loaded = bool(bucket_arns)
+    page_loaded = bool(parent_ids)
     while True:
         if page_loaded:
             next_page_token = page_token
         else:
             manager.save_state(AwsMacieResumeConfig(bucket_page_token=page_token))
             manager.safe_point()
-            page = client.request("DescribeBuckets", bucket_page_payload(page_token))
+            page = client.request(parent.operation, parent_page_payload(parent, page_token))
             next_page_token = page.get("nextToken") or None
             if next_page_token and next_page_token == page_token:
                 raise AwsMacieError("RepeatedPaginationToken", "AWS returned the same page token twice.")
-            bucket_arns = [bucket["bucketArn"] for bucket in page.get("buckets") or [] if bucket.get("bucketArn")]
+            parent_ids = [item[parent.id_key] for item in page.get(parent.result_key) or [] if item.get(parent.id_key)]
             offset, child_token = 0, None
         page_loaded = False
-        for index in range(offset, len(bucket_arns)):
-            bucket_arn = bucket_arns[index]
+        for index in range(offset, len(parent_ids)):
+            parent_id = parent_ids[index]
             while True:
-                response = request_bucket_profile(client, endpoint, bucket_arn, child_token, setting.page_size)
+                response = request_child(client, endpoint, parent_id, child_token, setting.page_size)
                 if setting.result_key:
                     items = response.get(setting.result_key) or []
                     next_token = response.get("nextToken") or None
@@ -212,11 +213,13 @@ def get_bucket_rows(
                     items, next_token = ([response] if response else []), None
                 if next_token and next_token == child_token:
                     raise AwsMacieError("RepeatedPaginationToken", "AWS returned the same page token twice.")
-                rows = [{**normalize_row(endpoint, item, region), "bucket_arn": bucket_arn} for item in items]
-                if next_token or index + 1 < len(bucket_arns):
+                rows = [normalize_row(endpoint, item, region) for item in items]
+                if parent.parent_column:
+                    rows = [{**row, parent.parent_column: parent_id} for row in rows]
+                if next_token or index + 1 < len(parent_ids):
                     resume = AwsMacieResumeConfig(
                         next_token=next_token,
-                        bucket_arns=tuple(bucket_arns),
+                        bucket_arns=tuple(parent_ids),
                         bucket_offset=index if next_token else index + 1,
                         bucket_page_token=next_page_token,
                     )
@@ -240,6 +243,7 @@ def get_bucket_rows(
 
 def get_rows(
     config: AwsMacieSourceConfig,
+    credentials: Credentials,
     endpoint: str,
     manager: ResumableSourceManager[AwsMacieResumeConfig],
     since: dt.datetime | str | None,
@@ -251,10 +255,10 @@ def get_rows(
         state = AwsMacieResumeConfig(since_ms=int(timestamp(since).timestamp() * 1000) if since is not None else None)
     if state.completed:
         return
-    client = AwsMacieClient(config, api_version)
+    client = AwsMacieClient(config, credentials, api_version)
     try:
-        if setting.per_bucket:
-            yield from get_bucket_rows(client, endpoint, manager, state, config.region)
+        if setting.parent:
+            yield from get_fan_out_rows(client, endpoint, manager, state, config.region)
             return
         while True:
             payload = list_payload(endpoint, state.since_ms, setting.page_size)
@@ -287,23 +291,28 @@ def get_rows(
 
 
 def validate_credentials(
-    config: AwsMacieSourceConfig, schema_name: str | None = None, api_version: str | None = None
+    config: AwsMacieSourceConfig,
+    credentials: Credentials,
+    schema_name: str | None = None,
+    api_version: str | None = None,
 ) -> tuple[bool, str | None]:
     endpoint = schema_name or "findings"
     if endpoint not in MACIE_ENDPOINTS:
         return False, f"Unknown AWS Macie table: {endpoint}"
     try:
-        client = AwsMacieClient(config, api_version)
+        client = AwsMacieClient(config, credentials, api_version)
     except ValueError as error:
         return False, str(error)
     try:
-        if MACIE_ENDPOINTS[endpoint].per_bucket:
-            buckets = client.request("DescribeBuckets", bucket_page_payload(None, 1)).get("buckets") or []
-            if buckets and buckets[0].get("bucketArn"):
+        parent = MACIE_ENDPOINTS[endpoint].parent
+        if parent:
+            items = client.request(parent.operation, parent_page_payload(parent, None, 1)).get(parent.result_key) or []
+            if items and items[0].get(parent.id_key):
                 page_size = 1 if MACIE_ENDPOINTS[endpoint].page_size else None
-                request_bucket_profile(client, endpoint, buckets[0]["bucketArn"], None, page_size)
+                request_child(client, endpoint, items[0][parent.id_key], None, page_size)
             return True, None
-        page = client.request(MACIE_ENDPOINTS[endpoint].operation, list_payload(endpoint, None, 1))
+        page_size = 1 if MACIE_ENDPOINTS[endpoint].page_size else None
+        page = client.request(MACIE_ENDPOINTS[endpoint].operation, list_payload(endpoint, None, page_size))
         if schema_name == "findings" and page.get("findingIds"):
             client.request("GetFindings", {"findingIds": page["findingIds"][:1]})
     except AwsMacieError as error:
@@ -323,6 +332,7 @@ def validate_credentials(
 
 def aws_macie_source(
     config: AwsMacieSourceConfig,
+    credentials: Credentials,
     endpoint: str,
     manager: ResumableSourceManager[AwsMacieResumeConfig],
     since: dt.datetime | str | None = None,
@@ -332,7 +342,7 @@ def aws_macie_source(
         raise ValueError(f"Unknown AWS Macie table: {endpoint}")
     return SourceResponse(
         name=endpoint,
-        items=lambda: get_rows(config, endpoint, manager, since, api_version),
+        items=lambda: get_rows(config, credentials, endpoint, manager, since, api_version),
         primary_keys=list(MACIE_ENDPOINTS[endpoint].primary_keys),
         # GetFindings can return details in a different order from ListFindings.
         # "desc" saves the watermark once at job end, so unordered rows cannot strand older ones.

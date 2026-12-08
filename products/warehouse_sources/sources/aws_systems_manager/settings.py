@@ -13,8 +13,14 @@ class SystemsManagerEndpoint:
     page_size: int = 50
     probe_size: int = 1
     timestamps: tuple[str, ...] = ()
+    # Top-level keys whose maps have dynamic keys, kept whole as one JSON column.
+    json_columns: tuple[str, ...] = ()
+    # Timestamp keys inside the items of a top-level list, which flattening leaves as they are.
+    list_item_timestamps: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # Endpoint whose rows supply the required identifiers for each request to this one.
     parent: str | None = None
+    # Hard stop for the pages read for one parent row, so one large parent cannot hold the sync.
+    max_pages_per_parent: int | None = None
 
 
 ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
@@ -144,7 +150,45 @@ ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
         description="Events that changed OpsItems, with the event source, detail, and creation time.",
         timestamps=("created_time",),
     ),
+    "commands": SystemsManagerEndpoint(
+        operation="ListCommands",
+        result_key="Commands",
+        primary_key=("region", "command_id"),
+        description="Run Command requests from the past 30 days with the document, targets, status, and counts of targeted, completed, and failed nodes. The parameters include the script text of shell commands, so this table is off by default.",
+        timestamps=("requested_date_time", "expires_after"),
+        json_columns=("Parameters",),
+    ),
+    "command_invocations": SystemsManagerEndpoint(
+        operation="ListCommandInvocations",
+        result_key="CommandInvocations",
+        primary_key=("region", "command_id", "instance_id"),
+        description="Run Command results from the past 30 days for each target node, with status and the start, end, response code, and output of each plugin. The output can include values that scripts print, so this table is off by default.",
+        timestamps=("requested_date_time",),
+        list_item_timestamps=(("CommandPlugins", ("ResponseStartDateTime", "ResponseFinishDateTime")),),
+    ),
+    "automation_executions": SystemsManagerEndpoint(
+        operation="DescribeAutomationExecutions",
+        result_key="AutomationExecutionMetadataList",
+        primary_key=("region", "automation_execution_id"),
+        description="Automation runbook executions from the past 30 days with status, start and end times, and the failure message.",
+        timestamps=("execution_start_time", "execution_end_time", "scheduled_time"),
+        json_columns=("Outputs",),
+    ),
+    "automation_step_executions": SystemsManagerEndpoint(
+        operation="DescribeAutomationStepExecutions",
+        result_key="StepExecutions",
+        primary_key=("region", "automation_execution_id", "step_execution_id"),
+        description="Steps of each Automation execution from the past 30 days with action, status, start and end times, and failure details. Each sync sends one or more requests for each execution, so this table is off by default.",
+        timestamps=("execution_start_time", "execution_end_time"),
+        json_columns=("Inputs", "Outputs", "OverriddenParameters", "FailureDetails"),
+        parent="automation_executions",
+        max_pages_per_parent=100,
+    ),
 }
+
+# Command parameters and output can hold script text and printed secrets. Step executions send one request
+# series for each Automation execution in the 30-day history, which is slow for busy accounts.
+OFF_BY_DEFAULT = frozenset({"commands", "command_invocations", "automation_step_executions"})
 
 # Ended sessions first, so a session that ends between the two requests cannot appear twice under one key.
 SESSION_STATES = ("History", "Active")
@@ -154,7 +198,13 @@ EXCLUDED_INVENTORY_TYPES = frozenset({"AWS:InstanceInformation", "AWS:Compliance
 
 # A parent can disappear between listing it and reading its children.
 MISSING_PARENT_ERRORS = frozenset(
-    {"AssociationDoesNotExist", "AssociationExecutionDoesNotExist", "InvalidInstanceId", "InvalidResourceId"}
+    {
+        "AssociationDoesNotExist",
+        "AssociationExecutionDoesNotExist",
+        "AutomationExecutionNotFoundException",
+        "InvalidInstanceId",
+        "InvalidResourceId",
+    }
 )
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {}
@@ -171,3 +221,28 @@ ERROR_MESSAGES = {
     "SubscriptionRequiredException": "Enable AWS Systems Manager for this account and region, then try again.",
     "OptInRequired": "Enable AWS Systems Manager for this account and region, then try again.",
 }
+
+
+# The IAM actions this source calls. A role session can use only these.
+AWS_SESSION_ACTIONS = (
+    "ssm:DescribeAssociationExecutionTargets",
+    "ssm:DescribeAssociationExecutions",
+    "ssm:DescribeAutomationExecutions",
+    "ssm:DescribeAutomationStepExecutions",
+    "ssm:DescribeInstanceInformation",
+    "ssm:DescribeInstancePatchStates",
+    "ssm:DescribeInstancePatches",
+    "ssm:DescribeOpsItems",
+    "ssm:DescribePatchBaselines",
+    "ssm:DescribeSessions",
+    "ssm:GetInventory",
+    "ssm:GetInventorySchema",
+    "ssm:ListAssociations",
+    "ssm:ListCommandInvocations",
+    "ssm:ListCommands",
+    "ssm:ListComplianceItems",
+    "ssm:ListDocuments",
+    "ssm:ListInventoryEntries",
+    "ssm:ListOpsItemEvents",
+    "ssm:ListResourceComplianceSummaries",
+)

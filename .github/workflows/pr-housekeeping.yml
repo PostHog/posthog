@@ -15,7 +15,7 @@ on:
 # recomputes impacted targets, and a title edit landing behind it would
 # otherwise cancel that recompute and leave the stale upload in place.
 concurrency:
-    group: pr-housekeeping-${{ github.event.action }}${{ github.event.changes.base && '-base' || '' }}-${{ github.event.pull_request.number }}
+    group: pr-housekeeping-${{ github.event.action }}${{ github.event.changes.base && '-base' || '' }}${{ github.event.changes.body && '-body' || '' }}-${{ github.event.pull_request.number }}
     cancel-in-progress: true
 
 # Parent defaults stay read-only; jobs that need more request it explicitly.
@@ -24,13 +24,18 @@ permissions:
     pull-requests: read
 
 jobs:
-    lint-pr:
+    pr-metadata:
         # The merge queue opens its own PR per batch, titled after the branch
         # (trunk-merge/pr-70624/<uuid>), which can never satisfy Conventional
         # Commits. The title that matters was already validated on the PR being
         # queued, so checking the queue's copy only fails its run.
-        if: contains(fromJSON('["opened", "edited", "synchronize"]'), github.event.action) && !startsWith(github.head_ref, 'trunk-merge/')
+        if: >-
+            contains(fromJSON('["opened", "edited", "synchronize", "reopened", "ready_for_review"]'), github.event.action)
+            && !startsWith(github.head_ref, 'trunk-merge/')
         uses: ./.github/workflows/pr-updated.yml
+        permissions:
+            contents: read
+            pull-requests: write
 
     turbo:
         if: contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action)
@@ -42,6 +47,15 @@ jobs:
         # Its own changes job skips the work when the diff does not touch the app.
         if: contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action)
         uses: ./.github/workflows/mobile-ci.yml
+        secrets:
+            GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY: ${{ secrets.GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY }}
+
+    lint-workflows:
+        name: Lint workflows
+        if: >-
+            contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action)
+            || (github.event.action == 'edited' && github.event.changes.base != null)
+        uses: ./.github/workflows/ci-lint-workflows.yml
         secrets:
             GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY: ${{ secrets.GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY }}
 
@@ -104,7 +118,7 @@ jobs:
     pr-opened:
         # The queue's PR is authored by the Trunk bot, so assigning it and
         # nudging about the git email has nobody to reach.
-        if: contains(fromJSON('["opened", "ready_for_review"]'), github.event.action) && !startsWith(github.head_ref, 'trunk-merge/')
+        if: github.event.action == 'opened' && !startsWith(github.head_ref, 'trunk-merge/')
         uses: ./.github/workflows/pr-opened.yml
         permissions:
             pull-requests: write

@@ -13,8 +13,10 @@ from requests import Session
 from products.warehouse_sources.sources.calendly.settings import (
     CALENDLY_ENDPOINTS,
     CALENDLY_WEBHOOK_EVENTS,
+    ORGANIZATION_UUID_PLACEHOLDER,
     PAGE_SIZE,
     PARENT_URI_PARAM_FIELD,
+    PARENT_USER_URI_PARAM_FIELD,
     PARENT_UUID_FIELD,
     WEBHOOK_SCHEMA_NAMES,
     CalendlyEndpointConfig,
@@ -152,9 +154,10 @@ def _with_parent_lookup_fields(row: dict[str, Any]) -> dict[str, Any]:
 
     `process_parent_data_item` formats the path without escaping, so both variants are prepared
     here: the trailing UUID for `/scheduled_events/{uuid}/invitees`, and a percent-encoded URI for
-    the children that take the parent URI as a query param. A row whose URI yields no segment
-    keeps the key absent, so the fan-out fails with the framework's named-field error rather than
-    requesting a malformed path.
+    the children that take the parent URI as a query param. An organization membership also gets
+    its embedded user's URI encoded the same way. A row whose URI yields no segment keeps the key
+    absent, so the fan-out fails with the framework's named-field error rather than requesting a
+    malformed path.
     """
     uri = row.get("uri")
     if isinstance(uri, str):
@@ -162,6 +165,9 @@ def _with_parent_lookup_fields(row: dict[str, Any]) -> dict[str, Any]:
         if segment:
             row[PARENT_UUID_FIELD] = segment
         row[PARENT_URI_PARAM_FIELD] = quote(uri, safe="")
+    user = row.get("user")
+    if isinstance(user, dict) and isinstance(user.get("uri"), str):
+        row[PARENT_USER_URI_PARAM_FIELD] = quote(user["uri"], safe="")
     return row
 
 
@@ -172,11 +178,13 @@ def _dependent_rows(
     assert config.fanout is not None
     parent_config = CALENDLY_ENDPOINTS[config.fanout.parent_name]
     organization = get_current_organization(token, base_url) if parent_config.scope_param == "organization" else None
-    child_endpoint_extra: Endpoint = (
-        {"paginator": "single_page", "data_selector": "resource"}
-        if config.single_resource
-        else {"paginator": _paginator(), "data_selector": "collection"}
-    )
+    child_endpoint_extra: Endpoint
+    if config.single_resource:
+        child_endpoint_extra = {"paginator": "single_page", "data_selector": "resource"}
+    elif config.single_page:
+        child_endpoint_extra = {"paginator": "single_page", "data_selector": "collection"}
+    else:
+        child_endpoint_extra = {"paginator": _paginator(), "data_selector": "collection"}
 
     return build_dependent_resource(
         endpoint_configs=CALENDLY_ENDPOINTS,
@@ -193,7 +201,7 @@ def _dependent_rows(
         # No child endpoint here exposes a server-side time filter, so they all full refresh.
         db_incremental_field_last_value=None,
         # The parent's `count` already rides in `parent_params`, so this only sizes child pages.
-        page_size_param=None if config.single_resource else "count",
+        page_size_param=None if config.single_resource or config.single_page else "count",
         parent_data_map=_with_parent_lookup_fields,
         # Both requests are declared explicitly because a child path carrying a `{placeholder}`
         # would otherwise be taken for a single-entity endpoint and paginated as one page. The
@@ -238,13 +246,21 @@ def calendly_source(
             config, organization, should_use_incremental_field, db_incremental_field_last_value
         )
 
+        path = config.path
+        if ORGANIZATION_UUID_PLACEHOLDER in path:
+            # Formatted on resume too: the framework reads an unformatted placeholder as a fan-out binding.
+            organization_uuid = _last_uri_segment(get_current_organization(token, base_url))
+            if organization_uuid is None:
+                raise ValueError("Calendly returned an organization URI with no UUID")
+            path = path.replace(ORGANIZATION_UUID_PLACEHOLDER, quote(organization_uuid, safe=""))
+
         rest_config: RESTAPIConfig = {
             "client": _client_config(token, base_url),
             "resources": [
                 {
                     "name": endpoint,
                     "endpoint": {
-                        "path": config.path,
+                        "path": path,
                         "params": params,
                         # A missing `collection` key is treated as an empty page (matching the API's
                         # tolerant contract); pagination keeps following `next_page` until it's null,

@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS
 from django.utils import timezone
 
 import structlog
@@ -14,7 +14,8 @@ from posthog.models.activity_logging.activity_log import Detail, Trigger, log_ac
 from posthog.models.event_filter_config import event_name_is_dropped
 from posthog.models.team.team import Team
 
-from ee.models.event_definition import EnterpriseEventDefinition
+from products.event_definitions.backend.facade.api import get_definition_metadata, lock_definition_for_delete
+from products.event_definitions.backend.models import EventDefinition
 
 logger = structlog.get_logger(__name__)
 
@@ -42,20 +43,22 @@ def delete_scheduled_event_definitions() -> None:
     """
     now = timezone.now()
     due = list(
-        EnterpriseEventDefinition.objects.filter(scheduled_deletion_at__lte=now)
+        EventDefinition.objects.filter(scheduled_deletion_at__lte=now)
         .select_related("team")
         .order_by("scheduled_deletion_at")[:BATCH_SIZE]
     )
+    metadata = get_definition_metadata("event", [definition.id for definition in due])
     for definition in due:
         try:
-            _process(definition, now)
+            current = metadata.get(str(definition.id))
+            _process(definition, bool(current and current.hidden), now)
         except Exception:
             logger.exception("scheduled_event_definition_deletion_failed", event_definition_id=str(definition.id))
             _retry_later(definition, now)
 
 
-def _process(definition: EnterpriseEventDefinition, now: datetime) -> None:
-    if not definition.hidden:
+def _process(definition: EventDefinition, hidden: bool, now: datetime) -> None:
+    if not hidden:
         # Someone unhid or verified the event, so they want to keep it.
         _clear_schedule(definition)
         return
@@ -102,26 +105,30 @@ def _has_recent_events(team_ids: list[int], event_name: str, now: datetime) -> b
     )
 
 
-def _clear_schedule(definition: EnterpriseEventDefinition) -> None:
-    EnterpriseEventDefinition.objects.filter(pk=definition.pk).update(scheduled_deletion_at=None)
+def _clear_schedule(definition: EventDefinition) -> None:
+    # Filtering on the schedule this run read keeps a new schedule that a stop just set.
+    EventDefinition.objects.filter(pk=definition.pk, scheduled_deletion_at=definition.scheduled_deletion_at).update(
+        scheduled_deletion_at=None
+    )
 
 
-def _retry_later(definition: EnterpriseEventDefinition, now: datetime) -> None:
+def _retry_later(definition: EventDefinition, now: datetime) -> None:
     # Filtering on the schedule this run read keeps a cancel that just landed.
-    EnterpriseEventDefinition.objects.filter(
-        pk=definition.pk, scheduled_deletion_at=definition.scheduled_deletion_at
-    ).update(scheduled_deletion_at=now + RETRY_DELAY)
+    EventDefinition.objects.filter(pk=definition.pk, scheduled_deletion_at=definition.scheduled_deletion_at).update(
+        scheduled_deletion_at=now + RETRY_DELAY
+    )
 
 
-def _delete(definition: EnterpriseEventDefinition, now: datetime) -> None:
-    with transaction.atomic():
-        # Lock the row and check again, so an unhide that just landed wins.
+def _delete(definition: EventDefinition, now: datetime) -> None:
+    # Lock the definition row and check again, so an unhide that just landed wins. An unhide locks the
+    # same row before it writes the metadata, so the metadata read under this lock is current. Both
+    # reads go to the writer: a replica could still show a schedule or a hide that has changed.
+    with lock_definition_for_delete("event", definition.id):
         locked = (
-            EnterpriseEventDefinition.objects.select_for_update()
-            .filter(pk=definition.pk, hidden=True, scheduled_deletion_at__lte=now)
-            .first()
+            EventDefinition.objects.select_for_update().filter(pk=definition.pk, scheduled_deletion_at__lte=now).first()
         )
-        if locked is None:
+        current = get_definition_metadata("event", [definition.pk], using=DEFAULT_DB_ALIAS).get(str(definition.pk))
+        if locked is None or not (current and current.hidden):
             return
         locked.delete()
         log_activity(

@@ -4,13 +4,21 @@ import pytest
 
 from prometheus_client import REGISTRY
 
-import posthog.egress.limiter.backends as backends_module
+import posthog.rate_budgets.backends as backends_module
+import posthog.rate_budgets.policies as policies_module
 import posthog.egress.limiter.outbound as outbound_module
-import posthog.egress.limiter.policies as policies_module
 from posthog.egress.github.limiter import GitHubRateResource, acquire_github_installation, github_installation_key
-from posthog.egress.limiter.backends import LimitsBackend
 from posthog.egress.limiter.outbound import OutboundRateLimiter
-from posthog.egress.limiter.policies import Priority, RatePolicy, register_policy, resolve_policy
+from posthog.egress.limiter.policies import (
+    Priority,
+    RatePolicy,
+    per_minute_and_window_policy,
+    register_policy,
+    resolve_policy,
+)
+from posthog.rate_budgets.backends import LimitsBackend
+from posthog.rate_budgets.limiter import RateBudgetLimiter
+from posthog.rate_budgets.policies import BudgetPolicy
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +36,7 @@ def _reset_limiter_state():
 
 def _fresh_limiter() -> OutboundRateLimiter:
     # Fresh backend per test so in-memory fallback state never leaks budget across tests.
-    return OutboundRateLimiter(LimitsBackend())
+    return OutboundRateLimiter(RateBudgetLimiter(LimitsBackend()))
 
 
 def _unique_key(domain: str) -> str:
@@ -118,10 +126,26 @@ def test_provider_receives_the_full_limiter_key() -> None:
     assert seen == ["test-keyed:scope:42"]
 
 
-@pytest.mark.parametrize("bad_key", ["totally-unregistered:scope:1", "nocolon"])
+def test_window_policy_reads_both_counts_from_settings(settings) -> None:
+    settings.TEST_EGRESS_PER_MINUTE_BUDGET = 7
+    settings.TEST_EGRESS_DAILY_BUDGET = 900
+    provider = per_minute_and_window_policy(
+        per_minute_setting="TEST_EGRESS_PER_MINUTE_BUDGET",
+        per_minute_default=1,
+        window_setting="TEST_EGRESS_DAILY_BUDGET",
+        window_default=1,
+        window_seconds=86400.0,
+    )
+
+    assert provider("test-daily:account:default").limits == ((7, 60.0), (900, 86400.0))
+
+
+@pytest.mark.parametrize("bad_key", ["totally-unregistered:scope:1", "nocolon", "test-engine-only:scope:1"])
 def test_resolve_policy_rejects_bad_keys(bad_key):
     # Fail-closed: an unregistered domain or a malformed (colon-less) key must raise rather than
-    # silently egress unlimited or resolve the whole string as a domain.
+    # silently egress unlimited or resolve the whole string as a domain. A plain engine budget has
+    # no lanes, so the egress limiter must refuse it rather than admit every lane to the full window.
+    policies_module.register_policy("test-engine-only", BudgetPolicy(limits=((10, 3600.0),)))
     with pytest.raises(ValueError):
         resolve_policy(bad_key)
 

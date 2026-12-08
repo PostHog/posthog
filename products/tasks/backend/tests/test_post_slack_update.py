@@ -232,7 +232,7 @@ class TestPostSlackUpdate(TestCase):
     @patch.object(SlackThreadHandler, "post_or_update_progress")
     @patch.object(SlackThreadHandler, "post_pr_opened")
     @patch("products.tasks.backend.models.TaskRun")
-    def test_in_progress_with_pr_keeps_eyes_reaction(
+    def test_in_progress_with_pr_does_not_bring_back_the_eyes_reaction(
         self,
         mock_task_run_class,
         _mock_post_pr_opened,
@@ -249,8 +249,8 @@ class TestPostSlackUpdate(TestCase):
         post_slack_update(PostSlackUpdateInput(run_id="run-1", slack_thread_context=self.slack_thread_context))
 
         mock_post_progress.assert_not_called()
-        # Task is still running (PR opened mid-run) — reaction stays :eyes:.
-        mock_update_reaction.assert_called_once_with("eyes")
+        # The answer may already have removed the :eyes:, so a PR landing after it must not add it again.
+        mock_update_reaction.assert_not_called()
 
     @parameterized.expand(
         [
@@ -307,7 +307,6 @@ class TestPostSlackUpdate(TestCase):
             reply_target_slack_user_id=expected_target,
             bot_authored=False,
         )
-        mock_update_reaction.assert_called_once_with("eyes")
         mock_post_progress.assert_not_called()
         mock_run.task.mark_slack_pr_notified.assert_called_once_with("https://github.com/org/repo/pull/1")
         mock_run.save.assert_not_called()
@@ -748,9 +747,7 @@ class TestMappedPRRepositoryValidation(TestCase):
             if provider.startswith("github_") and other_pr_url.startswith("https://github.com/"):
                 assert github.call_args.args == (
                     "GET",
-                    other_pr_url.replace("https://github.com/", "https://api.github.com/repos/").replace(
-                        "/pull/", "/pulls/"
-                    ),
+                    other_pr_url.replace("https://github.com/", "/repos/").replace("/pull/", "/pulls/"),
                 )
                 assert github.call_args.kwargs["headers"] == {"Authorization": "Bearer test-run-token"}
                 assert github.call_args.kwargs["allow_redirects"] is False

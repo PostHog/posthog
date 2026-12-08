@@ -14,6 +14,7 @@ import psycopg
 import psycopg.errors
 from sshtunnel import BaseSSHTunnelForwarderError
 
+from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import CDCErrorCategory
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import (
     SSH_TUNNEL_HOST_NOT_ALLOWED_ERROR,
@@ -49,13 +50,16 @@ _HOST_UNREACHABLE_MARKERS = (
     "enetunreach",
 )
 
-# A managed provider (observed on Neon) refuses PostHog's IP address, either because it isn't on the
-# project's IP allow list or because the project blocks public access. Deterministic until the
-# customer changes that network policy. Mirrors the non-retryable treatment on the batch path
-# (PostgresSource.get_non_retryable_errors).
+# A managed provider refuses PostHog's IP address, either because it isn't on the project's IP
+# allow list or because the project blocks public access. Deterministic until the customer changes
+# that network policy. Mirrors the non-retryable treatment on the batch path
+# (PostgresSource.get_non_retryable_errors): Neon words it "is not allowed to connect to this
+# endpoint" / "access this endpoint from a blocked network", and Supabase/Supavisor's pooler words
+# the same rejection as "FATAL: (EADDRNOTALLOWED) address not in tenant allow_list: ...".
 _IP_NOT_ALLOWED_MARKERS = (
     "is not allowed to connect to this endpoint",
     "access this endpoint from a blocked network",
+    "address not in tenant allow_list",
 )
 
 # A managed provider (observed on Neon) blocks the connection once the account or project has
@@ -99,6 +103,11 @@ def classify_postgres_cdc_error(exc: BaseException) -> CDCErrorCategory | None:
 
     # sshtunnel's own exception, not a psycopg one — must be checked before the psycopg guard below.
     if isinstance(exc, BaseSSHTunnelForwarderError):
+        # The batch path retries a close before the banner because each table opens its own session,
+        # so a busy server refuses part of a burst. CDC opens one session per source, and the connect
+        # already retried in-process, so a close here points at the tunnel configuration.
+        if isinstance(exc, SSHGatewayClosedBeforeBannerError):
+            return CDCErrorCategory.SSH_TUNNEL_FAILED
         if _SSH_GATEWAY_SESSION_ERROR_MARKER in str(exc).lower():
             return CDCErrorCategory.SSH_TUNNEL_FAILED
         return None

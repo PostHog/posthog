@@ -421,6 +421,13 @@ class SourceDocumentedTable(BaseModel):
     sync_methods: list[str]
     incremental_fields: list[str]
     primary_keys: list[str]
+    resync_history_limit_days: int | None = Field(
+        default=None,
+        description=(
+            "Days of history a resync of this table imports again, or null when a resync restores all"
+            " the history the source has. A resync deletes the table first, so older rows are lost."
+        ),
+    )
 
 
 class SourceConfigResponse(SourceConfig):
@@ -447,6 +454,13 @@ class SourceConfigResponse(SourceConfig):
         description=(
             "Change data capture engine, which picks the CDC setup form and status panel. Null when"
             " the source has no CDC."
+        ),
+    )
+    supportsXmin: bool = Field(
+        default=False,
+        description=(
+            "Whether the source can sync tables with xmin replication. Each table still needs a"
+            " primary key and a physical `xmin` column, which the schema API checks per table."
         ),
     )
     tables: list[SourceDocumentedTable] | None = Field(

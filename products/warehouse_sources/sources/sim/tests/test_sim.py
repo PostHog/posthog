@@ -1,5 +1,6 @@
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from http import HTTPStatus
 from typing import Any, cast
 
 import pytest
@@ -14,6 +15,7 @@ from products.warehouse_sources.sources.sdk import ResumableSourceManager, Sourc
 from products.warehouse_sources.sources.sdk.testing import error_message_matches
 from products.warehouse_sources.sources.sim._config import SimSourceConfig
 from products.warehouse_sources.sources.sim.sim import (
+    AUDIT_LOG_PERMISSION_ERROR,
     AUTH_ERROR,
     PERMISSION_ERROR,
     USAGE_PERMISSION_ERROR,
@@ -24,6 +26,19 @@ from products.warehouse_sources.sources.sim.sim import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.sim.source import SimSource
+
+# Error bodies from the examples in Sim's OpenAPI spec.
+ERROR_BODIES = {
+    401: {"error": {"code": "UNAUTHORIZED", "message": "Authentication required"}},
+    403: {
+        "error": {
+            "code": "FORBIDDEN",
+            "message": "Insufficient workspace permissions",
+            "details": {"code": "INSUFFICIENT_WORKSPACE_ROLE"},
+        }
+    },
+    404: {"error": {"code": "NOT_FOUND", "message": "Not found"}},
+}
 
 
 @pytest.mark.parametrize("table,key", [("logs", "runId"), ("workflows", "id")])
@@ -77,19 +92,31 @@ def test_missing_data_fails_instead_of_replacing_table_with_empty_rows(
         list(cast(Iterable[Any], sim_source(config, inputs, manager, "v2").items()))
 
 
-@pytest.mark.parametrize("status,message", [(401, AUTH_ERROR), (403, PERMISSION_ERROR), (404, WORKSPACE_ERROR)])
+@pytest.mark.parametrize(
+    "table,path,status,message",
+    [
+        ("logs", "logs", 401, AUTH_ERROR),
+        ("logs", "logs", 403, PERMISSION_ERROR),
+        ("logs", "logs", 404, WORKSPACE_ERROR),
+        ("audit_logs", "audit-logs", 403, AUDIT_LOG_PERMISSION_ERROR),
+    ],
+)
 def test_auth_failures_are_terminal(
     config: SimSourceConfig,
     inputs: SourceInputs,
     manager: ResumableSourceManager[SimResumeConfig],
     http: Mocker,
+    table: str,
+    path: str,
     status: int,
     message: str,
 ) -> None:
+    inputs.schema_name = table
     http.get(
-        "https://www.sim.ai/api/v2/logs",
+        f"https://www.sim.ai/api/v2/{path}",
         status_code=status,
-        json={"error": {"code": "UNAUTHORIZED", "message": "Authentication required"}},
+        reason=HTTPStatus(status).phrase,
+        json=ERROR_BODIES[status],
     )
     with pytest.raises(HTTPError) as error:
         list(cast(Iterable[Any], sim_source(config, inputs, manager, "v2").items()))
@@ -112,6 +139,7 @@ def test_auth_failures_are_terminal(
         (403, "table_rows", "tables", (False, PERMISSION_ERROR)),
         (200, "workspaces", "workspaces", (True, None)),
         (403, "usage_events", "organizations", (False, USAGE_PERMISSION_ERROR)),
+        (403, "audit_logs", "audit-logs", (False, AUDIT_LOG_PERMISSION_ERROR)),
     ],
 )
 def test_credential_probe_maps_status_and_scopes(
@@ -128,7 +156,7 @@ def test_credential_probe_maps_status_and_scopes(
     assert http.last_request is not None
     assert http.last_request.qs["limit"] == [str(USAGE_PROBE_ORGANIZATIONS) if schema == "usage_events" else "1"]
     assert http.last_request.qs.get("workspaceid") == (
-        None if probe_path in ("workspaces", "organizations") else [config.workspace_id]
+        None if probe_path in ("workspaces", "organizations", "audit-logs") else [config.workspace_id]
     )
     assert http.last_request.headers["X-API-Key"] == config.api_key
 
@@ -192,13 +220,17 @@ def test_invalid_request_is_not_reported_as_invalid_credentials(config: SimSourc
 
 
 @pytest.mark.parametrize(
-    "table,expected_qs",
+    "table,path,expected_qs",
     [
-        ("workspaces", {"limit": ["100"], "sortby": ["createdat"], "sortorder": ["asc"]}),
+        ("workspaces", "workspaces", {"limit": ["100"], "sortby": ["createdat"], "sortorder": ["asc"]}),
         (
+            "tables",
             "tables",
             {"limit": ["100"], "sortby": ["createdat"], "sortorder": ["asc"], "workspaceid": ["workspace-example"]},
         ),
+        ("billing_logs", "billing/logs", {"limit": ["100"], "period": ["all"]}),
+        ("audit_logs", "audit-logs", {"limit": ["100"], "includedeparted": ["true"]}),
+        ("workspace_members", "workspaces/workspace-example/members", {"limit": ["100"]}),
     ],
 )
 def test_top_level_tables_send_only_supported_filters(
@@ -207,10 +239,11 @@ def test_top_level_tables_send_only_supported_filters(
     manager: ResumableSourceManager[SimResumeConfig],
     http: Mocker,
     table: str,
+    path: str,
     expected_qs: dict[str, list[str]],
 ) -> None:
     inputs.schema_name = table
-    http.get(f"https://www.sim.ai/api/v2/{table}", json={"data": [{"id": "row-1"}], "nextCursor": None})
+    http.get(f"https://www.sim.ai/api/v2/{path}", json={"data": [{"id": "row-1"}], "nextCursor": None})
     assert list(cast(Iterable[Any], sim_source(config, inputs, manager, "v2").items())) == [[{"id": "row-1"}]]
     assert http.last_request is not None
     assert http.last_request.qs == expected_qs

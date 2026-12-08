@@ -29,13 +29,14 @@ pre-bump versions.
 
 from collections import defaultdict
 from collections.abc import Collection
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.db import transaction
 from django.db.models import QuerySet, Value
 from django.db.models.functions import Coalesce
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
+from django.utils import timezone
 
 import structlog
 
@@ -48,6 +49,9 @@ from products.feature_flags.backend.facade.config import ConfigFormatError, deco
 from products.feature_flags.backend.facade.references import references
 from products.feature_flags.backend.field_snapshots import capture_fields_before_save, snapshot_if_changed
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
+
+if TYPE_CHECKING:
+    from posthog.models.user import User
 
 logger = structlog.get_logger(__name__)
 
@@ -171,21 +175,30 @@ def bump_dependent_flag_versions_on_flag_definition_change(
     )
 
 
+def increment_flag_versions(flags: QuerySet[FeatureFlag], editor: "User | None" = None) -> dict[int, int | None]:
+    """Add one to the version of each flag and return its version before the bump.
+
+    With an ``editor``, the bump also records that user and the time as the flag's last edit.
+
+    Call it inside a transaction. Each bump needs an activity entry that carries
+    ``flag_version_change`` of the returned version, or version history cannot rebuild that version.
+    """
+    # The lock makes the returned versions match what the UPDATE writes, even when a concurrent
+    # flag save takes the same lock in the serializer. A mismatched version breaks version-history
+    # reconstruction. of="self" leaves the joined team row unlocked. pk order keeps the lock order consistent.
+    old_versions = dict(flags.select_for_update(of=("self",)).order_by("pk").values_list("pk", "version"))
+    locked = flags.filter(pk__in=old_versions.keys())
+    if editor is None:
+        locked.update(version=Coalesce("version", Value(0)) + 1)
+    else:
+        locked.update(version=Coalesce("version", Value(0)) + 1, last_modified_by=editor, updated_at=timezone.now())
+    return old_versions
+
+
 def _bump_flag_versions(flags: list[FeatureFlag], project_id: int, triggers: dict[int, Trigger]) -> None:
     if not flags:
         return
     with transaction.atomic():
-        # Lock the affected rows (and only them — of="self" keeps the joined team row
-        # unlocked) so the versions logged below exactly match what the UPDATE writes
-        # even under concurrent flag edits (which take the same lock in the serializer);
-        # a mismatched entry breaks version-history reconstruction the same way a
-        # missing one does. pk order keeps the lock order consistent.
-        old_versions = dict(
-            FeatureFlag.objects.filter(pk__in=[flag.pk for flag in flags], team__project_id=project_id)
-            .select_for_update(of=("self",))
-            .order_by("pk")
-            .values_list("pk", "version")
-        )
         # Bypassing FeatureFlag.save() (and its signals) is intentional: the triggering
         # save already invalidates the project's flag cache, and these flags' own fields
         # are untouched, so updated_at/last_modified_by stay as they were. It's also why
@@ -193,8 +206,8 @@ def _bump_flag_versions(flags: list[FeatureFlag], project_id: int, triggers: dic
         # for these rows to continue the cascade (and nothing can recurse).
         # The flag-history entry the signal path would have produced is written
         # explicitly below instead.
-        FeatureFlag.objects.filter(pk__in=old_versions.keys(), team__project_id=project_id).update(
-            version=Coalesce("version", Value(0)) + 1
+        old_versions = increment_flag_versions(
+            FeatureFlag.objects.filter(pk__in=[flag.pk for flag in flags], team__project_id=project_id)
         )
         bulk_log_activity(
             [
@@ -221,6 +234,13 @@ def _flag_dependency_trigger(flag: FeatureFlag) -> Trigger:
     )
 
 
+def flag_version_change(old_version: int | None) -> Change:
+    """The activity change for a version bump. Version history finds each version by this change."""
+    return Change(
+        type="FeatureFlag", action="changed", field="version", before=old_version, after=(old_version or 0) + 1
+    )
+
+
 def _flag_version_bump_entry(flag: FeatureFlag, old_version: int | None, trigger: Trigger) -> LogActivityEntry:
     """Build the flag-history entry for a dependency-driven version bump.
 
@@ -238,15 +258,7 @@ def _flag_version_bump_entry(flag: FeatureFlag, old_version: int | None, trigger
         activity="updated",
         detail=Detail(
             name=flag.key,
-            changes=[
-                Change(
-                    type="FeatureFlag",
-                    action="changed",
-                    field="version",
-                    before=old_version,
-                    after=(old_version or 0) + 1,
-                )
-            ],
+            changes=[flag_version_change(old_version)],
             trigger=trigger,
         ),
     )
@@ -326,6 +338,11 @@ def _dependent_flags(sources: list[FeatureFlag], project_id: int) -> list[tuple[
                 next_frontier.append((dependent.pk, origin))
         frontier = next_frontier
     return dependents
+
+
+def dependent_flag_ids(flag_id: int, project_id: int) -> set[int]:
+    """Ids of the flags whose version a definition change to the flag bumps."""
+    return {dependent.pk for dependent, _ in _dependent_flags([FeatureFlag(pk=flag_id)], project_id)}
 
 
 def _flags_referencing_cohort(cohort: Cohort) -> list[FeatureFlag]:

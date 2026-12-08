@@ -11,6 +11,7 @@ import * as React from 'react'
 
 import { Avatar, AvatarFallback, AvatarGroup, AvatarImage } from '../avatar'
 import { Badge } from '../badge'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../dropdown-menu'
 import { TooltipProvider } from '../tooltip'
 import {
     ThreadItem,
@@ -389,6 +390,43 @@ export const RepliesAsLink = {
                         <ThreadItemRepliesMeta>Today at 4:40 PM</ThreadItemRepliesMeta>
                     </ThreadItemReplies>
                 </ThreadItemContent>
+            </ThreadItem>
+        </div>
+    ),
+} satisfies Story
+
+/**
+ * A menu opened from the actions toolbar. The menu portals out of the row, so the pointer leaves the row to
+ * reach it; the toolbar stays shown while the menu is open, so the menu keeps its trigger.
+ */
+export const ActionsWithMenu = {
+    render: (): React.ReactElement => (
+        <div className="w-[520px] py-4">
+            <ThreadItem>
+                <ThreadItemGutter>
+                    <MemberAvatar index={1} />
+                </ThreadItemGutter>
+                <ThreadItemContent>
+                    <ThreadItemHeader>
+                        <ThreadItemAuthor>Grace Hopper</ThreadItemAuthor>
+                        <ThreadItemTimestamp dateTime="2026-07-01T16:23:00">4:23 PM</ThreadItemTimestamp>
+                    </ThreadItemHeader>
+                    <ThreadItemBody>Open the menu, then move the pointer off the row.</ThreadItemBody>
+                </ThreadItemContent>
+                <ThreadItemActions>
+                    <ThreadItemAction label="Reply in thread">
+                        <MessageSquareTextIcon />
+                    </ThreadItemAction>
+                    <DropdownMenu>
+                        <DropdownMenuTrigger render={<ThreadItemAction label="More actions" />}>
+                            <EllipsisVerticalIcon />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                            <DropdownMenuItem>Edit</DropdownMenuItem>
+                            <DropdownMenuItem variant="destructive">Delete</DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                </ThreadItemActions>
             </ThreadItem>
         </div>
     ),

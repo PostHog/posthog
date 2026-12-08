@@ -100,9 +100,9 @@ def flag_state_values(ctx: HealthContext) -> CheckValues:
 
 
 def _assigned_outside_values(ctx: HealthContext) -> CheckValues:
-    # At a 0% rollout, the people who still got a variant decide between the note and the warning.
-    traffic = ctx.condition_set_traffic
-    if traffic is None or not needs_outside_assignment_check(ctx):
+    # At a 0% rollout, the people who still got a variant decide between the note and the warning. The scan is read
+    # only then, because reading it dates the check's `as_of` to the scan.
+    if not needs_outside_assignment_check(ctx) or (traffic := ctx.condition_set_traffic) is None:
         return {}
     return {ExperimentHealthValueKey.ASSIGNED_OUTSIDE_COUNT: traffic.people_assigned_outside}
 
@@ -146,7 +146,11 @@ def flag_state(ctx: HealthContext) -> CheckOutcome:
             traffic = ctx.condition_set_traffic
             if traffic is not None and traffic.people_assigned_outside >= _MIN_PEOPLE_ASSIGNED_OUTSIDE:
                 return _assigned_outside(traffic)
-            return _no_rollout(observed=traffic is not None and not outside_assignment_unsettled(ctx, traffic))
+            return _no_rollout(
+                calls_show_no_exposure=traffic is not None
+                and not outside_assignment_unsettled(ctx, traffic)
+                and _exposures_are_flag_calls(ctx)
+            )
         if single_variant_shipped:
             variant_key = shipped_variant_key(flag)
             shipped = f'Variant "{variant_key}" is' if variant_key else "One variant is"
@@ -255,10 +259,10 @@ def _flag_disabled(pause: PauseHistory | None, *, running_others: int) -> Experi
     )
 
 
-def _no_rollout(*, observed: bool) -> ExperimentHealthFinding:
-    """`observed` says whether the flag's calls were read over a window long enough to show users assigned outside
-    the flag service. Without that, the finding says only what the rollout shows."""
-    if observed:
+def _no_rollout(*, calls_show_no_exposure: bool) -> ExperimentHealthFinding:
+    """`calls_show_no_exposure` says whether the flag's calls are the exposures and were read over a window long enough
+    to show users assigned outside the flag service. Without both, the finding says only what the rollout shows."""
+    if calls_show_no_exposure:
         return _finding(
             code=ExperimentHealthFindingCode.FLAG_OFF_WHILE_RUNNING,
             subcode=RUNNING_BUT_NO_ROLLOUT,
@@ -280,6 +284,14 @@ def _no_rollout(*, observed: bool) -> ExperimentHealthFinding:
             "increase the rollout percentage to expose users."
         ),
     )
+
+
+def _exposures_are_flag_calls(ctx: HealthContext) -> bool:
+    """Whether the results count the flag's calls as exposures. A custom exposure event or an action reads the variant
+    from `$feature/<flag key>`, which code can set without a call of the flag, so the calls can't show that nobody is
+    exposed."""
+    exposure_events = ctx.exposure_events
+    return exposure_events is not None and exposure_events.custom_event is None and exposure_events.action is None
 
 
 def _live_after_end(ctx: HealthContext, ended_at: datetime) -> ExperimentHealthFinding | CheckSkip:

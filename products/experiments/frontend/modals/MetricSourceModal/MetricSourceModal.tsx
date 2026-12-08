@@ -3,12 +3,11 @@ import { useActions, useValues } from 'kea'
 import { IconWarning } from '@posthog/icons'
 import { LemonModal, Link } from '@posthog/lemon-ui'
 
-import { getDefaultFunnelMetric } from 'scenes/experiments/utils'
-
 import type { Experiment } from '~/types'
 
 import { experimentMetricModalLogic } from 'products/experiments/frontend/modals/ExperimentMetricModal/experimentMetricModalLogic'
 import { sharedMetricModalLogic } from 'products/experiments/frontend/modals/SharedMetricModal/sharedMetricModalLogic'
+import { getDefaultFunnelMetric } from 'products/experiments/frontend/utils'
 import {
     getWarehouseNativeExposure,
     toWarehouseNativeMetric,

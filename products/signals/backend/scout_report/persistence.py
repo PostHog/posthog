@@ -83,6 +83,7 @@ from products.signals.backend.models import (
 from products.signals.backend.pull_requests import apply_report_completion, link_pull_request
 from products.signals.backend.repo_corrections import SCOUT_REPOSITORY_REASON
 from products.signals.backend.report_assignments import InvalidPullRequestUrl, PullRequestDetails, _pull_request_details
+from products.signals.backend.report_brief import MAX_REPORT_BRIEF_LENGTH, normalize_report_brief
 from products.signals.backend.report_charts import ReportChart, chart_batch_error
 from products.signals.backend.report_generation.resolve_reviewers import ReviewerPayloadIndex, bounded_reviewer_reason
 from products.signals.backend.report_generation.reviewer_telemetry import capture_suggested_reviewers_resolved
@@ -93,7 +94,7 @@ from products.signals.backend.report_tags import set_report_tags
 from products.signals.backend.reviewer_rules import ReviewerProposal, ReviewerRules, contains_reviewer
 from products.signals.backend.scout_harness.tags import slugify_tag
 from products.signals.backend.scout_harness.tools.emit import SCOUT_SIGNAL_WEIGHT, SOURCE_PRODUCT, SOURCE_TYPE
-from products.signals.backend.source_issues import append_source_issues
+from products.signals.backend.source_issues import append_source_issues, lock_source_issues, reported_source_issue
 from products.signals.backend.spend import SignalMetadataChange, submit_signal_metadata_updates
 from products.signals.backend.supersession import NO_IMPLEMENTATION_CONTEXT, research_implementation_context
 from products.signals.backend.trial.funding import direct_report_funding_snapshot
@@ -155,6 +156,18 @@ class ScoutReportAlreadyEmittedError(Exception):
         self.existing = existing
 
 
+class SourceIssueAlreadyReportedError(Exception):
+    """`create_scout_report` was called with a source issue that an open report already names.
+
+    The emit path turns this into a refusal that hands the scout the open report, so the scout adds
+    its findings to that report instead of opening a second one for the same issue."""
+
+    def __init__(self, issue: SourceIssue, existing: ExistingScoutReport) -> None:
+        super().__init__(f"report {existing.report_id} already names {issue.url}")
+        self.issue = issue
+        self.existing = existing
+
+
 @dataclass(frozen=True)
 class ScoutReportSignal:
     """One observation backing an authored report — written as a `signals/signal` embedding row.
@@ -192,6 +205,7 @@ def create_scout_report(
     summary: str,
     signals: Sequence[ScoutReportSignal],
     attribution: ArtefactAttribution,
+    brief: str | None = None,
     status: SignalReport.Status = SignalReport.Status.READY,
     safety: SafetyJudgment | None = None,
     actionability: ActionabilityAssessment | None = None,
@@ -241,6 +255,9 @@ def create_scout_report(
     Unlike the autostart inputs they're written whatever the judged status, so a suppressed report
     keeps the exhibits behind it for whoever reviews the suppression.
 
+    `brief`, when supplied, is the report's one-line lead (see `report_brief.py`). A blank brief is
+    stored as null, the same as one the caller left out.
+
     `suggested_prompts`, when supplied, become the prompts (questions or next-step actions) the
     inbox offers above the report's "Ask AI" box. Written on the same terms as `charts`, and for
     the same reason.
@@ -255,7 +272,11 @@ def create_scout_report(
 
     `source_issues`, when supplied, become the report's `source_issue` rows in the same transaction.
     A report born READY then comments a link on each issue after commit, when the team opted into
-    the GitHub writeback (`source_issues.append_source_issues`).
+    the GitHub writeback (`source_issues.append_source_issues`). When an open report already names
+    one of the issues, the call raises `SourceIssueAlreadyReportedError` carrying that report and
+    writes nothing, unless `links` links that report as separate work
+    (`source_issues.SEPARATE_REPORT_LINK_KINDS`). The check holds a lock per issue until commit, so
+    two concurrent calls for one issue cannot both create a report.
 
     `idempotency_key`, when supplied, is stored on the report under a per-team unique index, so one
     key can only ever author one report. A call whose key a report already holds raises
@@ -271,6 +292,7 @@ def create_scout_report(
     `signal_count`/`total_weight`; it just stays invisible with no indexed evidence.
     """
     validate_scout_report(title, summary, signals)
+    stored_brief = _validated_brief(brief) or None
     if batch_error := chart_batch_error(charts):
         raise InvalidScoutReportError(batch_error)
     if batch_error := metric_batch_error(metrics):
@@ -294,6 +316,10 @@ def create_scout_report(
     source_product = SignalSourceProduct.USER_AUTHORED.value if created_by_id is not None else SOURCE_PRODUCT
     try:
         with transaction.atomic():
+            if source_issues:
+                _refuse_reported_source_issues(
+                    team_id=team_id, source_issues=source_issues, links=links, idempotency_key=idempotency_key
+                )
             report = SignalReport(
                 id=report_id,
                 team_id=team_id,
@@ -301,6 +327,7 @@ def create_scout_report(
                 status=status,
                 title=title,
                 summary=summary,
+                brief=stored_brief,
                 scout_idempotency_key=idempotency_key,
                 user_authored=created_by_id is not None,
                 created_by_id=created_by_id,
@@ -503,6 +530,26 @@ def scout_report_tags_in_use(*, team_id: int) -> list[str]:
     hidden = {SignalReport.Status.DELETED, SignalReport.Status.SUPPRESSED}
     counts = Counter(tag for status, tags in rows if status not in hidden for tag in tags if slugify_tag(tag) == tag)
     return sorted(counts, key=lambda tag: (-counts[tag], tag))[:MAX_TAGS_IN_USE]
+
+
+def _refuse_reported_source_issues(
+    *, team_id: int, source_issues: Sequence[SourceIssue], links: Sequence[ReportLink], idempotency_key: str | None
+) -> None:
+    """Raise when an open report already names one of the issues. Runs inside the report transaction.
+
+    The key is checked again under the lock: a retry that waited for the first call's commit finds the
+    report its own emission authored, and that report names the same issues."""
+    lock_source_issues(team_id=team_id, issues=source_issues)
+    if idempotency_key is not None:
+        existing = find_scout_report_by_idempotency_key(team_id=team_id, idempotency_key=idempotency_key)
+        if existing is not None:
+            raise ScoutReportAlreadyEmittedError(existing)
+    reported = reported_source_issue(team_id=team_id, issues=source_issues, links=links)
+    if reported is not None:
+        issue, report = reported
+        raise SourceIssueAlreadyReportedError(
+            issue, ExistingScoutReport(report_id=str(report.id), status=SignalReport.Status(report.status))
+        )
 
 
 def find_scout_report_by_idempotency_key(*, team_id: int, idempotency_key: str) -> ExistingScoutReport | None:
@@ -1370,6 +1417,66 @@ def set_report_suggested_prompts(
         extra={"team_id": team_id, "report_id": report_id, "count": len(payload)},
     )
     return True
+
+
+def _validated_brief(brief: str | None) -> str | None:
+    """The brief as it is stored, or None when the caller sent none. Blank normalizes to an empty string.
+
+    The report tools leave out a brief past the bound before this runs (`repair_report_brief`), so the
+    refusal here guards a direct caller of the service."""
+    if brief is None:
+        return None
+    normalized = normalize_report_brief(brief)
+    if len(normalized) > MAX_REPORT_BRIEF_LENGTH:
+        raise InvalidScoutReportError(f"brief exceeds {MAX_REPORT_BRIEF_LENGTH} chars ({len(normalized)})")
+    return normalized
+
+
+def set_scout_report_brief(
+    *,
+    team_id: int,
+    report_id: str,
+    brief: str,
+    attribution: ArtefactAttribution | None = None,
+    author: str | None = None,
+) -> bool:
+    """Replace an existing report's brief (the `edit_report` brief path). An empty string clears it.
+
+    Team-scoped fail-closed like `set_report_suggested_prompts`. Returns whether the stored brief
+    changed, so a re-send of the stored brief is not an edit. Written with `update()`, so the save
+    receivers do not run: the brief is not part of the report's embedded document.
+    """
+    _validate_report_id(report_id)
+    stored_brief = _validated_brief(brief) or None
+    with transaction.atomic():
+        existing = (
+            SignalReport.objects.select_for_update().filter(team_id=team_id, id=report_id).values("brief").first()
+        )
+        if existing is None:
+            raise InvalidScoutReportError(f"report {report_id} not found for team {team_id}")
+        if existing["brief"] == stored_brief:
+            return False
+        SignalReport.objects.filter(team_id=team_id, id=report_id).update(brief=stored_brief, updated_at=timezone.now())
+        if attribution is not None:
+            SignalReportArtefact.add_log(
+                team_id=team_id,
+                report_id=report_id,
+                content=NoteArtefact(
+                    note="Updated the report brief." if stored_brief else "Cleared the report brief.", author=author
+                ),
+                attribution=attribution,
+            )
+    logger.info(
+        "signals_scout.edit_report: brief set",
+        extra={"team_id": team_id, "report_id": report_id, "cleared": stored_brief is None},
+    )
+    return True
+
+
+def get_scout_report_brief(*, team_id: int, report_id: str) -> str | None:
+    """Team-scoped brief lookup, for the edit result. None when the report has no brief or does not
+    exist for the team."""
+    return SignalReport.objects.filter(team_id=team_id, id=report_id).values_list("brief", flat=True).first()
 
 
 def _reviewer_note_label(entry: SuggestedReviewerEntry) -> str:

@@ -6,7 +6,9 @@ export type TransactionalEmailIdentity = {
 export const SES_TEMPLATE_ID_TAG = 'ph_template_id'
 export const SES_TEMPLATE_KEY_TAG = 'ph_template_key'
 
-const SES_TAG_VALUE = /^[A-Za-z0-9_-]{1,256}$/
+export const SES_TAG_VALUE = /^[A-Za-z0-9_-]{1,256}$/
+// A caller's own tags ride under this prefix, so they never collide with the tags PostHog reads.
+const SES_CALLER_TAG_PREFIX = 'ph_tag_'
 
 type TemplateConfig = { template_uuid?: unknown; template_key?: unknown } | undefined
 
@@ -42,4 +44,18 @@ export const sentTransactionalEmailIdentity = (
         ...(id ? { $email_template_id: id } : {}),
         ...(key ? { $email_template_key: key } : {}),
     }
+}
+
+export const callerEmailTags = (tags: Record<string, string> | undefined): { Name: string; Value: string }[] =>
+    Object.entries(tags ?? {}).map(([name, value]) => ({ Name: `${SES_CALLER_TAG_PREFIX}${name}`, Value: value }))
+
+export const sentCallerEmailTags = (
+    tags: Record<string, string[]> | undefined
+): { $email_tags?: Record<string, string> } => {
+    const callerTags = Object.entries(tags ?? {}).flatMap(([name, [value]]) =>
+        name.startsWith(SES_CALLER_TAG_PREFIX) && value !== undefined
+            ? [[name.slice(SES_CALLER_TAG_PREFIX.length), value]]
+            : []
+    )
+    return callerTags.length ? { $email_tags: Object.fromEntries(callerTags) } : {}
 }

@@ -1,93 +1,27 @@
-import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
-import { pluralize } from 'lib/utils/strings'
+import { humanFriendlyNumber } from 'lib/utils/numbers'
 
-import type {
-    AEOPromptSetCountsApi,
-    AEOPromptSetOverviewApi,
-} from 'products/web_analytics/frontend/generated/api.schemas'
+import type { AEOPromptSetOverviewApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
-import { type KpiCardContent, countDelta, pointsDelta, positionDelta, positionLabel } from './promptReport'
+import type { ContentAutopilotPromptsError } from './contentAutopilotPromptsLogic'
+import type { SetupWizardStep } from './contentAutopilotSetupLogic'
+import { positionLabel } from './promptReport'
+import { formatShare } from './shares'
 import { sortEngines } from './utils'
 
-export interface PromptsOverviewKpis {
-    promptsTracked: KpiCardContent
-    checks: KpiCardContent
-    mentionRate: KpiCardContent
-    citationRate: KpiCardContent
-    position: KpiCardContent
-}
+export type OverviewScreen = 'disabled' | 'wizard' | 'error' | 'report'
 
-const answered = (counts: AEOPromptSetCountsApi): number => counts.checks - counts.failed
-
-const rateCard = (
-    overview: AEOPromptSetOverviewApi,
-    rate: 'mention_rate' | 'citation_rate',
-    count: 'mentioned' | 'cited'
-): KpiCardContent => {
-    const { current, previous, days } = overview
-    const value = current[rate]
-    const before = previous[rate]
-    return {
-        value: value === null ? 'No answers' : percentage(value, 0),
-        note:
-            value === null
-                ? 'No answers in this date range'
-                : `${humanFriendlyNumber(current[count])} of ${pluralize(answered(current), 'answer')}`,
-        delta:
-            value === null || before === null
-                ? null
-                : pointsDelta(value - before, `Against the ${days} days before, in percentage points`),
+/** The wizard reads only the setup context, so an overview failure must not hide it mid-setup. */
+export const overviewScreen = (
+    overviewError: ContentAutopilotPromptsError | null,
+    wizardStep: SetupWizardStep | null
+): OverviewScreen => {
+    if (overviewError === 'forbidden') {
+        return 'disabled'
     }
-}
-
-const citedPromptsNote = (counts: AEOPromptSetCountsApi): string => {
-    if (counts.prompts === 0) {
-        return 'None ran in this date range'
+    if (wizardStep) {
+        return 'wizard'
     }
-    const cited =
-        counts.prompts_cited === counts.prompts
-            ? 'all of them'
-            : counts.prompts_cited === 0
-              ? 'none of them'
-              : `${counts.prompts_cited} of them`
-    return `${counts.prompts} ran in this date range, ${cited} cited`
-}
-
-const positionCard = ({ current, previous, days }: AEOPromptSetOverviewApi): KpiCardContent => {
-    const value = current.avg_position
-    const before = previous.avg_position
-    return {
-        value: value == null ? 'Not cited' : positionLabel(value),
-        note:
-            value == null ? 'No cited answers in this date range' : `Over ${pluralize(current.cited, 'cited answer')}`,
-        delta:
-            value == null || before == null
-                ? null
-                : positionDelta(value - before, `Against the ${days} days before. Lower is better`),
-    }
-}
-
-/** The numbers at the top of the prompts tab, each against the window before. */
-export const promptsOverviewKpis = (overview: AEOPromptSetOverviewApi): PromptsOverviewKpis => {
-    const { current, previous, days } = overview
-    return {
-        promptsTracked: {
-            value: humanFriendlyNumber(overview.prompts_tracked),
-            note: citedPromptsNote(current),
-            delta: null,
-        },
-        checks: {
-            value: humanFriendlyNumber(current.checks),
-            note: current.failed === 0 ? 'All answered' : `${pluralize(current.failed, 'check')} failed`,
-            delta:
-                previous.checks === 0
-                    ? null
-                    : countDelta(current.checks - previous.checks, `Against the ${days} days before`),
-        },
-        mentionRate: rateCard(overview, 'mention_rate', 'mentioned'),
-        citationRate: rateCard(overview, 'citation_rate', 'cited'),
-        position: positionCard(overview),
-    }
+    return overviewError === 'failed' ? 'error' : 'report'
 }
 
 /** Without a single check in either window, the overview has nothing to show. */
@@ -146,5 +80,26 @@ export const engineTopicGrid = ({
                     : { engine, rate: null, answers: 0, mentioned: 0, heat: null }
             }),
         })),
+    }
+}
+
+export type OverviewTileKey = 'prompts' | 'visibility' | 'cited' | 'position' | 'mentionPlace'
+
+/** The overview's headline numbers. Each tile shows only its value: bases and changes stay in the tables below. */
+export const overviewTiles = (overview: AEOPromptSetOverviewApi): Record<OverviewTileKey, string> => {
+    const { current } = overview
+    const answered = current.checks - current.failed
+    const share = (part: number): string => (answered > 0 ? formatShare(part / answered) : '-')
+    return {
+        prompts: humanFriendlyNumber(overview.prompts_tracked),
+        visibility: share(current.mentioned),
+        cited: share(current.cited),
+        position: current.avg_position === null ? 'Not cited' : positionLabel(current.avg_position),
+        mentionPlace:
+            overview.tracked_competitors === 0
+                ? '-'
+                : overview.avg_mention_place === null
+                  ? 'Not named'
+                  : positionLabel(overview.avg_mention_place),
     }
 }

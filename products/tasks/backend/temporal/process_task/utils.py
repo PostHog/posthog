@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import re
+import json
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 from uuid import UUID
@@ -11,6 +13,7 @@ from uuid import UUID
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 
 from pydantic import BaseModel
 
@@ -19,8 +22,14 @@ from posthog.egress.limiter.policies import Priority
 from posthog.enums import LabeledStrEnum
 from posthog.integrations import IntegrationManager
 from posthog.llm.gateway_client import GatewayNotConfiguredError, ensure_scout_trial_capture_ready
-from posthog.models.github_integration_base import GitHubIntegrationBase, GitHubIntegrationError
+from posthog.models.github_integration_base import (
+    GitHubInstallationToken,
+    GitHubIntegrationBase,
+    GitHubIntegrationError,
+    GitHubRepositoryRenamedError,
+)
 from posthog.models.integration import GitHubIntegration
+from posthog.models.oauth import OAuthAccessToken
 from posthog.models.user import User
 from posthog.models.user_integration import (
     NEEDS_REAUTHORIZATION_Q,
@@ -41,6 +50,7 @@ from products.tasks.backend.constants import (
     INITIAL_PERMISSION_MODE_CHOICES,
     RESUME_SNAPSHOT_KIND,
     InitialPermissionMode,
+    filter_user_sandbox_env_vars,
     is_same_run_resume_idle_state,
     is_same_run_resume_state,
 )
@@ -63,15 +73,24 @@ from products.tasks.backend.logic.services.desktop_gateway_token import (
 )
 from products.tasks.backend.logic.services.gateway_model_pin import (
     FREE_TIER_PIN_KEY,
+    GATEWAY_FAMILY_MODELS_STATE_KEY,
     GATEWAY_PRODUCT_STATE_KEY,
     PRODUCT_ALLOWED_MODELS,
+    PRODUCT_MODEL_FAMILIES,
+    minted_family_models,
 )
 from products.tasks.backend.logic.services.gateway_usage import record_gateway_routing
-from products.tasks.backend.logic.services.local_skills import ENV_DISABLE_BUNDLED_SKILLS
+from products.tasks.backend.logic.services.local_skills import ENV_DISABLE_BUNDLED_SKILLS, bundled_skills_disabled
 from products.tasks.backend.logic.services.mcp_url import resolve_mcp_url as _resolve_mcp_url
 
 # Re-exported so existing activity/workflow imports keep working after the move to
 # logic/services (non-temporal callers import run_actor directly).
+from products.tasks.backend.logic.services.model_catalogue import (
+    models_for_runtime_adapter,
+    runtime_adapter_for,
+    supported_efforts,
+    takes_reasoning_effort,
+)
 from products.tasks.backend.logic.services.run_actor import (
     get_actor_distinct_id as get_actor_distinct_id,
     get_task_run_actor_user as get_task_run_actor_user,
@@ -182,7 +201,7 @@ def get_models_for_runtime_adapter(runtime_adapter: RuntimeAdapter | str | None)
     if runtime_adapter is None:
         return ()
     adapter_value = runtime_adapter.value if isinstance(runtime_adapter, RuntimeAdapter) else runtime_adapter
-    return model_catalog.models_for_runtime_adapter(adapter_value)
+    return models_for_runtime_adapter(adapter_value)
 
 
 def runtime_adapter_serves_model(runtime_adapter: RuntimeAdapter | str | None, model: str | None) -> bool:
@@ -195,7 +214,7 @@ def runtime_adapter_serves_model(runtime_adapter: RuntimeAdapter | str | None, m
     if runtime_adapter is None:
         return False
     adapter_value = runtime_adapter.value if isinstance(runtime_adapter, RuntimeAdapter) else runtime_adapter
-    return model_catalog.serves_model(adapter_value, model)
+    return runtime_adapter_for(model) == adapter_value
 
 
 # Applied at fire time when a run or loop leaves its model unset ("" / None): a blank
@@ -278,7 +297,7 @@ def get_supported_reasoning_efforts(
         return ()
 
     adapter_value = runtime_adapter.value if isinstance(runtime_adapter, RuntimeAdapter) else runtime_adapter
-    return tuple(ReasoningEffort(effort) for effort in model_catalog.reasoning_efforts_for(adapter_value, model))
+    return tuple(ReasoningEffort(effort) for effort in supported_efforts(adapter_value, model))
 
 
 def get_reasoning_effort_error(
@@ -290,12 +309,11 @@ def get_reasoning_effort_error(
         return None
 
     effort_value = reasoning_effort.value if isinstance(reasoning_effort, ReasoningEffort) else reasoning_effort
-    supported_efforts = get_supported_reasoning_efforts(runtime_adapter, model)
-    if any(supported_effort.value == effort_value for supported_effort in supported_efforts):
+    adapter_value = runtime_adapter.value if isinstance(runtime_adapter, RuntimeAdapter) else runtime_adapter
+    if takes_reasoning_effort(adapter_value, model, effort_value):
         return None
 
-    adapter_value = runtime_adapter.value if isinstance(runtime_adapter, RuntimeAdapter) else runtime_adapter
-    supported_values = ", ".join(effort.value for effort in supported_efforts) or "none"
+    supported_values = ", ".join(supported_efforts(adapter_value, model)) or "none"
     return (
         f"Reasoning effort '{effort_value}' is not supported for runtime_adapter "
         f"'{adapter_value}' and model '{model}'. Supported values: {supported_values}."
@@ -309,7 +327,7 @@ def get_runtime_adapter_for_model(model: str | None) -> RuntimeAdapter | None:
     deriving it is what lets callers reject a `(runtime_adapter, model)` pair that
     disagrees with itself. `None` when no adapter claims the model.
     """
-    adapter = model_catalog.runtime_adapter_for_model(model)
+    adapter = runtime_adapter_for(model)
     return RuntimeAdapter(adapter) if adapter else None
 
 
@@ -366,8 +384,10 @@ def normalize_directory_resume_snapshot_mount_path(snapshot_mount_path: object) 
     return None
 
 
-def is_resume_snapshot_usable(mount_path: str | None) -> bool:
-    return mount_path is not None
+def is_resume_snapshot_usable(mount_path: str | None, *, expires_at: str | None, now: datetime) -> bool:
+    if mount_path is None:
+        return False
+    return expires_at is None or now < datetime.fromisoformat(expires_at)
 
 
 class RunState(BaseModel, extra="allow"):
@@ -391,6 +411,7 @@ class RunState(BaseModel, extra="allow"):
     same_run_resume_idle: bool = False
     snapshot_external_id: str | None = None
     snapshot_mount_path: str | None = None
+    snapshot_expires_at: str | None = None
     sandbox_id: str | None = None
     sandbox_url: str | None = None
     sandbox_connect_token: str | None = None
@@ -413,7 +434,9 @@ class RunState(BaseModel, extra="allow"):
         return normalize_directory_resume_snapshot_mount_path(self.snapshot_mount_path)
 
     def resume_snapshot_is_usable(self) -> bool:
-        return is_resume_snapshot_usable(self.resume_snapshot_mount_path())
+        return is_resume_snapshot_usable(
+            self.resume_snapshot_mount_path(), expires_at=self.snapshot_expires_at, now=timezone.now()
+        )
 
     def resume_snapshot_carry_state(self) -> dict[str, Any]:
         """State keys a successor run must copy (always the full set, never the external ID
@@ -427,6 +450,8 @@ class RunState(BaseModel, extra="allow"):
         mount_path = self.resume_snapshot_mount_path()
         if mount_path is not None:
             carried["snapshot_mount_path"] = mount_path
+        if self.snapshot_expires_at is not None:
+            carried["snapshot_expires_at"] = self.snapshot_expires_at
         # The snapshot holds files written during another member's turns.
         if self.agent_memory_locked:
             carried["agent_memory_locked"] = True
@@ -584,6 +609,7 @@ _UNMOUNTED_REASON_NOTICES: dict[UnmountedInstallationReason, str] = {
     "revoked": "a project admin turned this server off for you",
     "not_shared": "share it with this agent in the MCP Store",
     "owner_only": "only the person who connected it can use it",
+    "owner_left": "the person who connected it no longer has access to this project",
 }
 
 
@@ -627,6 +653,12 @@ def include_personal_mcp_for_task(task: Task, state: dict[str, Any] | None) -> b
     if profile is not None:
         return profile.personal_mcp
     return not task.internal
+
+
+def _token_may_run_write_tools(token: str) -> bool:
+    # Read from the minted token, not the requested scopes, so a workflow's or trial's scope ceiling binds the
+    # gateway credential too; `project:write` is the bar the member proxy applies, narrower than `has_write_scopes`.
+    return OAuthAccessToken.with_scope("project:write").filter(token=token).exists()
 
 
 def get_user_mcp_server_configs(
@@ -697,6 +729,7 @@ def get_user_mcp_server_configs(
         credential_owner_id=credential_owner_id,
         allowed_installation_ids=allowed_installation_ids,
         allowed_gateway_server_ids=allowed_gateway_server_ids,
+        may_run_write_tools=_token_may_run_write_tools(token),
     )
     api_base = get_sandbox_api_url().rstrip("/")
     consumer = _resolve_mcp_consumer(
@@ -857,6 +890,22 @@ def mcp_exec_skills_env_vars(ctx: TaskProcessingContext) -> dict[str, str]:
     return {ENV_DISABLE_BUNDLED_SKILLS: "1"}
 
 
+def posthog_code_keeps_bundled_skills(task_run: TaskRun) -> bool:
+    """Whether a `posthog-code` run's agent can read the bundled `querying-posthog-data` skill.
+
+    Mirrors what provisioning applies: `disable_skills` and the sandbox environment's
+    `ENV_DISABLE_BUNDLED_SKILLS` strip the bundled skills, while the `learn` flag never strips
+    them for this consumer. Pi runs are excluded because the pi agent does not load them.
+    """
+    if task_run.task.runtime == "pi" or (task_run.state or {}).get("disable_skills") is True:
+        return False
+    sandbox_environment = task_run.get_sandbox_environment()
+    applied_variables, _ = filter_user_sandbox_env_vars(
+        (sandbox_environment.environment_variables if sandbox_environment else None) or {}
+    )
+    return not bundled_skills_disabled(applied_variables)
+
+
 # Names capabilities rather than describing the server, because the agent's tool search reads
 # this before the PostHog MCP has ever connected.
 POSTHOG_MCP_DESCRIPTION = (
@@ -927,6 +976,7 @@ def get_sandbox_ph_mcp_configs(
     task_id: str | None = None,
     origin_product: str | None = None,
     exclude_tools: Sequence[str] | None = None,
+    bundled_skills: bool = False,
 ) -> list[McpServerConfig]:
     """Return PostHog MCP server configurations for sandbox agents.
 
@@ -937,6 +987,10 @@ def get_sandbox_ph_mcp_configs(
     `origin_product` rides along as `X-PostHog-Task-Origin`. The consumer header can't carry it
     (scouts and Desktop tasks both send `posthog-code`), and the MCP server needs it to keep
     `exec` from advertising gateway tools to runs that mount those servers directly.
+
+    `bundled_skills` sends `x-posthog-mcp-bundled-skills` for a `posthog-code` run whose agent has the
+    bundled skills (see `posthog_code_keeps_bundled_skills`), so the MCP server can point
+    `info execute-sql` at `querying-posthog-data` instead of inlining the full HogQL reference.
 
     Uses SANDBOX_MCP_URL if explicitly set, otherwise MCP_SERVER_URL. Returns an empty list when
     neither is set, because the instance has no MCP server.
@@ -949,18 +1003,18 @@ def get_sandbox_ph_mcp_configs(
     if not url:
         return []
     read_only = not has_write_scopes(scopes)
+    consumer = _resolve_mcp_consumer(
+        interaction_origin, slack_reply_context=slack_reply_context, origin_product=origin_product
+    )
     headers = [
         {"name": "Authorization", "value": f"Bearer {token}"},
         {"name": "x-posthog-project-id", "value": str(project_id)},
         {"name": "x-posthog-mcp-version", "value": "2"},
         {"name": "x-posthog-read-only", "value": str(read_only).lower()},
-        {
-            "name": "x-posthog-mcp-consumer",
-            "value": _resolve_mcp_consumer(
-                interaction_origin, slack_reply_context=slack_reply_context, origin_product=origin_product
-            ),
-        },
+        {"name": "x-posthog-mcp-consumer", "value": consumer},
     ]
+    if bundled_skills and consumer == "posthog-code":
+        headers.append({"name": "x-posthog-mcp-bundled-skills", "value": "true"})
     if task_id:
         headers.append({"name": "X-PostHog-Task-Id", "value": str(task_id)})
     if origin_product:
@@ -1207,6 +1261,43 @@ def resolve_readonly_github_integration(team_id: int, *, include_unavailable: bo
     ):
         return None
     return integration
+
+
+def mint_readonly_github_credential(integration: GitHubIntegration, repository: str) -> GitHubInstallationToken | None:
+    if not _private_repositories([repository]):
+        return None
+    return _mint_github_read_credential(integration, repository, {"contents": "read", "metadata": "read"})
+
+
+def mint_github_api_read_credential(
+    integration: GitHubIntegration, repository: str, repository_id: int
+) -> GitHubInstallationToken | None:
+    if not _installation_repository_names(integration, [repository]):
+        return None
+    try:
+        return integration.mint_scoped_installation_credential(
+            {"pull_requests": "read", "metadata": "read"}, repositories_by_id={repository_id: repository}
+        )
+    except GitHubRepositoryRenamedError:
+        return None
+    except GitHubIntegrationError as error:
+        if error.status_code == 422:
+            return None
+        raise
+
+
+def _mint_github_read_credential(
+    integration: GitHubIntegration, repository: str, permissions: dict[str, str]
+) -> GitHubInstallationToken | None:
+    names = _installation_repository_names(integration, [repository])
+    if not names:
+        return None
+    try:
+        return integration.mint_scoped_installation_credential(permissions, repositories=names)
+    except GitHubIntegrationError as error:
+        if error.status_code == 422:
+            return None
+        raise
 
 
 def get_readonly_github_token(team_id: int, repositories: Sequence[str] = ()) -> Optional[str]:
@@ -1702,7 +1793,6 @@ def run_gateway_env_vars(ctx: TaskProcessingContext, task: Task) -> dict[str, st
             revoke_private_gateway_token(token)
             raise
         return {
-            "LLM_GATEWAY_URL": "",
             "AI_GATEWAY_URL": gateway_url,
             "AI_GATEWAY_PRODUCTS": "signals_scout",
             "AI_GATEWAY_TOKEN": token,
@@ -1745,7 +1835,8 @@ def run_gateway_env_vars(ctx: TaskProcessingContext, task: Task) -> dict[str, st
             run_id=str(ctx.run_id),
         )
         pinned = env_vars.pop(_PIN_KEY_ENV, None) or env_vars.get("AI_GATEWAY_PRODUCT")
-        if not _record_pinned_gateway_product(ctx.run_id, ctx.state, pinned):
+        family_models = json.loads(env_vars.pop(_FAMILY_MODELS_ENV, "[]"))
+        if not _record_pinned_gateway_product(ctx.run_id, ctx.state, pinned, family_models):
             if requires_pi_scout:
                 raise ProcessTaskTransientError(
                     "Could not record the Pi scout's gateway model pin.",
@@ -1793,20 +1884,30 @@ def _task_has_stamped_slack_run(task, origin_product: str | None, state: dict | 
 
 # Carries a narrower pin than the product's own to the run stamp; popped before the env reaches the sandbox.
 _PIN_KEY_ENV = "_AI_GATEWAY_PIN_KEY"
+_FAMILY_MODELS_ENV = "_AI_GATEWAY_FAMILY_MODELS"
 
 
-def _record_pinned_gateway_product(run_id: str, state: dict | None, minted_product: str | None) -> bool:
+def _record_pinned_gateway_product(
+    run_id: str, state: dict | None, minted_product: str | None, family_models: list[str] | None = None
+) -> bool:
     """Stamp the run with the pinned product of its token. False leaves a pinned run unstamped."""
     from products.tasks.backend.models import TaskRun  # noqa: PLC0415
 
+    recorded = state or {}
     pinned = minted_product if minted_product in PRODUCT_ALLOWED_MODELS else None
-    if pinned == (state or {}).get(GATEWAY_PRODUCT_STATE_KEY):
+    stamps = {
+        GATEWAY_PRODUCT_STATE_KEY: pinned,
+        GATEWAY_FAMILY_MODELS_STATE_KEY: (family_models or None) if pinned else None,
+    }
+    if all(recorded.get(key) == value for key, value in stamps.items()):
         return True
+    changes: dict[str, Any] = {}
+    if updates := {key: value for key, value in stamps.items() if value}:
+        changes["updates"] = updates
+    if remove_keys := [key for key, value in stamps.items() if not value and key in recorded]:
+        changes["remove_keys"] = remove_keys
     try:
-        if pinned:
-            TaskRun.update_state_atomic(run_id, updates={GATEWAY_PRODUCT_STATE_KEY: pinned})
-        else:
-            TaskRun.update_state_atomic(run_id, remove_keys=[GATEWAY_PRODUCT_STATE_KEY])
+        TaskRun.update_state_atomic(run_id, **changes)
     except Exception:
         logger.warning("ai_gateway_token: failed to record the pinned product", extra={"run_id": run_id}, exc_info=True)
         return pinned is None
@@ -1911,6 +2012,11 @@ def ai_gateway_env_vars(
         if free_pin is not None:
             mint_kwargs["allowed_models"] = free_pin
         mint_kwargs["limit_tier"] = posthog_code_limit_tier(team_id, distinct_id)
+    family_models = () if "allowed_models" in mint_kwargs else minted_family_models(ai_product)
+    if family_models:
+        mint_kwargs["family_models"] = family_models
+    elif "allowed_models" not in mint_kwargs and ai_product in PRODUCT_MODEL_FAMILIES:
+        raise gateway_token_unavailable("model_listing_unavailable", team_id, ai_product)
     if run_id:
         mint_kwargs["run_id"] = run_id
     token = mint_scoped_token(ai_product=ai_product, team_id=team_id, user=distinct_id, **mint_kwargs)
@@ -1925,6 +2031,8 @@ def ai_gateway_env_vars(
     }
     if "allowed_models" in mint_kwargs:
         env_vars[_PIN_KEY_ENV] = FREE_TIER_PIN_KEY
+    if family_models:
+        env_vars[_FAMILY_MODELS_ENV] = json.dumps(family_models)
     if ai_stage:
         env_vars["AI_GATEWAY_AI_STAGE"] = ai_stage
     return env_vars
@@ -1943,7 +2051,12 @@ _POSTHOG_CODE_REFUSAL_MESSAGES = {
 }
 # A credit lookup or mint can succeed on the next attempt.
 _TRANSIENT_REFUSALS = frozenset(
-    {"mint_failed", "pin_unrecorded", *(f"{bucket}_unknown" for bucket in PRODUCT_CREDIT_BUCKET.values())}
+    {
+        "mint_failed",
+        "model_listing_unavailable",
+        "pin_unrecorded",
+        *(f"{bucket}_unknown" for bucket in PRODUCT_CREDIT_BUCKET.values()),
+    }
 )
 
 

@@ -157,7 +157,7 @@ class SandboxWarmer:
 
     ORIGIN_ACTIVE_SESSION_CAPS: dict[str, ActiveSessionCaps] = {
         Task.OriginProduct.POSTHOG_AI: ActiveSessionCaps(per_user=6, per_org=30),
-        Task.OriginProduct.USER_CREATED: ActiveSessionCaps(per_user=10, per_org=100),
+        Task.OriginProduct.USER_CREATED: ActiveSessionCaps(per_user=20, per_org=200),
     }
 
     WARM_CHURN_LIMIT_PER_HOUR: int = 5

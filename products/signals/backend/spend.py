@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import F, Func, JSONField, Value
+from django.db.models import Exists, F, Func, JSONField, OuterRef, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -19,6 +19,7 @@ from asgiref.sync import async_to_sync
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.dataclasses import frozen
 
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.models import SignalReport, SignalScoutRun, SignalSpend
 from products.signals.backend.pricing import cost_to_spend
 from products.signals.backend.spend_billing import (
@@ -30,6 +31,9 @@ from products.signals.backend.spend_billing import (
 from products.signals.backend.trial.funding import TrialFunding
 
 logger = structlog.get_logger(__name__)
+
+EXPIRED_RECOVERY_SETTLEMENT_LOOKBACK = timedelta(days=7)
+EXPIRED_RECOVERY_SETTLEMENT_BATCH = 100
 
 
 @frozen
@@ -347,7 +351,7 @@ def record_task_spend(
             if report:
                 apply_report_billing(spend, report)
         spend.spend = cost_to_spend(
-            run.cost_microusd or 0, compute_cost_microusd=run.compute_cost_microusd, task_count=1
+            run.standard_cost_microusd or 0, compute_cost_microusd=run.compute_cost_microusd, task_count=1
         )
         spend.accounting_failed = spend.accounting_failed or run.accounting_failed
         spend.accounting_pending = not run.complete
@@ -416,7 +420,21 @@ def complete_signal_pipeline(
 
 def begin_report_spend(*, team_id: int, report_id: str, signal_id: str, billing_exempt: bool = False) -> None:
     with transaction.atomic():
-        report = SignalReport.objects.get(team_id=team_id, id=report_id)
+        report = SignalReport.objects.select_for_update().get(team_id=team_id, id=report_id)
+        if (
+            not billing_exempt
+            and report.research_blocked_reason is not None
+            and report.triggering_signal_id is not None
+            and report.triggering_signal_id != UUID(signal_id)
+        ):
+            # A newer signal takes over research that GitHub suspended, so the owner kept open for
+            # recovery is done.
+            previous = _locked_ad_hoc_spend(team_id=team_id, signal_id=str(report.triggering_signal_id))
+            if previous.finalized_at is None:
+                apply_report_billing(previous, report)
+                _save_ad_hoc_spend(previous, finalize=True)
+            report.triggering_signal_id = UUID(signal_id)
+            report.save(update_fields=["triggering_signal_id"])
         funding = TrialFunding.from_dict(report.self_driving_funding)
         spend = _locked_ad_hoc_spend(
             team_id=team_id,
@@ -433,6 +451,15 @@ def begin_report_spend(*, team_id: int, report_id: str, signal_id: str, billing_
 def finish_report_spend(*, team_id: int, report_id: str, signal_id: str) -> None:
     with transaction.atomic():
         report = SignalReport.objects.select_for_update().filter(team_id=team_id, id=report_id).first()
+        if (
+            report
+            and report.status == SignalReport.Status.CANDIDATE
+            and report.research_blocked_reason is not None
+            and report.triggering_signal_id == UUID(signal_id)
+        ):
+            # GitHub suspended this research. The recovery run needs an open owner to research
+            # under, so the spend stays open until that run or a newer signal finishes it.
+            return
         spend = _locked_ad_hoc_spend(team_id=team_id, signal_id=signal_id)
         # Lock both receipts before their shared grant; late settlement locks receipt then grant.
         pending = (
@@ -455,6 +482,46 @@ def finish_report_spend(*, team_id: int, report_id: str, signal_id: str) -> None
         if report and report.status == SignalReport.Status.CANDIDATE and report.triggering_signal_id == UUID(signal_id):
             report.triggering_signal_id = None
             report.save(update_fields=["triggering_signal_id"])
+
+
+def close_expired_recovery_spend() -> None:
+    expired_before = timezone.now() - SIGNAL_BACKLOG_WINDOW
+    open_owner = SignalSpend.objects.unscoped().filter(
+        team_id=OuterRef("team_id"),
+        signal_id=OuterRef("triggering_signal_id"),
+        kind=SignalSpend.Kind.AD_HOC,
+        finalized_at__isnull=True,
+    )
+    owners = list(
+        SignalReport.objects.filter(
+            Exists(open_owner),
+            status=SignalReport.Status.CANDIDATE,
+            research_blocked_reason__isnull=False,
+            research_blocked_at__lte=expired_before,
+            research_blocked_at__gt=expired_before - EXPIRED_RECOVERY_SETTLEMENT_LOOKBACK,
+        )
+        .order_by("research_blocked_at")
+        .values_list("team_id", "id", "triggering_signal_id")[:EXPIRED_RECOVERY_SETTLEMENT_BATCH]
+    )
+    for team_id, report_id, signal_id in owners:
+        with transaction.atomic():
+            report = (
+                SignalReport.objects.select_for_update()
+                .filter(
+                    team_id=team_id,
+                    id=report_id,
+                    status=SignalReport.Status.CANDIDATE,
+                    triggering_signal_id=signal_id,
+                    research_blocked_at__lte=expired_before,
+                )
+                .first()
+            )
+            if report is None:
+                continue
+            spend = _locked_ad_hoc_spend(team_id=team_id, signal_id=str(signal_id))
+            spend.billing_exempt = True
+            spend.trial_grant_id = None
+            _save_ad_hoc_spend(spend, finalize=True)
 
 
 def complete_task_spend(
@@ -492,7 +559,7 @@ def complete_task_spend(
                     if report:
                         apply_report_billing(spend, report)
                 spend.spend = cost_to_spend(
-                    run.cost_microusd or 0, compute_cost_microusd=run.compute_cost_microusd, task_count=1
+                    run.standard_cost_microusd or 0, compute_cost_microusd=run.compute_cost_microusd, task_count=1
                 )
                 # The shared sweep settles late costs after this worker exhausts its retries.
                 spend.accounting_failed = run.accounting_failed
@@ -518,7 +585,7 @@ def refresh_task_spend(*, team_id: int, run_id: str, strict: bool = False) -> st
             return None
         if spend.finalized_at is None:
             spend.spend = cost_to_spend(
-                run.cost_microusd or 0, compute_cost_microusd=run.compute_cost_microusd, task_count=1
+                run.standard_cost_microusd or 0, compute_cost_microusd=run.compute_cost_microusd, task_count=1
             )
             spend.accounting_failed = spend.accounting_failed or run.accounting_failed
             spend.accounting_pending = not run.complete

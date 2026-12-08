@@ -25,6 +25,12 @@ class TestPagination:
             ("transaction_categories", "/api/v1/module/fin/categories/list"),
             ("bank_accounts", "/api/v1/module/fin/bank_account/list"),
             ("business_lines", "/api/v1/module/fin/business_line/list"),
+            ("industries", "/api/v1/module/crm/industry/list"),
+            ("recurring_invoices", "/api/v1/module/fin/recurring_invoice/list"),
+            ("product_categories", "/api/v1/module/products/category/list"),
+            ("telephony_calls", "/api/v1/module/telephony/calls/list"),
+            ("project_types", "/api/v1/module/st/project_types/list"),
+            ("knowledgebase_articles", "/api/v1/module/knowledgebase/article/list"),
         ]
     )
     def test_walks_pages_of_vendor_list_path(self, endpoint: str, expected_path: str) -> None:

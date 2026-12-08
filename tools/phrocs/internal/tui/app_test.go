@@ -1325,6 +1325,28 @@ func TestSetup_handleDevApplyMsgError(t *testing.T) {
 	}
 }
 
+func TestSetup_handleDevApplyMsgHoldsDependentUntilDependencyIsReady(t *testing.T) {
+	m := setupModel(t)
+	m.mgr.SetSend(func(tea.Msg) {})
+	t.Cleanup(m.mgr.StopAll)
+	m.handleDevApplyMsg(devApplyMsg{cfg: &config.Config{Scrollback: 1000, Procs: map[string]config.ProcConfig{
+		"infra": {Shell: "sleep 30", ReadyPattern: "never-printed"},
+		"app":   {Shell: "sleep 30", DependsOn: []string{"infra"}},
+	}}})
+	app, _ := m.mgr.Get("app")
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(strings.Join(app.Lines(), "\n"), "waiting for infra") {
+		if time.Now().After(deadline) {
+			t.Fatalf("app never waited on infra (status %s, pid %d)", app.Status(), app.PID())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if app.PID() != 0 {
+		t.Fatalf("app spawned (pid %d) before infra was ready", app.PID())
+	}
+}
+
 // ── Hedgehog mode ───────────────────────────────────────────────────────────
 
 func TestHedgehog_enterAndExit(t *testing.T) {

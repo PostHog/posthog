@@ -223,6 +223,12 @@ export const manifest: ProductManifest = {
                 { name: 'My insights', href: urls.savedInsights(SavedInsightsTabs.Yours) },
                 { name: 'Alerts', href: urls.alerts() },
                 { name: 'Notifications', href: urls.savedInsights(SavedInsightsTabs.Notifications) },
+                {
+                    name: 'Collections',
+                    href: urls.analyticsSpaces(),
+                    flag: FEATURE_FLAGS.TODAY_RAIL_NAV,
+                    searchKeywords: ['spaces'],
+                },
             ],
             iconType: 'product_analytics',
             iconColor: ['var(--color-product-product-analytics-light)', 'var(--color-product-product-analytics-dark)'],
@@ -248,6 +254,15 @@ export const manifest: ProductManifest = {
         },
     ],
     treeItemsMetadata: [
+        {
+            path: 'Tags',
+            category: 'Schema',
+            iconType: 'tag',
+            href: urls.tagDefinitions(),
+            flag: FEATURE_FLAGS.TAG_MANAGEMENT,
+            requiresOrganizationAdmin: true,
+            searchKeywords: ['labels', 'merge', 'rename'],
+        },
         {
             path: 'Event definitions',
             category: 'Schema',

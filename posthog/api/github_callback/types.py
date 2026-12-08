@@ -13,7 +13,6 @@ from rest_framework.exceptions import ValidationError as ApiValidationError
 
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.settings_fallback import get_or_settings
-from posthog.models.instance_setting import get_instance_settings
 
 # Server-side state cache used by the personal GitHub linking flow (the install
 # callback and the OAuth-only fast paths). Keys are written when a flow starts
@@ -120,6 +119,14 @@ class GitHubAuthorizeState(BaseModel):
     def cache_payload(self) -> dict[str, Any]:
         return self.model_dump(mode="json", exclude_none=True, by_alias=True)
 
+    @property
+    def personal_finish_next_url(self) -> str | None:
+        # Team OAuth hands ``next`` to the team redirect, and a personal update returns to the page
+        # that reads ``github_link_error``.
+        if self.flow in (FlowKind.TEAM_OAUTH, FlowKind.PERSONAL_UPDATE):
+            return None
+        return self.next_url
+
 
 class CallbackContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -158,8 +165,7 @@ def github_oauth_redirect_uri() -> str:
 def github_app_install_url_shareable() -> str:
     """The App's install page with no PostHog state attached, safe to hand to a GitHub org owner
     who has no PostHog session to resume."""
-    instance_settings = get_instance_settings(["GITHUB_APP_SLUG"])
-    app_slug = instance_settings.get("GITHUB_APP_SLUG")
+    app_slug = settings.GITHUB_APP_SLUG
     if not app_slug:
         raise ApiValidationError("GitHub App is not configured on this instance (missing GITHUB_APP_SLUG).")
     return f"https://github.com/apps/{app_slug}/installations/new"
@@ -169,13 +175,16 @@ def github_app_install_url(state: str) -> str:
     return f"{github_app_install_url_shareable()}?{urlencode({'state': state})}"
 
 
-def github_oauth_authorize_url(state: str) -> str:
+def github_oauth_authorize_url(state: str, *, choose_account: bool = False) -> str:
     client_id = get_or_settings("GITHUB_APP_CLIENT_ID", CredentialsCaller.INTEGRATIONS)
     if not client_id:
         raise ApiValidationError("GitHub App client ID is not configured (GITHUB_APP_CLIENT_ID missing).")
-    return "https://github.com/login/oauth/authorize?" + urlencode(
-        {"client_id": client_id, "redirect_uri": github_oauth_redirect_uri(), "state": state}
-    )
+    params = {"client_id": client_id, "redirect_uri": github_oauth_redirect_uri(), "state": state}
+    if choose_account:
+        # GitHub skips its own screen for a user who already authorized the App, so without the
+        # account picker a link from any site would link accounts with no click.
+        params["prompt"] = "select_account"
+    return "https://github.com/login/oauth/authorize?" + urlencode(params)
 
 
 def is_valid_github_installation_id(installation_id: object | None) -> bool:

@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use capture::ai_event_limits::{
-    AI_MAX_EVENT_BYTES_CEILING, AI_MAX_EVENT_BYTES_DEFAULT, AI_MAX_EVENT_BYTES_OVERRIDES,
+    AI_HEAVY_PROPERTIES, AI_MAX_EVENT_BYTES_CEILING, AI_MAX_EVENT_BYTES_DEFAULT,
+    AI_MAX_EVENT_BYTES_OVERRIDES,
 };
 use capture::config::Config;
 use envconfig::Envconfig;
@@ -43,11 +44,13 @@ fn mirror_matches_the_shared_json() {
         "max_event_bytes_default": limits["max_event_bytes_default"],
         "max_event_bytes_overrides": limits["max_event_bytes_overrides"],
         "max_event_bytes_ceiling": limits["max_event_bytes_ceiling"],
+        "heavy_properties": limits["heavy_properties"],
     });
     let from_mirror = serde_json::json!({
         "max_event_bytes_default": AI_MAX_EVENT_BYTES_DEFAULT,
         "max_event_bytes_overrides": AI_MAX_EVENT_BYTES_OVERRIDES,
         "max_event_bytes_ceiling": AI_MAX_EVENT_BYTES_CEILING,
+        "heavy_properties": AI_HEAVY_PROPERTIES,
     });
 
     assert_eq!(

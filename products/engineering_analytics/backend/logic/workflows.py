@@ -38,7 +38,7 @@ _DEFAULT_WORKFLOW_WINDOW = "-24h"
 
 def build_workflow_run(
     *, curated: CuratedGitHubSource, ci_engine: CIEngine | None = None, run_id: int
-) -> WorkflowRunDetail | None:
+) -> WorkflowRunDetail:
     return query_workflow_run(curated=curated, run_id=run_id, ci_engine=ci_engine)
 
 

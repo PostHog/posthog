@@ -128,7 +128,7 @@ from posthog.models.organization_notification_lock import notification_locks_for
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.personal_api_key import PersonalAPIKey, max_personal_api_keys_for_user
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
-from posthog.models.user import ROLE_CHOICES, Notifications, OnboardingSkippedReason, ShortcutPosition
+from posthog.models.user import ROLE_CHOICES, Notifications, OnboardingSkippedReason, ShortcutPosition, UserType
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.permissions import (
     APIScopePermission,
@@ -138,7 +138,7 @@ from posthog.permissions import (
     credential_admits_team,
     get_authenticator_scoped_team_ids,
     get_request_reachable_organization_ids,
-    organization_refuses_personal_api_key,
+    organization_refuses_human_member_api_key,
 )
 from posthog.rate_limit import (
     OnboardingSkipThrottle,
@@ -177,6 +177,7 @@ from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.api import find_dashboard_team_id
 from products.notifications.backend.facade.api import NotificationType
+from products.workflows.backend.facade import api as workflows_api
 
 REDIRECT_TO_SITE_COUNTER = Counter("posthog_redirect_to_site", "Redirect to site")
 REDIRECT_TO_SITE_FAILED_COUNTER = Counter("posthog_redirect_to_site_failed", "Redirect to site failed")
@@ -279,6 +280,9 @@ def _refresh_person_properties(user: User) -> None:
 
 
 class UserSerializer(serializers.ModelSerializer):
+    type = serializers.ChoiceField(
+        choices=UserType.choices, read_only=True, help_text="Whether this user is a human or a service account."
+    )
     has_password = serializers.SerializerMethodField()
     is_impersonated = serializers.SerializerMethodField()
     is_impersonated_until = serializers.SerializerMethodField()
@@ -383,6 +387,7 @@ class UserSerializer(serializers.ModelSerializer):
             "date_joined",
             "uuid",
             "distinct_id",
+            "type",
             "first_name",
             "last_name",
             "email",
@@ -657,8 +662,22 @@ class UserSerializer(serializers.ModelSerializer):
         return membership.invited_by_id is None
 
     @extend_schema_field({"type": "array", "items": {"type": "string"}})
-    def get_active_realtime_notification_types(self, _: User) -> list[str]:
+    def get_active_realtime_notification_types(self, instance: User) -> list[str]:
         return [t.value for t in NotificationType]
+
+    @staticmethod
+    def _filter_active_realtime_notification_types(data: dict[str, object], shown_team: Team | None) -> None:
+        raw_types = data.get("active_realtime_notification_types")
+        if not isinstance(raw_types, list):
+            return
+        if shown_team is None or not workflows_api.messaging_failure_notices_enabled(
+            shown_team, only_evaluate_locally=True
+        ):
+            data["active_realtime_notification_types"] = [
+                notification_type
+                for notification_type in raw_types
+                if notification_type != NotificationType.MESSAGING_WORKFLOW_FAILING.value
+            ]
 
     @extend_schema_field(OrganizationNotificationLockSerializer(many=True))
     def get_notification_locks(self, instance: User) -> list[dict]:
@@ -722,8 +741,8 @@ class UserSerializer(serializers.ModelSerializer):
             ):
                 # A member the org no longer admits can't point their session back at it — this
                 # endpoint is on the enforcement whitelist, so it must refuse on its own.
-                if OrganizationDomain.objects.is_email_blocked_by_domain_enforcement(
-                    self.context["request"].user.email, organization
+                if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(
+                    self.context["request"].user, organization
                 ):
                     raise serializers.ValidationError(VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
                 return organization
@@ -747,7 +766,9 @@ class UserSerializer(serializers.ModelSerializer):
         raise serializers.ValidationError(f"Object with id={value} does not exist.", code="does_not_exist")
 
     def validate_notification_settings(self, notification_settings: Notifications) -> Notifications:
-        return validate_notification_settings(cast(User, self.instance), notification_settings)
+        return validate_notification_settings(
+            cast(User, self.instance), notification_settings, self.context.get("request")
+        )
 
     def validate_ui_configuration(self, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
         if value is None:
@@ -963,6 +984,7 @@ class UserSerializer(serializers.ModelSerializer):
         # Clients such as the setup agent take `team` as the project to work in. A credential that reaches
         # one project names that project without doubt. With several, any pick could send a client's
         # writes to a project the user did not choose, so `team` stays null.
+        shown_team: Team | None = instance.team if data.get("team") is not None else None
         if (
             current_team_outside_reach
             and request is not None
@@ -970,6 +992,8 @@ class UserSerializer(serializers.ModelSerializer):
         ):
             data["team"] = TeamBasicSerializer(sole_team, context=self.context).data
             data["organization"] = OrganizationSerializer(sole_team.organization, context=self.context).data
+            shown_team = sole_team
+        self._filter_active_realtime_notification_types(data, shown_team)
         scoped_teams = get_authenticator_scoped_team_ids(getattr(request, "successful_authenticator", None))
         if scoped_teams and (organization := data.get("organization")) is not None:
             organization["teams"] = [team for team in organization.get("teams") or [] if team["id"] in scoped_teams]
@@ -1014,8 +1038,8 @@ class UserSerializer(serializers.ModelSerializer):
             organization_id = str(team.organization_id)
             if organization_id not in organization_admits:
                 organization_admits[organization_id] = not (
-                    OrganizationDomain.objects.is_email_blocked_by_domain_enforcement(user.email, team.organization)
-                    or organization_refuses_personal_api_key(request, team.organization)
+                    OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
+                    or organization_refuses_human_member_api_key(request, team.organization)
                 )
             if (
                 not organization_admits[organization_id]
@@ -1287,6 +1311,7 @@ class UserViewSet(
             if changes_email or "password" in data:
                 report_user_identity_change_refused(
                     cast(User, request.user),
+                    request=request,
                     field="email" if changes_email else "password",
                     reason="token_auth",
                 )
@@ -1299,7 +1324,9 @@ class UserViewSet(
         # TimeSensitiveActionPermission is hours wide. The account holder re-authenticates first, which
         # for an account without a password means a passkey or an SSO round trip.
         if changes_email and not reauth_is_fresh(request.session):
-            report_user_identity_change_refused(cast(User, request.user), field="email", reason="stale_reauth")
+            report_user_identity_change_refused(
+                cast(User, request.user), request=request, field="email", reason="stale_reauth"
+            )
             raise exceptions.PermissionDenied(
                 "Confirm it's you before changing your email.",
                 code="sensitive_action_required_reauth",
@@ -1387,7 +1414,7 @@ class UserViewSet(
         user_uuid = body.validated_data["uuid"]
 
         try:
-            user: Optional[User] = User.objects.filter(is_active=True).get(uuid=user_uuid)
+            user: Optional[User] = User.objects.humans().filter(is_active=True).get(uuid=user_uuid)
         except (User.DoesNotExist, ValidationError):
             user = None
 
@@ -1459,7 +1486,7 @@ class UserViewSet(
 
         login(self.request, user, backend="django.contrib.auth.backends.ModelBackend")
         set_two_factor_verified_in_session(self.request)
-        report_user_logged_in(user)
+        report_user_logged_in(user, request=self.request)
         return Response({"success": True})
 
     @action(
@@ -2291,7 +2318,6 @@ def redirect_to_site(request):
         "token": team.api_token,
         "actionId": request.GET.get("actionId"),
         "experimentId": request.GET.get("experimentId"),
-        "productTourId": request.GET.get("productTourId"),
         "userIntent": request.GET.get("userIntent"),
         "toolbarVersion": "toolbar",
         "apiURL": request.build_absolute_uri("/")[:-1],
@@ -2319,6 +2345,9 @@ def redirect_to_site(request):
 
 @session_auth_required
 def redirect_to_website(request):
+    if is_impersonated(request):
+        return JsonResponse({"detail": "End impersonation before signing in to posthog.com."}, status=403)
+
     team = request.user.team
     app_url = request.GET.get("appUrl") or (team.app_urls and team.app_urls[0])
 

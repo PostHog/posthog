@@ -111,6 +111,7 @@ class TestSignalsProductModuleIntegrity:
             "ScoutSuggestionsCoordinatorWorkflow",
             "CustomSignalAgentWorkflow",
             "SignalReportInboxNotificationWorkflow",
+            "MonitorPRWorkflow",
         ]
         actual_workflow_names = [w.__name__ for w in SIGNALS_PRODUCT_WORKFLOWS]
         assert len(actual_workflow_names) == len(expected_workflows), (
@@ -147,7 +148,12 @@ class TestSignalsProductModuleIntegrity:
             "delete_expired_spend_activity",
             "complete_signal_grouping_activity",
             "capture_signal_dropped_activity",
+            "check_signal_backlog_activity",
+            "can_replay_signal_backlog_activity",
             "check_signals_quota_limited_activity",
+            "enabled_backlog_signals_activity",
+            "store_signal_backlog_activity",
+            "delete_signal_backlog_activity",
             "delete_report_activity",
             "emit_eval_signal_activity",
             "fetch_report_contexts_activity",
@@ -186,6 +192,7 @@ class TestSignalsProductModuleIntegrity:
             "safety_filter_activity",
             "select_repository_activity",
             "github_optional_pilot_activity",
+            "check_report_github_readiness_activity",
             "soft_delete_report_signals_activity",
             "verify_match_specificity_activity",
             "wait_for_signal_in_clickhouse_activity",
@@ -211,6 +218,8 @@ class TestSignalsProductModuleIntegrity:
             "run_scout_suggestions_activity",
             "stamp_requested_scout_suggestions_activity",
             "run_custom_signal_agent_activity",
+            "research_monitored_pr_activity",
+            "fail_monitored_pr_activity",
         ]
         actual_activity_names = [a.__name__ for a in SIGNALS_PRODUCT_ACTIVITIES]
         assert len(actual_activity_names) == len(expected_activities), (
@@ -248,10 +257,6 @@ class TestAIObservabilityModuleIntegrity:
             "CheckCountTriggeredReportsWorkflow",
             "GenerateAndDeliverEvalReportWorkflow",
             "EmitEvalReportSignalWorkflow",
-            "AIObservabilityEvaluationSamplerCoordinatorWorkflow",
-            "AIObservabilityEvaluationSamplerWorkflow",
-            "AIObservabilityEvaluationClusteringCoordinatorWorkflow",
-            "AIObservabilityEvaluationClusteringWorkflow",
             "RunEvaluationWorkflow",
             "EvaluationBackfillWorkflow",
         ]
@@ -287,12 +292,6 @@ class TestAIObservabilityModuleIntegrity:
             "deliver_report_activity",
             "update_next_delivery_date_activity",
             "emit_eval_report_signal_activity",
-            "sample_and_embed_for_job_activity",
-            "perform_evaluation_clustering_compute_activity",
-            "fetch_evaluation_metadata_activity",
-            "generate_evaluation_cluster_labels_activity",
-            "compute_evaluation_cluster_aggregates_activity",
-            "emit_evaluation_cluster_events_activity",
             "fetch_evaluation_activity",
             "run_local_evaluation_activity",
             "disable_evaluation_activity",

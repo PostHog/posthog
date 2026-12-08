@@ -51,6 +51,7 @@ from products.signals.backend.activity_summary.search import (
     search_summaries,
 )
 from products.signals.backend.anomaly_scores import search as anomaly_search
+from products.signals.backend.anomaly_scores.read import AnomalyJudgeKind as AnomalyJudgeKind
 from products.signals.backend.anomaly_scores.search import (
     VIEWED_WITHIN_DAYS as VIEWED_WITHIN_DAYS,
     AnomalyDashboardNotFound as AnomalyDashboardNotFound,
@@ -84,6 +85,7 @@ from products.signals.backend.facade.source_scouts import (
     SOURCE_TEMPLATE_HASH_METADATA_KEY,
     SOURCE_TEMPLATE_METADATA_KEY,
 )
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.hybrid_search import (
     SearchMode as SearchMode,
     SemanticSearchUnavailable as SemanticSearchUnavailable,
@@ -1059,6 +1061,7 @@ async def emit_signal(
     sync_with_source: bool = False,
     source_match_signal_id: str | None = None,
     source_match_report_id: str | None = None,
+    observed_at: datetime | None = None,
 ) -> bool:
     """
     Emit a signal for grouping and potential report generation, fire-and-forget.
@@ -1132,7 +1135,14 @@ async def emit_signal(
     is_enabled = await database_sync_to_async(SignalSourceConfig.is_source_enabled, thread_sensitive=False)(
         team.id, source_product, source_type
     )
-    if not is_enabled:
+    if observed_at is not None and timezone.is_naive(observed_at):
+        observed_at = observed_at.replace(tzinfo=UTC)
+    stale_before_activation = False
+    if is_enabled and observed_at is not None and observed_at <= timezone.now() - SIGNAL_BACKLOG_WINDOW:
+        from products.signals.backend.github_disconnect import predates_signal_activation  # noqa: PLC0415
+
+        stale_before_activation = await database_sync_to_async(predates_signal_activation)(team, observed_at)
+    if not is_enabled or stale_before_activation:
         if signal_id:
             await database_sync_to_async(complete_signal_pipeline)(
                 team_id=team.id, signal_id=signal_id, billing_exempt=system_source_exempt(source_product)
@@ -1246,6 +1256,7 @@ async def emit_signal(
         sync_with_source=sync_with_source,
         source_match_signal_id=source_match_signal_id,
         source_match_report_id=source_match_report_id,
+        observed_at=(observed_at or timezone.now()).isoformat(),
     )
 
     # Ensure the buffer workflow is running (idempotent)
@@ -1642,6 +1653,10 @@ def update_scout_for_source(
         config.run_cron_schedule = run_cron_schedule
         config.schedule_changed_at = datetime.now(UTC)
         update_fields += ["run_cron_schedule", "schedule_changed_at"]
+    stored_routes = (config.output_destinations or {}).get("messages")
+    if output_destinations is not None and "messages" not in output_destinations and stored_routes:
+        # Message routes are owner-set on the scout surface, so a source product's delivery update keeps them.
+        output_destinations = {**output_destinations, "messages": stored_routes}
     if output_destinations is not None and output_destinations != config.output_destinations:
         config.output_destinations = output_destinations
         update_fields.append("output_destinations")

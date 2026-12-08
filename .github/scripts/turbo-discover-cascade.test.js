@@ -1,10 +1,10 @@
 // Run with: node --test .github/scripts/turbo-discover-cascade.test.js
 //
 // Unit tests for the dependent-cascade logic in turbo-discover.js:
-// productGraphFromImportMap, importDependents, loadImportGraph, and the lib
+// importDependents, loadImportGraph, loadWatchedSets, and the lib
 // package import scan (libImportName, productsImportingModule,
 // coreFilesImportingModule, getAffectedLibPackages). Uses a synthetic graph and
-// a temp-dir tree throughout — never asserts against the real hoglint map or the
+// a temp-dir tree throughout — never asserts against the real Hoglint map or the
 // real products/, which would turn into change-detector tests that break on
 // every unrelated import.
 
@@ -16,42 +16,19 @@ const os = require('node:os')
 const path = require('node:path')
 
 const {
-    productGraphFromImportMap,
     importDependents,
     contractCascadeIsDirect,
     loadImportGraph,
+    loadWatchedSets,
     getAffectedLibPackages,
     libImportName,
     productsImportingModule,
     coreFilesImportingModule,
 } = require('./turbo-discover')
 
-// Graph literals use the shape productGraphFromImportMap emits: product directory
+// Graph literals use the shape of the graph in `hoglint watched`: product directory
 // name -> sorted product directory names it imports.
 const graph = (edges) => new Map(Object.entries(edges))
-
-test('the file map collapses to a product graph: importers outside products/ and loose files under it are dropped, self-imports vanish, test importers count', () => {
-    const fileMap = {
-        'products/data_warehouse/backend/facade/api.py': [
-            'products/data_modeling/backend/logic/models.py',
-            'products/data_modeling/backend/test/test_models.py',
-            'products/data_warehouse/backend/routes.py',
-            'posthog/settings/web.py',
-            'products/conftest.py',
-        ],
-        'products/lonely/backend/api.py': ['ee/api/wrapper.py'],
-        'posthog/models/team.py': ['products/data_modeling/backend/logic/models.py'],
-        'products/__init__.py': ['products/data_modeling/backend/apps.py'],
-    }
-    assert.deepEqual(
-        productGraphFromImportMap(fileMap),
-        graph({
-            data_warehouse: [],
-            data_modeling: ['data_warehouse'],
-            lonely: [],
-        })
-    )
-})
 
 test('normalization round-trip: dashed input resolves against underscored directory names and returns dashed output', () => {
     const dependents = importDependents(
@@ -94,31 +71,24 @@ test('direct dependents terminate on a cycle rather than walking it', () => {
     assert.deepEqual(importDependents(['b'], graph({ a: ['b'], b: ['a'], downstream: ['a'] }), { direct: true }), ['a'])
 })
 
-test("core is never a node: two products that only meet through posthog are not each other's dependents", () => {
-    const fileMap = {
-        'products/x/backend/api.py': ['posthog/api/router.py'],
-        'posthog/api/router.py': ['products/y/backend/routes.py'],
-    }
-    const collapsed = productGraphFromImportMap(fileMap)
-    assert.deepEqual(collapsed, graph({ x: [], y: [] }))
-    assert.deepEqual(importDependents(['x'], collapsed), [])
-    assert.deepEqual(importDependents(['y'], collapsed), [])
-})
-
 test('changed products are excluded from their own dependent set', () => {
     assert.deepEqual(importDependents(['a', 'b'], graph({ a: ['b'], b: [] })), [])
 })
 
 // The callers widen on null and would crash on a throw, so a run that cannot
 // start has to come back as "unknown", not as an exception. A repo root that
-// does not exist fails the spawn before any real uv or hoglint is involved.
-test('fail closed: a run that cannot start yields null instead of throwing', () => {
+// does not exist fails the spawn before any real uv or Hoglint is involved.
+// The same run answers isolation, so it isolates no product either.
+test('fail closed: a run that cannot start yields no graph and no isolated product', () => {
     assert.equal(loadImportGraph('/nonexistent/repo-root'), null)
+    const watched = loadWatchedSets('/nonexistent/repo-root')
+    assert.equal(watched.status, 'unavailable')
+    assert.equal(watched.isolated.size, 0)
 })
 
 // --- Lib packages as cascade sources ---
 //
-// A lib package is a uv distribution, so hoglint reads imports of it as
+// A lib package is a uv distribution, so Hoglint reads imports of it as
 // third-party and no consumer declares an edge to it. Its consumers are found by
 // scanning for import statements instead.
 

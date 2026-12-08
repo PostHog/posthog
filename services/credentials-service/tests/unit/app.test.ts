@@ -107,6 +107,48 @@ describe('http surface', () => {
             expect(res.status).toBe(503)
         })
 
+        // A reload can land while the signature is checked. The request must answer from the
+        // secrets held when the verifier read the keys, not from the secrets that reload brought.
+        it('answers from the secrets held when verification started', async () => {
+            let current: MountedSecrets = MOUNTED
+            let entered!: () => void
+            let release!: () => void
+            const verifying = new Promise<void>((resolve) => {
+                entered = resolve
+            })
+            const gate = new Promise<void>((resolve) => {
+                release = resolve
+            })
+            const app = createApp({
+                verifier: {
+                    verify: async () => {
+                        entered()
+                        await gate
+                        return {
+                            deployment: DEPLOYMENT,
+                            caller: 'warehouse-sources',
+                            requestedKeys: [KEY],
+                            allowedKeys: null,
+                        }
+                    },
+                } as unknown as JwtVerifier,
+                lifecycle: { shuttingDown: false, ready: true },
+                secrets: () => current,
+            })
+
+            const pending = app.request(await authed('a-token'))
+            await verifying
+            current = {
+                ...MOUNTED,
+                secrets: { [KEY]: { state: 'steady', value: 'rotated-value', versionId: 'v2', fetchedAt: 'now' } },
+            }
+            release()
+
+            await expect((await pending).json()).resolves.toMatchObject({
+                secrets: { [KEY]: { value: 'hunter2-zx9q' } },
+            })
+        })
+
         it('never returns a secret value on a rejected request', async () => {
             const res = await build().app.request(await authed('not-a-jwt'))
             expect(await res.text()).not.toContain('hunter2-zx9q')
@@ -186,6 +228,7 @@ describe('integration routes that turn on after boot', () => {
             },
         } as unknown as IntegrationVerifier,
         service: {} as IntegrationDeps['service'],
+        mirror: {} as IntegrationDeps['mirror'],
     }
 
     it('answers 404 until the getter returns routes, then serves them without a restart', async () => {
@@ -202,5 +245,30 @@ describe('integration routes that turn on after boot', () => {
         expect((await get()).status).toBe(404)
         current = deps
         expect((await get()).status).toBe(401)
+    })
+
+    // The latency alert must leave out the bulk reconcile pages, so each route needs its own label.
+    it.each([
+        ['POST', '/v1/integrations/mirror/digests', '/v1/integrations/mirror/digests'],
+        ['POST', '/v1/integrations/resolve', '/v1/integrations/resolve'],
+        ['GET', '/v1/integrations/int-7f3a', '/v1/integrations/:ref'],
+        ['GET', '/v1/integrations/no/such/route-9e1c', '/v1/integrations/*'],
+    ])('labels %s %s with the integration route %s', async (method, path, route) => {
+        httpRequestsTotal.reset()
+        const app = createApp({
+            verifier: new JwtVerifier({ entries: () => [], allowedSecrets: () => null } as unknown as SigningKeyLoader),
+            lifecycle: { shuttingDown: false, ready: true },
+            secrets: () => null,
+            integrations: deps,
+        })
+
+        await app.request(path, {
+            method,
+            headers: { Authorization: 'Bearer x', 'Content-Type': 'application/json' },
+            ...(method === 'POST' ? { body: '{"kind":"slack"}' } : {}),
+        })
+
+        const labels = (await httpRequestsTotal.get()).values.map((v) => v.labels['route'])
+        expect(labels).toEqual([route])
     })
 })

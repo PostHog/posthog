@@ -16,6 +16,7 @@ from products.signals.backend.anomaly_scores.tick import (
     plan_anomaly_scoring_tick_activity,
     score_anomaly_insight_activity,
 )
+from products.signals.backend.github_readiness import check_report_github_readiness_activity
 from products.signals.backend.personal_ranking.tick import (
     PersonalRankingTickWorkflow,
     build_personal_ranking_pair_activity,
@@ -83,6 +84,13 @@ from products.signals.backend.temporal.buffer import (
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
 )
+from products.signals.backend.temporal.buffer_backlog import (
+    can_replay_signal_backlog_activity,
+    check_signal_backlog_activity,
+    delete_signal_backlog_activity,
+    enabled_backlog_signals_activity,
+    store_signal_backlog_activity,
+)
 from products.signals.backend.temporal.custom_agent import CustomSignalAgentWorkflow, run_custom_signal_agent_activity
 from products.signals.backend.temporal.deletion import SignalReportDeletionWorkflow
 from products.signals.backend.temporal.drop_telemetry import capture_signal_dropped_activity
@@ -114,6 +122,11 @@ from products.signals.backend.temporal.inbox_notification import (
     get_inbox_notification_state_activity,
     send_report_github_comments_activity,
     send_report_inbox_notifications_activity,
+)
+from products.signals.backend.temporal.monitor_pr import (
+    MonitorPRWorkflow,
+    fail_monitored_pr_activity,
+    research_monitored_pr_activity,
 )
 from products.signals.backend.temporal.monitoring_assessment import (
     MonitoringAssessmentWorkflow,
@@ -171,6 +184,7 @@ if TYPE_CHECKING:
     from posthog.temporal.common.registration import ActivityDefinition
 
 WORKFLOWS = [
+    MonitorPRWorkflow,
     MonitoringAssessmentWorkflow,
     UpdateSignalSpendWorkflow,
     GenerateScoutRubricsWorkflow,
@@ -198,6 +212,8 @@ WORKFLOWS = [
 ]
 
 ACTIVITIES: list[ActivityDefinition] = [
+    research_monitored_pr_activity,
+    fail_monitored_pr_activity,
     assigned_signal_ids_activity,
     delete_expired_grouping_records_activity,
     delete_expired_spend_activity,
@@ -235,6 +251,11 @@ ACTIVITIES: list[ActivityDefinition] = [
     emit_eval_signal_activity,
     fetch_report_contexts_activity,
     flush_signals_to_s3_activity,
+    can_replay_signal_backlog_activity,
+    check_signal_backlog_activity,
+    enabled_backlog_signals_activity,
+    store_signal_backlog_activity,
+    delete_signal_backlog_activity,
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
     fetch_signal_type_examples_activity,
@@ -281,6 +302,7 @@ ACTIVITIES: list[ActivityDefinition] = [
     safety_filter_activity,
     select_repository_activity,
     github_optional_pilot_activity,
+    check_report_github_readiness_activity,
     soft_delete_report_signals_activity,
     verify_match_specificity_activity,
     wait_for_signal_in_clickhouse_activity,

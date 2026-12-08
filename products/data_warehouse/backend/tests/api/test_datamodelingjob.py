@@ -119,6 +119,29 @@ class TestDataModelingJob(APIBaseTest):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["id"], str(other_job.id))
 
+    def test_list_reports_whether_a_run_was_scheduled_or_manual(self):
+        saved_query = DataWarehouseSavedQuery.objects.create(team=self.team, name="Triggered saved query")
+        scheduled_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=saved_query,
+            status=DataModelingJob.Status.COMPLETED,
+            parent_workflow_id="execute-dag-0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b:3600-2026-01-05T10:00:00Z",
+        )
+        manual_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=saved_query,
+            status=DataModelingJob.Status.COMPLETED,
+            manually_triggered_by=self.user,
+        )
+
+        response = self.client.get(
+            f"/api/environments/{self.team.pk}/data_modeling_jobs/?saved_query_id={saved_query.id}"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        triggers = {job["id"]: job["trigger"] for job in response.json()["results"]}
+        self.assertEqual(triggers, {str(scheduled_job.id): "scheduled", str(manual_job.id): "manual"})
+
     def test_filters_by_status(self):
         response = self.client.get(
             f"/api/environments/{self.team.pk}/data_modeling_jobs/?status={DataModelingJob.Status.FAILED}"

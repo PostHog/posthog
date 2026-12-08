@@ -1,0 +1,28 @@
+.RetentionLoading {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-height: 0;
+    padding-top: 1.75rem;
+    overflow: hidden;
+}
+
+.RetentionLoading__row {
+    display: flex;
+    gap: 0.25rem;
+    align-items: center;
+    height: 1.5rem;
+}
+
+.RetentionLoading__label {
+    flex-shrink: 0;
+    width: 5rem;
+    height: 0.5rem;
+    margin-right: 0.5rem;
+}
+
+.RetentionLoading__cell {
+    flex: 1 1 0%;
+    height: 100%;
+}

@@ -2,7 +2,7 @@
 
 This is the ONLY module other products (and the presentation layer) are
 allowed to import. Internal modules (query runners) stay behind this seam
-so hoglint's `presentation-uses-facade` rule holds.
+so Hoglint's `presentation-uses-facade` rule holds.
 """
 
 import math
@@ -23,6 +23,7 @@ from posthog.schema import DateRange, MetricsDashboardVariable, MetricsDashboard
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.database.schema.metrics import HOGQL_MAX_BYTES_TO_READ_FOR_METRICS_USER_QUERIES
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
@@ -31,6 +32,7 @@ from posthog.clickhouse.client.connection import Workload
 from posthog.event_usage import AnalyticsProps
 from posthog.hogql_queries.utils.parallel import run_in_parallel_threads
 from posthog.models import Team, User
+from posthog.models.instance_setting import get_instance_setting
 from posthog.scopes.catalog import APIScopeObject
 
 from products.error_tracking.backend.facade.api import list_latest_spike_events
@@ -109,7 +111,7 @@ from products.metrics.backend.metric_query_runner import (
     _resolve_interval,
 )
 from products.metrics.backend.metric_samples_query_runner import build_metric_query_runner
-from products.metrics.backend.metrics_overview_query_runner import MetricsOverviewQueryRunner
+from products.metrics.backend.metrics_overview_query_runner import cached_metrics_overview
 from products.metrics.backend.precompute.fill import (
     fill_precomputed_metrics as _fill_precomputed_metrics,
     teams_with_precomputed_metrics as _teams_with_precomputed_metrics,
@@ -127,6 +129,7 @@ from products.metrics.backend.precompute.promql_plan import (
     plan_promql,
     read_promql_entries,
     read_raw_tail_entries,
+    step_skips_samples_hint,
 )
 from products.metrics.backend.precompute.store import TooManySeriesError, TooManyStoredPointsError, merge_entries
 from products.metrics.backend.prometheus_usage import report_prometheus_api_usage as _report_prometheus_api_usage
@@ -231,7 +234,9 @@ def _prometheus_name_unit(metric_name: str) -> str | None:
 def _output_unit(ingested: str | None, clause: MetricQueryClause) -> str | None:
     """The unit of the values a clause returns, which differs from the
     ingested unit when the clause transforms the values. COUNT returns a
-    number of series, so it has no unit, even after a range function. RATE
+    number of series, so it has no unit, even after a range function.
+    COUNT_RATE returns observations per second whatever the source unit, so
+    it keeps `1/s` even when the contributing series disagree. RATE
     divides by the bucket length in seconds, so it returns the ingested unit
     per second, as a UCUM string the frontend formatter reads. Every other
     aggregation keeps the ingested unit.
@@ -239,10 +244,10 @@ def _output_unit(ingested: str | None, clause: MetricQueryClause) -> str | None:
     A histogram quantile of series that all carry no unit reads the unit from
     a Prometheus name suffix: a percentile is in the unit of the observations,
     and `http_request_duration_seconds` observes seconds."""
-    if ingested is None or clause.aggregation in (MetricAggregation.COUNT, MetricAggregation.COUNT_INCREASE):
-        return None
     if clause.aggregation is MetricAggregation.COUNT_RATE:
         return "1/s"
+    if ingested is None or clause.aggregation in (MetricAggregation.COUNT, MetricAggregation.COUNT_INCREASE):
+        return None
     if clause.aggregation is MetricAggregation.RATE or clause.range_function is MetricRangeFunction.RATE:
         return f"{ingested or '1'}/s"
     if not ingested and clause.aggregation is MetricAggregation.HISTOGRAM_QUANTILE:
@@ -264,6 +269,7 @@ def _assemble_series(
     units_by_fingerprint: dict[int, str],
     zero_fill: bool = True,
     ingested_unit: str | None = None,
+    rank_by_last_bucket: bool = False,
 ) -> list[MetricSeries]:
     """Split bucketed rows into one series per label-set, zero-filled onto
     the shared grid so every series (and later, every clause of a formula)
@@ -290,8 +296,19 @@ def _assemble_series(
     # high-cardinality group-by never materializes label_sets x grid points
     # only to throw most of them away. Zero-filled points contribute nothing
     # to the magnitude, so the ranking is identical either way.
+    def magnitude(values: dict[str, float | None]) -> float:
+        return sum(abs(v) for v in values.values() if v is not None)
+
+    def last_bucket_magnitude(values: dict[str, float | None]) -> float:
+        return abs(values.get(grid[-1]) or 0.0)
+
     ranked = sorted(
-        by_labels.items(), key=lambda item: (-sum(abs(v) for v in item[1].values() if v is not None), item[0])
+        by_labels.items(),
+        key=lambda item: (
+            -last_bucket_magnitude(item[1]) if rank_by_last_bucket else 0.0,
+            -magnitude(item[1]),
+            item[0],
+        ),
     )
     return [
         MetricSeries(
@@ -708,6 +725,7 @@ def _run_metric_query(
             units_by_fingerprint=units_by_fingerprint,
             zero_fill=request.zero_fill,
             ingested_unit=derived_units.get(clause.name),
+            rank_by_last_bucket=request.rank_by_last_bucket,
         )
         for clause in request.clauses
     }
@@ -760,6 +778,11 @@ def run_promql_query(
     ]
 
 
+def promql_step_hint(*, expr: str, date_from: dt.datetime, date_to: dt.datetime, interval: str | None) -> str | None:
+    """Explain the samples a PromQL range query skips when its step is wider than a range in the expression."""
+    return step_skips_samples_hint(expr, date_from, date_to, interval)
+
+
 # An instant builder query reads 5-minute buckets unless told otherwise: every series scraped at least once
 # every 5 minutes has a sample in each one, as with PromQL's 5-minute lookback.
 DEFAULT_INSTANT_INTERVAL = "minute_5"
@@ -790,7 +813,12 @@ def run_metric_instant_query(
     window = metric_instant_window(team=team, time=time, interval=resolved)
     end = window.date_to
     request = MetricQueryRequest(
-        clauses=clauses, date_from=window.date_from, date_to=end, interval=resolved, formula=formula
+        clauses=clauses,
+        date_from=window.date_from,
+        date_to=end,
+        interval=resolved,
+        formula=formula,
+        rank_by_last_bucket=True,
     )
     # A bucket with no samples is missing from the series, so pick the last bucket by its start. Day and week
     # buckets follow the project timezone and can be an hour off a whole step across a DST change.
@@ -858,38 +886,44 @@ def list_metric_names(
     searches are not. Behind the derived series flag, the derived metrics the
     team can query follow the ingested names, within `limit`.
     """
-    if names:
-        derived_names = [name for name in names if _is_derived_metric_name(name)]
-        ingested_names = [name for name in names if not _is_derived_metric_name(name)]
-        ingested = (
-            MetricNamesQueryRunner(team=team, services=services, names=ingested_names, limit=len(ingested_names)).run()
-            if ingested_names
-            else []
+    # Without the scope, each HogQL query below builds the team's whole catalog again.
+    with sharing_databases(
+        SharedDatabases(enabled=lambda: bool(get_instance_setting("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED")))
+    ):
+        if names:
+            derived_names = [name for name in names if _is_derived_metric_name(name)]
+            ingested_names = [name for name in names if not _is_derived_metric_name(name)]
+            ingested = (
+                MetricNamesQueryRunner(
+                    team=team, services=services, names=ingested_names, limit=len(ingested_names)
+                ).run()
+                if ingested_names
+                else []
+            )
+            if not derived_names or not derived_metrics_enabled(team):
+                return ingested
+            available = {metric.name for metric in list_derived_metric_names(team)}
+            return [*ingested, *(_derived_name_row(get_derived_metric(n)) for n in derived_names if n in available)]
+        ingested = cached_metric_names(
+            team=team,
+            search=search,
+            limit=limit,
+            services=services,
+            match=match,
+            include_sparklines=include_sparklines,
+            include_first_seen=include_first_seen,
+            include_series_stats=include_series_stats,
         )
-        if not derived_names or not derived_metrics_enabled(team):
+        if fold_histograms:
+            ingested = fold_classic_histograms(ingested)
+        if not derived_metrics_enabled(team):
             return ingested
-        available = {metric.name for metric in list_derived_metric_names(team)}
-        return [*ingested, *(_derived_name_row(get_derived_metric(n)) for n in derived_names if n in available)]
-    ingested = cached_metric_names(
-        team=team,
-        search=search,
-        limit=limit,
-        services=services,
-        match=match,
-        include_sparklines=include_sparklines,
-        include_first_seen=include_first_seen,
-        include_series_stats=include_series_stats,
-    )
-    if fold_histograms:
-        ingested = fold_classic_histograms(ingested)
-    if not derived_metrics_enabled(team):
-        return ingested
-    derived = [
-        _derived_name_row(metric, include_first_seen=include_first_seen, include_series_stats=include_series_stats)
-        for metric in list_derived_metric_names(team)
-        if name_matches(metric.name, search, match)
-    ]
-    return [*ingested, *derived][:limit]
+        derived = [
+            _derived_name_row(metric, include_first_seen=include_first_seen, include_series_stats=include_series_stats)
+            for metric in list_derived_metric_names(team)
+            if name_matches(metric.name, search, match)
+        ]
+        return [*ingested, *derived][:limit]
 
 
 def _derived_name_row(
@@ -958,8 +992,8 @@ def get_metrics_overview(*, team: Team, lookback: dt.timedelta | None = None) ->
     Raises `ValueError` for a non-positive lookback.
     """
     if lookback is None:
-        return MetricsOverviewQueryRunner(team=team).run()
-    return MetricsOverviewQueryRunner(team=team, lookback=lookback).run()
+        return cached_metrics_overview(team)
+    return cached_metrics_overview(team, lookback=lookback)
 
 
 def list_metric_attribute_keys(

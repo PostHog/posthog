@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from django.core import mail
 from django.db import OperationalError
+from django.test import override_settings
 
 import responses
 import posthoganalytics
@@ -15,15 +16,13 @@ from rest_framework import status
 from structlog.testing import capture_logs
 
 from posthog.integrations import IntegrationManager, IntegrationPatch
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration.email import SES_SENDING_STATUS_KEY
 from posthog.models.user import User
 from posthog.tasks.email import send_email_sender_domain_sending_stopped
 
 from products.notifications.backend.facade.testing import stored_notifications_for_team
-from products.workflows.backend.services.ses_sender_health import SES_SENDER_HEALTH_FLAG
 from products.workflows.backend.tasks.ses_sender_health import check_ses_sender_health
-from products.workflows.backend.test.email_domain_api_test_case import ALL_KINDS, DOMAIN, EmailDomainApiTestCase
+from products.workflows.backend.test.email_domain_api_test_case import DOMAIN, EmailDomainApiTestCase
 from products.workflows.backend.tests.fakes.faults import AwsFault
 
 OTHER_DOMAIN = "news.example.com"
@@ -32,30 +31,13 @@ ERROR_TRACKING_HOST = "https://error-tracking.example.com"
 
 
 class TestSesSenderHealth(EmailDomainApiTestCase):
-    def setUp(self) -> None:
-        super().setUp()
-        self.rolled_out: bool | None = True
-        flag_client = posthoganalytics.feature_enabled
-
-        def feature_enabled(key: str, *args: Any, **kwargs: Any) -> bool | None:
-            return self.rolled_out if key == SES_SENDER_HEALTH_FLAG else flag_client(key, *args, **kwargs)
-
-        self.enterContext(patch("posthoganalytics.feature_enabled", side_effect=feature_enabled))
-
     def deliver_notices(self) -> None:
-        self.enterContext(override_instance_config("EMAIL_HOST", "localhost"))
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         self.enterContext(
             patch(
-                "posthoganalytics.feature_enabled",
-                side_effect=lambda key, *args, **kwargs: key != SES_SENDER_HEALTH_FLAG or self.rolled_out,
+                "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == "real-time-notifications"
             )
         )
-
-    def verified_sender(self, email: str) -> int:
-        sender = self.create_sender(email)
-        self.publish(self.records_to_publish(sender, domain=email.split("@")[1]), *ALL_KINDS)
-        assert self.verify(sender).status_code == status.HTTP_200_OK
-        return sender
 
     def sender_config(self, integration_id: int) -> dict:
         response = self.client.get(f"/api/projects/{self.team.id}/integrations/{integration_id}")
@@ -99,36 +81,13 @@ class TestSesSenderHealth(EmailDomainApiTestCase):
 
         assert not self.sending_stopped(sender)
 
-    @parameterized.expand(
-        [
-            ("switching_the_rollout_off_clears_it", False, False),
-            ("a_flag_evaluation_outage_keeps_it", None, True),
-        ]
-    )
-    def test_the_rollout_decides_whether_a_warning_stays(
-        self, _name: str, rollout: bool | None, still_stopped: bool
-    ) -> None:
-        sender = self.verified_sender(f"hello@{DOMAIN}")
-        self.world.ses.identities[DOMAIN].forced_verification_status = "Failed"
-        check_ses_sender_health()
-        assert self.sending_stopped(sender)
-        self.rolled_out = rollout
-
-        check_ses_sender_health()
-
-        assert self.sending_stopped(sender) is still_stopped
-
-    def test_tells_the_project_admins_once_when_a_domain_in_the_rollout_stops_sending(self) -> None:
+    def test_tells_the_project_admins_once_when_a_domain_stops_sending(self) -> None:
         self.deliver_notices()
         User.objects.create_and_join(self.organization, "member@example.com", None)
         self.verified_sender(f"hello@{DOMAIN}")
         self.verified_sender(f"news@{DOMAIN}")
         self.world.ses.identities[DOMAIN].forced_verification_status = "Failed"
         mail.outbox.clear()
-        self.rolled_out = False
-        check_ses_sender_health()
-        assert mail.outbox == []
-        self.rolled_out = True
 
         check_ses_sender_health()
         check_ses_sender_health()

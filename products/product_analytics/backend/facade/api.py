@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Prefetch, Q, QuerySet
+
+from pydantic import JsonValue
 
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
@@ -36,6 +38,7 @@ from products.product_analytics.backend.facade.contracts import (
     SavedInsightDefinition,
     SavedTrendsInsight,
     ViewableInsight,
+    ViewableInsightQuery,
 )
 from products.product_analytics.backend.models.insight import Insight
 from products.product_analytics.backend.models.insight_explanation import InsightExplanation
@@ -83,7 +86,7 @@ def create_insight_variable(
     name: str,
     type: str,
     code_name: str | None = None,
-    default_value: Any = None,
+    default_value: JsonValue = None,
     is_multi: bool = False,
 ) -> InsightVariableDefinition:
     """Add a saved query variable to the team. Runs in the caller's transaction."""
@@ -201,6 +204,20 @@ def delete_agent_insight_reads_for_teams(team_ids: Collection[int]) -> None:
 def with_last_viewed_at(insights: QuerySet) -> QuerySet:
     """Annotate an insight queryset with ``last_viewed_at``, the most recent view by anyone."""
     return logic.with_last_viewed_at(insights)
+
+
+def insight_serializer_alerts_prefetch(*, insight_path: str) -> Prefetch:
+    """The alerts prefetch that `InsightSerializer` reads, for a queryset that reaches insights through
+    `insight_path`, such as `insight` for dashboard tiles.
+
+    The serializer reads each insight's alerts from `_prefetched_alerts`. Without this prefetch it
+    serializes `alerts: []`, so a caller that serializes insights it did not load through the insight
+    view needs it.
+    """
+    # The alerts facade imports this module, so a module-level import would be circular.
+    from products.alerts.backend.facade.api import insight_alerts_prefetch  # noqa: PLC0415
+
+    return insight_alerts_prefetch(to_attr="_prefetched_alerts", insight_path=insight_path)
 
 
 def recently_viewed_insights(*, team_id: int, user_id: int, limit: int) -> list[Insight]:
@@ -414,6 +431,13 @@ def create_sample_insight(*, team_id: int, name: str, description: str, query: d
     return logic.create_sample_insight(team_id=team_id, name=name, description=description, query=query)
 
 
+def create_saved_insight(
+    *, team_id: int, user_id: int, name: str, description: str, query: dict[str, JsonValue]
+) -> int:
+    """Create a saved insight with a new short id, authored by this user, and return its id."""
+    return logic.create_saved_insight(team_id=team_id, user_id=user_id, name=name, description=description, query=query)
+
+
 def update_insight_description_and_query(
     *, team_id: int, insight_id: int, description: str, query: dict[str, Any]
 ) -> None:
@@ -483,15 +507,19 @@ def viewable_insights(*, team: Team, user: User, insight_ids: Collection[int]) -
     ]
 
 
-def viewable_saved_queries(*, team: Team, user: User, short_ids: Collection[str]) -> dict[str, dict[str, Any]]:
-    """The stored queries of this team's live insights among ``short_ids`` that the user may view, by short ID."""
+def viewable_saved_queries(*, team: Team, user: User, short_ids: Collection[str]) -> list[ViewableInsightQuery]:
+    """The stored queries of this team's live insights among ``short_ids`` that the user may view."""
     if not short_ids:
-        return {}
+        return []
     access_control = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
     insights = access_control.filter_queryset_by_access_level(
         Insight.objects.filter(team_id=team.id, short_id__in=short_ids, deleted=False), resource="insight"
     )
-    return {short_id: query for short_id, query in insights.values_list("short_id", "query") if query}
+    return [
+        ViewableInsightQuery(short_id=short_id, query=query)
+        for short_id, query in insights.values_list("short_id", "query")
+        if isinstance(query, dict) and query
+    ]
 
 
 def save_saved_insight_query(

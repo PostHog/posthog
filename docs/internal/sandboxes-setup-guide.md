@@ -18,7 +18,7 @@ flag for every team, and builds the agent skills bundle.
 ## Test egress identity
 
 Run `go -C products/tasks/services/egress-proxy test -race ./...` from the repository root.
-See the [egress README](../../products/tasks/services/egress-proxy/README.md) for container builds, recoverable cloud probes and bounded enrollment of selected normal runs, including certificate renewal, sandbox replacement and revocation checks.
+See the [egress README](../../products/tasks/services/egress-proxy/README.md) for container builds, recoverable cloud probes and enrollment of selected normal runs, including certificate renewal, sandbox replacement and revocation checks.
 
 ## GitHub App
 
@@ -133,6 +133,13 @@ For workflow histories with the `tasks-end-run-at-sandbox-limit` patch, a run th
 If the session was saved, the run ends as soon as the agent is idle and no message is queued, so the task can start a new run.
 Directory resume snapshots cover `/tmp/workspace`, including nested Git worktrees
 and agent state. Paths outside that directory are not included.
+Modal deletes a resume snapshot after the task profile's `resume_snapshot_ttl_days`, which defaults to 30 days.
+A resume after that starts from a fresh sandbox and the run-log history, and checks out the run's branch again.
+Work that was not pushed is lost.
+`python manage.py delete_stale_resume_snapshots` lists the snapshots of tasks that no run has touched for longer than the task profile's `resume_snapshot_ttl_days`, and `--live-run` deletes them from Modal and from the run state.
+It keeps a snapshot that has not expired.
+Pass `--team-id` to limit it to one project.
+`--older-than-days` uses that number for every task in place of its profile and ignores snapshot expiry, so `--older-than-days 0` deletes every snapshot of tasks with no live run.
 Cloud launches set `POSTHOG_AGENT_STATE_DIR=/tmp/workspace/.posthog/agent-state`.
 The agent server links Claude's projects, session environment, plans and todos, and
 Codex's sessions and shell snapshots into that directory before starting a session.
@@ -156,6 +163,7 @@ Stream completion is bound to the workflow's stream generation. A resume replace
 that generation atomically with the stream reset, so late cleanup cannot close it.
 Dispatch saves the generation on the run and workflow input before context loading.
 Cancellation can tear down the sandbox without Redis and retains that generation across completion retries.
+Continued workflows retain their sandbox and run IDs before loading context, so a failed history check still invokes sandbox cleanup and credential revocation.
 Sandbox ingest tokens carry the same generation. Django and agent-proxy check it
 atomically when accepting events or completion, rejecting stale senders with HTTP 403
 and `stream_generation_mismatch`. The sender discards its buffer and stops on this code.
@@ -216,19 +224,10 @@ MODAL_TOKEN_ID=<token_id>
 MODAL_TOKEN_SECRET=<token_secret>
 ```
 
-> **Docker sandboxes derive the LLM gateway from `SITE_URL`.** It reaches the sandbox as
-> `POSTHOG_API_URL`, and `getCloudTaskGatewayUrl` maps only `localhost` and
-> `host.docker.internal` to the local gateway on 3308. Any other host — an ngrok domain set for
-> Slack or webhook testing, for instance — falls through to the production gateway, which a local
-> run token cannot authenticate against. The failure is silent: the agent boots, sends its first
-> prompt, and idles until its inactivity window closes it, with nothing in the gateway or agent
-> logs. If `SITE_URL` is not localhost, set
-> `SANDBOX_LLM_GATEWAY_URL=http://host.docker.internal:3308` as well.
-
 ### Tunnel gateway, API, and MCP
 
 If you run in a docker sandbox you don't need to do this. If you are testing with Modal sandboxes, since they run in the cloud and can't reach `localhost` directly,
-you'll need to expose the Django API, LLM gateway, and MCP server publicly. We use [Tailscale Funnel](https://tailscale.com/kb/1223/funnel).
+you'll need to expose the Django API, AI gateway, and MCP server publicly. We use [Tailscale Funnel](https://tailscale.com/kb/1223/funnel).
 
 The eval harness sets Funnel up and tears it down automatically on a Modal run, so for evals you don't need to do any of this by hand — it only needs the daemon running and Funnel enabled (below). This section is for driving a Modal sandbox manually (e.g. from a task run).
 
@@ -242,7 +241,7 @@ Then enable Funnel for the tailnet and this node in the [admin console](https://
 
 ```bash
 tailscale funnel --bg --https=443 8000    # Django API
-tailscale funnel --bg --https=8443 3308   # LLM gateway
+tailscale funnel --bg --https=8443 8080   # AI gateway
 tailscale funnel --bg --https=10000 8787  # MCP server
 ```
 
@@ -250,7 +249,8 @@ Find your node's public hostname (the MagicDNS name) with `tailscale status --js
 
 ```bash
 SANDBOX_API_URL=https://<node>.<tailnet>.ts.net
-SANDBOX_LLM_GATEWAY_URL=https://<node>.<tailnet>.ts.net:8443
+SANDBOX_AI_GATEWAY_URL=https://<node>.<tailnet>.ts.net:8443
+SANDBOX_AI_GATEWAY_WORKER_URL=http://localhost:8080
 SANDBOX_MCP_URL=https://<node>.<tailnet>.ts.net:10000/mcp
 ```
 
@@ -285,7 +285,7 @@ what it derives itself. Both are reserved keys: a sandbox environment cannot set
 Account audit runs use the reserved `account_audit` origin and AI product, and must
 carry the server-set `internal` flag before they can mint a token. Add
 `account_audit` to `SANDBOX_AI_GATEWAY_PRODUCTS` to route them to the Go gateway.
-Their Python gateway fallback uses `background_agents`. Autoresearch training runs
+Autoresearch training runs
 follow the same rules with the reserved `autoresearch` origin and AI product, so
 `SANDBOX_AI_GATEWAY_PRODUCTS` must list `autoresearch` or training runs fail to
 start. Signup onboarding stays
@@ -294,9 +294,9 @@ waits three minutes for cost accounting before reporting the audit result. Audit
 internal `CUSTOM` sandbox environment with no extra allowed domains. Each new
 audit reasserts this policy; only the platform service allowlist stays reachable.
 
-When a run lands on the Python gateway unexpectedly, check those two variables first.
-Their absence means no token was minted, so the agent falls back to deriving the
-product from the task run it fetches at boot, which is the path that fails quietly.
+A gateway-billed run fails at provisioning with `gateway_token_unavailable` when its product is not in
+`SANDBOX_AI_GATEWAY_PRODUCTS`, when `SANDBOX_AI_GATEWAY_URL` or `SANDBOX_AI_GATEWAY_MINT_KEY` is unset,
+or when the worker refuses the mint. The `tasks.gateway_token.refused` metric carries the refusal reason.
 
 ### ReviewHog project access
 
@@ -415,7 +415,7 @@ Then fill in the secrets. `POSTHOG_UI_APPS_TOKEN` and `POSTHOG_ANALYTICS_API_KEY
 
 The memory watchdog stops tool process trees before the sandbox reaches its memory limit. A process stop, including SIGKILL escalation, does not mean the task run died.
 
-A run whose whole sandbox stops usually still ends as completed, with `termination_reason` set to `sandbox_gone`. The `error_message` property on `task_run_completed` carries the sandbox exit reason. Exit code 137 there usually means the sandbox ran out of memory.
+A run whose whole sandbox stops usually still ends as completed, with `termination_reason` set to `sandbox_gone`. The `error_message` property on `task_run_completed` carries the sandbox exit reason. The reason names a memory stop only when the sandbox provider reports one, such as an out-of-memory kill or an eviction for memory pressure. A sandbox stopped for any other reason reads as `terminated unexpectedly`, even though its exit code is 137.
 
 Cloud Claude and Codex sessions deliver each watchdog warning separately to subagents and their parent. Codex uses native MCP tool hooks for shell calls, including the final result of an `exec_command` completed through `write_stdin`. Claude shell results with exit codes 137, 143, or 144 wait briefly for the watchdog's delayed record; an exit code alone is not treated as proof of an OOM. Codex hook payloads carry the command output without its exit status, so a Codex command counts as stopped when a kill record lands between its start and shortly after its end. A quick rerun of a long Codex command waits for that record before it starts.
 

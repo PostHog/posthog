@@ -19,7 +19,6 @@ use crate::charge_limit::ChargeLimit;
 use crate::committer::{CommitError, Committer};
 use crate::config::Config;
 use crate::debug_recorder::{record_if, CommitOffset, DebugEventKind, DebugRecorder};
-use crate::discovery::DiscoveryMode;
 use crate::grpc_transport::GrpcTransport;
 use crate::ledger_rejection::{report_rejection, RejectedSlice};
 use crate::partition_budget::BudgetLimits;
@@ -31,6 +30,7 @@ use crate::rebalance::{
     partition_error, partition_names, Drain, Event, RebalanceContext, Unassign,
 };
 use crate::settlement::{Commit, GroupSettlement, Settlement};
+use common_worker_routing::discovery::DiscoveryMode;
 
 fn batcher_partitions(partitions: &[TopicPartition]) -> Vec<(String, i32)> {
     partitions
@@ -255,6 +255,7 @@ impl IngestionConsumer {
             },
             settlement: Arc::clone(&self.settlement),
             group_id: self.group_id.clone(),
+            debug_recorder: self.debug_recorder.clone(),
         };
         let poller = ContinuousPolling::new(parts, self.in_flight_limit);
         self.run(poller, outputs).await;
@@ -548,6 +549,7 @@ impl IngestionConsumer {
 
         let message_count = accumulator.message_count();
         let poll_id = make_batch_id();
+        let dispatched_at = std::time::Instant::now();
         emit_poll_stats(
             &stats,
             &partitions,
@@ -573,6 +575,8 @@ impl IngestionConsumer {
         );
 
         Ok(InFlightPoll {
+            poll_id,
+            dispatched_at,
             partitions,
             uncommitted,
         })

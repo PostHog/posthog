@@ -25,6 +25,10 @@ CDC_SEQ_COLUMN = "_ph_cdc_seq"
 # Marks CDC_SEQ_COLUMN as engine-produced, so readers can tell it from a source column of the same
 # name.
 CDC_SEQ_PROVENANCE = {b"posthog_cdc": b"engine_position"}
+# Each change's own position (Postgres: its WAL record's LSN), so a history table can drop exact redeliveries.
+# Rows of one multi-insert (COPY) share a record, so the value is unique per key only where the key is enforced.
+CDC_CHANGE_SEQ_COLUMN = "_ph_cdc_change_seq"
+CDC_CHANGE_SEQ_PROVENANCE = {b"posthog_cdc": b"change_position"}
 
 
 @frozen
@@ -98,9 +102,18 @@ def is_history_table_mode(cdc_table_mode: object) -> bool:
     return isinstance(cdc_table_mode, str) and cdc_table_mode in CDC_HISTORY_TABLE_MODES
 
 
-# Every column capture stamps onto a change row. The consolidated table and the history table both store them.
+# Every column capture stamps onto a change row. The consolidated table and the history table both store them,
+# except CDC_CHANGE_SEQ_COLUMN, which only the history table keeps.
 CAPTURE_COLUMNS: frozenset[str] = frozenset(
-    {CDC_OP_COLUMN, CDC_TIMESTAMP_COLUMN, CDC_SEQ_COLUMN, DELETED_COLUMN, DELETED_AT_COLUMN, TOAST_OMITTED_COLUMN}
+    {
+        CDC_OP_COLUMN,
+        CDC_TIMESTAMP_COLUMN,
+        CDC_SEQ_COLUMN,
+        CDC_CHANGE_SEQ_COLUMN,
+        DELETED_COLUMN,
+        DELETED_AT_COLUMN,
+        TOAST_OMITTED_COLUMN,
+    }
 )
 
 
@@ -155,10 +168,11 @@ def metadata_columns(history: HistoryNaming | None) -> frozenset[str]:
 # prevents unbounded memory growth when the WAL backlog is very large.
 CDC_FLUSH_MAX_EVENTS = 5_000
 CDC_FLUSH_MAX_BYTES = 128 * 1024 * 1024  # 128 MiB (estimated, pre-Arrow)
-# The byte estimate cannot see unchanged-TOAST values: the change stream omits them and the
-# loader fills each one from the Delta table, so a small batch can grow by orders of magnitude
-# at load and run the loader out of memory. Capping these rows bounds that growth.
-CDC_FLUSH_MAX_TOAST_OMITTED_EVENTS = 1_000
+# The byte estimate cannot see what the loader fills from the Delta table: the change stream omits
+# unchanged-TOAST values, and a DELETE carries only its key, so the loader reads the whole last row
+# for each. A small batch can then grow by orders of magnitude at load and run the loader out of
+# memory. Capping these rows bounds that growth. The buffer consumer cuts load batches at the same cap.
+CDC_FLUSH_MAX_FILLED_EVENTS = 1_000
 
 
 class ChangeEventBatcher:
@@ -178,20 +192,22 @@ class ChangeEventBatcher:
         self,
         max_events: int = CDC_FLUSH_MAX_EVENTS,
         max_bytes: int = CDC_FLUSH_MAX_BYTES,
-        max_toast_omitted_events: int = CDC_FLUSH_MAX_TOAST_OMITTED_EVENTS,
+        max_filled_events: int = CDC_FLUSH_MAX_FILLED_EVENTS,
         position_to_seq: Callable[[str], int] | None = None,
+        writes_change_positions: bool = False,
     ) -> None:
         self._events: defaultdict[str, list[ChangeEvent]] = defaultdict(list)
         self._table_bytes: defaultdict[str, int] = defaultdict(int)
         self._estimated_bytes: int = 0
-        self._table_toast_omitted: defaultdict[str, int] = defaultdict(int)
-        self._toast_omitted_events: int = 0
+        self._table_filled: defaultdict[str, int] = defaultdict(int)
+        self._filled_events: int = 0
         self._max_events = max_events
         self._max_bytes = max_bytes
-        self._max_toast_omitted_events = max_toast_omitted_events
+        self._max_filled_events = max_filled_events
         # Engine adapter's position_serialized → int converter. When set, flushed
         # tables carry CDC_SEQ_COLUMN; when None the column is absent entirely.
         self._position_to_seq = position_to_seq
+        self._writes_change_positions = writes_change_positions
         # Tables the last flush could not build, because a source column collides with a capture column.
         # The caller raises for them only once it knows the table is not waiting for a reset, because a
         # reset discards the table's changes.
@@ -202,9 +218,9 @@ class ChangeEventBatcher:
         self._events[event.table_name].append(event)
         self._table_bytes[event.table_name] += size
         self._estimated_bytes += size
-        if event.omitted_columns:
-            self._table_toast_omitted[event.table_name] += 1
-            self._toast_omitted_events += 1
+        if event.omitted_columns or event.operation == "D":
+            self._table_filled[event.table_name] += 1
+            self._filled_events += 1
 
     @property
     def should_flush(self) -> bool:
@@ -212,7 +228,7 @@ class ChangeEventBatcher:
         return (
             self.event_count >= self._max_events
             or self._estimated_bytes >= self._max_bytes
-            or self._toast_omitted_events >= self._max_toast_omitted_events
+            or self._filled_events >= self._max_filled_events
         )
 
     def flush(self) -> dict[str, pa.Table]:
@@ -227,22 +243,26 @@ class ChangeEventBatcher:
             if not events:
                 continue
             try:
-                result[table_name] = _events_to_table(events, position_to_seq=self._position_to_seq)
+                result[table_name] = _events_to_table(
+                    events,
+                    position_to_seq=self._position_to_seq,
+                    writes_change_positions=self._writes_change_positions,
+                )
             except CDCReservedColumnError as error:
                 self.reserved_collisions[table_name] = error
 
         self._events.clear()
         self._table_bytes.clear()
         self._estimated_bytes = 0
-        self._table_toast_omitted.clear()
-        self._toast_omitted_events = 0
+        self._table_filled.clear()
+        self._filled_events = 0
         return result
 
     def discard(self, table_name: str) -> None:
         """Drop a table's pending events so no later flush writes them."""
         self._events.pop(table_name, None)
         self._estimated_bytes -= self._table_bytes.pop(table_name, 0)
-        self._toast_omitted_events -= self._table_toast_omitted.pop(table_name, 0)
+        self._filled_events -= self._table_filled.pop(table_name, 0)
 
     @property
     def event_count(self) -> int:
@@ -621,7 +641,12 @@ def _dedupe_case_colliding_field_names(column_names: list[str]) -> dict[str, str
     return renamed
 
 
-def _events_to_table(events: list[ChangeEvent], position_to_seq: Callable[[str], int] | None = None) -> pa.Table:
+def _events_to_table(
+    events: list[ChangeEvent],
+    position_to_seq: Callable[[str], int] | None = None,
+    *,
+    writes_change_positions: bool = False,
+) -> pa.Table:
     """Convert a list of ChangeEvents (same table) to a PyArrow table with CDC metadata."""
     # Collect all column names across all events (order-preserving). Omitted
     # (unchanged-TOAST) columns are included so the batch table always carries a
@@ -712,6 +737,13 @@ def _events_to_table(events: list[ChangeEvent], position_to_seq: Callable[[str],
         seq_values = [position_to_seq(event.position_serialized) for event in events]
         arrays.append(pa.array(seq_values, type=pa.int64()))
         fields.append(pa.field(CDC_SEQ_COLUMN, pa.int64(), metadata=CDC_SEQ_PROVENANCE))
+        change_positions = [event.change_position_serialized for event in events]
+        # A null proves nothing, so a change without its own position is never taken for a redelivery.
+        if writes_change_positions and any(position is not None for position in change_positions):
+            arrays.append(
+                pa.array([None if p is None else position_to_seq(p) for p in change_positions], type=pa.int64())
+            )
+            fields.append(pa.field(CDC_CHANGE_SEQ_COLUMN, pa.int64(), metadata=CDC_CHANGE_SEQ_PROVENANCE))
 
     schema = pa.schema(fields)
     return pa.table(arrays, schema=schema)

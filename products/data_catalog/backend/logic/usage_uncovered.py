@@ -48,7 +48,8 @@ from .usage_proposed_metrics import (
     fetch_chart_names,
     fetch_shape_sources,
 )
-from .usage_snapshots import STORED_SAMPLE_SQL_CHARS, UsageWindow, usage_snapshot_window, write_payload_sections
+from .usage_snapshots import STORED_SAMPLE_SQL_CHARS, UsageWindow, usage_snapshot_window
+from .usage_suggested_metrics import build_suggested_metrics, write_uncovered_sections
 
 logger = structlog.get_logger(__name__)
 
@@ -686,7 +687,6 @@ async def _draft_all(
     merges: dict[str, str] = {}
 
     async with build_async_anthropic_client(
-        product="django",
         ai_product="data_catalog_usage_drafts",
         team_id=team_id,
         trace_id=f"data-catalog-usage-{snapshot_id}",
@@ -718,7 +718,8 @@ async def find_uncovered_into_snapshot(
     *, team_id: int, snapshot_id: UUID, telemetry_team_id: int, heartbeat: Callable[[], None]
 ) -> int:
     """Fold the window's SQL into measure groups, draft proposals for the top uncovered ones, find
-    where people use those proposals, and write the ``uncovered`` and ``proposed_metrics`` sections."""
+    where people use those proposals, and write the ``uncovered`` and ``proposed_metrics`` sections
+    and the ranked Suggested list."""
     folded = await _fold_window(
         team_id=team_id, snapshot_id=snapshot_id, telemetry_team_id=telemetry_team_id, heartbeat=heartbeat
     )
@@ -750,7 +751,9 @@ async def find_uncovered_into_snapshot(
         team_id=team_id, snapshot_id=snapshot_id, uncovered=uncovered, folder=folded.folder
     )
     heartbeat()
-    await database_sync_to_async(write_payload_sections, thread_sensitive=False)(
-        team_id, snapshot_id, uncovered=uncovered, proposed_metrics=proposed
+    suggested = await asyncio.to_thread(build_suggested_metrics, uncovered, proposed)
+    heartbeat()
+    await database_sync_to_async(write_uncovered_sections, thread_sensitive=False)(
+        team_id, snapshot_id, uncovered=uncovered, proposed_metrics=proposed, suggested_metrics=suggested
     )
     return len(uncovered)

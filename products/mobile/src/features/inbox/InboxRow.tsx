@@ -1,6 +1,7 @@
 import { memo, type ReactElement } from 'react'
 import { type AccessibilityActionEvent, type AccessibilityActionInfo, Text, View } from 'react-native'
 
+import { useInboxViewStore } from '@/features/settings/inboxViewStore'
 import { track } from '@/lib/analytics'
 import { formatRelativeAgo } from '@/lib/dates'
 import { pullRequestNumber } from '@/model/adapters/report'
@@ -56,7 +57,7 @@ function prLabel(prNumber: number | undefined, state: PullRequestView['state'] |
 
 interface InboxRowProps {
     item: InboxItem
-    titleLines?: number
+    paired?: boolean
     now: Date
     onOpen: (reportId: string) => void
     onLongPress: (item: InboxItem, anchor: RowAnchor) => void
@@ -65,7 +66,7 @@ interface InboxRowProps {
 
 export const InboxRow = memo(function InboxRow({
     item,
-    titleLines = 1,
+    paired = false,
     now,
     onOpen,
     onLongPress,
@@ -73,6 +74,8 @@ export const InboxRow = memo(function InboxRow({
 }: InboxRowProps): ReactElement {
     const styles = useStyles()
     const colors = useColors()
+    const detailed = useInboxViewStore((state) => state.view === 'detailed')
+    const description = detailed ? item.description : undefined
     const menuTrigger = useRowMenuTrigger(item, onLongPress)
     const readAction = item.read ? MARK_UNREAD_ACTION : MARK_READ_ACTION
     const swipe = (read: boolean): void => {
@@ -109,7 +112,7 @@ export const InboxRow = memo(function InboxRow({
                     }}
                     pressedBackground={colors.sunken}
                     style={styles.row}
-                    accessibilityLabel={`${item.title}, ${item.sourceLabel}${prLabel(prNumber, item.pullRequestState)}, ${when}${!item.read ? ', unread' : ''}${item.needsInput ? ', needs your input' : ''}`}
+                    accessibilityLabel={`${item.title}${description ? `, ${description}` : ''}, ${item.sourceLabel}${prLabel(prNumber, item.pullRequestState)}, ${when}${!item.read ? ', unread' : ''}${item.needsInput ? ', needs your input' : ''}`}
                     testID={`inbox-row-${item.reportId}`}
                 >
                     <IconTile muted={muted}>
@@ -123,10 +126,15 @@ export const InboxRow = memo(function InboxRow({
                                 muted && styles.mutedTitle,
                                 done && styles.doneTitle,
                             ]}
-                            numberOfLines={titleLines}
+                            numberOfLines={paired ? 3 : 2}
                         >
                             {item.title}
                         </Text>
+                        {description ? (
+                            <Text style={styles.description} numberOfLines={3}>
+                                {description}
+                            </Text>
+                        ) : null}
                         <View style={styles.meta}>
                             <Text style={styles.metaText} numberOfLines={1}>
                                 {item.sourceLabel}
@@ -169,7 +177,6 @@ const useStyles = createStyles(({ colors }) => ({
         borderBottomWidth: 1,
         borderBottomColor: colors.rowDivider,
     },
-    // The handoff's 44pt min-height applies to the row's content box, so the row renders 71pt tall.
     body: {
         flex: 1,
         minWidth: 0,
@@ -189,6 +196,11 @@ const useStyles = createStyles(({ colors }) => ({
     },
     doneTitle: {
         textDecorationLine: 'line-through',
+    },
+    description: {
+        ...type.bodySmall,
+        color: colors.secondary,
+        marginTop: 3,
     },
     meta: {
         marginTop: 3,

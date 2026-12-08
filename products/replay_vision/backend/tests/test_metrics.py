@@ -5,10 +5,10 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 
+from products.replay_vision.backend.core.metrics import record_estimate_outcome
 from products.replay_vision.backend.temporal.metrics import (
     record_activity_duration,
     record_credits_consumed,
-    record_estimate_outcome,
     record_failure_kind,
     record_gemini_cleanup_files,
     record_ineligible_kind,

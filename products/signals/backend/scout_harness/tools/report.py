@@ -16,8 +16,10 @@ the report's own content when it doesn't, scoped to the authoring run except for
 first-report scout's project key. This covers the
 retry a scout sends after a proxy timeout, not cross-run dedup: telling one run's finding from a
 previous run's is still the vanilla inbox tools (`inbox-reports-list` / `inbox-reports-retrieve`) plus
-a `report:<domain>:<entity>` scratchpad key the scout maintains. `edit_report` remains NOT idempotent
-— a retried edit appends a second note.
+a `report:<domain>:<entity>` scratchpad key the scout maintains. The one cross-run check the server
+makes is on `source_issues`: `emit_report` refuses a report for a GitHub issue that an open report
+already names, and returns that report (`source_issue_already_reported`). `edit_report` remains NOT
+idempotent — a retried edit appends a second note.
 """
 
 from __future__ import annotations
@@ -72,6 +74,7 @@ from products.signals.backend.models import (
     MAX_SCOUT_REPORT_NOTES,
     ArtefactAttribution,
     SignalReport,
+    SignalScoutConfig,
     SignalScoutRun,
     SignalSourceConfig,
 )
@@ -106,6 +109,7 @@ from products.signals.backend.reviewer_rules import (
     contains_reviewer,
 )
 from products.signals.backend.scout_harness.prompt import SELF_IMPROVEMENT_REPORT_TITLE_PREFIX
+from products.signals.backend.scout_harness.scout_naming import scout_display_name
 from products.signals.backend.scout_harness.skill_loader import resolve_skill_owner_user_uuids
 from products.signals.backend.scout_harness.slack_delivery_queue import queue_configured_scout_slack_delivery
 from products.signals.backend.scout_harness.tools.emit import (
@@ -118,7 +122,15 @@ from products.signals.backend.scout_harness.tools.emit import (
 )
 from products.signals.backend.scout_harness.tools.notes import MAX_NOTE_CONTENT_LENGTH
 from products.signals.backend.scout_harness.tools.report_author import USER_REPORT_DAILY_LIMIT_REASON, ReportAuthor
-from products.signals.backend.scout_harness.tools.report_quality import QualityHint, apply_report_quality_checks
+from products.signals.backend.scout_harness.tools.report_quality import (
+    STALE_BRIEF_HINT,
+    QualityHint,
+    ReportQualityHintField,
+    ReportQualityHintSeverity,
+    apply_report_quality_checks,
+    repair_report_brief,
+    repair_suggested_prompts,
+)
 from products.signals.backend.scout_harness.trial_gateway import create_trial_gateway_token, revoke_trial_gateway_token
 from products.signals.backend.scout_report import (
     INFERRED_REPOSITORY_REASON,
@@ -128,6 +140,7 @@ from products.signals.backend.scout_report import (
     ReviewerClearNeedsReason,
     ScoutReportAlreadyEmittedError,
     ScoutReportSignal,
+    SourceIssueAlreadyReportedError,
     add_scout_report_reviewers,
     append_report_evidence,
     append_report_links,
@@ -138,6 +151,7 @@ from products.signals.backend.scout_report import (
     emit_appended_report_evidence,
     find_scout_report_by_idempotency_key,
     get_content_revision_count,
+    get_scout_report_brief,
     get_scout_report_capture_snapshot,
     get_scout_report_decision_contents,
     get_scout_report_signal_count,
@@ -157,6 +171,7 @@ from products.signals.backend.scout_report import (
     set_report_charts,
     set_report_metrics,
     set_report_suggested_prompts,
+    set_scout_report_brief,
     set_scout_report_decision,
     set_scout_report_inferred_repository,
     set_scout_report_repository,
@@ -174,6 +189,7 @@ from products.signals.backend.scout_report.judge import (
 from products.signals.backend.slack_formatting import strip_chart_references
 from products.signals.backend.source_issues import (
     parse_source_issue_url,
+    reported_source_issue,
     source_issue_author_reviewers,
     source_issues_by_report,
 )
@@ -285,13 +301,16 @@ class EmitReportResult:
     The report is always persisted when not gate-skipped (so the agent can edit/dedup against
     `report_id` even when it was suppressed). `emitted` means it actually surfaced in the inbox
     (status READY or PENDING_INPUT); a safety-suppressed or not-actionable report has emitted=False.
-    `skipped_reason` is set only when a preflight gate stopped the call before any report was created.
+    `skipped_reason` is set only when the call created no report: a preflight gate stopped it, or an open
+    report already names one of its `source_issues` (`source_issue_already_reported`). For that refusal
+    `report_id` and `status` describe the open report, so the scout can edit it.
     `remediation` carries a one-line, scout-actionable next step for that skip (see
     `EMIT_SKIP_REMEDIATION`) so a gate-skipped report isn't a dead end — the scout learns why its
     report was dropped and how to unblock it rather than losing a full run to a silent skip.
     `idempotent_replay` means this call authored nothing because its emit key already had a report:
     the fields above describe that first report, so the caller reads its own emission back.
-    `quality_hints` lists the quality checks the title or summary matched (see `report_quality.py`).
+    `quality_hints` lists the quality checks the title, summary, brief, or suggested prompts matched (see
+    `report_quality.py`).
     """
 
     report_id: str | None
@@ -346,6 +365,9 @@ class EditReportResult:
     # note/reviewer-only edit) — telemetry-only, so the edited lifecycle event can classify the report
     # (`_report_classification_props`) even when the edit didn't touch the title.
     report_title: str | None = None
+    # The report's brief after the edit, read the same way as `report_title`. Feeds the edited event's
+    # `has_brief` and the stale-brief quality hint.
+    report_brief: str | None = None
     # Whether this edit actually rewrote the report's title or summary, and the report's running
     # total of such rewrites. A note append, a reviewer change, and a restatement of the current text
     # all leave both untouched — only a real diff to the report's content counts.
@@ -523,23 +545,94 @@ def _capture_quality_hints(*, team: Team, author: ReportAuthor, tool: str, hints
             )
 
 
-def _repair_report_text(kwargs: dict[str, Any]) -> tuple[QualityHint, ...]:
+def _report_scout_names(author: ReportAuthor) -> tuple[str, ...]:
+    """The names a brief must not repeat: the writing scout's skill name and the name a person reads
+    for it. Reads the config, so call it on a sync thread. Best-effort, since it only feeds a hint."""
+    run = author.scout_run
+    if run is None:
+        return ()
+    display_name: str | None = None
+    if run.scout_config_id is not None:
+        try:
+            display_name = (
+                SignalScoutConfig.objects.filter(team_id=run.team_id, pk=run.scout_config_id)
+                .values_list("display_name", flat=True)
+                .first()
+            )
+        except Exception:
+            logger.warning("signals_scout: failed to read the scout display name", extra=author.log_extra())
+    return (run.skill_name, scout_display_name(skill_name=run.skill_name, display_name=display_name))
+
+
+def _repair_report_inputs(
+    kwargs: dict[str, Any], *, tool: str, author: ReportAuthor, scout_names: Sequence[str] = ()
+) -> tuple[QualityHint, ...]:
     result = apply_report_quality_checks(title=kwargs.get("title"), summary=kwargs.get("summary"))
     kwargs["title"], kwargs["summary"] = result.title, result.summary
-    return result.hints
+    brief_hints: tuple[QualityHint, ...] = ()
+    # Only a scout can send a brief, so a report a project member files is not asked for one.
+    if author.scout_run is not None:
+        brief = repair_report_brief(kwargs.get("brief"), is_edit=tool == "edit_report", scout_names=scout_names)
+        kwargs["brief"] = brief.brief
+        brief_hints = brief.hints
+    prompts = repair_suggested_prompts(kwargs.get("suggested_prompts"))
+    kwargs["suggested_prompts"] = prompts.prompts
+    return result.hints + brief_hints + prompts.hints
+
+
+def _stale_brief_hints(kwargs: dict[str, Any], result: EmitReportResult | EditReportResult) -> tuple[QualityHint, ...]:
+    """The stale-brief hint, for an edit that rewrote the summary, sent no brief, and left one stored.
+    Read off the result, because only the edit knows whether the summary changed."""
+    if (
+        isinstance(result, EditReportResult)
+        and kwargs.get("brief") is None
+        and "summary" in result.updated_fields
+        and result.report_brief
+    ):
+        return (STALE_BRIEF_HINT,)
+    return ()
+
+
+def _error_naming_left_out_inputs(
+    error: InvalidScoutReportError, hints: Sequence[QualityHint]
+) -> InvalidScoutReportError | None:
+    """The error to raise in place of `error` when the repair left out a suggested prompt or the brief,
+    else None.
+
+    A refused call returns no `quality_hints`, so the scout learns about the left-out input only from
+    the error. This matters most for an edit whose only field was a prompt or a brief past a bound:
+    after the repair it has nothing to write, and the "needs at least one of" error alone names no bound."""
+    left_out_messages = [
+        hint.message
+        for hint in hints
+        if hint.field == ReportQualityHintField.SUGGESTED_PROMPTS
+        or (hint.field == ReportQualityHintField.BRIEF and hint.severity == ReportQualityHintSeverity.REPAIR)
+    ]
+    if not left_out_messages:
+        return None
+    return InvalidScoutReportError(" ".join([str(error), *left_out_messages]))
 
 
 def _report_quality_checks(
     tool: str,
 ) -> Callable[[Callable[_Parameters, _ReportResult]], Callable[_Parameters, _ReportResult]]:
-    """Repair the `title` / `summary` kwargs before the tool runs, and return the matched checks on its
-    result as `quality_hints`."""
+    """Repair the `title` / `summary` / `brief` / `suggested_prompts` kwargs before the tool runs, and
+    return the matched checks on its result as `quality_hints`."""
 
     def decorator(function: Callable[_Parameters, _ReportResult]) -> Callable[_Parameters, _ReportResult]:
         @wraps(function)
         def wrapped(*args: _Parameters.args, **kwargs: _Parameters.kwargs) -> _ReportResult:
-            hints = _repair_report_text(cast(dict[str, Any], kwargs))
-            result = function(*args, **kwargs)
+            inputs = cast(dict[str, Any], kwargs)
+            author = cast(ReportAuthor, kwargs["author"])
+            scout_names = _report_scout_names(author) if inputs.get("brief") else ()
+            hints = _repair_report_inputs(inputs, tool=tool, author=author, scout_names=scout_names)
+            try:
+                result = function(*args, **kwargs)
+            except InvalidScoutReportError as error:
+                if (prompt_error := _error_naming_left_out_inputs(error, hints)) is None:
+                    raise
+                raise prompt_error from error
+            hints += _stale_brief_hints(inputs, result)
             _capture_quality_hints(
                 team=cast(Team, kwargs["team"]), author=cast(ReportAuthor, kwargs["author"]), tool=tool, hints=hints
             )
@@ -558,8 +651,21 @@ def _report_quality_checks_async(
     ) -> Callable[_Parameters, Awaitable[_ReportResult]]:
         @wraps(function)
         async def wrapped(*args: _Parameters.args, **kwargs: _Parameters.kwargs) -> _ReportResult:
-            hints = _repair_report_text(cast(dict[str, Any], kwargs))
-            result = await function(*args, **kwargs)
+            inputs = cast(dict[str, Any], kwargs)
+            author = cast(ReportAuthor, kwargs["author"])
+            scout_names = (
+                await database_sync_to_async(_report_scout_names, thread_sensitive=False)(author)
+                if inputs.get("brief")
+                else ()
+            )
+            hints = _repair_report_inputs(inputs, tool=tool, author=author, scout_names=scout_names)
+            try:
+                result = await function(*args, **kwargs)
+            except InvalidScoutReportError as error:
+                if (prompt_error := _error_naming_left_out_inputs(error, hints)) is None:
+                    raise
+                raise prompt_error from error
+            hints += _stale_brief_hints(inputs, result)
             if hints:
                 await database_sync_to_async(_capture_quality_hints, thread_sensitive=False)(
                     team=cast(Team, kwargs["team"]), author=cast(ReportAuthor, kwargs["author"]), tool=tool, hints=hints
@@ -636,6 +742,7 @@ def _capture_trial_report(
     metrics: list[ReportMetric],
     suggested_prompts: list[str],
     emit_key: str,
+    brief: str | None = None,
 ) -> EmitReportResult:
     from products.signals.backend.scout_harness.trial_state import (  # noqa: PLC0415 -- breaks the tools package import cycle
         TrialReport,
@@ -649,6 +756,7 @@ def _capture_trial_report(
         "title": title,
         "summary": summary,
         "summary_lead": summary_lead(summary, SUMMARY_LEAD_LIMIT),
+        "brief": brief or None,
         "status": str(judgement.status),
         "created_at": now,
         "updated_at": now,
@@ -772,6 +880,7 @@ def _capture_trial_edit(
     corroboration_only: bool,
     actionability: ActionabilityAssessment | None,
     priority: PriorityAssessment | None,
+    brief: str | None = None,
 ) -> EditReportResult:
     if supersedes_implementation:
         store.invalidate("Implementation replacement is not supported by private trials.")
@@ -799,6 +908,7 @@ def _capture_trial_edit(
             {
                 "title": title,
                 "summary": summary,
+                "brief": brief,
                 "append_note": append_note,
                 "append_evidence": [
                     {"description": signal.description, "source_id": signal.source_id}
@@ -832,7 +942,8 @@ def _capture_trial_edit(
         if "summary" in updated_fields:
             document["summary_lead"] = summary_lead(summary, SUMMARY_LEAD_LIMIT)
         supersede = False
-        if updated_fields:
+        content_fields = list(updated_fields)
+        if content_fields:
             report.content_revision_count += 1
             report.artefacts.append(
                 _trial_artefact(
@@ -847,6 +958,9 @@ def _capture_trial_edit(
                     },
                 )
             )
+        if brief is not None and (brief or None) != document.get("brief"):
+            document["brief"] = brief or None
+            updated_fields.append("brief")
         collapsed = False
         if append_note is not None:
             collapsed = corroboration_only and report.corroboration_count >= MAX_SCOUT_REPORT_NOTES
@@ -886,7 +1000,7 @@ def _capture_trial_edit(
         repository_set = requested_selection is not None and requested_selection != selection
         if repository_set:
             selection = requested_selection
-        elif updated_fields and selection is not None and not selection.autostart_eligible and selection.repository:
+        elif content_fields and selection is not None and not selection.autostart_eligible and selection.repository:
             linked = extract_linked_repo(
                 f"{document.get('title') or ''}\n{document.get('summary') or ''}", connected_repos
             )
@@ -941,6 +1055,7 @@ def _capture_trial_edit(
                     prompts_set = len(values)
         final_repository = document.get("repo_slug")
         final_title = document.get("title")
+        final_brief = document.get("brief")
         result = EditReportResult(
             report_id=report_id,
             updated_fields=updated_fields,
@@ -953,7 +1068,8 @@ def _capture_trial_edit(
             suggested_prompts_set=prompts_set,
             repository=final_repository if isinstance(final_repository, str) else None,
             report_title=final_title if isinstance(final_title, str) else None,
-            is_content_revision=bool(updated_fields),
+            report_brief=final_brief if isinstance(final_brief, str) else None,
+            is_content_revision=bool(content_fields),
             content_revision_count=report.content_revision_count,
             supersedes_implementation=supersede,
             corroboration_collapsed=collapsed,
@@ -1263,6 +1379,8 @@ def _build_suggested_prompts(suggested_prompts: list[str] | None) -> list[str]:
 
     Runs before the safety judge, like `_build_charts`, so a set past its bounds fails the call
     outright instead of paying for the judge and then rolling back mid-persist.
+    The report tools leave out a prompt past a bound before this runs (`repair_suggested_prompts`),
+    so this refuses only a caller that does not go through them.
     """
     if not suggested_prompts:
         return []
@@ -1314,6 +1432,47 @@ def _normalize_repository(repository: str | None) -> str | None:
     if normalized is None:
         raise InvalidScoutReportError("repository must be in 'owner/repo' format (or the NO_REPO sentinel)")
     return normalized
+
+
+SOURCE_ISSUE_ALREADY_REPORTED_REASON = "source_issue_already_reported"
+
+
+def _source_issue_already_reported_result(issue: SourceIssue, existing: ExistingScoutReport) -> EmitReportResult:
+    """What a filing for an issue that an open report already names returns: that report, and no new one."""
+    logger.info(
+        "signals_scout.emit_report: source issue already reported",
+        extra={"skipped_reason": SOURCE_ISSUE_ALREADY_REPORTED_REASON, "report_id": existing.report_id},
+    )
+    return EmitReportResult(
+        report_id=existing.report_id,
+        status=existing.status,
+        emitted=False,
+        skipped_reason=SOURCE_ISSUE_ALREADY_REPORTED_REASON,
+        safety_explanation=None,
+        remediation=(
+            f"Report {existing.report_id} already covers {issue.url}. Add your findings to that report with "
+            "edit_report. File a separate report only for separate work, with a follow_up_of, part_of, "
+            "depends_on or recurrence_of link to that report."
+        ),
+    )
+
+
+def _source_issue_refusal(
+    team_id: int, source_issues: Sequence[SourceIssue], links: Sequence[ReportLink]
+) -> EmitReportResult | None:
+    """Refuse a filing whose issue an open report already names, before the judge is paid for.
+
+    This read takes no lock. `create_scout_report` checks again under a lock, which is what stops two
+    concurrent filings for one issue."""
+    if not source_issues:
+        return None
+    reported = reported_source_issue(team_id=team_id, issues=source_issues, links=links)
+    if reported is None:
+        return None
+    issue, report = reported
+    return _source_issue_already_reported_result(
+        issue, ExistingScoutReport(report_id=str(report.id), status=SignalReport.Status(report.status))
+    )
 
 
 def _gate_skip_result(preflight: str) -> EmitReportResult:
@@ -1794,10 +1953,10 @@ def is_self_improvement_title(title: str | None) -> bool:
     return _SELF_IMPROVEMENT_TITLE_RE.match(title or "") is not None
 
 
-def _report_classification_props(effective_title: str | None) -> dict[str, Any]:
+def _report_classification_props(effective_title: str | None, effective_brief: str | None = None) -> dict[str, Any]:
     """Derived classification dimensions stamped on both report-channel lifecycle events (and their
     customer-facing copies): `report_kind` (enum, breakdown-friendly) + `is_self_improvement_report`
-    (bool, filter-friendly). Classified server-side off the title contract the prompt mandates
+    (bool, filter-friendly) + `has_brief` (whether the report holds a brief after the call). Classified server-side off the title contract the prompt mandates
     (`SELF_IMPROVEMENT_REPORT_TITLE_PREFIX`, matched leniently via `_SELF_IMPROVEMENT_TITLE_RE`) rather
     than scout-declared, so the flag can't be omitted by the model and needs no tool-schema change.
     This helper is the single extension point for future derived telemetry dimensions — add them here
@@ -1806,6 +1965,7 @@ def _report_classification_props(effective_title: str | None) -> dict[str, Any]:
     return {
         "report_kind": REPORT_KIND_SELF_IMPROVEMENT if is_self_improvement else REPORT_KIND_FINDING,
         "is_self_improvement_report": is_self_improvement,
+        "has_brief": bool(effective_brief),
     }
 
 
@@ -1825,10 +1985,18 @@ _REPORT_EVENT_SOURCE = "signals_scout_report"
 # from a deleted/nulled `SignalScoutConfig`). See `_preflight_emit_gates`. An inactive scout must produce
 # no side effects, so its attempt is still recorded on the internal stream but is NOT fanned out as a
 # customer-facing, automation-driving event. A member's capped create (`user_daily_report_limit`) is
-# refused the same way, since nothing was filed. Other gate-skips that represent a real, customer-controlled
-# condition (e.g. `ai_processing_not_approved`) still forward the raw event.
+# refused the same way, since nothing was filed, and so is a filing for an issue an open report already
+# names (`source_issue_already_reported`), whose `report_id` is that other report. Other gate-skips that
+# represent a real, customer-controlled condition (e.g. `ai_processing_not_approved`) still forward the
+# raw event.
 _INACTIVE_SKIP_REASONS = frozenset(
-    {"scout_emit_disabled", "source_disabled", "scout_config_missing", USER_REPORT_DAILY_LIMIT_REASON}
+    {
+        "scout_emit_disabled",
+        "source_disabled",
+        "scout_config_missing",
+        USER_REPORT_DAILY_LIMIT_REASON,
+        SOURCE_ISSUE_ALREADY_REPORTED_REASON,
+    }
 )
 
 
@@ -1970,6 +2138,7 @@ def _capture_report_emitted(
     already_addressed: bool,
     priority: str | None,
     repository: str | None,
+    brief: str | None = None,
     chart_count: int = 0,
     metric_count: int = 0,
     suggested_prompt_count: int = 0,
@@ -1984,7 +2153,9 @@ def _capture_report_emitted(
     stopped the call before any report existed), `suppressed` (authored but the judge / actionability kept
     it out of the inbox), `surfaced` (landed in the inbox as READY / PENDING_INPUT), or
     `idempotent_replay` (the emit key already had a report, so this call authored nothing — its own
-    bucket, so a retry never counts as a second report, and so the retry rate stays measurable).
+    bucket, so a retry never counts as a second report, and so the retry rate stays measurable), or
+    `already_reported` (an open report already names one of the `source_issues`, so this call authored
+    nothing; `report_id` is that report, and `skipped_reason` is `source_issue_already_reported`).
     The event also carries the report's content (`title` / `summary` / `actionability` / `priority` / `repository` /
     `safety_explanation`) — parity with the signal channel's `signal_emitted`, so internal consumers
     (dashboards, alerts, CDP forwards) can act on a report's substance, not just its ids. Content rides
@@ -1999,6 +2170,8 @@ def _capture_report_emitted(
     not fire an automation-driving event into the team's own project."""
     if result.idempotent_replay:
         outcome = "idempotent_replay"
+    elif result.skipped_reason == SOURCE_ISSUE_ALREADY_REPORTED_REASON:
+        outcome = "already_reported"
     elif result.skipped_reason is not None:
         outcome = "gate_skipped"
     elif result.emitted:
@@ -2007,7 +2180,7 @@ def _capture_report_emitted(
         outcome = "suppressed"
     properties = {
         **author.event_properties(),
-        **_report_classification_props(title),
+        **_report_classification_props(title, brief),
         "report_id": result.report_id,
         "status": result.status,
         "outcome": outcome,
@@ -2021,6 +2194,7 @@ def _capture_report_emitted(
         "link_kinds": sorted({link.kind.value for link in links}),
         "source_issue_count": source_issue_count,
         "title": title,
+        "brief": brief,
         "summary": _forwarded_summary(summary),
         "actionability": actionability,
         "already_addressed": already_addressed,
@@ -2059,6 +2233,7 @@ def _capture_report_edited(
     title: str | None,
     summary: str | None,
     note: str | None,
+    brief: str | None = None,
     evidence: Sequence[ScoutReportSignal] | None = None,
     suggested_reviewers: list[ReviewerInput] | None = None,
     repository: str | None = None,
@@ -2088,7 +2263,7 @@ def _capture_report_edited(
         return None
     properties = {
         **author.event_properties(),
-        **_report_classification_props(result.report_title),
+        **_report_classification_props(result.report_title, result.report_brief),
         "report_id": result.report_id,
         "updated_fields": result.updated_fields,
         "note_appended": result.note_appended,
@@ -2119,6 +2294,7 @@ def _capture_report_edited(
         else None,
         "priority": priority.priority.value if "priority" in result.decision_fields_set and priority else None,
         "title": _clip(title, MAX_REPORT_TITLE_LENGTH),
+        "brief": brief if "brief" in result.updated_fields else None,
         "summary": _forwarded_summary(summary),
         "note": _clip(note, _MAX_TELEMETRY_TEXT_LEN),
         "repository": repository,
@@ -2231,6 +2407,11 @@ def _capture_report_edited(
     linked_pull_requests = pull_requests if result.pull_requests_linked and pull_requests else None
     if linked_pull_requests:
         parts.append(f"pull_requests:{json.dumps(linked_pull_requests)}")
+    # A brief is a valid sole input too, and two brief-only edits to one report share every other part.
+    # Field-tagged and appended only when the edit changed it, so a clear keys apart from a set.
+    written_brief = brief if "brief" in result.updated_fields and brief is not None else None
+    if written_brief is not None:
+        parts.append(f"brief:{json.dumps(written_brief)}")
     return _ReportForward(
         event_name=CUSTOMER_REPORT_EDITED_EVENT,
         distinct_id=author.distinct_id,
@@ -2245,7 +2426,8 @@ def _capture_report_edited(
             or bool(decision_key)
             or written_tags is not None
             or appended_source_issues is not None
-            or linked_pull_requests is not None,
+            or linked_pull_requests is not None
+            or written_brief is not None,
         ),
         properties=properties,
     )
@@ -2263,6 +2445,7 @@ async def emit_report(
     actionability_explanation: str,
     actionability: str,
     already_addressed: bool = False,
+    brief: str | None = None,
     repository: str | None = None,
     priority: str | None = None,
     priority_explanation: str | None = None,
@@ -2282,6 +2465,8 @@ async def emit_report(
     autostart inputs (custom_agent parity): with them a surfaced, immediately-actionable report can
     open a draft PR. They're only resolved/written when the report actually surfaces.
 
+    `brief` is the optional one-line lead a Slack post of the report shows (see `report_brief.py`).
+
     `charts` are the optional queries the inbox renders on the report, and `suggested_prompts` the
     optional prompts (questions or next-step actions) it offers above the report's "Ask AI" box.
 
@@ -2290,7 +2475,10 @@ async def emit_report(
 
     `source_issues` are the GitHub issue URLs the report is about. They are written with the report,
     so the issue's own signal groups into it, and a READY report comments a link on each issue when
-    the team opted into the GitHub writeback.
+    the team opted into the GitHub writeback. When an open report already names one of the issues, no
+    report is created: the result carries `source_issue_already_reported` and that report's id, so the
+    scout edits it instead. A `follow_up_of`, `part_of`, `depends_on` or `recurrence_of` link to that
+    report files a separate report anyway.
 
     `tags` are the report's slug tags. A private trial does not keep them.
 
@@ -2341,6 +2529,7 @@ async def emit_report(
             already_addressed=already_addressed,
             priority=priority,
             repository=repository,
+            brief=brief,
             chart_count=len(chart_contents),
             metric_count=len(metric_contents),
             suggested_prompt_count=len(prompt_contents),
@@ -2381,6 +2570,12 @@ async def emit_report(
 
     await database_sync_to_async(_assert_emit_link_targets_live, thread_sensitive=False)(team, built_links)
 
+    refusal = await database_sync_to_async(_source_issue_refusal, thread_sensitive=False)(
+        team.id, built_source_issues, built_links
+    )
+    if refusal is not None:
+        return await finish(refusal)
+
     async with funded_report(
         team=team, run_id=run.task_run_id if run else None, emission_key=emit_key
     ) as funded_report_id:
@@ -2391,6 +2586,7 @@ async def emit_report(
             summary=summary,
             signals=signals,
             actionability=actionability_assessment,
+            brief=brief,
             charts=chart_contents,
             metrics=metric_contents,
             suggested_prompts=prompt_contents,
@@ -2440,6 +2636,7 @@ async def emit_report(
                 metrics=metric_contents,
                 suggested_prompts=prompt_contents,
                 emit_key=emit_key,
+                brief=brief,
             )
         try:
             persisted = await database_sync_to_async(create_scout_report, thread_sensitive=False)(
@@ -2448,6 +2645,7 @@ async def emit_report(
                 summary=summary,
                 signals=signals,
                 attribution=attribution,
+                brief=brief,
                 status=judgement.status,
                 safety=judgement.safety,
                 actionability=judgement.actionability,
@@ -2480,6 +2678,11 @@ async def emit_report(
             # The retry arrived while this call was still judging, so both reached the insert. The winner's
             # report is the answer, and the Slack delivery and autostart below are its business, not ours.
             return await finish(_replay_result(already_emitted.existing))
+        except SourceIssueAlreadyReportedError as already_reported:
+            # Another filing for the same issue committed while this call was judging.
+            return await finish(
+                _source_issue_already_reported_result(already_reported.issue, already_reported.existing)
+            )
         if surfaced:
             if author.scout_run is not None:
                 await database_sync_to_async(queue_configured_scout_slack_delivery, thread_sensitive=False)(
@@ -2506,6 +2709,7 @@ def emit_report_sync(
     actionability_explanation: str,
     actionability: str,
     already_addressed: bool = False,
+    brief: str | None = None,
     repository: str | None = None,
     priority: str | None = None,
     priority_explanation: str | None = None,
@@ -2563,6 +2767,7 @@ def emit_report_sync(
             already_addressed=already_addressed,
             priority=priority,
             repository=repository,
+            brief=brief,
             chart_count=len(chart_contents),
             metric_count=len(metric_contents),
             suggested_prompt_count=len(prompt_contents),
@@ -2596,6 +2801,10 @@ def emit_report_sync(
 
     _assert_emit_link_targets_live(team, built_links)
 
+    refusal = _source_issue_refusal(team.id, built_source_issues, built_links)
+    if refusal is not None:
+        return finish(refusal)
+
     with funded_report_sync(
         team=team, run_id=run.task_run_id if run else None, emission_key=emit_key
     ) as funded_report_id:
@@ -2606,6 +2815,7 @@ def emit_report_sync(
             summary=summary,
             signals=signals,
             actionability=actionability_assessment,
+            brief=brief,
             charts=chart_contents,
             metrics=metric_contents,
             suggested_prompts=prompt_contents,
@@ -2650,6 +2860,7 @@ def emit_report_sync(
                 metrics=metric_contents,
                 suggested_prompts=prompt_contents,
                 emit_key=emit_key,
+                brief=brief,
             )
         try:
             persisted = create_scout_report(
@@ -2658,6 +2869,7 @@ def emit_report_sync(
                 summary=summary,
                 signals=signals,
                 attribution=attribution,
+                brief=brief,
                 status=judgement.status,
                 safety=judgement.safety,
                 actionability=judgement.actionability,
@@ -2689,6 +2901,8 @@ def emit_report_sync(
         except ScoutReportAlreadyEmittedError as already_emitted:
             # As in `emit_report`: a concurrent retry won the insert, so hand back its report.
             return finish(_replay_result(already_emitted.existing))
+        except SourceIssueAlreadyReportedError as already_reported:
+            return finish(_source_issue_already_reported_result(already_reported.issue, already_reported.existing))
         if surfaced:
             if author.scout_run is not None:
                 queue_configured_scout_slack_delivery(
@@ -2724,10 +2938,16 @@ def _do_edit_report(
     tags: list[str] | None = None,
     source_issues: list[SourceIssue] | None = None,
     pull_requests: list[str] | None = None,
+    brief: str | None = None,
 ) -> EditReportResult:
     """Fully-sync edit core (no LLM step). The async/sync entrypoints both funnel here — directly in
     the sync path, via `database_sync_to_async` in the async path. The autostart re-eval bridges an
     async hand-off via `async_to_sync`, safe on this sync thread.
+
+    `brief` follows the edit contract the issue fields do not: None keeps the stored brief, an empty
+    string clears it, and any other value replaces it. A changed brief lands in `updated_fields`, so it
+    queues the same Slack delivery a title change does, but it is not a content revision: it restates
+    the summary rather than changing what the report says.
 
     `repository` arrives already normalized (`_normalize_repository`): None leaves the report's
     selection alone, the `NO_REPO` sentinel clears it, and an `owner/repo` repoints the report.
@@ -2760,6 +2980,7 @@ def _do_edit_report(
             corroboration_only=corroboration_only,
             actionability=actionability,
             priority=priority,
+            brief=brief,
         )
 
     attribution = author.attribution()
@@ -2778,7 +2999,8 @@ def _do_edit_report(
     # Read before the transaction for the same reason: each issue the report does not name yet costs a
     # GitHub call to find who filed it.
     source_issue_authors = _new_source_issue_authors(team, report_id, source_issues)
-    updated_fields: list[str] = []
+    content_fields: list[str] = []
+    brief_changed = False
     note_appended = False
     repository_set = False
     links_appended = 0
@@ -2825,7 +3047,7 @@ def _do_edit_report(
             # entrypoints judged exactly the title/summary supplied. A partial edit merges with a
             # stored field the judge never read (which can itself be an unreviewed PATCH), so it
             # stays fail-closed and keeps the embedding retracted.
-            updated_fields = update_scout_report(
+            content_fields = update_scout_report(
                 team_id=team.id,
                 report_id=report_id,
                 title=title,
@@ -2833,7 +3055,7 @@ def _do_edit_report(
                 attribution=attribution,
                 reviewed=title is not None and summary is not None,
             )
-            if updated_fields:
+            if content_fields:
                 content_revision_count = record_content_revision(team_id=team.id, report_id=report_id)
                 # A supersede claim rides on the rewrite, never on its own. Appending a note or
                 # re-routing a report says nothing about whether the fix changed, and restating the
@@ -2844,11 +3066,19 @@ def _do_edit_report(
                     report_id=report_id,
                     supersede=supersede_recorded,
                     supersede_requested=supersedes_implementation,
-                    updated_fields=updated_fields,
+                    updated_fields=content_fields,
                     attribution=attribution,
                     author=author.skill_name,
                     implementation_context=implementation_context,
                 )
+        if brief is not None:
+            brief_changed = set_scout_report_brief(
+                team_id=team.id,
+                report_id=report_id,
+                brief=brief,
+                attribution=attribution,
+                author=author.skill_name,
+            )
         if (
             source_issue_authors
             and reviewers is not None
@@ -3003,8 +3233,9 @@ def _do_edit_report(
         # read exists to prevent. So a failure here has to take the edit with it. `edit_report` is not
         # retry-safe, and an edit that committed and then reported failure is retried into a second
         # note, a second corroboration count, or a second set of evidence rows.
-        if not updated_fields:
+        if not content_fields:
             content_revision_count = get_content_revision_count(team_id=team.id, report_id=report_id)
+    updated_fields = [*content_fields, "brief"] if brief_changed else content_fields
     charts_set = len(charts) if charts is not None and charts_changed else None
     metrics_set = len(metrics) if metrics is not None and metrics_changed else None
     prompts_set = len(suggested_prompts) if suggested_prompts is not None and prompts_changed else None
@@ -3103,7 +3334,7 @@ def _do_edit_report(
     # must not fail the already-committed edit. A failure returned to the agent triggers a retry, and a
     # retry carrying reviewers or a note enqueues a second full delivery — the duplicate this reorder
     # exists to prevent. Swallow and log; a stale inferred repo is corrected by the next edit.
-    if updated_fields:
+    if content_fields:
         try:
             _refresh_inferred_repository(team_id=team.id, report_id=report_id, attribution=attribution)
         except Exception:
@@ -3158,7 +3389,7 @@ def _do_edit_report(
         record_scout_run_task_artefact(team_id=team.id, report_id=report_id, run=run, task_id=attribution.task_id)
     # Keyed on whether *this* edit rewrote the content, unlike the running total the transaction
     # above resolved.
-    is_content_revision = bool(updated_fields)
+    is_content_revision = bool(content_fields)
     # Routing changes, a new work decision, and a new replacement decision each need an autostart
     # evaluation. Run it after the commit because it spawns a task.
     if reviewers_set or source_issue_authors_added or repository_set or decision_fields_set or supersede_recorded:
@@ -3199,6 +3430,16 @@ def _do_edit_report(
                 "signals_scout.edit_report: failed to resolve report title for telemetry",
                 extra={"team_id": team.id, "report_id": report_id},
             )
+    # Read like the title above: the value this edit wrote when it sent one, else the stored brief.
+    report_brief: str | None = (brief or None) if brief is not None else None
+    if brief is None:
+        try:
+            report_brief = get_scout_report_brief(team_id=team.id, report_id=report_id)
+        except Exception:
+            logger.warning(
+                "signals_scout.edit_report: failed to resolve report brief",
+                extra={"team_id": team.id, "report_id": report_id},
+            )
     result = EditReportResult(
         report_id=report_id,
         updated_fields=updated_fields,
@@ -3212,6 +3453,7 @@ def _do_edit_report(
         tags_set=tags_set,
         repository=settled_repository,
         report_title=report_title,
+        report_brief=report_brief,
         is_content_revision=is_content_revision,
         content_revision_count=content_revision_count,
         supersedes_implementation=supersede_recorded,
@@ -3222,7 +3464,7 @@ def _do_edit_report(
         decision_fields_set=tuple(decision_fields_set),
         warnings=reviewer_warnings
         + (
-            (_supersede_warning(updated_fields=updated_fields, content_revision_count=content_revision_count),)
+            (_supersede_warning(updated_fields=content_fields, content_revision_count=content_revision_count),)
             if supersedes_implementation and not supersede_recorded
             else ()
         ),
@@ -3361,6 +3603,7 @@ def _validate_edit_inputs(
     tags=None,
     source_issues=None,
     pull_requests=None,
+    brief=None,
 ) -> None:
     author.assert_owned_by(team)
     trial_store = _author_trial_store(author)
@@ -3408,9 +3651,10 @@ def _validate_edit_inputs(
         and tags is None
         and not source_issues
         and not pull_requests
+        and brief is None
     ):
         raise InvalidScoutReportError(
-            "edit_report needs at least one of title, summary, append_note, append_evidence, "
+            "edit_report needs at least one of title, summary, brief, append_note, append_evidence, "
             "suggested_reviewers, repository, charts, metrics, suggested_prompts, links, actionability, priority, "
             "tags, source_issues, pull_requests"
         )
@@ -3425,6 +3669,7 @@ async def edit_report(
     report_id: str,
     title: str | None = None,
     summary: str | None = None,
+    brief: str | None = None,
     append_note: str | None = None,
     append_evidence: list[ReportEvidence] | None = None,
     suggested_reviewers: list[ReviewerInput] | None = None,
@@ -3445,7 +3690,7 @@ async def edit_report(
     source_issues: list[str] | None = None,
     pull_requests: list[str] | None = None,
 ) -> EditReportResult:
-    """Edit an existing inbox report: rewrite title/summary, append a note or fresh evidence, set
+    """Edit an existing inbox report: rewrite title/summary/brief, append a note or fresh evidence, set
     suggested reviewers, and/or repoint it at another repository (both re-run autostart, so a report
     that was missing a qualifying reviewer or a repository can open a draft PR).
     Team-scoped fail-closed in the service. Async entry; runs the sync edit core in the thread pool.
@@ -3476,6 +3721,7 @@ async def edit_report(
         tags,
         source_issues,
         pull_requests,
+        brief,
     )
     # Validated up front (cheap, pure) so a malformed `owner/repo` fails before the safety-judge call.
     normalized_repository = _normalize_repository(repository)
@@ -3510,6 +3756,7 @@ async def edit_report(
             team_id=team.id,
             title=title,
             summary=summary,
+            brief=brief,
             stored_title=stored.title,
             stored_summary=stored.summary,
             stored_suggested_prompts=stored.suggested_prompts,
@@ -3530,6 +3777,7 @@ async def edit_report(
         report_id=report_id,
         title=title,
         summary=summary,
+        brief=brief,
         append_note=append_note,
         append_evidence=built_evidence,
         reviewers=built_reviewers
@@ -3558,6 +3806,7 @@ async def edit_report(
         title=title,
         summary=summary,
         note=append_note,
+        brief=brief,
         evidence=built_evidence,
         suggested_reviewers=suggested_reviewers,
         repository=normalized_repository,
@@ -3585,6 +3834,7 @@ def edit_report_sync(
     report_id: str,
     title: str | None = None,
     summary: str | None = None,
+    brief: str | None = None,
     append_note: str | None = None,
     append_evidence: list[ReportEvidence] | None = None,
     suggested_reviewers: list[ReviewerInput] | None = None,
@@ -3629,6 +3879,7 @@ def edit_report_sync(
         tags,
         source_issues,
         pull_requests,
+        brief,
     )
     # Validated up front (cheap, pure) so a malformed `owner/repo` fails before the safety-judge call.
     normalized_repository = _normalize_repository(repository)
@@ -3656,6 +3907,7 @@ def edit_report_sync(
             team_id=team.id,
             title=title,
             summary=summary,
+            brief=brief,
             stored_title=stored.title,
             stored_summary=stored.summary,
             stored_suggested_prompts=stored.suggested_prompts,
@@ -3676,6 +3928,7 @@ def edit_report_sync(
         report_id=report_id,
         title=title,
         summary=summary,
+        brief=brief,
         append_note=append_note,
         append_evidence=built_evidence,
         reviewers=built_reviewers
@@ -3704,6 +3957,7 @@ def edit_report_sync(
         title=title,
         summary=summary,
         note=append_note,
+        brief=brief,
         evidence=built_evidence,
         suggested_reviewers=suggested_reviewers,
         repository=normalized_repository,
