@@ -22,6 +22,9 @@
         ["Cookie: sid=fake-1;\n\tnext=fake-2\rHost: example.com", "Cookie: [REDACTED]\rHost: example.com"],
         ["Cookie: #theme=dark; sid=fake-session\nHost: example.com", "Cookie: [REDACTED]\nHost: example.com"],
         ["Set-Cookie: ;sid=fake-session", "Set-Cookie: [REDACTED]"],
+        ["Cookie:\nsid=fake-session", "Cookie:\n[REDACTED]"],
+        ["Cookie\n: sid=fake-session", "Cookie\n: [REDACTED]"],
+        ["Cookie:\nsid=fake-1; JSESSIONID=fake-2\nHost: example.com", "Cookie:\n[REDACTED]\nHost: example.com"],
         [
             "Cookie:\r\n\r\n<credentials password=\r\n\"fake-secret\"/>",
             "Cookie:\r\n\r\n<credentials password=\r\n\"[REDACTED]\"/>"

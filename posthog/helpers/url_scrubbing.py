@@ -105,11 +105,13 @@ def _redact_assignments(text: str) -> str:
         if not is_credential_name(name):
             continue
         if name in _COOKIE_NAMES and not _is_url_parameter(text, match):
-            line_end = _LINE_END.search(text, match.end("name"))
-            end = line_end.start() if line_end else len(text)
-            if end > position:
-                parts.append(REDACTED)
-                position = end
+            end = _header_end(text, match.end("name"))
+            if end <= position:
+                if _CREDENTIAL_VALUE.match(text, position) is None:
+                    continue
+                end = _header_end(text, position)
+            parts.append(REDACTED)
+            position = end
             continue
         if (value := _CREDENTIAL_VALUE.match(text, position)) is None:
             continue
@@ -129,6 +131,11 @@ def _redact_assignments(text: str) -> str:
         position = end
     parts.append(text[position:])
     return "".join(parts)
+
+
+def _header_end(text: str, start: int) -> int:
+    line_end = _LINE_END.search(text, start)
+    return line_end.start() if line_end else len(text)
 
 
 def _starts_credential_field(value: str) -> bool:

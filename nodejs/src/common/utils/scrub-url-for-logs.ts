@@ -164,6 +164,11 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
 const isUrlParameter = (text: string, start: number, runEnd: number, end: number): boolean =>
     URL_PARAMETER_START.test(text.slice(Math.max(0, start - 3), start)) && URL_SEPARATOR.test(text.slice(runEnd, end))
 
+const headerEnd = (text: string, from: number): number => {
+    LINE_END.lastIndex = from
+    return LINE_END.exec(text)?.index ?? text.length
+}
+
 const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
@@ -184,12 +189,16 @@ const redactAssignments = (text: string): string => {
         }
         const name = decodeOnce(text.slice(start, runEnd)).toLowerCase()
         if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
-            LINE_END.lastIndex = runEnd
-            const lineEnd = LINE_END.exec(text)?.index ?? text.length
-            if (lineEnd > end) {
-                output += text.slice(last, end) + REDACTED
-                last = NAME_RUN.lastIndex = lineEnd
+            let lineEnd = headerEnd(text, runEnd)
+            if (lineEnd <= end) {
+                VALUE.lastIndex = end
+                if (!VALUE.test(text)) {
+                    continue
+                }
+                lineEnd = headerEnd(text, end)
             }
+            output += text.slice(last, end) + REDACTED
+            last = NAME_RUN.lastIndex = lineEnd
             continue
         }
         VALUE.lastIndex = end

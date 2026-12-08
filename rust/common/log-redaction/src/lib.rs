@@ -308,9 +308,12 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     if matches!(decoded.as_str(), "cookie" | "set-cookie")
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
-        let end = header_end(text, name.end());
+        let mut end = header_end(text, name.end());
         if end <= separator.end() {
-            return Err(name.end());
+            if value_end(text, separator.end()) == separator.end() {
+                return Err(name.end());
+            }
+            end = header_end(text, separator.end());
         }
         let kept = &text[name.start()..separator.end()];
         return Ok((end, format!("{lead}{kept}{REDACTED}")));
