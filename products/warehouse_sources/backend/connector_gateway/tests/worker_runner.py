@@ -246,11 +246,10 @@ def run_orm_action(encoded: str) -> dict:
     from posthog.models import Team
 
     from products.batch_exports.backend.facade import api as batch_exports_api
-    from products.warehouse_sources.backend.connector_gateway import destination_checks
+    from products.warehouse_sources.backend.connector_gateway import cdc_actions, destination_checks
+    from products.warehouse_sources.backend.temporal.data_imports.cdc.source_mixin import CDCSourceMixin
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookSource
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
-    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter import PostgresCDCAdapter
-    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
 
     def read_a_row(*args, **kwargs):
         Team.objects.filter(id=1).exists()
@@ -268,26 +267,30 @@ def run_orm_action(encoded: str) -> dict:
         get_external_webhook_info = create_webhook = sync_webhook_events = read_a_row
         delete_webhook = webhook_inputs_updated = read_a_row
 
+    class OrmCdcAdapter:
+        is_connection_error = classify_error = customer_fixable_error_message = read_a_row
+        validate_prerequisites = get_status = setup_resources = cleanup_resources = read_a_row
+        recreate_stream = add_table = remove_table = read_a_row
+
+    class OrmCdcProbe(CDCSourceMixin):
+        source_type = "GatewayCdcProbe"
+        get_source_config = None
+
+        def parse_config(self, job_inputs):
+            return job_inputs
+
+        def get_non_retryable_errors(self):
+            return {}
+
+        check_cdc_prerequisites = read_a_row
+
     cast("dict[str, Any]", SourceRegistry._sources)["GatewayWebhookProbe"] = OrmWebhookProbe()
+    cast("dict[str, Any]", SourceRegistry._sources)["GatewayCdcProbe"] = OrmCdcProbe()
     request = decode_request(encoded.encode())
     family = str(request.action).split(".")[0]
     patches = []
     if family == "cdc":
-        patches = [
-            patch.object(PostgresSource, "check_cdc_prerequisites", read_a_row),
-            *(
-                patch.object(PostgresCDCAdapter, name, read_a_row)
-                for name in (
-                    "validate_prerequisites",
-                    "get_status",
-                    "setup_resources",
-                    "cleanup_resources",
-                    "recreate_stream",
-                    "add_table",
-                    "remove_table",
-                )
-            ),
-        ]
+        patches = [patch.object(cdc_actions, "get_cdc_adapter_for_type", lambda source_type: OrmCdcAdapter())]
     elif family == "destination":
         patches = [
             patch.dict(destination_checks.DESTINATION_PROBES, {"Postgres": read_a_row}),

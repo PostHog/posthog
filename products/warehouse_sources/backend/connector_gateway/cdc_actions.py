@@ -10,8 +10,9 @@ from typing import Any, Literal, cast
 
 from products.warehouse_sources.backend.connector_gateway.classification import (
     Classifier,
-    classify_cdc,
+    classify_cdc_unsupported,
     make_add_table_classifier,
+    make_cdc_classifier,
 )
 from products.warehouse_sources.backend.connector_gateway.contract import (
     ActionRequest,
@@ -54,7 +55,7 @@ def _adapter(request: ActionRequest) -> CDCSourceAdapter[CDCConfig]:
     try:
         return get_cdc_adapter_for_type(request.config.source_type)
     except CDCUnsupportedSourceTypeError as error:
-        raise SourceCallFailed(classify_cdc(error, None)) from error
+        raise SourceCallFailed(classify_cdc_unsupported(error)) from error
 
 
 def _target(
@@ -80,7 +81,7 @@ def _target(
 def _check_prerequisites(request: ActionRequest) -> ActionResult:
     args = args_of(request, CdcCheckPrerequisitesArgs)
     adapter = _adapter(request)
-    with source_call(request, classifier=classify_cdc) as prepared:
+    with source_call(request, classifier=make_cdc_classifier(adapter)) as prepared:
         if args.source_id is None:
             # The source does not exist yet, so its class runs the check on the config alone.
             source = prepared.source
@@ -118,7 +119,7 @@ def _check_prerequisites(request: ActionRequest) -> ActionResult:
 def _get_status(request: ActionRequest) -> ActionResult:
     args = args_of(request, CdcSourceArgs)
     adapter = _adapter(request)
-    with source_call(request, classifier=classify_cdc) as prepared:
+    with source_call(request, classifier=make_cdc_classifier(adapter)) as prepared:
         status = adapter.get_status(
             _target(
                 prepared,
@@ -134,7 +135,7 @@ def _get_status(request: ActionRequest) -> ActionResult:
 def _setup_resources(request: ActionRequest) -> ActionResult:
     args = args_of(request, CdcSetupResourcesArgs)
     adapter = _adapter(request)
-    with source_call(request, classifier=classify_cdc) as prepared:
+    with source_call(request, classifier=make_cdc_classifier(adapter)) as prepared:
         fields, error = adapter.setup_resources(
             _target(prepared, request, source_id=args.source_id, cdc_settings={}, require_ssl=args.require_ssl),
             dict(args.setup),
@@ -145,7 +146,7 @@ def _setup_resources(request: ActionRequest) -> ActionResult:
 def _cleanup_resources(request: ActionRequest) -> ActionResult:
     args = args_of(request, CdcSourceArgs)
     adapter = _adapter(request)
-    with source_call(request, classifier=classify_cdc) as prepared:
+    with source_call(request, classifier=make_cdc_classifier(adapter)) as prepared:
         adapter.cleanup_resources(
             _target(
                 prepared,
@@ -161,7 +162,7 @@ def _cleanup_resources(request: ActionRequest) -> ActionResult:
 def _recreate_stream(request: ActionRequest) -> ActionResult:
     args = args_of(request, CdcRecreateStreamArgs)
     adapter = _adapter(request)
-    with source_call(request, classifier=classify_cdc) as prepared:
+    with source_call(request, classifier=make_cdc_classifier(adapter)) as prepared:
         fields = adapter.recreate_stream(
             _target(
                 prepared,
@@ -180,7 +181,7 @@ def _alter_tables(request: ActionRequest) -> ActionResult:
     args = args_of(request, CdcAlterTablesArgs)
     adapter = _adapter(request)
     # Adding a table raises when the table cannot join, and a customer can fix most reasons. A removal is best effort.
-    classifier: Classifier = make_add_table_classifier(adapter) if args.add else classify_cdc
+    classifier: Classifier = make_add_table_classifier(adapter) if args.add else make_cdc_classifier(adapter)
     with source_call(request, classifier=classifier) as prepared:
         target = _target(
             prepared,

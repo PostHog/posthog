@@ -55,7 +55,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.reg
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 URL = "https://hooks.example.com/w/1"
-POSTGRES_PLACEHOLDER = {"host": "db.example.com", "port": "5432", "database": "app", "user": "u", "password": "p"}
 SOURCE_ID = str(uuid.uuid4())
 CDC = {"source_id": SOURCE_ID, "cdc_settings": {}, "require_ssl": True}
 
@@ -76,29 +75,29 @@ _ORM_CASES: list[tuple[ConnectorAction, str, ActionArgs]] = [
     ),
     (
         ConnectorAction.CDC_CHECK_PREREQUISITES,
-        "Postgres",
+        "GatewayCdcProbe",
         CdcCheckPrerequisitesArgs(management_mode="posthog", tables=[], setup={}),
     ),
     (
         ConnectorAction.CDC_CHECK_PREREQUISITES,
-        "Postgres",
+        "GatewayCdcProbe",
         CdcCheckPrerequisitesArgs(management_mode="posthog", tables=[], setup={}, source_id=SOURCE_ID),
     ),
-    (ConnectorAction.CDC_GET_STATUS, "Postgres", CdcSourceArgs(**CDC)),
+    (ConnectorAction.CDC_GET_STATUS, "GatewayCdcProbe", CdcSourceArgs(**CDC)),
     (
         ConnectorAction.CDC_SETUP_RESOURCES,
-        "Postgres",
+        "GatewayCdcProbe",
         CdcSetupResourcesArgs(source_id=SOURCE_ID, setup={}, require_ssl=True),
     ),
-    (ConnectorAction.CDC_CLEANUP_RESOURCES, "Postgres", CdcSourceArgs(**CDC)),
+    (ConnectorAction.CDC_CLEANUP_RESOURCES, "GatewayCdcProbe", CdcSourceArgs(**CDC)),
     (
         ConnectorAction.CDC_RECREATE_STREAM,
-        "Postgres",
+        "GatewayCdcProbe",
         CdcRecreateStreamArgs(**CDC, default_schema="public", tables=[]),
     ),
     (
         ConnectorAction.CDC_ALTER_TABLES,
-        "Postgres",
+        "GatewayCdcProbe",
         CdcAlterTablesArgs(
             **CDC, default_schema="public", table_schema="public", table="orders", add=True, active_cdc_tables=[]
         ),
@@ -122,7 +121,7 @@ class TestWorkerSettings(SimpleTestCase):
     def test_a_call_that_reads_the_database_fails_loudly_and_the_attempt_is_recorded(
         self, _name: str, action: ConnectorAction, source_type: str, args: ActionArgs
     ) -> None:
-        job_inputs = POSTGRES_PLACEHOLDER if source_type == "Postgres" else {}
+        job_inputs: dict[str, Any] = {}
         request = request_of(action, source_type, job_inputs, args)
 
         outcome = run_runner({"mode": "orm_action", "request": encode_request(request).decode()})
