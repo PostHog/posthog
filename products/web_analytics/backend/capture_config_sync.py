@@ -4,8 +4,6 @@ from django.db import transaction
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
 
-from posthog.tasks.remote_config import update_team_remote_config
-
 from products.web_analytics.backend.models import SavedHeatmap
 
 DEFAULT_LIST_INPUTS = ("url", "data_url", "deleted", "is_prewarm")
@@ -33,4 +31,6 @@ def detect_default_list_change(
 @receiver(post_save, sender=SavedHeatmap)
 def rebuild_sdk_config(sender: type[SavedHeatmap], instance: SavedHeatmap, **kwargs: object) -> None:
     if instance.__dict__.pop(CHANGED_ATTR, False):
+        from posthog.tasks.remote_config import update_team_remote_config
+
         transaction.on_commit(partial(update_team_remote_config.delay, instance.team_id))
