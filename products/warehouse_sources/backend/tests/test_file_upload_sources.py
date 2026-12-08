@@ -272,7 +272,9 @@ class TestFileUploadSources(APIBaseTest):
         schema.refresh_from_db()
         assert schema.sync_type == ExternalDataSchema.SyncType.FULL_REFRESH
 
-    @parameterized.expand(["missing_file", "unreadable_file", "sync_running", "not_a_file_upload_table"])
+    @parameterized.expand(
+        ["missing_file", "unreadable_file", "sync_running", "not_a_file_upload_table", "warehouse_sources_off"]
+    )
     def test_a_replacement_that_cannot_go_ahead_changes_nothing(self, case: str) -> None:
         table, schema = self._table_with_source()
         if case == "missing_file":
@@ -283,7 +285,7 @@ class TestFileUploadSources(APIBaseTest):
             ExternalDataJob.objects.create(
                 team=self.team, pipeline=schema.source, schema=schema, status=ExternalDataJob.Status.RUNNING
             )
-        else:
+        elif case == "not_a_file_upload_table":
             table = DataWarehouseTable.objects.create(
                 team=self.team,
                 name="linked",
@@ -292,7 +294,8 @@ class TestFileUploadSources(APIBaseTest):
                 columns={},
             )
 
-        response = self._replace(table)
+        with override_settings(WAREHOUSE_SOURCES_ENABLED=case != "warehouse_sources_off"):
+            response = self._replace(table)
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         schema.source.refresh_from_db()

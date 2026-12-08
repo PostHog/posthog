@@ -1168,6 +1168,8 @@ class TableViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.M
         return self._save_with_upload(request, lambda data: self._replace_table_from_upload(table, data))
 
     def _replace_table_from_upload(self, table: DataWarehouseTable, data: dict[str, Any]) -> response.Response:
+        if not settings.WAREHOUSE_SOURCES_ENABLED:
+            return _sources_off_response()
         if not settings.DATAWAREHOUSE_BUCKET or not settings.DATAWAREHOUSE_BUCKET_DOMAIN:
             return response.Response(
                 status=status.HTTP_400_BAD_REQUEST,
