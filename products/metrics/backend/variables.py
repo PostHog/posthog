@@ -158,7 +158,7 @@ def regex_escape(value: str) -> str:
 def promql_string_escape(value: str, quote: str | None = '"') -> str:
     if quote is None:
         if not _PROMQL_BARE_VALUE.fullmatch(value):
-            raise ValueError(f"{value!r} can only be used inside a quoted string in this query.")
+            raise ValueError("This variable value can only be used inside a quoted string in this query.")
         return value
     if quote == "`":
         # A raw string has no escapes.
