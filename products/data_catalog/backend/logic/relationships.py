@@ -385,7 +385,9 @@ def relationships_visible_to_user(
         if not references_denied_table([table, target], denied)
         and table not in gone
         and target not in gone
-        and (proposal_id not in measured or (table in known and (target in known or target == PERSONS_TABLE)))
+        # A person can write a join from persons, and a sent candidate can then link to it, so persons is known on
+        # either side.
+        and (proposal_id not in measured or all(name in known or name == PERSONS_TABLE for name in (table, target)))
     ]
     # The returned query runs later. A proposal stored until then has no access decision, so it stays out.
     return proposals.filter(id__in=readable)

@@ -385,6 +385,31 @@ class TestRelationshipAPI(APIBaseTest):
         proposal.refresh_from_db()
         assert proposal.status == RelationshipStatus.PROPOSED
 
+    def test_a_sent_candidate_that_links_to_a_join_from_persons_keeps_it_visible(self) -> None:
+        reverse = {
+            "source_table_name": "persons",
+            "source_table_key": "id",
+            "joining_table_name": "events",
+            "joining_table_key": "distinct_id",
+            "field_name": "events_of_person",
+        }
+        proposal = propose_relationship(team=self.team, user=self.user, **reverse)
+        JoinCandidate.objects.for_team(self.team.id).create(
+            team=self.team,
+            source_id=uuid4(),
+            table_name="events",
+            column_name="distinct_id",
+            target_kind=JoinCandidateTargetKind.PERSONS,
+            origin=JoinCandidateOrigin.IDENTIFY,
+            fingerprint="events.distinct_id",
+            proposal=proposal,
+        )
+        self.enterContext(patch.object(relationships, "_known_table_names", return_value={"events"}))
+
+        assert [row["id"] for row in self.client.get(self.url).json()["results"]] == [str(proposal.id)]
+        with patch.object(relationships, "execute_hogql_query"):
+            assert self.client.post(f"{self.url}{proposal.id}/reject/").status_code == status.HTTP_200_OK
+
     def test_a_proposal_that_a_person_wrote_is_hidden_from_a_reader_without_table_access(self) -> None:
         propose_relationship(team=self.team, user=self.user, **_JOIN)
 

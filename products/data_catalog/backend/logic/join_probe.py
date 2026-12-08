@@ -240,8 +240,9 @@ def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UU
         return ProbeSummary()
     stored = JoinCandidate.objects.for_team(team_id).filter(source_id=source_id)
     candidates = list(stored.filter(id__in=candidate_ids, status=JoinCandidateStatus.PENDING))
-    # The sender can lose access to the project or to queries in the minutes before the check, so each run checks
-    # both again. A query check alone can pass for an organization member whose project access was taken away.
+    # The sender can lose access in the minutes before the check, so each run checks again: the project, queries, and
+    # the catalog edit access that sending needs. A query check alone can pass for an organization member whose
+    # project access was taken away.
     subject = Subject(user_id=user.id)
     if not all(
         authorization.check(
@@ -249,6 +250,11 @@ def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UU
                 CheckRequest(resource=Resource.project(team.project_id), action=Action.VIEW, subject=subject),
                 CheckRequest(
                     resource=Resource(type=ResourceType.QUERY, project_id=team.id), action=Action.VIEW, subject=subject
+                ),
+                CheckRequest(
+                    resource=Resource(type=ResourceType.DATA_CATALOG, project_id=team.id),
+                    action=Action.EDIT,
+                    subject=subject,
                 ),
             ]
         )
