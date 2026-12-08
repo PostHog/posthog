@@ -768,7 +768,7 @@ def get_template_base_image(template: SandboxTemplate) -> modal.Image:
         raise ValueError(f"Unknown template: {template}")
 
     if settings.DEBUG:
-        published_reference = _published_image_for_checkout(registry_image)
+        published_reference = _published_image_for_checkout(registry_image, LOCAL_MODAL_DOCKERFILES[template])
         if published_reference is not None:
             return modal.Image.from_registry(published_reference)
         dockerfile_path, context_dir = _prepare_local_modal_build_context(template)
@@ -779,13 +779,14 @@ def get_template_base_image(template: SandboxTemplate) -> modal.Image:
     return modal.Image.from_registry(image_reference)
 
 
-def _published_image_for_checkout(registry_image: str) -> str | None:
+def _published_image_for_checkout(registry_image: str, dockerfile: Path) -> str | None:
     if settings.SANDBOX_FORCE_LOCAL_IMAGE_BUILD:
         logger.info(f"Building {registry_image} locally: SANDBOX_FORCE_LOCAL_IMAGE_BUILD is set")
         return None
     try:
         reference, revision = _published_master_image(registry_image)
-        diff = _git("diff", "--unified=0", revision, "--", "products/tasks/backend/sandbox/images")
+        inputs = [str(dockerfile.parent), *_copied_paths((Path(settings.BASE_DIR) / dockerfile).read_text())]
+        diff = _git("diff", "--unified=0", revision, "--", *inputs)
     except Exception as error:
         logger.info(f"Building {registry_image} locally: no published image for this checkout ({error})")
         return None
@@ -823,6 +824,18 @@ def _published_master_image(image: str) -> tuple[str, str]:
 
 
 _AGENT_PIN_ARGS = ("ARG AGENT_VERSION=", "ARG AGENT_TARBALL_SHA256=")
+
+
+def _copied_paths(dockerfile: str) -> list[str]:
+    paths: list[str] = []
+    for line in dockerfile.splitlines():
+        words = line.split()
+        if not words or words[0].upper() not in ("COPY", "ADD"):
+            continue
+        if any(word.startswith("--from=") for word in words):
+            continue
+        paths.extend(word for word in words[1:-1] if not word.startswith("--"))
+    return paths
 
 
 def _diff_changes_only_agent_pin(diff: str) -> bool:

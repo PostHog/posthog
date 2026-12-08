@@ -448,7 +448,12 @@ class TestLocalModalBuildContext:
 class TestPublishedImageForCheckout:
     IMAGE = "ghcr.io/posthog/posthog-sandbox-base"
     REFERENCE = f"{IMAGE}@sha256:abc"
-    DOCKERFILE = "FROM ubuntu:24.04\nARG AGENT_VERSION=2.4.1\nARG AGENT_TARBALL_SHA256=aaa\nRUN install-agent\n"
+    DOCKERFILE = (
+        "FROM ubuntu:24.04\nARG AGENT_VERSION=2.4.1\nARG AGENT_TARBALL_SHA256=aaa\nRUN install-agent\n"
+        "COPY packages/agent/agent-shadow/ ./\nCOPY --from=builder /out /usr/local/bin/\n"
+    )
+    SHADOW = "packages/agent/agent-shadow/main.go"
+    BUILDER_OUTPUT = "out/agent-shadow"
     AGENT_BUMP = DOCKERFILE.replace("2.4.1", "2.4.2").replace("aaa", "bbb")
 
     @pytest.fixture
@@ -456,38 +461,52 @@ class TestPublishedImageForCheckout:
         dockerfile = tmp_path / "products/tasks/backend/sandbox/images/Dockerfile.sandbox-base"
         dockerfile.parent.mkdir(parents=True)
         dockerfile.write_text(self.DOCKERFILE)
+        for source in (self.SHADOW, self.BUILDER_OUTPUT):
+            (tmp_path / source).parent.mkdir(parents=True)
+            (tmp_path / source).write_text("package main\n")
         for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
             subprocess.run(["git", *args], cwd=tmp_path, check=True)
         return tmp_path
 
     @pytest.mark.parametrize(
-        "force, dockerfile, registry_fails, expected",
+        "force, dockerfile, changed_source, registry_fails, expected",
         [
-            (False, DOCKERFILE, False, REFERENCE),
-            (False, AGENT_BUMP, False, REFERENCE),
-            (False, AGENT_BUMP.replace("install-agent", "install-agent --verbose"), False, None),
-            (False, DOCKERFILE.replace("ubuntu:24.04", "debian"), False, None),
-            (False, DOCKERFILE, True, None),
-            (True, DOCKERFILE, False, None),
+            (False, DOCKERFILE, None, False, REFERENCE),
+            (False, AGENT_BUMP, None, False, REFERENCE),
+            (False, AGENT_BUMP.replace("install-agent", "install-agent --verbose"), None, False, None),
+            (False, DOCKERFILE.replace("ubuntu:24.04", "debian"), None, False, None),
+            (False, DOCKERFILE, SHADOW, False, None),
+            (False, DOCKERFILE, BUILDER_OUTPUT, False, REFERENCE),
+            (False, DOCKERFILE, None, True, None),
+            (True, DOCKERFILE, None, False, None),
         ],
         ids=[
             "inputs_match",
             "agent_pin_bump_only",
             "agent_pin_bump_and_other_change",
             "inputs_differ",
+            "copied_source_changed",
+            "unrelated_file_changed",
             "registry_unreachable",
             "force_local_build",
         ],
     )
-    def test_pulls_only_when_inputs_match_master(self, repo, force, dockerfile, registry_fails, expected):
+    def test_pulls_only_when_inputs_match_master(
+        self, repo, force, dockerfile, changed_source, registry_fails, expected
+    ):
         revision = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
         ).stdout.strip()
         (repo / "products/tasks/backend/sandbox/images/Dockerfile.sandbox-base").write_text(dockerfile)
+        if changed_source is not None:
+            (repo / changed_source).write_text("package changed\n")
         registry = patch(
             "products.tasks.backend.logic.services.modal_sandbox._published_master_image",
             side_effect=ConnectionError("ghcr.io unreachable") if registry_fails else None,
             return_value=(self.REFERENCE, revision),
         )
         with override_settings(BASE_DIR=str(repo), SANDBOX_FORCE_LOCAL_IMAGE_BUILD=force), registry:
-            assert _published_image_for_checkout(self.IMAGE) == expected
+            assert (
+                _published_image_for_checkout(self.IMAGE, LOCAL_MODAL_DOCKERFILES[SandboxTemplate.DEFAULT_BASE])
+                == expected
+            )
