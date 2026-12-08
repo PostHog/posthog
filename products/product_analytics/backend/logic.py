@@ -147,7 +147,10 @@ def with_last_viewed_at(insights: QuerySet) -> QuerySet:
 
 def recently_viewed_insights(*, team_id: int, user_id: int, limit: int) -> list[Insight]:
     viewable = filter_visible_project_objects(
-        Insight.objects.filter(team_id=team_id), team_id=team_id, user_id=user_id, include_all_if_admin=False
+        Insight.objects.filter(team__project__team=team_id),
+        team_id=team_id,
+        user_id=user_id,
+        include_all_if_admin=False,
     )
     views = (
         InsightViewed.objects.filter(team_id=team_id, user_id=user_id, insight__in=viewable)
