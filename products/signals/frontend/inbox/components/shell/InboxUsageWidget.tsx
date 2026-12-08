@@ -93,6 +93,7 @@ function EditLimitModal(): JSX.Element {
         estimatedPrs,
         usageBasedProduct,
         usageBasedStartDate,
+        spendProduct,
         isLimitFormSubmitting,
     } = useValues(inboxUsageLogic)
     const { closeModal, submitLimitForm } = useActions(inboxUsageLogic)
@@ -128,33 +129,36 @@ function EditLimitModal(): JSX.Element {
                 <LemonField name="usd" label="Monthly limit">
                     <LemonInput type="number" min={0} step={1} prefix={<b>$</b>} autoFocus />
                 </LemonField>
-                <div className="flex flex-col gap-2 text-xs">
-                    {pricePerPr != null && (
-                        <span className="text-secondary">
-                            {freePrs > 0
-                                ? `The first ${freePrs} PRs each month are free, then ${pricePerPr} per PR.`
-                                : `${pricePerPr} per PR.`}
-                        </span>
-                    )}
-                    {estimatedPrs != null && (
-                        <div className="flex flex-col gap-0.5 rounded bg-surface-secondary px-2 py-1.5">
-                            <div className="flex items-center justify-between">
-                                <span className="text-default">PRs before agents pause</span>
-                                <span className="font-semibold text-default tabular-nums">
-                                    {estimatedPrs.toLocaleString()}
-                                </span>
+                {/* Per-PR pricing no longer applies once usage-based pricing has replaced it. */}
+                {!spendProduct && (
+                    <div className="flex flex-col gap-2 text-xs">
+                        {pricePerPr != null && (
+                            <span className="text-secondary">
+                                {freePrs > 0
+                                    ? `The first ${freePrs} PRs each month are free, then ${pricePerPr} per PR.`
+                                    : `${pricePerPr} per PR.`}
+                            </span>
+                        )}
+                        {estimatedPrs != null && (
+                            <div className="flex flex-col gap-0.5 rounded bg-surface-secondary px-2 py-1.5">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-default">PRs before agents pause</span>
+                                    <span className="font-semibold text-default tabular-nums">
+                                        {estimatedPrs.toLocaleString()}
+                                    </span>
+                                </div>
+                                <span className="text-tertiary">{prBreakdown(freePrs, billablePrs)}</span>
                             </div>
-                            <span className="text-tertiary">{prBreakdown(freePrs, billablePrs)}</span>
-                        </div>
-                    )}
-                    {usageBasedProduct && (
-                        <span className="text-secondary">
-                            {usageBasedStartDate
-                                ? `From ${usageBasedStartDate.format('MMMM D')}, usage-based pricing replaces per-PR pricing and keeps this limit.`
-                                : 'Usage-based pricing keeps this limit when it replaces per-PR pricing.'}
-                        </span>
-                    )}
-                </div>
+                        )}
+                        {usageBasedProduct && (
+                            <span className="text-secondary">
+                                {usageBasedStartDate
+                                    ? `From ${usageBasedStartDate.format('MMMM D')}, usage-based pricing replaces per-PR pricing and keeps this limit.`
+                                    : 'Usage-based pricing keeps this limit when it replaces per-PR pricing.'}
+                            </span>
+                        )}
+                    </div>
+                )}
             </Form>
         </LemonModal>
     )
@@ -190,6 +194,7 @@ export function InboxUsageWidget(): JSX.Element | null {
         resetDate,
         spentUsd,
         percentage,
+        customLimitUsd,
     } = useValues(inboxUsageLogic)
     const { openModal } = useActions(inboxUsageLogic)
 
@@ -225,12 +230,43 @@ export function InboxUsageWidget(): JSX.Element | null {
                             {!canAccessBilling && ' Ask an organization admin to change the limit.'}
                         </span>
                     )}
+                    {spendProduct.subscribed && (
+                        <div className="flex items-center gap-2 text-xs">
+                            <span className="text-secondary">Monthly limit</span>
+                            <span className="font-medium text-default tabular-nums">
+                                {customLimitUsd != null ? humanFriendlyCurrency(customLimitUsd, 0) : 'No limit'}
+                            </span>
+                            {canAccessBilling && !quotaLimited && (
+                                <button
+                                    type="button"
+                                    onClick={openModal}
+                                    className="text-xs text-link hover:underline cursor-pointer bg-transparent border-0 p-0"
+                                    data-attr="inbox-usage-edit-limit"
+                                >
+                                    Edit
+                                </button>
+                            )}
+                        </div>
+                    )}
                     {canAccessBilling && (
-                        <LemonButton size="small" type="secondary" to={urls.organizationBilling()}>
-                            View usage and limits
-                        </LemonButton>
+                        <div className="flex flex-wrap gap-2">
+                            {spendProduct.subscribed && quotaLimited && (
+                                <LemonButton
+                                    type="primary"
+                                    size="small"
+                                    onClick={openModal}
+                                    data-attr="inbox-usage-increase-limit"
+                                >
+                                    Increase limit
+                                </LemonButton>
+                            )}
+                            <LemonButton size="small" type="secondary" to={urls.organizationBilling()}>
+                                View usage and limits
+                            </LemonButton>
+                        </div>
                     )}
                 </div>
+                {canAccessBilling && spendProduct.subscribed && <EditLimitModal />}
             </>
         )
     }

@@ -259,7 +259,11 @@ export interface inboxUsageLogicMeta {
         ) => number
         refundedPrs: (refundSummary: SignalReportRefundSummaryResponseApi | null) => number
         usedPrs: (createdPrs: number, refundedPrs: number) => number
-        customLimitUsd: (billing: BillingType | null, product: BillingProductV2Type | null) => number | null
+        customLimitUsd: (
+            billing: BillingType | null,
+            product: BillingProductV2Type | null,
+            spendProduct: BillingProductV2Type | null
+        ) => number | null
         limitPrs: (
             product: BillingProductV2Type | null,
             creditsPerPr: number | null,
@@ -274,6 +278,7 @@ export interface inboxUsageLogicMeta {
         maxLimitUsd: (
             billing: BillingType | null,
             product: BillingProductV2Type | null,
+            spendProduct: BillingProductV2Type | null,
             customLimitUsd: number | null
         ) => number
         resetDate: (billing: BillingType | null) => Dayjs | null
@@ -389,12 +394,12 @@ export const inboxUsageLogic = kea<inboxUsageLogicType>([
             }),
             submit: async ({ usd }) => {
                 const { product, usageBasedProduct } = values
-                if (!product || usd == null) {
+                if ((!product && !usageBasedProduct) || usd == null) {
                     return
                 }
                 // Billing rejects the usage-based key for an organization without a usage-based plan.
                 await billingLogic.asyncActions.updateBillingLimits({
-                    [product.type]: usd,
+                    ...(product ? { [product.type]: usd } : {}),
                     ...(usageBasedProduct ? { [usageBasedProduct.type]: usd } : {}),
                 })
             },
@@ -531,13 +536,19 @@ export const inboxUsageLogic = kea<inboxUsageLogicType>([
             (s) => [s.createdPrs, s.refundedPrs],
             (createdPrs: number, refundedPrs: number): number => Math.max(0, createdPrs - refundedPrs),
         ],
+        // Once the usage-based meter is live, its limit is the one billing enforces.
         customLimitUsd: [
-            (s) => [s.billing, s.product],
-            (billing: null | import('~/types').BillingType, product: BillingProductV2Type | null): number | null => {
-                if (!product) {
+            (s) => [s.billing, s.product, s.spendProduct],
+            (
+                billing: null | import('~/types').BillingType,
+                product: BillingProductV2Type | null,
+                spendProduct: BillingProductV2Type | null
+            ): number | null => {
+                const limitedProduct = spendProduct ?? product
+                if (!limitedProduct) {
                     return null
                 }
-                const limit = billing?.custom_limits_usd?.[product.type]
+                const limit = billing?.custom_limits_usd?.[limitedProduct.type]
                 return limit === 0 || limit ? Number(limit) : null
             },
         ],
@@ -606,15 +617,23 @@ export const inboxUsageLogic = kea<inboxUsageLogicType>([
         ],
         // The billing service rejects a dollar limit above its ceiling.
         maxLimitUsd: [
-            (s) => [s.billing, s.product, s.customLimitUsd],
+            (s) => [s.billing, s.product, s.spendProduct, s.customLimitUsd],
             (
                 billing: null | import('~/types').BillingType,
                 product: BillingProductV2Type | null,
+                spendProduct: BillingProductV2Type | null,
                 customLimitUsd: number | null
-            ): number =>
-                product
-                    ? getBillingLimitConfig({ billing, product, customLimitUsd, billingLimitNextPeriod: null }).max
-                    : MAX_BILLING_LIMIT,
+            ): number => {
+                const limitedProduct = spendProduct ?? product
+                return limitedProduct
+                    ? getBillingLimitConfig({
+                          billing,
+                          product: limitedProduct,
+                          customLimitUsd,
+                          billingLimitNextPeriod: null,
+                      }).max
+                    : MAX_BILLING_LIMIT
+            },
         ],
         resetDate: [
             (s) => [s.billing],

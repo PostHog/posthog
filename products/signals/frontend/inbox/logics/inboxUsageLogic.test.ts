@@ -60,12 +60,14 @@ const mountPriced = async ({
     customLimitUsd,
     perCreditUsd = '0.01',
     usageBasedStartDate,
+    usageBasedLimitUsd,
 }: {
     saveStatus?: number
     onSave?: (body: Record<string, any>) => void
     customLimitUsd?: number
     perCreditUsd?: string
     usageBasedStartDate?: string
+    usageBasedLimitUsd?: number
 } = {}): Promise<ReturnType<typeof inboxUsageLogic.build>> => {
     const product = {
         ...PRICED_INBOX_PRODUCT,
@@ -79,7 +81,10 @@ const mountPriced = async ({
                     products: usageBasedStartDate
                         ? [product, { type: 'inbox_usage', current_usage: 0, current_amount_usd: '0' }]
                         : [product],
-                    custom_limits_usd: customLimitUsd != null ? { inbox: customLimitUsd } : {},
+                    custom_limits_usd: {
+                        ...(customLimitUsd != null ? { inbox: customLimitUsd } : {}),
+                        ...(usageBasedLimitUsd != null ? { inbox_usage: usageBasedLimitUsd } : {}),
+                    },
                     usage_summary: usageBasedStartDate
                         ? { signals_spend_credits: { billing_start_date: usageBasedStartDate } }
                         : {},
@@ -382,6 +387,18 @@ describe('inboxUsageLogic', () => {
 
         expect(logic.values.isModalOpen).toBe(expectedModalOpen)
         expect(savedBodies).toEqual([{ custom_limits_usd: expectedLimits }])
+    })
+
+    it.each([
+        ['edits the per-PR limit before usage-based pricing starts', '2099-01-01', 10],
+        ['edits the usage-based limit once usage-based pricing has started', '2020-01-01', 40],
+    ])('%s', async (_case, usageBasedStartDate, expectedLimitUsd) => {
+        logic = await mountPriced({ customLimitUsd: 10, usageBasedLimitUsd: 40, usageBasedStartDate })
+
+        logic.actions.openModal()
+
+        expect(logic.values.customLimitUsd).toBe(expectedLimitUsd)
+        expect(logic.values.limitForm.usd).toBe(expectedLimitUsd)
     })
 
     it('rejects a dollar limit above the billing ceiling', async () => {

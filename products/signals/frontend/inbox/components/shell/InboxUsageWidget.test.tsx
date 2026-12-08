@@ -27,6 +27,7 @@ describe('InboxUsageWidget', () => {
                     products: [
                         { type: 'inbox_usage', subscribed: true, current_amount_usd: '1.04', current_usage: 104 },
                     ],
+                    custom_limits_usd: { inbox_usage: 250 },
                     usage_summary: { signals_spend_credits: { billing_start_date: '2020-01-01' } },
                 },
             },
@@ -37,6 +38,7 @@ describe('InboxUsageWidget', () => {
         )
         expect(await findByText('AI credits used')).toBeTruthy()
         expect(await findByText('View usage and limits')).toBeTruthy()
+        expect(await findByText('$250')).toBeTruthy()
         expect(queryByText('Could not load Self-driving usage. Try again.')).toBeNull()
     })
 
