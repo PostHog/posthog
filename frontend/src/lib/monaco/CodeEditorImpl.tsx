@@ -1,10 +1,11 @@
 import './CodeEditorImpl.scss'
 
 import MonacoEditor, { type EditorProps, Monaco, DiffEditor as MonacoDiffEditor } from '@monaco-editor/react'
+import clsx from 'clsx'
 import { BuiltLogic, useActions, useMountedLogic, useValues } from 'kea'
 import * as monacoModule from 'monaco-editor'
 import { IDisposable, editor, editor as importedEditor } from 'monaco-editor'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { useBodyIsDark } from 'lib/hooks/useBodyIsDark'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
@@ -25,6 +26,7 @@ import { initLiquidLanguage } from 'lib/monaco/languages/liquid'
 import { initPromQLLanguage } from 'lib/monaco/languages/promql'
 import { clearLogicReference, initModel } from 'lib/monaco/modelLogicReference'
 import { registerMountedCodeEditor } from 'lib/monaco/mountedCodeEditors'
+import { defineQuillMonacoTheme } from 'lib/monaco/quillMonacoTheme'
 import 'lib/monaco/monacoEnvironment'
 import { sharedMonacoOverflowRoot } from 'lib/monaco/sharedMonacoOverflowRoot'
 import { retriggerSuggestionsAfterDeletion } from 'lib/monaco/suggestionRetrigger'
@@ -32,6 +34,15 @@ import { inStorybookTestRunner } from 'lib/utils/dom'
 
 import { AnyDataNode, HogLanguage, HogQLMetadataResponse, NodeKind } from '~/queries/schema/schema-general'
 
+/**
+ * The quill editor sits on a card with an 8px inset before the line numbers (Monaco has no option for left
+ * padding). It drops the glyph column, and reserves two digits for line numbers instead of five; Monaco
+ * widens the gutter itself past 99 lines.
+ */
+const QUILL_GUTTER_OPTIONS: editor.IStandaloneEditorConstructionOptions = {
+    glyphMargin: false,
+    lineNumbersMinChars: 2,
+}
 export interface CodeEditorProps extends Omit<EditorProps, 'loading' | 'theme'> {
     queryKey?: string
     autocompleteContext?: string
@@ -65,8 +76,35 @@ export interface CodeEditorProps extends Omit<EditorProps, 'loading' | 'theme'> 
     enableVimMode?: boolean
     /** Vim commands to run when vim mode starts, one per line */
     vimrc?: string
+    /** 'quill' colors the editor from the quill design tokens. Set it only where the editor renders inside a `[data-quill]` subtree. */
+    theme?: 'default' | 'quill'
 }
 let codeEditorIndex = 0
+
+// Monaco has one theme for the whole page, and `@monaco-editor/react` applies an editor's `theme`
+// prop whenever that editor mounts or the prop changes. So every editor passes the same page theme:
+// the quill theme while any quill editor is mounted, the default theme otherwise. Otherwise the
+// last editor to mount repaints all the others.
+let mountedQuillEditorCount = 0
+let pageQuillThemeName: string | null = null
+const pageThemeListeners = new Set<() => void>()
+
+function setPageQuillThemeName(name: string | null): void {
+    pageQuillThemeName = name
+    pageThemeListeners.forEach((listener) => listener())
+}
+
+function subscribeToPageTheme(listener: () => void): () => void {
+    pageThemeListeners.add(listener)
+    return () => {
+        pageThemeListeners.delete(listener)
+    }
+}
+
+function usePageMonacoThemeName(isDark: boolean): string {
+    const quillThemeName = useSyncExternalStore(subscribeToPageTheme, () => pageQuillThemeName)
+    return quillThemeName ?? (isDark ? 'vs-dark' : 'vs-light')
+}
 
 // Monaco measures glyph dimensions when an editor is created. If a web font is still
 // loading at that moment it can latch onto stale (oversized) metrics and never relayout,
@@ -180,9 +218,11 @@ export function CodeEditor({
     originalValue,
     enableVimMode,
     vimrc,
+    theme = 'default',
     ...editorProps
 }: CodeEditorProps): JSX.Element {
     const isDarkModeOn = useBodyIsDark()
+    const monacoThemeName = usePageMonacoThemeName(isDarkModeOn)
     const inTestRunner = inStorybookTestRunner()
     const scrollbarRendering = inTestRunner ? 'hidden' : 'auto'
     const cursorBlinking = inTestRunner ? 'solid' : 'blink'
@@ -447,6 +487,30 @@ export function CodeEditor({
         }
     }, [editor, enableVimMode, vimrc, appendVimCommand])
 
+    useEffect(() => {
+        if (theme !== 'quill' || !monaco) {
+            return
+        }
+        mountedQuillEditorCount++
+        return () => {
+            mountedQuillEditorCount--
+            if (mountedQuillEditorCount === 0) {
+                setPageQuillThemeName(null)
+            }
+        }
+    }, [theme, monaco])
+
+    useEffect(() => {
+        if (theme !== 'quill' || !monaco || !editor) {
+            return
+        }
+        // Redefine on every light/dark switch because the token values change with the mode.
+        const name = defineQuillMonacoTheme(monaco, editor.getContainerDomNode(), isDarkModeOn)
+        // The theme is redefined under the same name, which the editors' prop can't signal, so apply it here.
+        monaco.editor.setTheme(name)
+        setPageQuillThemeName(name)
+    }, [theme, monaco, editor, isDarkModeOn])
+
     // The wrapper calls `editor.updateOptions` whenever this object's identity changes, and
     // Monaco revalidates every option on each call, so only rebuild it when an input changes.
     const editorOptions = useMemo<editor.IStandaloneEditorConstructionOptions>(
@@ -467,6 +531,7 @@ export function CodeEditor({
             overviewRulerLanes: 3,
             overflowWidgetsDomNode: monacoRoot,
             cursorBlinking,
+            ...(theme === 'quill' ? QUILL_GUTTER_OPTIONS : {}),
             ...options,
             padding: { bottom: enableVimMode ? 28 : 8, top: 8 },
             scrollbar: {
@@ -476,7 +541,7 @@ export function CodeEditor({
                 ...options?.scrollbar,
             },
         }),
-        [options, enableVimMode, scrollbarRendering, cursorBlinking, monacoRoot]
+        [options, theme, enableVimMode, scrollbarRendering, cursorBlinking, monacoRoot]
     )
     const diffEditorOptions = useMemo<editor.IStandaloneDiffEditorConstructionOptions>(
         () => ({
@@ -677,7 +742,7 @@ export function CodeEditor({
                 <MonacoDiffEditor
                     key={queryKey}
                     loading={<Spinner />}
-                    theme={isDarkModeOn ? 'vs-dark' : 'vs-light'}
+                    theme={monacoThemeName}
                     original={originalValue}
                     modified={value}
                     options={diffEditorOptions}
@@ -697,19 +762,26 @@ export function CodeEditor({
 
     return (
         <div className="CodeEditor relative h-full w-full" data-editor-ready={monacoAndEditor ? 'true' : 'false'}>
-            <MonacoEditor // eslint-disable-line react/forbid-elements
-                key={queryKey}
-                theme={isDarkModeOn ? 'vs-dark' : 'vs-light'}
-                loading={<Spinner />}
-                value={normalizedValue}
-                options={editorOptions}
-                onMount={editorOnMount}
-                {...editorProps}
-            />
+            <div className={theme === 'quill' ? 'h-full ps-2' : 'contents'}>
+                <MonacoEditor // eslint-disable-line react/forbid-elements
+                    key={queryKey}
+                    theme={monacoThemeName}
+                    loading={<Spinner />}
+                    value={normalizedValue}
+                    options={editorOptions}
+                    onMount={editorOnMount}
+                    {...editorProps}
+                    // The quill inset takes its width from the caller's size, so Monaco fills what is left.
+                    {...(theme === 'quill' ? { width: '100%' } : {})}
+                />
+            </div>
             {enableVimMode && (
                 <div
                     ref={vimStatusBarRef}
-                    className="CodeEditor__vim-status-bar absolute bottom-0 left-0 right-0 font-mono text-xs px-2 py-0.5 bg-bg-light border-t z-10"
+                    className={clsx(
+                        'CodeEditor__vim-status-bar absolute bottom-0 left-0 right-0 font-mono text-xs px-2 py-0.5 border-t z-10',
+                        theme === 'quill' ? 'bg-background text-muted-foreground' : 'bg-bg-light'
+                    )}
                 />
             )}
         </div>

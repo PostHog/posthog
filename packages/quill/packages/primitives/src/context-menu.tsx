@@ -9,6 +9,7 @@ import { Checkbox } from './checkbox'
 import { Kbd } from './kbd'
 import { cn } from './lib/utils'
 import { RadioIndicator } from './radio-group'
+import { type MenuItemTooltipProps, hasTooltipContent, withMenuItemTooltip } from './with-tooltip'
 
 function ContextMenu({ ...props }: ContextMenuPrimitive.Root.Props): React.ReactElement {
     return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
@@ -90,17 +91,22 @@ const ContextMenuLabel = React.forwardRef<
 
 const ContextMenuItem = React.forwardRef<
     React.ComponentRef<typeof ContextMenuPrimitive.Item>,
-    ContextMenuPrimitive.Item.Props & {
-        inset?: boolean
-        variant?: 'default' | 'destructive'
-    }
->(function ContextMenuItem({ className, inset, variant = 'default', children, ...props }, ref) {
-    return (
+    ContextMenuPrimitive.Item.Props &
+        MenuItemTooltipProps & {
+            inset?: boolean
+            variant?: 'default' | 'destructive'
+        }
+>(function ContextMenuItem(
+    { className, inset, variant = 'default', disabled, tooltip, disabledReason, children, ...props },
+    ref
+) {
+    return withMenuItemTooltip(
         <ContextMenuPrimitive.Item
             ref={ref}
             data-slot="context-menu-item"
             data-inset={inset}
             data-variant={variant}
+            disabled={disabled || hasTooltipContent(disabledReason)}
             className={cn(
                 "group/context-menu-item relative flex cursor-default items-center outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
                 inset && 'quill-menu-item--inset',
@@ -113,7 +119,8 @@ const ContextMenuItem = React.forwardRef<
             {...props}
         >
             {children}
-        </ContextMenuPrimitive.Item>
+        </ContextMenuPrimitive.Item>,
+        { tooltip, disabledReason }
     )
 })
 
@@ -123,15 +130,17 @@ function ContextMenuSub({ ...props }: ContextMenuPrimitive.SubmenuRoot.Props): R
 
 const ContextMenuSubTrigger = React.forwardRef<
     React.ComponentRef<typeof ContextMenuPrimitive.SubmenuTrigger>,
-    ContextMenuPrimitive.SubmenuTrigger.Props & {
-        inset?: boolean
-    }
->(function ContextMenuSubTrigger({ className, inset, children, ...props }, ref) {
-    return (
+    ContextMenuPrimitive.SubmenuTrigger.Props &
+        MenuItemTooltipProps & {
+            inset?: boolean
+        }
+>(function ContextMenuSubTrigger({ className, inset, children, disabled, tooltip, disabledReason, ...props }, ref) {
+    return withMenuItemTooltip(
         <ContextMenuPrimitive.SubmenuTrigger
             ref={ref}
             data-slot="context-menu-sub-trigger"
             data-inset={inset}
+            disabled={disabled || hasTooltipContent(disabledReason)}
             className={cn(
                 "flex cursor-default items-center outline-hidden select-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
                 inset && 'quill-menu-item--inset',
@@ -145,7 +154,8 @@ const ContextMenuSubTrigger = React.forwardRef<
         >
             {children}
             <ChevronRightIcon className="rtl:rotate-180 ms-auto" />
-        </ContextMenuPrimitive.SubmenuTrigger>
+        </ContextMenuPrimitive.SubmenuTrigger>,
+        { tooltip, disabledReason }
     )
 })
 
@@ -172,15 +182,20 @@ const ContextMenuSubContent = React.forwardRef<
 
 const ContextMenuCheckboxItem = React.forwardRef<
     React.ComponentRef<typeof ContextMenuPrimitive.CheckboxItem>,
-    ContextMenuPrimitive.CheckboxItem.Props & {
-        inset?: boolean
-    }
->(function ContextMenuCheckboxItem({ className, children, checked, inset, ...props }, ref) {
-    return (
+    ContextMenuPrimitive.CheckboxItem.Props &
+        MenuItemTooltipProps & {
+            inset?: boolean
+        }
+>(function ContextMenuCheckboxItem(
+    { className, children, checked, inset, disabled, tooltip, disabledReason, ...props },
+    ref
+) {
+    return withMenuItemTooltip(
         <ContextMenuPrimitive.CheckboxItem
             ref={ref}
             data-slot="context-menu-checkbox-item"
             data-inset={inset}
+            disabled={disabled || hasTooltipContent(disabledReason)}
             className={cn(
                 "quill-menu-item--inset relative flex cursor-default items-center pe-2 outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
                 className
@@ -199,7 +214,8 @@ const ContextMenuCheckboxItem = React.forwardRef<
                 </ContextMenuPrimitive.CheckboxItemIndicator>
             </span>
             {children}
-        </ContextMenuPrimitive.CheckboxItem>
+        </ContextMenuPrimitive.CheckboxItem>,
+        { tooltip, disabledReason }
     )
 })
 
@@ -212,15 +228,17 @@ const ContextMenuRadioGroup = React.forwardRef<
 
 const ContextMenuRadioItem = React.forwardRef<
     React.ComponentRef<typeof ContextMenuPrimitive.RadioItem>,
-    ContextMenuPrimitive.RadioItem.Props & {
-        inset?: boolean
-    }
->(function ContextMenuRadioItem({ className, children, inset, ...props }, ref) {
-    return (
+    ContextMenuPrimitive.RadioItem.Props &
+        MenuItemTooltipProps & {
+            inset?: boolean
+        }
+>(function ContextMenuRadioItem({ className, children, inset, disabled, tooltip, disabledReason, ...props }, ref) {
+    return withMenuItemTooltip(
         <ContextMenuPrimitive.RadioItem
             ref={ref}
             data-slot="context-menu-radio-item"
             data-inset={inset}
+            disabled={disabled || hasTooltipContent(disabledReason)}
             className={cn(
                 "quill-menu-item--inset relative flex cursor-default items-center pe-2 outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
                 className
@@ -238,7 +256,8 @@ const ContextMenuRadioItem = React.forwardRef<
                 </ContextMenuPrimitive.RadioItemIndicator>
             </span>
             {children}
-        </ContextMenuPrimitive.RadioItem>
+        </ContextMenuPrimitive.RadioItem>,
+        { tooltip, disabledReason }
     )
 })
 

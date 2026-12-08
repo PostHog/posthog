@@ -107,6 +107,8 @@ class TestDetectTestType:
         [
             "products/ai_observability/frontend/utils.test.ts",
             "products/llm_analytics/frontend/scenes/Trace.test.tsx",
+            "packages/quill/packages/primitives/src/tree.test.tsx",
+            "packages/quill/packages/components/src/credenza.test.tsx",
             "common/esbuilder/entryStylesheets.test.ts",
         ]
     )

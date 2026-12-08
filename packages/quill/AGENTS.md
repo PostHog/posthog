@@ -84,7 +84,7 @@ This enables parent-based styling via `has-data-[slot=...]` and `*:data-[slot=..
 
 Every primitive that renders a DOM element **must** use `React.forwardRef` and pass the ref to that element.
 React 18 drops a ref passed to a plain function component, and Base UI's `render` prop and trigger anchoring depend on that ref.
-Exceptions: components that render no element of their own (`Root`, `Portal`, `Sub`, `Provider`), and the `Resizable*` panels, which take the library's own `elementRef` prop.
+Exceptions: components that render no element of their own (`Root`, `Portal`, `Sub`, `Provider`), and `ResizablePanelGroup` and `ResizablePanel`, which take the library's own `elementRef` prop.
 
 When forwardRef wraps a props type from a private module of a dependency, annotate the const with `React.ForwardRefExoticComponent<...>` (see `QuestionnaireChoice`).
 Otherwise the emitted `.d.ts` imports that module by path, consumers cannot resolve it, and the props become `any`.

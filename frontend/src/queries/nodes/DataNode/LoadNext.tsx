@@ -12,6 +12,7 @@ import { isDataVisualizationNode, isHogQLQuery } from '~/queries/schema/node-gua
 import { DataNode } from '~/queries/schema/schema-general'
 
 import { DEFAULT_PAGE_SIZE } from '../DataVisualization/Components/Table'
+import { getLoadPreviewSummary } from './loadPreviewSummary'
 
 interface LoadNextProps {
     query: DataNode
@@ -88,19 +89,16 @@ export function LoadPreviewText({ localResponse }: { localResponse?: Record<stri
         return <div />
     }
 
-    const resultCount = response && 'results' in response ? (response.results?.length ?? 0) : 0
-    const rowCountText = resultCount === 1 ? 'one row' : `${humanFriendlyNumber(resultCount)} rows`
-    const showMoreAvailable = hasMoreData && resultCount > 1
-    // The backend reports a limit only when it applied its default row limit to a query without a LIMIT clause.
-    const showRowLimitHint = showMoreAvailable && !!dataLimit
-
-    const lastRefreshTimeUtc: string | null | undefined =
-        response && 'last_refresh' in response ? response['last_refresh'] : null
+    const { rowCountLabel, showRowLimitHint, lastRefreshTimeUtc } = getLoadPreviewSummary(
+        response,
+        hasMoreData,
+        dataLimit
+    )
 
     return (
         <>
             <span className="inline-flex items-center gap-1">
-                <span>{showMoreAvailable ? `${rowCountText} loaded, more available` : `Showing ${rowCountText}`}</span>
+                <span>{rowCountLabel}</span>
                 {showRowLimitHint && (
                     <LemonButton
                         type="tertiary"

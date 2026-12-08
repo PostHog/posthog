@@ -10,6 +10,7 @@ import { humanFriendlyMilliseconds } from 'lib/utils/durations'
 import { humanizeBytes } from 'lib/utils/numbers'
 
 import { dataNodeLogic } from './dataNodeLogic'
+import { formatCpuTime, getQueryExecutionStats } from './queryExecutionStats'
 
 export function QueryExecutionDetails(): JSX.Element | null {
     const { queryLog, queryId, queryLogLoading, queryLogQueryId, elapsedTime, isShowingCachedResults } =
@@ -22,36 +23,9 @@ export function QueryExecutionDetails(): JSX.Element | null {
         return null
     }
 
-    const executionDetails = queryLog?.results?.[0]
-    const columns = queryLog?.columns || []
-
-    let memoryUsage = null
-    let cpuMicroseconds = null
-    let readBytes = null
-    let queryDurationMs = null
-
-    if (executionDetails && columns.length > 0) {
-        const memoryUsageIndex = columns.indexOf('memory_usage')
-        const cpuMicrosecondsIndex = columns.indexOf('cpu_microseconds')
-        const readBytesIndex = columns.indexOf('read_bytes')
-        const queryDurationMsIndex = columns.indexOf('query_duration_ms')
-
-        memoryUsage = memoryUsageIndex >= 0 ? executionDetails[memoryUsageIndex] : null
-        cpuMicroseconds = cpuMicrosecondsIndex >= 0 ? executionDetails[cpuMicrosecondsIndex] : null
-        readBytes = readBytesIndex >= 0 ? executionDetails[readBytesIndex] : null
-        queryDurationMs = queryDurationMsIndex >= 0 ? executionDetails[queryDurationMsIndex] : null
-    }
-
-    const formatCpuTime = (microseconds: number): string => {
-        if (microseconds < 1000) {
-            return `${microseconds}μs`
-        } else if (microseconds < 1000000) {
-            return `${(microseconds / 1000).toFixed(2)}ms`
-        }
-        return `${(microseconds / 1000000).toFixed(2)}s`
-    }
-
-    const hasData = memoryUsage !== null || cpuMicroseconds !== null || readBytes !== null || queryDurationMs !== null
+    const stats = getQueryExecutionStats(queryLog)
+    const { memoryUsage = null, readBytes = null, cpuMicroseconds = null, queryDurationMs = null } = stats ?? {}
+    const hasData = !!stats
 
     return (
         <Popover

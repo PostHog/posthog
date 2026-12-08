@@ -53,7 +53,6 @@ import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
 import { ElapsedTime } from '~/queries/nodes/DataNode/ElapsedTime'
 import { LoadPreviewText } from '~/queries/nodes/DataNode/LoadNext'
 import { QueryExecutionDetails } from '~/queries/nodes/DataNode/QueryExecutionDetails'
-import { DataTableRow } from '~/queries/nodes/DataTable/dataTableLogic'
 import { PartOfWholeChart } from '~/queries/nodes/DataVisualization/Components/Charts/PartOfWholeChart'
 import { SqlBoxPlot } from '~/queries/nodes/DataVisualization/Components/Charts/SqlBoxPlot'
 import { isSqlChartVisualizationType, SqlChart } from '~/queries/nodes/DataVisualization/Components/Charts/SqlChart'
@@ -70,7 +69,7 @@ import { dataVisualizationLogic } from '~/queries/nodes/DataVisualization/dataVi
 import { displayLogic } from '~/queries/nodes/DataVisualization/displayLogic'
 import { renderHogQLX } from '~/queries/nodes/HogQLX/render'
 import { extractValidationError, extractValidationErrorCode } from '~/queries/nodes/InsightViz/utils'
-import { type DataTableNode, type HogQLQueryResponse, NodeKind } from '~/queries/schema/schema-general'
+import { type HogQLQueryResponse } from '~/queries/schema/schema-general'
 import {
     AccessControlLevel,
     AccessControlResourceType,
@@ -84,17 +83,13 @@ import { aiChartRecommendationLogic } from 'products/data_warehouse/frontend/sql
 import { HarnessLabel } from 'products/mcp_analytics/frontend/dashboard/HarnessLabel'
 import { HogQLBoldNumber } from 'products/product_analytics/frontend/insights/shared/BoldNumber/BoldNumber'
 
-import {
-    copyTableToCsv,
-    copyTableToExcel,
-    copyTableToJson,
-    copyTableToMarkdown,
-} from '../../../queries/nodes/DataTable/clipboardUtils'
 import { EditorQueryScanBanner } from './components/EditorQueryScanBanner'
 import { FixErrorButton } from './components/FixErrorButton'
 import { QuerySpeedTips } from './components/QuerySpeedTips'
 import { QueryTrustNotice } from './components/QueryTrustNotice'
+import { RESULTS_COPY_FORMATS, copyResults } from './outputPaneCopy'
 import { OutputTab, outputPaneLogic } from './outputPaneLogic'
+import { OutputErrorViewProps, OutputFooterProps, OutputStateViews, OutputSurface } from './outputSurface'
 import { sqlEditorLogic } from './sqlEditorLogic'
 import TabScroller from './TabScroller'
 
@@ -136,33 +131,6 @@ const CLICKHOUSE_TYPES = [
     'Decimal',
     'FixedString',
 ]
-
-const copyMap = {
-    [ExporterFormat.CSV]: {
-        label: 'CSV',
-        copyFn: copyTableToCsv,
-    },
-    [ExporterFormat.JSON]: {
-        label: 'JSON',
-        copyFn: copyTableToJson,
-    },
-    [ExporterFormat.XLSX]: {
-        label: 'Excel',
-        copyFn: copyTableToExcel,
-    },
-    [ExporterFormat.MARKDOWN]: {
-        label: 'Markdown',
-        copyFn: copyTableToMarkdown,
-    },
-}
-
-const createDataTableQuery = (): DataTableNode => ({
-    kind: NodeKind.DataTableNode,
-    source: {
-        kind: NodeKind.HogQLQuery,
-        query: '',
-    },
-})
 
 interface OutputTabConfig {
     key: OutputTab
@@ -433,23 +401,6 @@ function VisualizationActions({
     )
 }
 
-/**
- * Transforms DataTable format back to DataTableRow format for clipboard operations
- */
-function transformDataTableToDataTableRows(rows: Record<string, any>[], columns: string[]): DataTableRow[] {
-    if (!columns.length || !rows.length) {
-        return []
-    }
-
-    return rows.map((row) => ({
-        result: columns.map((col, index) => {
-            // Handle both direct column access and column_index format
-            const columnKey = `${col}_${index}`
-            return row[columnKey] !== undefined ? row[columnKey] : row[col]
-        }),
-    }))
-}
-
 interface ResultsActionsProps {
     response: HogQLQueryResponse | undefined
     rows: Record<string, any>[]
@@ -478,15 +429,9 @@ function ResultsActions({
     return (
         <>
             <LemonMenu
-                items={Object.values(copyMap).map(({ label, copyFn }) => ({
+                items={Object.entries(RESULTS_COPY_FORMATS).map(([format, { label }]) => ({
                     label,
-                    onClick: () => {
-                        if (response?.columns && rows.length > 0) {
-                            const dataTableRows = transformDataTableToDataTableRows(rows, response.columns)
-                            const query = createDataTableQuery()
-                            copyFn(dataTableRows, response.columns, query)
-                        }
-                    },
+                    onClick: () => copyResults(format as keyof typeof RESULTS_COPY_FORMATS, response, rows),
                 }))}
                 placement="bottom-end"
             >
@@ -598,6 +543,7 @@ interface OutputPaneProps {
     showToolbar?: boolean
     biMode?: boolean
     onShareTab?: () => void
+    surface?: OutputSurface
 }
 
 /** The copyable text for a right-clicked grid cell, or null when the cell should fall through to the
@@ -620,9 +566,17 @@ export function extractGridCellValue(columnKey: string, row: Record<string, any>
     return String(value)
 }
 
-export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareTab }: OutputPaneProps): JSX.Element {
+export function OutputPane({
+    tabId,
+    showToolbar = true,
+    biMode = false,
+    onShareTab,
+    surface = LEMON_OUTPUT_SURFACE,
+}: OutputPaneProps): JSX.Element {
     const { activeTab } = useValues(outputPaneLogic)
     const { setActiveTab } = useActions(outputPaneLogic)
+    const { Toolbar, SplitOutput, Footer } = surface
+    const showSectionToolbars = showToolbar && !Toolbar
 
     const {
         sourceQuery,
@@ -736,16 +690,18 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
                             <span>{col.name}</span>
                             <div className="flex flex-col ml-1">
                                 <span
-                                    className={`text-[7px] leading-none ${
+                                    className={`OutputPane__sort-arrow text-[7px] leading-none ${
                                         sortDirection === 'ASC' ? 'text-black-600' : 'text-gray-400'
                                     }`}
+                                    data-active={sortDirection === 'ASC' || undefined}
                                 >
                                     ▲
                                 </span>
                                 <span
-                                    className={`text-[7px] leading-none ${
+                                    className={`OutputPane__sort-arrow text-[7px] leading-none ${
                                         sortDirection === 'DESC' ? 'text-black-600' : 'text-gray-400'
                                     }`}
+                                    data-active={sortDirection === 'DESC' || undefined}
                                 >
                                     ▼
                                 </span>
@@ -865,6 +821,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
         showVisualizationSettings: showToolbar && isChartSettingsPanelOpen,
         showQueryScan: !biMode,
         isEmbeddedMode,
+        surface,
     }
     const sharedActionsProps = {
         response,
@@ -877,6 +834,18 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
         onShareTab,
         onToggleChartSettingsPanel: toggleVisualizationSettingsPanel,
     }
+
+    const speedTips = (
+        <QuerySpeedTips
+            predicates={metadata?.index_usage ?? []}
+            queryScan={biMode ? null : queryScan}
+            refreshing={metadataLoading}
+            stale={indexReportStale}
+            onApplyQuickfix={applyIndexQuickfix}
+            onFixWithAI={fixIndexUsageWithAI}
+            fixWithAILoading={fixWithAILoading}
+        />
+    )
 
     const outputContent = biMode ? (
         <div className="relative flex flex-1 min-h-0 bg-dark">
@@ -894,6 +863,8 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
             ) : null}
             <Content activeTab={OutputTab.Visualization} {...sharedContentProps} />
         </div>
+    ) : splitView && SplitOutput ? (
+        <SplitOutput renderContent={(tab) => <Content activeTab={tab} {...sharedContentProps} />} />
     ) : splitView ? (
         <div className="flex flex-1 min-h-0 bg-dark @max-[48rem]/sql-output:flex-col @max-[48rem]/sql-output:overflow-y-auto">
             <div
@@ -902,7 +873,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
                 // eslint-disable-next-line react/forbid-dom-props
                 style={{ width: splitPaneWidth, maxWidth: 'calc(100% - 16rem)' }}
             >
-                {showToolbar ? (
+                {showSectionToolbars ? (
                     <div className="flex flex-row justify-between align-center w-full min-h-[41px] overflow-y-auto border-r">
                         <div className="flex min-h-[41px] gap-2 ml-4">
                             {splitToggle}
@@ -921,7 +892,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
                 </div>
             </div>
             <div className="flex min-w-0 flex-1 flex-col bg-white dark:bg-black @max-[48rem]/sql-output:min-h-80 @max-[48rem]/sql-output:shrink-0">
-                {showToolbar ? (
+                {showSectionToolbars ? (
                     <div className="flex flex-row justify-between align-center w-full min-h-[41px] overflow-y-auto">
                         <div className="flex min-h-[41px] gap-2 ml-4">
                             <OutputTabLabel tab={outputTabs[1]} active />
@@ -938,7 +909,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
         </div>
     ) : (
         <>
-            {showToolbar ? (
+            {showSectionToolbars ? (
                 <div className="flex flex-row justify-between align-center w-full min-h-[41px] overflow-y-auto">
                     <div className="flex min-h-[41px] gap-2 ml-4">
                         {splitToggle}
@@ -963,42 +934,23 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
     )
 
     return (
-        <div className="OutputPane @container/sql-output flex flex-col w-full flex-1 min-h-0 bg-white dark:bg-black">
-            {choosingChart ? (
-                <div
-                    className="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 p-4 border-t"
-                    data-attr="sql-editor-chart-loading"
-                    aria-busy="true"
-                >
-                    <div className="flex items-center gap-2" role="status">
-                        <Spinner />
-                        <span>Choosing a chart…</span>
-                    </div>
-                    <LemonButton size="small" type="secondary" onClick={skipRecommendation}>
-                        Show results now
-                    </LemonButton>
-                </div>
-            ) : (
-                outputContent
+        <div
+            className={clsx(
+                'OutputPane @container/sql-output flex flex-col w-full flex-1 min-h-0',
+                surface.rootClassName
             )}
-            <div className="flex flex-wrap justify-between gap-x-4 px-2 border-t">
-                <div className="flex min-h-4 flex-wrap items-center gap-x-4">
-                    {response && !responseError ? <LoadPreviewText localResponse={response} /> : null}
-                </div>
-                <div className="flex items-center gap-4">
-                    <QuerySpeedTips
-                        predicates={metadata?.index_usage ?? []}
-                        queryScan={biMode ? null : queryScan}
-                        refreshing={metadataLoading}
-                        stale={indexReportStale}
-                        onApplyQuickfix={applyIndexQuickfix}
-                        onFixWithAI={fixIndexUsageWithAI}
-                        fixWithAILoading={fixWithAILoading}
-                    />
-                    <ElapsedTime />
-                    <QueryExecutionDetails />
-                </div>
-            </div>
+        >
+            {choosingChart ? (
+                <surface.stateViews.ChoosingChart onSkip={skipRecommendation} />
+            ) : (
+                <>
+                    {showToolbar && Toolbar && !biMode ? (
+                        <Toolbar activeTab={activeTab} onActiveTabChange={setActiveTab} {...sharedActionsProps} />
+                    ) : null}
+                    {outputContent}
+                </>
+            )}
+            <Footer response={responseError ? undefined : response} speedTips={speedTips} />
             <RowDetailsModal
                 isOpen={!!selectedRow}
                 onClose={() => setSelectedRow(null)}
@@ -1158,20 +1110,14 @@ function InternalDataTableVisualization(
     )
 }
 
-const ErrorState = ({
-    responseError,
+function LemonOutputError({
+    error,
+    validationError,
+    validationErrorCode,
+    cancelled,
     sourceQuery,
-    queryCancelled,
-    response,
     showQueryScan,
-}: any): JSX.Element | null => {
-    const { responseErrorObject } = useValues(dataNodeLogic)
-    const validationError = !queryCancelled && extractValidationError(responseErrorObject)
-    const error = queryCancelled
-        ? 'The query was cancelled'
-        : response && 'error' in response && !!response.error
-          ? response.error
-          : responseError
+}: OutputErrorViewProps): JSX.Element {
     // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const fixWithAI = <FixErrorButton contentOverride="Fix error with AI" type="primary" source="query-error" />
 
@@ -1182,7 +1128,7 @@ const ErrorState = ({
                     <InsightValidationError
                         query={sourceQuery}
                         detail={validationError}
-                        validationErrorCode={extractValidationErrorCode(responseErrorObject)}
+                        validationErrorCode={validationErrorCode}
                         fixWithAIComponent={fixWithAI}
                     />
                 ) : (
@@ -1190,11 +1136,11 @@ const ErrorState = ({
                         query={sourceQuery}
                         excludeDetail
                         title={
-                            <pre className="text-xs bg-danger-highlight p-2 rounded overflow-auto max-h-40 max-w-[80%] mx-auto text-left whitespace-pre-wrap break-words">
+                            <pre className="ph-no-capture text-xs bg-danger-highlight p-2 rounded overflow-auto max-h-40 max-w-[80%] mx-auto text-left whitespace-pre-wrap break-words">
                                 {error}
                             </pre>
                         }
-                        excludeActions={queryCancelled}
+                        excludeActions={cancelled}
                         fixWithAIComponent={fixWithAI}
                     />
                 )}
@@ -1204,16 +1150,112 @@ const ErrorState = ({
     )
 }
 
-const EmptyResultsState = (): JSX.Element => {
+function LemonAgentHint(): JSX.Element | null {
+    const { showAgentHints } = useValues(sqlEditorLogic)
+    return showAgentHints ? (
+        <WarehouseWizardHint
+            className="max-w-140"
+            fallback={
+                <MCPUseCaseCard
+                    surfaceKey="sql.execute"
+                    expiresAfterMs={ONE_DAY_IN_MILLISECONDS}
+                    className="max-w-140"
+                />
+            }
+        />
+    ) : null
+}
+
+function LemonOutputEmpty({ kind }: { kind: 'results' | 'chart' }): JSX.Element {
+    const { singleStatement } = useValues(sqlEditorLogic)
+    if (kind === 'chart') {
+        return (
+            <div
+                className="flex min-w-0 flex-1 flex-col justify-center items-center border-t gap-4 p-4"
+                data-attr="sql-editor-output-pane-empty-state"
+            >
+                <span className="text-secondary">
+                    Query results will be visualized here. Press <KeyboardShortcut command enter /> to run the query.
+                </span>
+                <LemonAgentHint />
+            </div>
+        )
+    }
     return (
         <div
-            className="flex flex-1 justify-center items-center gap-2 border-t px-4 py-6 text-center"
-            data-attr="sql-editor-output-pane-no-rows-state"
+            className="flex flex-1 min-h-0 flex-col justify-center-safe items-center overflow-y-auto border-t px-4 py-6 gap-4 text-center"
+            data-attr="sql-editor-output-pane-empty-state"
         >
-            <IconWarning className="text-warning text-lg" />
-            <span className="text-secondary">Query produced no results</span>
+            {singleStatement ? (
+                <span className="text-secondary max-w-xl">
+                    Query results will appear here. Press <KeyboardShortcut command enter /> to run the query.
+                </span>
+            ) : (
+                <span className="text-secondary max-w-xl">
+                    Query results will appear here. Press <KeyboardShortcut command enter /> to run the query at your
+                    cursor. Separate multiple statements with <code>;</code> to run them independently.
+                </span>
+            )}
+            <LemonAgentHint />
         </div>
     )
+}
+
+function LemonOutputFooter({ response, speedTips }: OutputFooterProps): JSX.Element {
+    return (
+        <div className="flex flex-wrap justify-between gap-x-4 px-2 border-t">
+            <div className="flex min-h-4 flex-wrap items-center gap-x-4">
+                {response ? <LoadPreviewText localResponse={response} /> : null}
+            </div>
+            <div className="flex items-center gap-4">
+                {speedTips}
+                <ElapsedTime />
+                <QueryExecutionDetails />
+            </div>
+        </div>
+    )
+}
+
+const LEMON_OUTPUT_STATE_VIEWS: OutputStateViews = {
+    Empty: LemonOutputEmpty,
+    NoRows: function LemonOutputNoRows() {
+        return (
+            <div
+                className="flex flex-1 justify-center items-center gap-2 border-t px-4 py-6 text-center"
+                data-attr="sql-editor-output-pane-no-rows-state"
+            >
+                <IconWarning className="text-warning text-lg" />
+                <span className="text-secondary">Query produced no results</span>
+            </div>
+        )
+    },
+    Error: LemonOutputError,
+    ChoosingChart: function LemonChoosingChart({ onSkip }) {
+        return (
+            <div
+                className="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 p-4 border-t"
+                data-attr="sql-editor-chart-loading"
+                aria-busy="true"
+            >
+                <div className="flex items-center gap-2" role="status">
+                    <Spinner />
+                    <span>Choosing a chart…</span>
+                </div>
+                <LemonButton size="small" type="secondary" onClick={onSkip}>
+                    Show results now
+                </LemonButton>
+            </div>
+        )
+    },
+}
+
+const LEMON_OUTPUT_SURFACE: OutputSurface = {
+    stateViews: LEMON_OUTPUT_STATE_VIEWS,
+    rootClassName: 'bg-white dark:bg-black',
+    chartFrameClassName: 'border-t',
+    Footer: LemonOutputFooter,
+    Toolbar: null,
+    SplitOutput: null,
 }
 
 const Content = ({
@@ -1237,8 +1279,11 @@ const Content = ({
     showVisualizationSettings,
     showQueryScan,
     isEmbeddedMode,
+    surface,
 }: any): JSX.Element | null => {
-    const { selectedDirectSource, singleStatement, showAgentHints } = useValues(sqlEditorLogic)
+    const { stateViews } = surface as OutputSurface
+    const { selectedDirectSource } = useValues(sqlEditorLogic)
+    const { responseErrorObject } = useValues(dataNodeLogic)
     // dataNodeLogic's timer resets on every loadData dispatch, so a rerun issued while a
     // query is still in flight restarts the count (a local isLoading-keyed timer wouldn't).
     const { loadingTimeSeconds } = useValues(dataNodeLogic)
@@ -1293,45 +1338,35 @@ const Content = ({
 
     if (hasError) {
         return (
-            <ErrorState
-                responseError={responseError}
+            <stateViews.Error
+                error={
+                    queryCancelled
+                        ? 'The query was cancelled'
+                        : response && 'error' in response && !!response.error
+                          ? response.error
+                          : responseError
+                }
+                validationError={!queryCancelled && extractValidationError(responseErrorObject)}
+                validationErrorCode={extractValidationErrorCode(responseErrorObject)}
+                cancelled={!!queryCancelled}
                 sourceQuery={sourceQuery}
-                queryCancelled={queryCancelled}
-                response={response}
-                showQueryScan={showQueryScan}
+                showQueryScan={!!showQueryScan}
             />
         )
     }
 
     if (activeTab === OutputTab.Visualization) {
         if (!response && !responseLoading && !insightLoading) {
-            return (
-                <div
-                    className="flex min-w-0 flex-1 flex-col justify-center items-center border-t gap-4 p-4"
-                    data-attr="sql-editor-output-pane-empty-state"
-                >
-                    <span className="text-secondary">
-                        Query results will be visualized here. Press <KeyboardShortcut command enter /> to run the
-                        query.
-                    </span>
-                    {showAgentHints ? (
-                        <WarehouseWizardHint
-                            className="max-w-140"
-                            fallback={
-                                <MCPUseCaseCard
-                                    surfaceKey="sql.execute"
-                                    expiresAfterMs={ONE_DAY_IN_MILLISECONDS}
-                                    className="max-w-140"
-                                />
-                            }
-                        />
-                    ) : null}
-                </div>
-            )
+            return <stateViews.Empty kind="chart" />
         }
 
         return (
-            <div className="absolute inset-0 flex flex-col border-t overflow-hidden">
+            <div
+                className={clsx(
+                    'absolute inset-0 flex flex-col overflow-hidden',
+                    (surface as OutputSurface).chartFrameClassName
+                )}
+            >
                 <QueryTrustNotice warnings={response?.warnings} />
                 <div className="flex flex-col flex-1 min-h-0 hide-scrollbar overflow-auto">
                     <InternalDataTableVisualization
@@ -1373,39 +1408,7 @@ const Content = ({
     }
 
     if (!response) {
-        const msg =
-            activeTab === OutputTab.Results
-                ? 'Query results will appear here.'
-                : 'Query results will be visualized here.'
-        return (
-            <div
-                className="flex flex-1 min-h-0 flex-col justify-center-safe items-center overflow-y-auto border-t px-4 py-6 gap-4 text-center"
-                data-attr="sql-editor-output-pane-empty-state"
-            >
-                {singleStatement ? (
-                    <span className="text-secondary max-w-xl">
-                        {msg} Press <KeyboardShortcut command enter /> to run the query.
-                    </span>
-                ) : (
-                    <span className="text-secondary max-w-xl">
-                        {msg} Press <KeyboardShortcut command enter /> to run the query at your cursor. Separate
-                        multiple statements with <code>;</code> to run them independently.
-                    </span>
-                )}
-                {showAgentHints ? (
-                    <WarehouseWizardHint
-                        className="max-w-140"
-                        fallback={
-                            <MCPUseCaseCard
-                                surfaceKey="sql.execute"
-                                expiresAfterMs={ONE_DAY_IN_MILLISECONDS}
-                                className="max-w-140"
-                            />
-                        }
-                    />
-                ) : null}
-            </div>
-        )
+        return <stateViews.Empty kind="results" />
     }
 
     if (activeTab === OutputTab.Results) {
@@ -1413,7 +1416,7 @@ const Content = ({
             <div className="flex flex-col flex-1 min-h-0 w-full overflow-hidden">
                 <QueryTrustNotice warnings={response?.warnings} />
                 {rows.length === 0 ? (
-                    <EmptyResultsState />
+                    <stateViews.NoRows />
                 ) : (
                     <TabScroller data-attr="sql-editor-output-pane-results">
                         <DataGrid

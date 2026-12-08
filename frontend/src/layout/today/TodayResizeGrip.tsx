@@ -5,11 +5,9 @@ import { useValues } from 'kea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import { QuillResizer } from 'lib/components/QuillResizer/QuillResizer'
+import { RESIZE_TOOLTIP, RESIZE_TOOLTIP_DELAY_MS } from 'lib/components/QuillResizer/resizeTooltip'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { cn } from 'lib/utils/css-classes'
-
-// Long enough that a pointer passing over the edge on its way somewhere else does not open the tooltip.
-const TOOLTIP_DELAY_MS = 800
 
 const PLACEMENT_CLASSES = {
     // The grip is as wide as the 1px border, so its edge meets the border's edge. A half-width shift would put the
@@ -23,7 +21,7 @@ const PLACEMENT_CLASSES = {
 export function TodayResizeGrip({
     resizerProps,
     tooltipSide,
-    tooltipDelay = TOOLTIP_DELAY_MS,
+    tooltipDelay = RESIZE_TOOLTIP_DELAY_MS,
     placement,
     'aria-label': ariaLabel,
     'data-attr': dataAttr,
@@ -58,7 +56,7 @@ export function TodayResizeGrip({
                 }
             />
             <TooltipContent side={tooltipSide} sideOffset={8}>
-                Drag to resize. Double-click to reset.
+                {RESIZE_TOOLTIP}
             </TooltipContent>
         </Tooltip>
     )

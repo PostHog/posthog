@@ -757,7 +757,7 @@ export function InsightValidationError({
 const RAW_SERVER_ERROR_PATTERN =
     /Stack trace:|DB::Exception|Traceback \(most recent call last\)|object at 0x[0-9a-f]+|^[A-Za-z_.]+(Error|Exception)[:(]/
 
-function getInsightValidationDetail(detail: string): string {
+export function getInsightValidationDetail(detail: string): string {
     if (isRawServerErrorTitle(detail)) {
         return 'The query could not run.'
     }

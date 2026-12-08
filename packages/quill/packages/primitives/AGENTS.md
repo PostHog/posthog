@@ -154,6 +154,8 @@ Don't hand-roll `<p className="text-xs text-muted-foreground">` when `<Text size
 
 **Card vs Item** — see the dedicated section below. Third option: **Table** when data is columnar and comparable across rows (sorting, sticky columns); **ItemGroup** when rows are entities with a title/description/actions shape; **Card** when each entry is a rich standalone tile.
 
+**Is the data hierarchical, and does the user browse it?** Schemas, files, folders, nested resources → **Tree**: one tab stop, arrow-key navigation, lazy children, and virtualization for thousands of rows. A flat list of clickable rows → `CardGroup` (see Card). One or two disclosure rows in a sidebar → `Collapsible variant="folder"`; reach for Tree once the nesting is data-driven or deeper than a level.
+
 ---
 
 ## Component Catalog
@@ -174,6 +176,7 @@ Don't hand-roll `<p className="text-xs text-muted-foreground">` when `<Text size
 | ChatGlobe    | —                                                                                                         | —                                                                 | Sweeping globe for "browsing the web"; sizes from its container. Still globe under reduced motion                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | AvatarGroup  | —                                                                                                         | default, sm, xs                                                   | Row of Avatars; `stacked` overlaps + spreads on hover (no reflow), `reverse` spreads left; `size` forwards to children                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | IconStack    | —                                                                                                         | —                                                                 | Fanned colored icon tiles (`IconStackItem`, `color` per product, grey default); spreads on hover. The Empty icon, or a trailing set of items after text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Tree         | —                                                                                                         | —                                                                 | Hierarchical, browsable data (schemas, files, folders): WAI-ARIA tree with roving focus, arrow/Home/End/`*`/type-ahead keys, controlled `expandedIds`, lazy `onLoadChildren`, `virtualized` fixed-height rows (`rowHeight`, default 28). Compose rows in `renderItem` from `TreeItemIcon`, `TreeItemLabel` (`highlight`), `TreeItemMeta`, `TreeItemActions`; `renderContextMenu` adds a right-click menu                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 ---
 
@@ -630,7 +633,7 @@ Checkbox/radio items:
 
 ### Context Menu (right-click)
 
-Same API as DropdownMenu but with `ContextMenu*` prefix:
+Same API as DropdownMenu but with `ContextMenu*` prefix. Every item, sub trigger, checkbox and radio item takes `tooltip` and `disabledReason` too, so a right-click menu that repeats a row's dropdown shows the same reasons:
 
 ```tsx
 <ContextMenu>
@@ -702,6 +705,53 @@ Icon-only trigger — only the chevron toggles, so the label can be its own butt
   <CollapsibleContent className="ps-4">{/* rows */}</CollapsibleContent>
 </Collapsible>
 ```
+
+### Tree
+
+`Tree` owns the rows: indentation, the chevron (leaves keep an empty slot so labels line up), selection, focus, and keyboard. You render what sits after the chevron with `renderItem`, from the `TreeItem*` parts. `expandedIds` is controlled; `selectedId` is optional. Clicking a branch toggles it, clicking a leaf or pressing Enter calls `onAction`, and double-clicking a branch calls `onAction` too.
+
+```tsx
+<Tree
+  aria-label="Schema"
+  className="h-80"
+  items={tables}
+  expandedIds={expandedIds}
+  onExpandedIdsChange={setExpandedIds}
+  selectedId={selectedId}
+  onSelectedIdChange={setSelectedId}
+  onAction={(node) => insertIntoQuery(node)}
+  onLoadChildren={(node) => loadColumns(node.id)}
+  renderItem={(node, state) => (
+    <>
+      <TreeItemIcon>{state.hasChildren ? <TableIcon /> : <ColumnsIcon />}</TreeItemIcon>
+      <TreeItemLabel highlight={search}>{node.textValue}</TreeItemLabel>
+      <TreeItemMeta>{node.type}</TreeItemMeta>
+      <TreeItemActions>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button size="icon-xs" aria-label="More actions" />}>
+            <MoreHorizontalIcon />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>{/* items */}</DropdownMenuContent>
+        </DropdownMenu>
+      </TreeItemActions>
+    </>
+  )}
+  renderContextMenu={(node) => (node.section ? null : <ContextMenuItem>Copy name</ContextMenuItem>)}
+  empty={
+    <Text size="xs" variant="muted">
+      No tables
+    </Text>
+  }
+/>
+```
+
+- A node is a branch when it has `children` or `hasChildren`. `hasChildren` with no `children` means "not loaded yet": expanding it calls `onLoadChildren`, and the row carries `aria-busy` until the children arrive.
+- `section: true` renders a small, muted heading row with no indent guide. It still expands.
+- `disabledReason` keeps the row focusable but muted, blocks select and action, and shows the reason as the row's `title`.
+- `TreeItemActions` shows on row hover or focus and while a popup it opened is open, and stops clicks and keys from reaching the row. Put row menus there, never as a bare child of `renderItem`. Only the focused row keeps its actions in the tab order, so Tab leaves the tree in one step; give rows a `renderContextMenu` so keyboard users reach the actions with Shift+F10.
+- When the focused row disappears (collapsed from outside, deleted, filtered out), focus moves to its nearest visible ancestor.
+- `virtualized` renders only the rows in view plus `overscan`; every row is `rowHeight` px tall. The focused row stays mounted when it scrolls away, so keyboard focus survives. Use it from a few hundred rows up.
+- The Tree is its own scroller (`overflow-y-auto scroll-mask-y-4 scroll-py-4`), so give it a height. Use `getItemProps` for `data-attr` and other per-row attributes, and the `ref` (`focusItem`, `scrollToItem`, `focus`) to reveal a row after search or navigation.
 
 ### Popover
 
@@ -1218,6 +1268,8 @@ Reduced motion shows the finished highlight at once.
   <ResizablePanel defaultSize={50}>Right panel</ResizablePanel>
 </ResizablePanelGroup>
 ```
+
+`ResizableHandle` forwards its ref, so it can be a `TooltipTrigger` render target. It shows `col-resize` or `row-resize` on hover. While a drag is in progress it keeps its hover look, and every element shows `grabbing`, even when the pointer leaves it. `ResizablePanelGroup` turns off the library's own drag cursors for this, so don't pass `disableCursor={false}`. Double-clicking it resets the panels on either side to their default sizes.
 
 For an edge that resizes something outside a panel group, such as a popup, use `ResizeGrip`. `size="sm"` is a shorter, thinner handle for a tight edge. It has the handle's look and no behavior: the caller runs the drag. It forwards its ref, so it can be a `TooltipTrigger` render target. Set `--quill-resizable-hit-size` to widen the hit area, and pass `className="bg-transparent"` when a border already draws the line.
 

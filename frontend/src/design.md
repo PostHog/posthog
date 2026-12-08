@@ -95,6 +95,7 @@ Compose from the listed parts only. Part names are shown without their prefix (e
 - Toggle; ToggleGroup (Item)
 - Toolbar (Button, Group, Separator)
 - Tooltip (Trigger, Content), TooltipProvider
+- Tree (ItemIcon, ItemLabel, ItemMeta, ItemActions)
 - Providers/hooks: ThemeProvider, useTheme, DirectionProvider, useDirection
 - Utility: `cn`
 
@@ -227,6 +228,7 @@ Use via Tailwind utilities (`bg-primary text-primary-foreground`, `border-border
     - Add `focus-visible:opacity-100` (or `focus-within:opacity-100` on a wrapper) too, so keyboard users can reach the trigger
     - Precedent: `products/release/frontend/ReleaseMetricTileMenu.tsx`, the Table `group-hover/row` story in `packages/quill/packages/primitives/src/table.stories.tsx`
     - Before handoff, open the menu and move the pointer into it. The trigger must still show
+- Hierarchical data the user browses (schemas, files, folders, nested resources) → `Tree`, with row parts in `renderItem` and row menus in `TreeItemActions`. Flat clickable rows → `CardGroup` (below)
 - A list of clickable rows (tickets, programs, recent items) → `CardGroup` of `Card size="sm"`, each holding one full-width `<button>` or `<a>`. Item has no clickable variant. `Item tone` is for callouts only, such as a warning or an incident notice
 - Switching views: Tabs (sections of one page; `variant="line"` for page-level) | ToggleGroup (2–4 display modes) | Select (many views, low priority)
 - Filtering a list, anywhere (a scene, a sidebar pane, a side panel, a picker inside a menu):
@@ -296,6 +298,16 @@ Use via Tailwind utilities (`bg-primary text-primary-foreground`, `border-border
   - Use `ScrollArea` only when you need what it adds: custom, always-visible or hidden scrollbars (`alwaysShowScrollbars`, `hideScrollbars`), scroll-to-edge buttons (`showScrollToButton`), or a dialog body (`DialogBody` renders one by default)
   - The fade needs scroll-driven animations (Chrome, Edge, Safari 26 and later). Firefox and reduced-motion users get no fade, and the content still scrolls normally
   - The web app's Tailwind build loads `tailwindcss-scroll-mask` (`common/tailwind/tailwind.css`), so every `scroll-mask-*` utility works in app code
+- Resizers (a handle or edge the user drags to size a region):
+  - Between panels of a `ResizablePanelGroup`, use `QuillResizableHandle` (`lib/components/QuillResizer/QuillResizableHandle`), never a bare `ResizableHandle`. For an edge that `resizerLogic` drags, put `QuillResizer` in a tooltip the way `layout/today/TodayResizeGrip` does
+  - Every resizer shows the tooltip in `lib/components/QuillResizer/resizeTooltip` ("Drag to resize. Double-click to reset."), with `trackCursorAxis` along the edge and that file's delay. The tooltip follows the pointer, and the delay keeps it shut when the pointer only passes over. Both wrappers above already do this; never use a `title` or a fixed tooltip
+  - Cursor: a resize cursor on hover, and `grabbing` on every element from press to release, even when the pointer leaves the handle. `ResizablePanelGroup` and `resizerLogic` (through `body.is-resizing`) already do this. A drag you run yourself, such as one on a `ResizeGrip`, sets the same `grabbing` cursor for its whole length. Never let a directional cursor (`ew-resize`, `w-resize`) show mid-drag
+  - Drag to close: when a toggle elsewhere opens and closes the region, such as a side panel button, dragging it past its minimum size closes it too, through the same state the toggle sets. While the pointer is still down, dragging back reopens it, and the resize cursor stays
+    - With `resizerLogic`, pass `closeThreshold` and `onToggleClosed`
+    - With a `ResizablePanel`, keep the panel mounted while closed, `collapsible` with `collapsedSize={0}`. The toggle collapses it or resizes it to its last open width through `panelRef`. The group's `onLayoutChanged`, which fires on release, sets the toggle's state from whether the panel has a size. Never unmount the panel to close it, or a drag cannot pull it back open
+    - Keep the last open width apart from the layout, or the region reopens at its minimum size, the width the drag passed on its way to closing
+    - A region with no toggle never closes by drag, because nothing could open it again
+  - Precedent: the Today sidebar (`layout/today/TodayShell`) and the SQL editor's side panel (`products/data_warehouse/frontend/sql_editor/workspace/QuillSqlEditorWorkspace`)
 - Chat components: only in agent/conversation surfaces
   - Questionnaire: questions the agent needs answered before continuing; never an ad-hoc form in chat
   - ChatTaskList: the agent's plan; never a hand-rolled checklist

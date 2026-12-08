@@ -84,3 +84,23 @@ export function withDisabledReason(
 ): React.ReactElement {
     return withTooltip(element, reason, { ...options, align: 'start' })
 }
+
+/** The `tooltip` and `disabledReason` props every menu item takes, in DropdownMenu and ContextMenu alike. */
+export type MenuItemTooltipProps = {
+    /** Text shown in a tooltip beside the item. */
+    tooltip?: React.ReactNode
+    /** Disables the item and says why in a tooltip beside it. Takes the place of `tooltip` while set. */
+    disabledReason?: React.ReactNode
+}
+
+/**
+ * Disabled items ignore the pointer, so the tooltip listens on a wrapper and opens beside the row. Rows without a
+ * tooltip skip the wrapper: a long list would mount one per row, and it hides a row's neighbours from sibling selectors.
+ */
+export function withMenuItemTooltip(
+    item: React.ReactElement,
+    { tooltip, disabledReason }: MenuItemTooltipProps
+): React.ReactElement {
+    const content = hasTooltipContent(disabledReason) ? disabledReason : tooltip
+    return hasTooltipContent(content) ? withTooltip(item, content, { target: 'block', side: 'inline-end' }) : item
+}
