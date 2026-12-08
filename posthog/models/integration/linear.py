@@ -163,8 +163,8 @@ class LinearIntegration:
         # create over a missing back-link would produce duplicate issues on retry.
         try:
             self.create_attachment(linear_issue_id, attachment_url)
-        except ValidationError:
-            logger.warning("linear_issue_attachment_failed", issue_id=linear_issue_id)
+        except Exception:
+            logger.warning("linear_issue_attachment_failed", issue_id=linear_issue_id, exc_info=True)
 
         return {"id": linear_issue_id}
 

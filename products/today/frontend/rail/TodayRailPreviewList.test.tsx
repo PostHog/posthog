@@ -23,8 +23,8 @@ describe('TodayRailPreviewList usage events', () => {
         capture.mockRestore()
     })
 
-    it('reports a card once per pane, with its counts once loading ends', () => {
-        const props = { title: 'Analytics', onAction: () => {} }
+    it('reports every card once per pane, with its counts once loading ends', () => {
+        const props = { onAction: () => {} }
         const { rerender } = render(
             <TodayRailPreviewList {...props} pane="analytics" pins={[item('pin')]} recents={[]} loading />
         )
@@ -40,10 +40,12 @@ describe('TodayRailPreviewList usage events', () => {
             />
         )
         rerender(<TodayRailPreviewList {...props} pane="people" pins={[item('pin')]} recents={[]} />)
+        rerender(<TodayRailPreviewList {...props} pane="home" pins={[]} recents={[]} />)
 
         expect(railEvents(capture)).toEqual([
             ['rail card shown', { pane: 'analytics', recent_count: 2, pinned_count: 1 }],
             ['rail card shown', { pane: 'people', recent_count: 0, pinned_count: 1 }],
+            ['rail card shown', { pane: 'home', recent_count: 0, pinned_count: 0 }],
         ])
     })
 
@@ -59,7 +61,6 @@ describe('TodayRailPreviewList usage events', () => {
     ])('reports %s with its section and position', (_, name, modifiers, expected) => {
         const { getByTitle } = render(
             <TodayRailPreviewList
-                title="Analytics"
                 pane="analytics"
                 pins={[item('pin')]}
                 recents={[item('a'), item('b')]}

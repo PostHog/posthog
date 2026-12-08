@@ -42,14 +42,14 @@ function SimpleKeyValueRow({
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
         >
-            <span className="font-semibold flex items-center gap-1 min-w-0">
+            <span className="font-semibold flex items-center gap-1 shrink-0 max-w-1/2">
                 <PropertyKeyInfo value={name} />
                 {rowActions ? rowActions(name, isHovered) : null}
             </span>
             {isComplexStructure ? (
                 <JSONViewer src={value} collapsed={1} />
             ) : (
-                <pre className="text-primary-alt break-all mb-0">{String(value)}</pre>
+                <pre className="text-primary-alt min-w-0 whitespace-pre-wrap break-words mb-0">{String(value)}</pre>
             )}
         </div>
     )

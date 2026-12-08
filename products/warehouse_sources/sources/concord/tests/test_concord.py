@@ -357,6 +357,21 @@ class TestAgreementFanout:
         # the object's own fields land on the row alongside the parent uid
         assert set(child) <= set(rows[0])
 
+    def test_comments_map_becomes_one_row_per_comment(self):
+        result = self._run(
+            "agreement_comments",
+            agreements=[{"uuid": "A"}, {"uuid": "B"}],
+            child={
+                "c1": {"uuid": "c1", "text": "first", "reply": [{"text": "re", "createdAt": 2}]},
+                "c2": {"uuid": "c2", "text": "second", "reply": []},
+            },
+        )
+        assert result.raised is None
+        rows = _rows(result)
+        # the map keys are dropped; each comment keeps its own uuid next to the parent uid
+        assert [(r["agreement_uuid"], r["uuid"]) for r in rows] == [("A", "c1"), ("A", "c2"), ("B", "c1"), ("B", "c2")]
+        assert rows[0]["text"] == "first"
+
     @parameterized.expand([("approval", "agreement_approval"), ("signature", "agreement_signature")])
     def test_single_object_child_skips_an_agreement_with_nothing_configured(self, _name, endpoint):
         result = self._run(endpoint, agreements=[{"uuid": "A"}], child={})

@@ -125,7 +125,7 @@ class TestCommunitySkillScoutEntryValidation(SimpleTestCase):
 
 
 class TestCommunitySkillSync(APIBaseTest):
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_upserts_and_soft_deletes_missing(self, mock_get) -> None:
         _create_community_skill(slug="stale-skill", install_count=3)
 
@@ -155,7 +155,7 @@ class TestCommunitySkillSync(APIBaseTest):
 
         self.assertTrue(CommunitySkill.objects.get(slug="stale-skill").deleted)
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_skips_unchanged_sha(self, mock_get) -> None:
         existing = _create_community_skill(slug="web-analytics-triage")
         CommunitySkill.objects.filter(pk=existing.pk).update(source_sha="same-sha")
@@ -175,7 +175,7 @@ class TestCommunitySkillSync(APIBaseTest):
         result = sync_community_skills_from_github()
         self.assertEqual(result, {"synced": 0, "skipped": 1, "removed": 0})
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_reconciles_new_fields_for_an_unchanged_sha(self, mock_get) -> None:
         existing = _create_community_skill(slug="signals-scout-feed")
         CommunitySkill.objects.filter(pk=existing.pk).update(source_sha="same-sha", kind="skill", scout_config={})
@@ -201,7 +201,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertEqual(existing.kind, "scout")
         self.assertEqual(existing.scout_config, {"run_interval_minutes": 720})
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_empty_registry_does_not_wipe_catalog(self, mock_get) -> None:
         _create_community_skill(slug="keep-me")
 
@@ -212,7 +212,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertEqual(result, {"synced": 0, "skipped": 0, "removed": 0})
         self.assertFalse(CommunitySkill.objects.get(slug="keep-me").deleted)
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_skips_malformed_entry_but_still_reconciles(self, mock_get) -> None:
         _create_community_skill(slug="stale-skill")
 
@@ -231,7 +231,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertFalse(CommunitySkill.objects.filter(slug="bad-skill").exists())
         self.assertTrue(CommunitySkill.objects.get(slug="stale-skill").deleted)
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_does_not_wipe_catalog_when_no_valid_slugs(self, mock_get) -> None:
         _create_community_skill(slug="keep-me")
 
@@ -245,7 +245,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertEqual(result, {"synced": 0, "skipped": 0, "removed": 0})
         self.assertFalse(CommunitySkill.objects.get(slug="keep-me").deleted)
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_skips_oversized_entry(self, mock_get) -> None:
         mock_get.return_value.raise_for_status.return_value = None
         mock_get.return_value.json.return_value = {
@@ -331,7 +331,7 @@ class TestCommunitySkillSync(APIBaseTest):
             ("whitespace_allowed_tool", {"allowed_tools": ["Bash Write"]}),
         ]
     )
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_isolates_constraint_violating_entry(self, _name, bad_fields, mock_get) -> None:
         _create_community_skill(slug="stale-skill")
         bad_entry = {"slug": "bad-skill", "name": "Bad skill", "description": "Bad", "body": "# Bad", **bad_fields}
@@ -353,7 +353,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertFalse(CommunitySkill.objects.filter(slug=bad_entry["slug"]).exists())
         self.assertTrue(CommunitySkill.objects.get(slug="stale-skill").deleted)
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_does_not_wipe_catalog_when_all_slugged_entries_invalid(self, mock_get) -> None:
         _create_community_skill(slug="keep-me")
 
@@ -366,7 +366,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertEqual(result, {"synced": 0, "skipped": 1, "removed": 0})
         self.assertFalse(CommunitySkill.objects.get(slug="keep-me").deleted)
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_coerces_null_body_to_empty_string(self, mock_get) -> None:
         mock_get.return_value.raise_for_status.return_value = None
         mock_get.return_value.json.return_value = {
@@ -378,7 +378,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertEqual(result, {"synced": 1, "skipped": 0, "removed": 0})
         self.assertEqual(CommunitySkill.objects.get(slug="nullish").body, "")
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_coerces_null_collection_fields_to_empty(self, mock_get) -> None:
         mock_get.return_value.raise_for_status.return_value = None
         mock_get.return_value.json.return_value = {
@@ -402,7 +402,7 @@ class TestCommunitySkillSync(APIBaseTest):
         skill = CommunitySkill.objects.get(slug="nullish")
         self.assertEqual((skill.allowed_tools, skill.metadata, skill.tags), ([], {}, []))
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_survives_unhashable_slug(self, mock_get) -> None:
         _create_community_skill(slug="stale-skill")
 
@@ -421,7 +421,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertTrue(CommunitySkill.objects.filter(slug="fresh-skill", deleted=False).exists())
         self.assertTrue(CommunitySkill.objects.get(slug="stale-skill").deleted)
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_lets_operational_database_errors_escape(self, mock_get) -> None:
         mock_get.return_value.raise_for_status.return_value = None
         mock_get.return_value.json.return_value = {
@@ -437,7 +437,7 @@ class TestCommunitySkillSync(APIBaseTest):
             with self.assertRaises(OperationalError):
                 sync_community_skills_from_github()
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_persists_kind_and_scout_config(self, mock_get) -> None:
         mock_get.return_value.raise_for_status.return_value = None
         mock_get.return_value.json.return_value = {
@@ -468,7 +468,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertEqual(plain.kind, "skill")
         self.assertEqual(plain.scout_config, {})
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_lowercases_tags(self, mock_get) -> None:
         mock_get.return_value.raise_for_status.return_value = None
         mock_get.return_value.json.return_value = {
@@ -487,7 +487,7 @@ class TestCommunitySkillSync(APIBaseTest):
         sync_community_skills_from_github()
         self.assertEqual(CommunitySkill.objects.get(slug="web-analytics-triage").tags, ["web-analytics", "sql"])
 
-    @patch("products.skills.backend.api.community_skill_sync.github_request")
+    @patch("products.skills.backend.api.community_skill_sync.github_raw_request")
     def test_sync_coerces_unknown_trust_tier_to_community(self, mock_get) -> None:
         mock_get.return_value.raise_for_status.return_value = None
         mock_get.return_value.json.return_value = {

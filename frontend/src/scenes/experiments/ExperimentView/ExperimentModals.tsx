@@ -25,10 +25,10 @@ import { ExperimentConclusion } from '~/types'
 
 import { CONCLUSION_DISPLAY_CONFIG } from 'products/experiments/frontend/constants'
 import { hasFrozenExposureStamps } from 'products/experiments/frontend/experimentActions'
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { experimentLogic } from '../experimentLogic'
 import { modalsLogic } from '../modalsLogic'
-import { getExperimentVariants } from '../utils'
 import { flagCleanupTargetLogic } from './flagCleanupTargetLogic'
 import { VariantTag } from './VariantTag'
 

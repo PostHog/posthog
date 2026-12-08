@@ -1,8 +1,9 @@
 import { dayjs } from 'lib/dayjs'
-import { getVariantColor } from 'scenes/experiments/utils'
 
 import type { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
 import type { MultivariateFlagVariant } from '~/types'
+
+import { getVariantColor } from 'products/experiments/frontend/utils'
 
 import { healthIsComparedVariant } from './healthCheckValues'
 

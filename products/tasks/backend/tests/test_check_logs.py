@@ -189,6 +189,22 @@ class TestCheckLogs:
         assert state.last_message is None
         assert state.empty_end_turn is False
 
+    @parameterized.expand(
+        [
+            ("unmarked", None, None),
+            ("rejected", "upstream_request_rejected", "upstream_request_rejected"),
+            ("other_category", "upstream_rate_limited", "upstream_rate_limited"),
+            ("free_text", "rejected\nforged log line", None),
+        ]
+    )
+    def test_refusal_keeps_only_a_category_shaped_mark(
+        self, _name: str, error_category: str | None, expected: str | None
+    ) -> None:
+        with patch("posthog.storage.object_storage.read", return_value=_refusal_line(error_category)):
+            state = _check_logs(FakeTaskRun())
+        assert state.refused is True
+        assert state.refusal_category == expected
+
     @pytest.mark.parametrize(
         "lines,expected_text",
         [

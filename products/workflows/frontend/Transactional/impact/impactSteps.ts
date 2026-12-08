@@ -1,3 +1,4 @@
+import { Dayjs, dayjs } from 'lib/dayjs'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import type { TransactionalEmailImpactApi } from 'products/messaging/frontend/generated/api.schemas'
@@ -15,39 +16,82 @@ export interface ImpactStep {
     missingFixedByLinkTagging?: boolean
     missingFixedByEvent?: boolean
     note?: string
+    noteDetail?: string
     share: number | null
     shareOf?: string
     shareDetail?: string
 }
 
-export type LinkTagging = 'on' | 'off' | 'sensitive-email'
+export type LinkTagging = 'on' | 'off'
+
+// Only a template's own flag binds every send. A code email's flag is a default that each send can override.
+export type SensitiveSends = 'every-send' | 'by-default' | 'none'
 
 export interface ImpactLift {
     clicked: number | null
     notClicked: number | null
 }
 
-const SENSITIVE_EMAIL_DETAIL =
-    "This email protects sensitive data, so PostHog doesn't tag its links and can't connect its clicks to sessions. Conversions still count, because they go through the person on each send."
+const TAGGED_LINKS =
+    'In a sensitive send, PostHog tags only links to your sending domain without a query. PostHog adds no tag to a link with a query, such as a reset or sign-in link.'
 
-function sessionStep(impact: TransactionalEmailImpactApi, linkTagging: LinkTagging): ImpactStep {
+const SENSITIVE_SESSIONS: Record<Exclude<SensitiveSends, 'none'>, { detail: string; clicksOff: string }> = {
+    'every-send': {
+        detail: `This email protects sensitive data. ${TAGGED_LINKS}`,
+        clicksOff:
+            ' Track link clicks in the API tab turns click tracking on for its sends, and a code send can turn them on with tracking: true.',
+    },
+    'by-default': {
+        detail: `Sends of this email are sensitive by default. ${TAGGED_LINKS}`,
+        clicksOff: ' A send can count its clicks when it passes tracking: true.',
+    },
+}
+
+// Remove after 2027-01-15, when every period the tab offers starts after sensitive sends got the tag.
+const SENSITIVE_SENDS_TAGGED_SINCE = '2026-12-01T20:00:00Z'
+
+export function untaggedSensitiveSendsBefore(periodStart: Dayjs): string | null {
+    const since = dayjs.utc(SENSITIVE_SENDS_TAGGED_SINCE)
+    return periodStart.isBefore(since) ? since.local().format('MMMM D, YYYY') : null
+}
+
+function sessionStep(
+    impact: TransactionalEmailImpactApi,
+    linkTagging: LinkTagging,
+    sensitive: SensitiveSends,
+    untaggedBefore: string | null
+): ImpactStep {
     const step = { key: 'session', label: 'Started a session', value: null, share: null } as const
+    const sensitiveSessions = sensitive === 'none' ? null : SENSITIVE_SESSIONS[sensitive]
     if (everySendClicksOff(impact)) {
-        return { ...step, missing: 'Tracking off', missingDetail: clicksOffDetail(impact) }
+        return {
+            ...step,
+            missing: 'Tracking off',
+            missingDetail: clicksOffDetail(impact) + (sensitiveSessions?.clicksOff ?? ''),
+        }
     }
-    switch (linkTagging) {
-        case 'on':
-            return impact.sessions === null
-                ? {
-                      ...step,
-                      missing: "Couldn't count",
-                      note: 'Reload to try again. Counting sessions also needs access to query events.',
-                  }
-                : { ...step, value: impact.sessions, note: sessionNote(impact.sessions_capped_at) }
-        case 'off':
-            return { ...step, missingFixedByLinkTagging: true }
-        case 'sensitive-email':
-            return { ...step, missing: 'Not measured', missingDetail: SENSITIVE_EMAIL_DETAIL }
+    if (linkTagging === 'off') {
+        return { ...step, missingFixedByLinkTagging: true }
+    }
+    if (impact.sessions === null) {
+        return {
+            ...step,
+            missing: "Couldn't count",
+            note: 'Reload to try again. Counting sessions also needs access to query events.',
+        }
+    }
+    const from = sessionNote(impact.sessions_capped_at)
+    if (!sensitiveSessions) {
+        return { ...step, value: impact.sessions, note: from }
+    }
+    const untagged = untaggedBefore
+        ? ` Sensitive sends started carrying the tag around ${untaggedBefore}, so clicks on most earlier sends aren't counted.`
+        : ''
+    return {
+        ...step,
+        value: impact.sessions,
+        note: `${from}. PostHog doesn't tag links with a query in sensitive sends.`,
+        noteDetail: sensitiveSessions.detail + untagged,
     }
 }
 
@@ -116,14 +160,16 @@ export function stepBarPercents(steps: ImpactStep[]): (number | null)[] {
 export function impactSteps(
     impact: TransactionalEmailImpactApi,
     event: string | null,
-    linkTagging: LinkTagging
+    linkTagging: LinkTagging,
+    sensitive: SensitiveSends = 'none',
+    untaggedBefore: string | null = null
 ): ImpactStep[] {
     return [
         { key: 'sent', label: 'Sent', value: impact.sent, share: null },
         { key: 'delivered', label: 'Delivered', value: impact.delivered, share: null },
         trackedStep('opened', 'Opened', impact.opened, everySendUntracked(impact), TRACKING_OFF_DETAIL),
         trackedStep('clicked', 'Clicked', impact.clicked, everySendClicksOff(impact), clicksOffDetail(impact)),
-        sessionStep(impact, linkTagging),
+        sessionStep(impact, linkTagging, sensitive, untaggedBefore),
         conversionStep(impact, event),
     ]
 }

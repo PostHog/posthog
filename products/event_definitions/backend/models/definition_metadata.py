@@ -10,10 +10,9 @@ from .property_definition import PropertyDefinition
 class DefinitionMetadata(models.Model):
     """The fields people edit on a definition, kept out of the definition tables that ingestion writes.
 
-    A row exists for each definition that has an ee row, which the app creates when someone opens or
-    edits the definition. team_id is the definition's own team_id, so the team filter that guards a
-    definition row also reaches its metadata row. For a definition first seen in a child environment
-    that is the child's id, not the canonical team.
+    A row exists for each definition someone edited. team_id is the definition's own team_id, so the team
+    filter that guards a definition row also reaches its metadata row. For a definition first seen in a
+    child environment that is the child's id, not the canonical team.
     """
 
     # No foreign key here has a database constraint. Creating one locks the referenced table against

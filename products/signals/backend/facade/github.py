@@ -9,9 +9,11 @@ from django.utils.dateparse import parse_datetime
 import structlog
 
 from posthog.github.installations import installation_team_ids
+from posthog.ingress.contracts import WebhookDelivery
 
 from products.signals.backend.models import SignalReportPullRequest
 from products.signals.backend.pull_request_merger import PullRequestMerger
+from products.signals.backend.pull_requests import record_pull_request_comment
 from products.signals.backend.report_assignments import update_assignments_for_pull_request
 from products.signals.backend.report_generation.resolve_reviewers import resolve_org_github_login_to_users
 
@@ -127,3 +129,8 @@ def refresh_pull_request_review_decisions(payload: dict) -> None:
                 repository=repository,
                 pr_number=pr_number,
             )
+
+
+def accept_github_issue_comment(delivery: WebhookDelivery) -> None:
+    """A new comment on an issue or a pull request, which can count as activity on a linked pull request."""
+    record_pull_request_comment(delivery.payload)

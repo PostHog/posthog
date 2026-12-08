@@ -5,20 +5,20 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.test import override_settings
 from django.utils import timezone
 
 import requests
 from parameterized import parameterized
 
-from posthog.models.instance_setting import override_instance_config
-
 from products.conversations.backend.models import EmailChannel, EmailChannelKind, MailgunDomainRegistration
-from products.conversations.backend.services.mailgun_domain_cleanup import cleanup_mailgun_domains
+from products.conversations.backend.services.mailgun_domain_cleanup import ABANDONED_SETUP_AGE, cleanup_mailgun_domains
 
 SERVICE = "products.conversations.backend.services.mailgun_domain_cleanup"
 DOMAIN = "acme.example.com"
 DAYS_60 = timedelta(days=60)
 DAYS_365 = timedelta(days=365)
+YOUNGER_THAN_ABANDONED = ABANDONED_SETUP_AGE - timedelta(days=1)
 
 
 def _mailgun_domain(name: str, state: str, age: timedelta = DAYS_60, mailgun_domain_id: str = "mg-1") -> dict[str, Any]:
@@ -56,7 +56,7 @@ class TestMailgunDomainCleanup(BaseTest):
     ) -> list[str]:
         by_name = {item["name"]: item for item in listed} if current is None else current
         with (
-            override_instance_config("CONVERSATIONS_EMAIL_INBOUND_DOMAIN", inbound_domain),
+            override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN=inbound_domain),
             patch(f"{SERVICE}.list_domains", return_value=listed),
             patch(f"{SERVICE}.get_domain", side_effect=lambda name: by_name.get(name)),
             patch(f"{SERVICE}.delete_domain") as delete_domain,
@@ -74,8 +74,24 @@ class TestMailgunDomainCleanup(BaseTest):
             ("active_orphan", [], "mg-1", "active", DAYS_60, False, False),
             ("inbound_domain", [], "mg-1", "unverified", DAYS_60, True, False),
             ("abandoned_setup", [(False, DAYS_365)], "mg-1", "unverified", DAYS_365, False, True),
-            ("unverified_setup_too_young", [(False, DAYS_60)], "mg-1", "unverified", DAYS_365, False, False),
-            ("abandoned_setup_registered_again", [(False, DAYS_365)], "mg-1", "unverified", DAYS_60, False, False),
+            (
+                "unverified_setup_too_young",
+                [(False, YOUNGER_THAN_ABANDONED)],
+                "mg-1",
+                "unverified",
+                DAYS_365,
+                False,
+                False,
+            ),
+            (
+                "abandoned_setup_registered_again",
+                [(False, DAYS_365)],
+                "mg-1",
+                "unverified",
+                YOUNGER_THAN_ABANDONED,
+                False,
+                False,
+            ),
             (
                 "abandoned_setup_with_verified_sibling",
                 [(False, DAYS_365), (True, DAYS_365)],
@@ -174,7 +190,7 @@ class TestMailgunDomainCleanup(BaseTest):
         throttled = requests.HTTPError(response=MagicMock(status_code=429))
 
         with (
-            override_instance_config("CONVERSATIONS_EMAIL_INBOUND_DOMAIN", ""),
+            override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN=""),
             patch(f"{SERVICE}.list_domains", return_value=[_mailgun_domain(d, "unverified") for d in domains]),
             patch(f"{SERVICE}.get_domain", side_effect=throttled) as get_domain,
             patch(f"{SERVICE}.delete_domain") as delete_domain,

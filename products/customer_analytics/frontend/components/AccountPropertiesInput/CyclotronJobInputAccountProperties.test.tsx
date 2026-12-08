@@ -27,6 +27,7 @@ describe('CyclotronJobInputAccountProperties', () => {
     const propertyDefinition: CustomPropertyDefinitionApi = {
         id: 'property-id',
         name: 'Text property',
+        key: null,
         display_type: 'text',
         is_canonical: false,
         has_workflow_reference: false,

@@ -14,10 +14,9 @@ import { SessionRecordingSidebarTab } from '~/types'
 
 import { DebugTabBar, debugTabKeys } from './DebugTabBar'
 
-/** The element in the feed layout's list column that the player's debug view renders into. */
 export const FeedDebugSlotContext = createContext<HTMLElement | null>(null)
 
-/** Portals from the player so the tabs keep the player's logics while sitting where the recording list is. */
+/** Portals from the player so the tabs keep the player's logics while sitting below the recording list. */
 export function FeedDebugPanel(): JSX.Element | null {
     const slot = useContext(FeedDebugSlotContext)
     const { setDebugMode } = useActions(playerSettingsLogic)
@@ -40,8 +39,8 @@ export function FeedDebugPanel(): JSX.Element | null {
                 <Button
                     size="icon"
                     onClick={() => setDebugMode(false)}
-                    tooltip="Close and show the recording list"
-                    aria-label="Close and show the recording list"
+                    tooltip="Close"
+                    aria-label="Close"
                     className="rounded-none"
                     data-attr="feed-debug-close"
                 >

@@ -1,5 +1,7 @@
 from uuid import UUID
 
+import structlog
+
 from products.wizard.backend.facade.enums import WizardRunEnvironment, WizardRunStatus
 from products.wizard.backend.logic.runs import (
     cancellation as cancellation_service,
@@ -14,6 +16,8 @@ from products.wizard.backend.temporal import client as temporal_client
 from products.wizard.backend.temporal.constants import wizard_run_workflow_id
 from products.wizard.backend.temporal.contracts import WizardRunActivityInput
 from products.wizard.backend.temporal.errors import WizardTemporalError
+
+logger = structlog.get_logger(__name__)
 
 
 @wizard_span("wizard.run.dispatch")
@@ -44,3 +48,11 @@ def dispatch_created_cloud_wizard_run_to_temporal_worker(team_id: int, run_id: U
     if store.cancellation_requested(team_id, run_id):
         cancellation_service.dispatch_cancellation(team_id, run_id)
     wizard_observability.dispatch_finished(run, WizardRunDispatchOutcome.SUCCEEDED)
+
+
+def signal_app_picked(team_id: int, run_id: UUID) -> None:
+    try:
+        temporal_client.signal_app_picked(run_id)
+    except WizardTemporalError:
+        # The workflow reads the pick from the run when its wait ends, so a lost signal only delays it.
+        logger.exception("wizard_run_app_picked_signal_failed", team_id=team_id, run_id=str(run_id))

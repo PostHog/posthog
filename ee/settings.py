@@ -59,10 +59,11 @@ ADMIN_AUTH_GOOGLE_ALLOWED_DOMAINS = [
 ENFORCE_ADMIN_OAUTH2 = str_to_bool(get_from_env("ENFORCE_ADMIN_OAUTH2", "True", type_cast=str))
 if ENFORCE_ADMIN_OAUTH2 and ADMIN_AUTH_GOOGLE_OAUTH2_KEY and ADMIN_AUTH_GOOGLE_OAUTH2_SECRET:
     ADMIN_OAUTH2_COOKIE_SECURE = str_to_bool(get_from_env("ADMIN_OAUTH2_COOKIE_SECURE", "True", type_cast=str))
-    # middleware must be added after `AuthenticationMiddleware``
+    # During impersonation, only AdminImpersonationMiddleware swaps the staff user back in on /admin/ paths.
+    # Before it, the request carries the customer, who is not staff, and the OAuth2 check would be skipped.
     MIDDLEWARE = MIDDLEWARE.copy()
-    auth_middleware_index = MIDDLEWARE.index("posthog.middleware.AuthenticationMiddleware")
-    MIDDLEWARE.insert(auth_middleware_index + 1, "posthog.admin.oauth2.AdminOAuth2Middleware")
+    impersonation_middleware_index = MIDDLEWARE.index("posthog.middleware.AdminImpersonationMiddleware")
+    MIDDLEWARE.insert(impersonation_middleware_index + 1, "posthog.admin.oauth2.AdminOAuth2Middleware")
 
 # Schedule to run column materialization on. Follows crontab syntax.
 # Use empty string to prevent from materializing
@@ -139,7 +140,6 @@ SALESFORCE_SECURITY_TOKEN = get_from_env("SF_SECURITY_TOKEN", "", type_cast=str)
 
 # Harmonic API credentials
 HARMONIC_API_KEY = get_from_env("HARMONIC_API_KEY", "", type_cast=str)
-HARMONIC_BASE_URL = get_from_env("HARMONIC_BASE_URL", "https://api.harmonic.ai", type_cast=str)
 
 # Vercel Integration
 VERCEL_CLIENT_INTEGRATION_ID = get_from_env("VERCEL_CLIENT_INTEGRATION_ID", "", type_cast=str)

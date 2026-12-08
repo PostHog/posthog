@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { getFlutterSteps as getFlutterStepsPA } from '../product-analytics/flutter'
 import { StepDefinition } from '../steps'
@@ -193,7 +196,9 @@ export const getFlutterSteps = (ctx: OnboardingComponentsContext): StepDefinitio
                 />
                 <Markdown>
                     {dedent`
-                        Run these commands from your app's root directory to upload each build's \`.symbols\` files. Sign in with \`posthog-cli login\`, or set \`POSTHOG_CLI_API_KEY\` and \`POSTHOG_CLI_PROJECT_ID\` in CI. Keep each build's symbols in its own directory.
+                        Upload each build's \`.symbols\` files with [hog](https://posthog.com/docs/cli), PostHog's CLI. Run these commands from your app's root directory, and keep each build's symbols in its own directory.
+
+                        On your machine, log in with \`hog auth login\`. In GitHub Actions, GitLab.com, and Depot CI, run \`hog ci setup --scope error_tracking:write\` once in your repository, and the job uploads with its OIDC token. In other CI providers, set \`HOG_PERSONAL_API_KEY\` to a personal API key with the \`error_tracking:write\` scope, and \`HOG_PROJECT_ID\` to your project ID.
                     `}
                 </Markdown>
                 <CodeBlock
@@ -202,23 +207,21 @@ export const getFlutterSteps = (ctx: OnboardingComponentsContext): StepDefinitio
                             language: 'bash',
                             file: 'Android',
                             code: dedent`
-                              posthog-cli symbol-sets upload \\
-                                --directory build/posthog-symbols/android
+                              hog error-tracking upload build/posthog-symbols/android
                             `,
                         },
                         {
                             language: 'bash',
                             file: 'iOS',
                             code: dedent`
-                              posthog-cli symbol-sets upload \\
-                                --directory build/posthog-symbols/ios
+                              hog error-tracking upload build/posthog-symbols/ios
                             `,
                         },
                     ]}
                 />
                 <Markdown>
                     {dedent`
-                        To show [source code context](https://posthog.com/docs/error-tracking/stack-traces), use this command instead of the symbol-only upload. It includes your app's source files:
+                        To show [source code context](https://posthog.com/docs/error-tracking/stack-traces), use this command instead of the symbol-only upload. It uploads source files with the symbols:
                     `}
                 </Markdown>
                 <CodeBlock
@@ -227,25 +230,23 @@ export const getFlutterSteps = (ctx: OnboardingComponentsContext): StepDefinitio
                             language: 'bash',
                             file: 'Android',
                             code: dedent`
-                              posthog-cli symbol-sets upload \\
-                                --directory build/posthog-symbols/android \\
-                                --include-source --source-root ./lib
+                              hog error-tracking upload build/posthog-symbols/android \\
+                                --include-source
                             `,
                         },
                         {
                             language: 'bash',
                             file: 'iOS',
                             code: dedent`
-                              posthog-cli symbol-sets upload \\
-                                --directory build/posthog-symbols/ios \\
-                                --include-source --source-root ./lib
+                              hog error-tracking upload build/posthog-symbols/ios \\
+                                --include-source
                             `,
                         },
                     ]}
                 />
                 <Markdown>
                     {dedent`
-                        \`--source-root ./lib\` limits source files, not symbol files. Run the upload on the build machine while your app source is available. Review your source files before uploading them. See the [CLI debug symbol guide](https://github.com/PostHog/posthog/blob/master/cli/README.md#uploading-native-debug-symbols) for more options.
+                        \`--include-source\` bundles every source file the debug info names. Run the upload on the build machine while your app source is available. Review your source files before uploading them. See [hog's error tracking guide](https://github.com/PostHog/posthog/blob/master/hog/README.md#error-tracking) for more options.
                     `}
                 </Markdown>
             </>
@@ -263,7 +264,7 @@ export const getFlutterSteps = (ctx: OnboardingComponentsContext): StepDefinitio
                     - Restoring obfuscated Dart exception class names
                     - Capturing native C/C++ exceptions on Android (Java/Kotlin only)
 
-                    For symbolicated native Android and iOS stack traces, see the [Flutter debug symbols guide](https://posthog.com/docs/error-tracking/upload-source-maps/flutter).
+                    For symbolicated native Android and iOS stack traces, see the [Flutter debug symbols guide](https://posthog.com/docs/error-tracking/upload-source-maps/flutter). \`posthog_flutter\` 6.x uses posthog-ios 4.x through Swift Package Manager, and its upload script uses hog from posthog-ios 4.2.4. If Xcode resolved an older 4.x version, update the posthog-ios package.
                 `}
             </Markdown>
         ),

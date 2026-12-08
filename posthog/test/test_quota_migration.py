@@ -2,7 +2,7 @@ import os
 import sys
 import tempfile
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 
 import time_machine
@@ -99,6 +99,53 @@ class TestQuotaMigration(SimpleTestCase):
         assert not any(str(command).upper().split()[0] in {"EVAL", "EVALSHA", "SCRIPT"} for command in commands)
         for client in (self.shared, self.secondary):
             assert client.zrange(self.key, 0, -1, withscores=True) == [(b"new", 1900000100.0)]
+
+    @parameterized.expand(
+        [
+            ("before_shared_reconcile", False, True, True),
+            ("before_secondary_reconcile", True, True, True),
+            ("missing_from_secondary_snapshot", False, True, False),
+            ("missing_from_both_snapshots", False, False, False),
+        ]
+    )
+    def test_rows_synced_reconcile_does_not_restore_a_cleared_limit(
+        self, _name: str, clear_after_shared_reconcile: bool, in_shared: bool, in_secondary: bool
+    ) -> None:
+        self.enterContext(patch("posthog.quota_migration.monotonic", return_value=100))
+        self.enterContext(patch.object(quota_redis, "monotonic", return_value=100))
+        resource = QuotaResource.ROWS_SYNCED
+        key = f"{self.cache.value}{resource.value}"
+        original = {"removed": 1900000000, "renewed": 1794484801, "stale": 1900000000}
+        add_limited_team_tokens(resource, original, self.cache)
+        if not in_shared:
+            original.pop("removed")
+            self.shared.zrem(key, "removed")
+        if not in_secondary:
+            self.secondary.zrem(key, "removed")
+        snapshots = snapshot_quota_stores({key: list(original)})
+        verdict = {"removed": 1900000100, "renewed": 1900000100, "new": 1900000200}
+
+        with time_machine.travel("2026-11-12T12:00:02Z", tick=False):
+            if not clear_after_shared_reconcile:
+                remove_limited_team_tokens(resource, ["removed"], self.cache)
+            reconcile_limited_team_tokens(resource, original, verdict, self.cache, store_snapshots=snapshots)
+            if clear_after_shared_reconcile:
+                remove_limited_team_tokens(resource, ["removed"], self.cache)
+            reconcile_secondary_quota_sets(snapshots, {key: verdict})
+
+        expected = {b"renewed": 1900000100, b"new": 1900000200}
+        assert dict(self.shared.zrange(key, 0, -1, withscores=True)) == expected
+        assert dict(self.secondary.zrange(key, 0, -1, withscores=True)) == expected
+
+        with time_machine.travel("2026-11-12T12:00:03Z", tick=False):
+            next_snapshot = snapshot_quota_stores({key: ["new", "renewed"]})
+            reconcile_limited_team_tokens(
+                resource, next_snapshot.shared[key], verdict, self.cache, store_snapshots=next_snapshot
+            )
+            reconcile_secondary_quota_sets(next_snapshot, {key: verdict})
+
+        assert self.shared.zscore(key, "removed") == verdict["removed"]
+        assert self.secondary.zscore(key, "removed") == verdict["removed"]
 
     @parameterized.expand(
         [
@@ -563,6 +610,59 @@ class TestQuotaMigration(SimpleTestCase):
                 }
             )
         assert logs == expected_logs
+
+    def test_snapshot_retries_secondary_rows_synced_cutoff(self) -> None:
+        cutoff = quota_redis.rows_synced_snapshot_cutoff
+        secondary_calls = 0
+
+        def flaky_cutoff(client: Redis, keys: Mapping[str, object]) -> int | None:
+            nonlocal secondary_calls
+            if client is self.secondary:
+                secondary_calls += 1
+                if secondary_calls == 1:
+                    raise RedisTimeoutError("member=private-token")
+            return cutoff(client, keys)
+
+        clock = 0.0
+
+        def wait(seconds: float) -> None:
+            nonlocal clock
+            clock += seconds
+            # A billing clear lands while the cutoff read waits to retry.
+            for at, action in (("12:00:00.5", "clear"), ("12:00:01", None)):
+                traveller = time_machine.travel(f"2026-11-12T{at}Z", tick=False)
+                traveller.start()
+                self.addCleanup(traveller.stop)
+                if action:
+                    quota_redis.remove_quota_tokens(self.secondary, quota_redis.ROWS_SYNCED_LIMIT_KEY, ["cleared"])
+
+        with (
+            capture_logs() as logs,
+            patch("posthog.quota_migration.monotonic", side_effect=lambda: clock),
+            patch("posthog.quota_migration.sleep", side_effect=wait) as delay,
+            patch(
+                "posthog.quota_migration.get_secondary_quota_redis_client",
+                return_value=self.secondary,
+            ),
+            patch("posthog.quota_migration.rows_synced_snapshot_cutoff", side_effect=flaky_cutoff),
+        ):
+            snapshots = snapshot_quota_stores({quota_redis.ROWS_SYNCED_LIMIT_KEY: []})
+        assert secondary_calls == 2
+        assert delay.call_count == 1
+        assert snapshots.secondary == {quota_redis.ROWS_SYNCED_LIMIT_KEY: []}
+        secondary_cutoff = snapshots.secondary_rows_synced_cutoff
+        assert isinstance(secondary_cutoff, int)
+        quota_redis.add_rows_synced_quota_batch(self.secondary, (("cleared", 1900000100),), secondary_cutoff)
+        assert self.secondary.zscore(quota_redis.ROWS_SYNCED_LIMIT_KEY, "cleared") is None
+        assert logs == [
+            {
+                "event": "quota_secondary_read_retry",
+                "key": quota_redis.ROWS_SYNCED_LIMIT_KEY,
+                "attempt": 1,
+                "error_type": "TimeoutError",
+                "log_level": "warning",
+            }
+        ]
 
     @override_settings(QUOTA_LIMITING_REDIS_URL=None)
     def test_unconfigured_secondary_preserves_shared_writes(self) -> None:

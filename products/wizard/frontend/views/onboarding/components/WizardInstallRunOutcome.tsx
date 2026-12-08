@@ -1,4 +1,5 @@
 import type { WizardRunApi, WizardRunTaskApi } from '../../../generated/api.schemas'
+import { wizardRunNothingToSetUp } from '../../../lib/wizardAppSelection'
 import { wizardRunIsActive } from '../../../lib/wizardRunDisplay'
 import { wizardRunErrorDetails } from '../../../lib/wizardRunErrorCatalog'
 
@@ -31,6 +32,10 @@ export function WizardInstallRunOutcome({
                 This run was canceled. Run the setup agent again when you're ready.
             </p>
         )
+    }
+    const nothingToSetUp = wizardRunNothingToSetUp(run)
+    if (nothingToSetUp) {
+        return <p className="mt-3 mb-0 text-xs">{nothingToSetUp} The setup agent made no changes.</p>
     }
     return (
         <p className="mt-3 mb-0 text-xs">

@@ -15,7 +15,7 @@ use personhog_proto::personhog::{
     },
     types::v1::{
         ConsistencyLevel, FencePersonRequest, FencePersonResponse, LifecycleOpType, Person,
-        ReleaseFenceRequest, ReleaseOutcome, UpdatePersonPropertiesRequest,
+        PersonSource, ReleaseFenceRequest, ReleaseOutcome, UpdatePersonPropertiesRequest,
         UpdatePersonPropertiesResponse,
     },
 };
@@ -33,6 +33,13 @@ fn with_client_name<T>(message: T) -> Request<T> {
         MetadataValue::from_static(HARNESS_CLIENT_NAME),
     );
     request
+}
+
+pub struct FollowedPerson {
+    pub person: Option<Person>,
+    /// How long before the answer the follower last held every committed write. `None`
+    /// when Postgres answered.
+    pub follower_age: Option<Duration>,
 }
 
 /// Harness wrapper over the shared router client: same wire behavior,
@@ -68,6 +75,42 @@ impl HarnessClient {
             .get_person(team_id, person_id, consistency)
             .await
             .context("GetPerson failed")
+    }
+
+    /// The person as a followed read shows them, read as part of a flag context.
+    pub async fn followed_person_in_flag_context(
+        &self,
+        team_id: i64,
+        person_id: i64,
+    ) -> Result<Option<Person>> {
+        self.followed_flag_context(team_id, person_id)
+            .await
+            .map(|followed| followed.person)
+    }
+
+    pub async fn followed_flag_context(
+        &self,
+        team_id: i64,
+        person_id: i64,
+    ) -> Result<FollowedPerson> {
+        let request = personhog_proto::personhog::types::v1::GetFlagContextRequest {
+            team_id,
+            person_id: Some(person_id),
+            ..Default::default()
+        };
+        let response = self
+            .inner
+            .get_flag_context(request)
+            .await
+            .context("GetFlagContext failed")?;
+        let by_follower = response.person_source() == PersonSource::Follower;
+        Ok(FollowedPerson {
+            follower_age: response
+                .follower_age_ms
+                .filter(|_| by_follower)
+                .map(Duration::from_millis),
+            person: response.person,
+        })
     }
 
     /// Fence a person for a delete op, returning the sealed version.

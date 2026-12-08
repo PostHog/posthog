@@ -35,11 +35,7 @@ const meta: Meta<typeof DataCatalogScene> = {
     parameters: {
         pageUrl: urls.dataCatalog('governance'),
         mockDate: '2026-10-30',
-        featureFlags: [
-            FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
-            FEATURE_FLAGS.DATA_CATALOG_USAGE,
-        ],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_USAGE],
         msw: { mocks: governanceMocks(USAGE_SNAPSHOT) },
         testOptions: { snapshotBrowsers: [] },
     },

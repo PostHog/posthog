@@ -277,6 +277,25 @@ class TestSourceResponse:
         else:
             assert response.partition_mode is None
 
+    @parameterized.expand(
+        [
+            ("roles", "/roles.json", "role"),
+            ("vendors", "/vendors.json", "vendor"),
+            ("contracts", "/contracts.json", "contract"),
+            ("purchase_orders", "/purchase_orders.json", "purchase_order"),
+        ]
+    )
+    def test_requests_list_path_and_unwraps_documented_row_shape(
+        self, endpoint: str, expected_path: str, wrapper_key: str
+    ) -> None:
+        result = _run(
+            [_response([{wrapper_key: {"id": 1, "name": "First"}}, {"id": 2, "name": "Second"}], total_pages=1)],
+            endpoint=endpoint,
+        )
+        assert result.raised is None
+        assert result.paths == [expected_path]
+        assert result.rows == [{"id": 1, "name": "First"}, {"id": 2, "name": "Second"}]
+
     def test_partition_keys_are_stable_creation_fields(self) -> None:
         # updated_at-style partition keys rewrite partitions on every sync.
         assert all(

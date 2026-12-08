@@ -27,7 +27,6 @@ import {
 import { Experiment } from '~/types'
 
 import { ExperimentFunnelChart } from 'products/experiments/frontend/components/ExperimentFunnelChart/ExperimentFunnelChart'
-
 import {
     ExperimentVariantResult,
     formatChanceToWinForGoal,
@@ -38,7 +37,8 @@ import {
     getIntervalLabel,
     isBayesianResult,
     isFrequentistResult,
-} from '../shared/utils'
+} from 'products/experiments/frontend/components/MetricsView/shared/utils'
+
 import { type ExperimentResultsSurface, VariantRecordingsButton } from './VariantRecordingsButton'
 
 function SqlCollapsible({

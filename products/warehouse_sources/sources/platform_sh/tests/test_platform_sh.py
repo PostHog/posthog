@@ -321,6 +321,88 @@ class TestGetRowsOrgFanOut:
             f"{API}/projects/proj-1/environments/gone/deployments",
         ]
 
+    @parameterized.expand(
+        [
+            # Backups outlive a deactivated environment, so the inactive one is still read.
+            ("backups", ["old", "main"]),
+            # Nothing runs in an inactive environment, so it has no routes.
+            ("routes", ["main"]),
+        ]
+    )
+    def test_environment_children_inject_parent_ids_and_honor_inactive_rule(
+        self, endpoint: str, read_environments: list[str]
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                _token(),
+                ScriptedResponse(json=_envelope([{"id": "org-1"}])),
+                ScriptedResponse(json=_envelope([{"id": "proj-1"}])),
+                ScriptedResponse(json=[{"id": "old", "status": "inactive"}, {"id": "main", "status": "active"}]),
+                *[ScriptedResponse(json=[{"id": f"{endpoint}-{env}"}]) for env in read_environments],
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [
+            {"id": f"{endpoint}-{env}", "project_id": "proj-1", "environment_id": env} for env in read_environments
+        ]
+        assert result.paths[-len(read_environments) :] == [
+            f"/projects/proj-1/environments/{env}/{endpoint}" for env in read_environments
+        ]
+
+    def test_teams_are_filtered_to_each_organization(self) -> None:
+        # /teams is platform-wide. Without the filter, or if the server ignores it, every
+        # organization would list every team again and a full refresh would duplicate rows.
+        result = _driver().run(
+            "teams",
+            [
+                _token(),
+                ScriptedResponse(json=_envelope([{"id": "org-1"}])),
+                ScriptedResponse(
+                    json=_envelope(
+                        [
+                            {"id": "team-1", "organization_id": "org-1", "label": "Developers"},
+                            {"id": "team-9", "organization_id": "org-2", "label": "Contractors"},
+                        ]
+                    )
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": "team-1", "organization_id": "org-1", "label": "Developers"}]
+        teams_request = result.requests[-1]
+        assert teams_request.path == "/teams"
+        assert teams_request.param("filter[organization_id][eq]") == "org-1"
+        assert teams_request.param("page[size]") == "100"
+
+    def test_team_members_fan_out_through_teams_and_follow_next_link(self) -> None:
+        result = _driver().run(
+            "team_members",
+            [
+                _token(),
+                ScriptedResponse(json=_envelope([{"id": "org-1"}])),
+                ScriptedResponse(json=_envelope([{"id": "team-1", "organization_id": "org-1"}])),
+                ScriptedResponse(
+                    json=_envelope(
+                        [{"team_id": "team-1", "user_id": "user-1"}],
+                        next_href="/teams/team-1/members?page%5Bafter%5D=user-1",
+                    )
+                ),
+                ScriptedResponse(json=_envelope([{"team_id": "team-1", "user_id": "user-2"}])),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [
+            {"team_id": "team-1", "user_id": "user-1"},
+            {"team_id": "team-1", "user_id": "user-2"},
+        ]
+        assert result.paths[-4:] == ["/organizations", "/teams", "/teams/team-1/members", "/teams/team-1/members"]
+        assert result.urls[-1] == f"{API}/teams/team-1/members?page%5Bafter%5D=user-1"
+        assert result.saved_states == [PlatformShResumeConfig(next_url=f"{API}/organizations?page%5Bsize%5D=100")]
+
 
 class TestGetRowsActivities:
     def _activity(self, activity_id: str, created_at: str) -> dict[str, Any]:

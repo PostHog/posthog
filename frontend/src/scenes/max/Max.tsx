@@ -296,6 +296,7 @@ export const MaxInstance = React.memo(function MaxInstance({
         </BindLogic>
     )
     const header = (
+        // oxlint-disable-next-line react-doctor/no-transition-all
         <SidePanelPaneHeader className="transition-all duration-200" showCloseButton={false}>
             <div className="flex flex-1 min-w-0 overflow-hidden">
                 <div className="flex items-center flex-1 min-w-0">

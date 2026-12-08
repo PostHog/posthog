@@ -169,7 +169,12 @@ def _in_pass(pass_params: dict[str, str]) -> Callable[[dict[str, Any]], bool]:
     if archived is None:
         return lambda _row: True
     # A row without the flag stays in every pass, and the run's key filter writes it once.
-    return lambda row: row.get("archived") is None or bool(row["archived"]) == (archived == "true")
+    wants_archived = archived in ("true", "1")
+    return lambda row: row.get("archived") is None or bool(row["archived"]) == wants_archived
+
+
+def _without(fields: frozenset[str]) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    return lambda row: {key: value for key, value in row.items() if key not in fields}
 
 
 class _ChainedResource(Resource):
@@ -437,6 +442,8 @@ def blueshift_source(
             resume_hook=save_checkpoint,
             initial_paginator_state={"page": page} if page is not None else None,
         )
+        if config.dropped_fields:
+            resource.add_map(_without(config.dropped_fields))
         return resource.add_filter(_in_pass(pass_params)).add_filter(_first_sighting(config.primary_keys, emitted))
 
     first = build_pass(start_pass, start_page)

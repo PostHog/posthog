@@ -1073,7 +1073,13 @@ export const visualReviewRunSceneLogic = kea<visualReviewRunSceneLogicType>([
         finalizeButton: [
             (s) => [s.run, s.rejectionSummary],
             (run: RunApi | null, rejectionSummary: RejectionSummary): FinalizeButtonCopy | null =>
-                run?.progress ? finalizeButtonCopy(run.progress, rejectionSummary) : null,
+                run?.progress
+                    ? finalizeButtonCopy(
+                          run.progress,
+                          rejectionSummary,
+                          run.stale_approvals_block_finalize ? run.stale_approval_count : 0
+                      )
+                    : null,
         ],
         filteredChangedSnapshots: [
             (s) => [s.sortedChangedSnapshots, s.decisionFilter],

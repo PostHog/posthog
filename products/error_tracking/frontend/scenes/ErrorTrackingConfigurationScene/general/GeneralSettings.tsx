@@ -8,12 +8,18 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { AdaptiveIngestionSetting } from '../adaptive_ingestion/AdaptiveIngestionSetting'
+import { AutoResolveSettings } from '../auto_resolve/AutoResolveSettings'
 import { ExceptionAutocaptureToggle } from '../exception_autocapture/ExceptionAutocaptureSettings'
 import { QuillConfigurationSubsection } from '../QuillConfigurationSubsection'
 import { ExceptionIngestionSettings } from './ExceptionIngestionSettings'
 
+const AUTO_RESOLVE_TITLE = 'Auto-resolve inactive issues'
+const AUTO_RESOLVE_DESCRIPTION =
+    'PostHog checks daily. The quiet period can start before you enable auto-resolve. Issues with no exceptions since PostHog started recording arrival times stay open. New exceptions reopen resolved issues.'
+
 export function GeneralSettings(): JSX.Element {
     const showAdaptiveIngestion = useFeatureFlag('ERROR_TRACKING_ADAPTIVE_INGESTION')
+    const showAutoResolve = useFeatureFlag('ERROR_TRACKING_AUTO_RESOLVE')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     if (todayRailNav) {
@@ -49,6 +55,11 @@ export function GeneralSettings(): JSX.Element {
                 >
                     <ExceptionAutocaptureToggle />
                 </QuillConfigurationSubsection>
+                {showAutoResolve && (
+                    <QuillConfigurationSubsection title={AUTO_RESOLVE_TITLE} description={AUTO_RESOLVE_DESCRIPTION}>
+                        <AutoResolveSettings />
+                    </QuillConfigurationSubsection>
+                )}
             </div>
         )
     }
@@ -87,6 +98,15 @@ export function GeneralSettings(): JSX.Element {
                 </div>
                 <ExceptionAutocaptureToggle />
             </div>
+            {showAutoResolve && (
+                <div className="space-y-4">
+                    <div>
+                        <h3 className="font-semibold text-base mb-1">{AUTO_RESOLVE_TITLE}</h3>
+                        <p className="text-muted-foreground">{AUTO_RESOLVE_DESCRIPTION}</p>
+                    </div>
+                    <AutoResolveSettings />
+                </div>
+            )}
         </div>
     )
 }

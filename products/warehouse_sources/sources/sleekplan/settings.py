@@ -86,6 +86,24 @@ GROUP_MEMBERS_FANOUT = DependentEndpointConfig(
 )
 
 
+# Work items take no sort direction: every sort is newest first. `created` is the only immutable
+# sort key; the default `priority` and `updated` can reorder rows while we page.
+_WORK_ITEM_PARENT_PARAMS = {"sort": "created"}
+
+# The activity route pages with `limit` and a `before` cursor, not `per_page` and `page`. The fan-out
+# can send only one shared page-size param, so each side sets its own page size here instead.
+WORK_ITEM_ACTIVITIES_FANOUT = DependentEndpointConfig(
+    parent_name="WorkItems",
+    resolve_param="number",
+    resolve_field="number",
+    include_from_parent=["number"],
+    parent_field_renames={"number": "work_item_number"},
+    parent_params={"per_page": MAX_PAGE_SIZE, **_WORK_ITEM_PARENT_PARAMS},
+    child_params={"limit": MAX_PAGE_SIZE},
+    child_response_actions=[{"status_code": 404, "action": "ignore"}, *V2_RESPONSE_ACTIONS],
+)
+
+
 @dataclass(frozen=False)
 class SleekplanEndpointConfig:
     name: str
@@ -105,6 +123,9 @@ class SleekplanEndpointConfig:
     base_url: str = SLEEKPLAN_BASE_URL
     first_page: int = V1_FIRST_PAGE
     response_actions: list[ResponseAction] = field(default_factory=list)
+    # The page-size param a fan-out sends to both parent and child. None when the fan-out config sets
+    # the page sizes itself.
+    fanout_page_size_param: str | None = "per_page"
 
 
 SLEEKPLAN_ENDPOINTS: dict[str, SleekplanEndpointConfig] = {
@@ -206,6 +227,30 @@ SLEEKPLAN_ENDPOINTS: dict[str, SleekplanEndpointConfig] = {
         base_url=SLEEKPLAN_V2_BASE_URL,
         first_page=V2_FIRST_PAGE,
         response_actions=V2_RESPONSE_ACTIONS,
+    ),
+    # `number` is the work item's number in the workspace (`WI-42` is work item 42).
+    "WorkItems": SleekplanEndpointConfig(
+        name="WorkItems",
+        path="/work-items",
+        data_selector="data.items",
+        primary_key=["number"],
+        params=_WORK_ITEM_PARENT_PARAMS,
+        partition_key="created",
+        base_url=SLEEKPLAN_V2_BASE_URL,
+        first_page=V2_FIRST_PAGE,
+        response_actions=V2_RESPONSE_ACTIONS,
+    ),
+    # The docs do not say whether `activity_id` is unique across work items, so the work item number
+    # stays in the key.
+    "WorkItemActivities": SleekplanEndpointConfig(
+        name="WorkItemActivities",
+        path="/work-items/{number}/activities",
+        data_selector="data.items",
+        primary_key=["work_item_number", "activity_id"],
+        partition_key="created",
+        base_url=SLEEKPLAN_V2_BASE_URL,
+        fanout=WORK_ITEM_ACTIVITIES_FANOUT,
+        fanout_page_size_param=None,
     ),
 }
 

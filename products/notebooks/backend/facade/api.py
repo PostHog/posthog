@@ -20,6 +20,8 @@ from django.db import transaction
 
 from asgiref.sync import sync_to_async
 
+from posthog.constants import UserType
+
 from .. import logic, markdown_migration
 
 # NotebookCreationSource is re-exported here so cross-product callers can label their create
@@ -275,6 +277,7 @@ def _to_notebook_user(user) -> contracts.NotebookUserInfo | None:
     if user is None:
         return None
     return contracts.NotebookUserInfo(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,

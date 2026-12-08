@@ -13,7 +13,12 @@ from parameterized import parameterized
 from posthog.models import Team
 
 from products.metrics.backend.models import MetricDailyQueryCount
-from products.metrics.backend.query_counts import list_metric_query_counts, record_metric_queries, record_promql_query
+from products.metrics.backend.query_counts import (
+    list_metric_query_counts,
+    record_metric_queries,
+    record_promql_queries,
+    record_promql_query,
+)
 
 NOW = dt.datetime(2026, 10, 20, 12, 0, tzinfo=dt.UTC)
 
@@ -51,9 +56,11 @@ class TestMetricQueryCounts(BaseTest):
         with time_machine.travel(NOW, tick=False):
             record_metric_queries(self.team, ["http_requests"])
             record_metric_queries(other_team, ["cpu", "memory"])
+            record_promql_queries(self.team, ["sum(disk)", "rate(disk[5m]) / sum(disk)", "disk"])
             counts = list_metric_query_counts(self.team, days=30, limit=100)
 
         assert [(count.metric_name, count.query_count, count.last_queried_at) for count in counts] == [
+            ("disk", 3, NOW),
             ("http_requests", 2, NOW),
             ("cpu", 1, NOW - dt.timedelta(days=2)),
         ]

@@ -14,6 +14,7 @@ from products.warehouse_sources.sources.scarf.scarf import (
     ScarfExportCursor,
     ScarfResumeConfig,
 )
+from products.warehouse_sources.sources.scarf.settings import LIST_PAGE_SIZE
 from products.warehouse_sources.sources.scarf.source import ScarfSource
 from products.warehouse_sources.sources.sdk import SourceCursorManager
 from products.warehouse_sources.sources.sdk.testing import (
@@ -21,6 +22,7 @@ from products.warehouse_sources.sources.sdk.testing import (
     ScriptedResponse,
     SourceDriver,
     always,
+    route,
     scripted_network,
 )
 
@@ -173,6 +175,66 @@ def test_lists_follow_the_next_link_and_refuse_one_that_leaves_scarf() -> None:
     assert result.params("per_page") == ["100", "100"]
     assert result.raised is not None
     assert all(request.origin == "https://api.scarf.sh" for request in result.requests)
+
+
+def packages_page(*ids: str, next_link: str | None = None) -> ScriptedResponse:
+    links = {"next": next_link} if next_link else {}
+    return ScriptedResponse(
+        json={"results": [{"id": package_id, "name": package_id} for package_id in ids], "_links": links}
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "child", "package_type"),
+    [("package_domains", "domains", None), ("package_routes", "routes", "file")],
+)
+def test_per_package_lists_read_every_package_page_and_skip_a_deleted_package(
+    schema: str, child: str, package_type: str | None
+) -> None:
+    result = _driver().run(
+        schema,
+        route(
+            {
+                "/v2/packages/my-org": [
+                    packages_page("p1", next_link="https://api.scarf.sh/v2/packages/my-org?after=p1&per_page=100"),
+                    packages_page("p2", "p3"),
+                ],
+                f"/v2/packages/my-org/p1/{child}": [ScriptedResponse(json=[{"id": "x1", "created_at": "2026-01-02"}])],
+                # p2 was deleted after the package list was read.
+                f"/v2/packages/my-org/p2/{child}": [ScriptedResponse(status=404, json={"error": "Not found"})],
+                f"/v2/packages/my-org/p3/{child}": [ScriptedResponse(json=[{"id": "x2"}, {"id": "x3"}])],
+            }
+        ),
+    )
+
+    assert result.raised is None
+    assert [(row["package_id"], row["id"]) for row in result.rows] == [("p1", "x1"), ("p3", "x2"), ("p3", "x3")]
+    package_requests = [request for request in result.requests if request.path == "/v2/packages/my-org"]
+    assert [request.param("type") for request in package_requests] == [package_type, None]
+    assert [request.param("after") for request in package_requests] == [None, "p1"]
+
+
+def test_package_routes_page_with_the_last_route_id_until_a_short_page() -> None:
+    full_page = [{"id": f"r{i:03}"} for i in range(LIST_PAGE_SIZE)]
+
+    result = _driver().run(
+        "package_routes",
+        route(
+            {
+                "/v2/packages/my-org": [packages_page("p1")],
+                "/v2/packages/my-org/p1/routes": [
+                    ScriptedResponse(json=full_page),
+                    ScriptedResponse(json=[{"id": "r100"}]),
+                ],
+            }
+        ),
+    )
+
+    assert result.raised is None
+    routes = [request for request in result.requests if request.path.endswith("/routes")]
+    assert [request.param("after") for request in routes] == [None, f"r{LIST_PAGE_SIZE - 1:03}"]
+    assert [request.param("per_page") for request in routes] == [str(LIST_PAGE_SIZE)] * 2
+    assert len(result.rows) == LIST_PAGE_SIZE + 1
 
 
 def test_company_rollup_counts_are_numbers() -> None:

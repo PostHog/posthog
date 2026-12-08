@@ -261,6 +261,7 @@ async def _process_signal(
             updated_title=updated_title,
             remediation=signal.remediation,
             sync_with_source=signal.sync_with_source,
+            observed_at=signal.observed_at or signal.buffered_at,
         ),
         start_to_close_timeout=timedelta(minutes=5),
         retry_policy=RetryPolicy(maximum_attempts=3),

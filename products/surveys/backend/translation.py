@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from products.surveys.backend.llm import generate_structured_output
 
-DEFAULT_TRANSLATION_MODEL = "gemini-3.1-flash-lite-preview"
+DEFAULT_TRANSLATION_MODEL = "gemini-3.5-flash-lite"
 DRAFT_TRANSLATION_QUESTION_ID_PREFIX = "__draft_question_"
 
 
@@ -20,6 +20,7 @@ class SurveyRootTranslation(BaseModel):
     introScreenButtonText: str | None = None
     submitButtonText: str | None = None
     backButtonText: str | None = None
+    skipButtonText: str | None = None
 
 
 class SurveyQuestionTranslation(BaseModel):
@@ -67,6 +68,7 @@ def _root_source(survey: dict[str, Any]) -> dict[str, Any]:
         "introScreenButtonText": appearance.get("introScreenButtonText"),
         "submitButtonText": appearance.get("submitButtonText"),
         "backButtonText": appearance.get("backButtonText"),
+        "skipButtonText": appearance.get("skipButtonText"),
         "translations": survey.get("translations") or {},
     }
 

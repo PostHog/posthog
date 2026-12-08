@@ -61,6 +61,7 @@ INTERNAL_FUNCTIONS = frozenset(
         "postHogReplayVisionScan",
         "postHogRunScout",
         "postHogSetAccountProperties",
+        "postHogSlackDmTeamMember",
         "postHogUpdateAccount",
         "produceToWarehouseWebhooks",
         "sendEmail",

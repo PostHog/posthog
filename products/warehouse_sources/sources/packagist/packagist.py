@@ -30,6 +30,9 @@ MAX_PACKAGES = 500
 # fetched in batches instead of one request per package.
 ADVISORIES_BATCH_SIZE = 100
 
+# The dependents listing returns 100 rows per page, so this caps one package at 100,000 dependents.
+MAX_DEPENDENT_PAGES_PER_PACKAGE = 1000
+
 # Packagist asks API consumers to send a descriptive User-Agent with a contact address.
 _HEADERS = {
     "User-Agent": "PostHog Data Warehouse (https://posthog.com; mailto:support@posthog.com)",
@@ -57,6 +60,8 @@ class PackagistResumeConfig:
     # Index into the expanded package list (advisories: into its batch walk) of the next
     # package still to fetch.
     next_package_index: int = 0
+    # Dependents only: the `next` URL of the package at `next_package_index`, when its walk is not complete.
+    next_url: Optional[str] = None
 
 
 def parse_packages(raw: str | None) -> list[str]:
@@ -102,6 +107,16 @@ def _package_url(package: str) -> str:
 def _stats_url(package: str) -> str:
     vendor, name = package.split("/", 1)
     return f"{PACKAGIST_BASE_URL}/packages/{quote(vendor, safe='')}/{quote(name, safe='')}/stats/all.json"
+
+
+def _dependents_url(package: str) -> str:
+    vendor, name = package.split("/", 1)
+    return f"{PACKAGIST_BASE_URL}/packages/{quote(vendor, safe='')}/{quote(name, safe='')}/dependents.json"
+
+
+def _is_dependents_page_of(package: str, url: Any) -> bool:
+    # Only follow a `next` link to the same package's listing, never to another host or path.
+    return isinstance(url, str) and url.startswith(f"{_dependents_url(package)}?")
 
 
 def _vendor_list_url(vendor: str) -> str:
@@ -216,6 +231,13 @@ def _download_rows(package: str, document: dict[str, Any]) -> Iterator[dict[str,
         yield {"package": package, "date": day, "downloads": downloads}
 
 
+def _dependent_rows(package: str, document: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """One row per dependent, stamped with `package` so the `[package, name]` key is complete."""
+    for dependent in document.get("packages") or []:
+        if isinstance(dependent, dict) and dependent.get("name"):
+            yield {**dependent, "package": package}
+
+
 def _advisory_rows(document: dict[str, Any]) -> Iterator[dict[str, Any]]:
     for advisories in (document.get("advisories") or {}).values():
         if not isinstance(advisories, list):
@@ -275,6 +297,49 @@ def _chunked(rows: Iterator[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
         yield chunk
 
 
+def _dependent_pages(
+    session: requests.Session,
+    packages: list[str],
+    start_index: int,
+    resume_url: Optional[str],
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[PackagistResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    for index in range(start_index, len(packages)):
+        package = packages[index]
+        url: Optional[str] = f"{_dependents_url(package)}?{urlencode({'order_by': 'none'})}"
+        if index == start_index and _is_dependents_page_of(package, resume_url):
+            url = resume_url
+
+        pages = 0
+        while url is not None:
+            document = _fetch_json(session, url, logger) or {}
+            pages += 1
+
+            next_url = document.get("next")
+            if next_url is not None and not _is_dependents_page_of(package, next_url):
+                logger.warning(f"Packagist: unexpected dependents next link for {package!r}, stopping its walk")
+                next_url = None
+            if next_url is not None and pages >= MAX_DEPENDENT_PAGES_PER_PACKAGE:
+                logger.warning(
+                    f"Packagist: dependents of {package!r} capped at {MAX_DEPENDENT_PAGES_PER_PACKAGE} pages; "
+                    "dropping the rest"
+                )
+                next_url = None
+
+            if next_url is not None:
+                resumable_source_manager.save_state(PackagistResumeConfig(next_package_index=index, next_url=next_url))
+            else:
+                resumable_source_manager.save_state(PackagistResumeConfig(next_package_index=index + 1))
+
+            rows = list(_dependent_rows(package, document))
+            if rows:
+                yield rows
+            else:
+                resumable_source_manager.safe_point()
+            url = next_url
+
+
 def get_rows(
     endpoint: str,
     tokens: list[str],
@@ -291,6 +356,17 @@ def get_rows(
     start_index = resume.next_package_index if resume is not None else 0
     if start_index:
         logger.debug(f"Packagist: resuming {endpoint} from package index {start_index}")
+
+    if endpoint == "dependents":
+        yield from _dependent_pages(
+            session,
+            packages,
+            start_index,
+            resume.next_url if resume is not None else None,
+            logger,
+            resumable_source_manager,
+        )
+        return
 
     if endpoint == "security_advisories":
         for index in range(start_index, len(packages), ADVISORIES_BATCH_SIZE):

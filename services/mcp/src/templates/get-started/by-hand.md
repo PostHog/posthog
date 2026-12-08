@@ -1,0 +1,1 @@
+The project token is `{api_token}` and the API host is {api_host}. Project settings show the install code for each platform at {settings_url}. A website can load PostHog with the snippet from that page, without installing a package. Other code can send events to the capture API at `{api_host}/i/v0/e/`, with the project token as `api_key`.

@@ -1,6 +1,6 @@
-from products.today.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
-from products.today.backend.facade.enums import HighlightLabel
-from products.today.backend.facade.highlight_helpers import exact, short
+from products.highlights.backend.facade.api import exact, short
+from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
+from products.highlights.backend.facade.enums import HighlightLabel
 from products.workflows.backend.facade.api import get_email_sending_state, list_owned_workflow_health
 from products.workflows.backend.facade.contracts import OwnedWorkflowHealth
 

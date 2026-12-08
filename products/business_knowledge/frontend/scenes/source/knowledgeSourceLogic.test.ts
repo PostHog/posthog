@@ -143,6 +143,33 @@ describe('knowledgeSourceLogic', () => {
         expect(logic.values.editSourceChanged).toBe(true)
     })
 
+    it('saves a Notion source without the URL and mode the API refuses to change', async () => {
+        const notionSource: KnowledgeSourceApi = {
+            ...MOCK_SOURCE,
+            source_type: 'url',
+            source_url: 'https://www.notion.so',
+            crawl_mode: 'notion',
+            crawl_config: { max_pages: 200 },
+        }
+        logic.unmount()
+        mockedApi.getSource.mockResolvedValue(notionSource)
+        mockedApi.updateSource.mockResolvedValue(notionSource)
+        logic = knowledgeSourceLogic({ id: SOURCE_ID })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        logic.actions.setEditUrlSourceValue('max_pages', 500)
+        logic.actions.submitEditUrlSource()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockedApi.updateSource).toHaveBeenCalledWith(SOURCE_ID, {
+            name: notionSource.name,
+            refresh_interval: 'manual',
+            always_include: false,
+            max_pages: 500,
+        })
+    })
+
     it('does not treat a server error as not found', async () => {
         logic.unmount()
         mockedApi.getSource.mockRejectedValue({ status: 500, detail: 'boom' })

@@ -6,10 +6,6 @@ from typing import Literal
 from django.db import transaction
 from django.utils import timezone
 
-from posthog.hogql import ast
-from posthog.hogql.parser import parse_select
-from posthog.hogql.query import execute_hogql_query
-
 from posthog.models import Team
 
 from products.conversations.backend.models import ConversationRestoreToken, Ticket
@@ -30,42 +26,30 @@ class RestoreService:
     """Service for handling conversation ticket restore operations."""
 
     @staticmethod
-    def _find_distinct_ids_by_person_email(team: Team, email_lower: str) -> list[str]:
-        """
-        Find distinct_ids of persons whose email matches via HogQL (ClickHouse).
-        Uses the persons table's built-in pdi lazy join to person_distinct_ids.
-        """
-        query = parse_select(
-            "SELECT DISTINCT pdi.distinct_id FROM persons WHERE lower(properties.email) = {email} LIMIT 1000",
-            placeholders={"email": ast.Constant(value=email_lower)},
-        )
-        response = execute_hogql_query(query=query, team=team)
-        return [row[0] for row in (response.results or [])]
-
-    @staticmethod
     def find_tickets_by_email(team: Team, email: str) -> list[Ticket]:
         """
-        Find all tickets associated with an email address.
+        Find all tickets whose recorded requester email matches.
 
-        Checks both:
-        1. anonymous_traits.email on Ticket (Postgres, fast)
-        2. Person properties.email → distinct_id → Ticket (via HogQL/ClickHouse)
+        The restore link proves control of an inbox, so it only unlocks tickets that recorded that
+        address themselves. Person properties are not a valid source: any client that holds the
+        project token can write them for any distinct_id.
         """
-        email_lower = email.lower().strip()
+        email_clean = email.strip()
+        # Unicode case folding maps some non-ASCII letters to ASCII ones, in Python and in the database.
+        # A look-alike address would then match a ticket recorded for a different inbox, so both sides
+        # must be ASCII and the final comparison happens here, not in the database.
+        if not email_clean.isascii():
+            return []
+        email_lower = email_clean.lower()
+        candidates = Ticket.objects.filter(team=team, anonymous_traits__email__iexact=email_lower).only(
+            "id", "anonymous_traits"
+        )
+        return [ticket for ticket in candidates if RestoreService._recorded_email_matches(ticket, email_lower)]
 
-        person_distinct_ids: list[str] = []
-        try:
-            person_distinct_ids = RestoreService._find_distinct_ids_by_person_email(team, email_lower)
-        except Exception:
-            logger.warning(
-                "Person email lookup failed during restore, falling back to anonymous_traits only",
-                extra={"team_id": team.id},
-            )
-
-        tickets = Ticket.objects.filter(team=team, anonymous_traits__email__iexact=email_lower)
-        if person_distinct_ids:
-            tickets = tickets | Ticket.objects.filter(team=team, distinct_id__in=person_distinct_ids)
-        return list(tickets.distinct())
+    @staticmethod
+    def _recorded_email_matches(ticket: Ticket, email_lower: str) -> bool:
+        recorded = (ticket.anonymous_traits or {}).get("email")
+        return isinstance(recorded, str) and recorded.isascii() and recorded.lower() == email_lower
 
     @staticmethod
     def invalidate_existing_tokens(
@@ -139,7 +123,7 @@ class RestoreService:
         2. Check consumed (before expiry to avoid leaking token existence)
         3. Check expired
         4. Atomically consume the token (short PG transaction)
-        5. Find and migrate tickets (may hit ClickHouse, no row lock held)
+        5. Find and migrate tickets (no row lock held)
         """
         token_hash_value = hash_token(raw_token)
 
@@ -157,7 +141,7 @@ class RestoreService:
             logger.warning(f"Restore token {token.id} expired")
             return RestoreResult(status="expired", code="token_expired")
 
-        # Phase 1: atomically consume the token (short PG transaction, no CH calls)
+        # Phase 1: atomically consume the token (short PG transaction)
         with transaction.atomic():
             token = ConversationRestoreToken.objects.select_for_update().get(id=token.id)
 
@@ -171,7 +155,7 @@ class RestoreService:
             token.consumed_by_widget_session_id = widget_session_id
             token.save(update_fields=["consumed_at", "consumed_by_widget_session_id"])
 
-        # Phase 2: find and migrate tickets (may hit ClickHouse, no row lock held).
+        # Phase 2: find and migrate tickets (no row lock held).
         # Token is already consumed — if this fails the user can request a new link.
         try:
             tickets = RestoreService.find_tickets_by_email(token.team, token.recipient_email)

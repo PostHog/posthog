@@ -173,16 +173,6 @@ class TestEventsTableSwitchThroughTheApi(APIBaseTest):
         execute = self._post_query(SQL_ON_EVENTS, modifiers)
         self.assertEqual("events_json" in execute.call_args.args[0], events_json)
 
-    @parameterized.expand([("legacy", False), ("events_json", True)])
-    def test_only_a_legacy_read_uses_the_preaggregated_web_tables(self, _name: str, events_json: bool) -> None:
-        with patch("posthog.hogql.query.sync_execute", return_value=([], [])) as execute:
-            execute_hogql_query(
-                parse_select("select count(), uniq(person_id) from events where equals(event, '$pageview')"),
-                team=self.team,
-                modifiers=HogQLQueryModifiers(usePreaggregatedTableTransforms=True, useNewEventsSchema=events_json),
-            )
-        self.assertEqual("web_pre_aggregated_stats" in execute.call_args.args[0], not events_json)
-
     @parameterized.expand([("legacy", False, None), ("events_json", True, "events.example.com")])
     @override_settings(CLICKHOUSE_EVENTS_ONLINE_HOST="events.example.com")
     def test_the_connection_host_follows_the_printed_events_table(

@@ -1,7 +1,7 @@
 import { useValues } from 'kea'
 
 import { FEATURE_FLAGS } from 'lib/constants'
-import { getFeatureFlagPayload } from 'lib/logic/featureFlagLogic'
+import { featureFlagLogic, getFeatureFlagPayload } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -21,6 +21,7 @@ export function NavPanelAdvertisement(): JSX.Element | null {
     const { isLayoutNavCollapsed } = useValues(panelLayoutLogic)
     const { isCloudOrDev } = useValues(preflightLogic)
     const { user } = useValues(userLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
 
     if (isLayoutNavCollapsed) {
         return null
@@ -29,6 +30,7 @@ export function NavPanelAdvertisement(): JSX.Element | null {
     const card = pickNavPanelSlotCard({
         isCloudOrDev,
         broadcastPayload: getFeatureFlagPayload(FEATURE_FLAGS.NAV_PANEL_BROADCAST),
+        featureFlags,
         activeCampaign,
         campaignResolved: activeCampaignResolved,
         user,

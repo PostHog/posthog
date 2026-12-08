@@ -94,6 +94,11 @@ class TestGetRows:
             ("commodities", "core.common.read", "/api/commodities"),
             ("departments", "core.common.read", "/api/departments"),
             ("receiving_transactions", "core.inventory.receiving.read", "/api/receiving_transactions"),
+            ("items", "core.item.read", "/api/items"),
+            ("supplier_items", "core.item.read", "/api/supplier_items"),
+            ("purchase_order_changes", "core.purchase_order.read", "/api/purchase_order_changes"),
+            ("coupa_pay_payments", "core.pay.payments.read", "/api/coupa_pay/payments"),
+            ("coupa_pay_statements", "core.pay.statements.read", "/api/coupa_pay/statements"),
         ],
     )
     def test_scope_rejection_falls_back_to_scopeless_token(self, endpoint: str, scope: str, api_path: str) -> None:

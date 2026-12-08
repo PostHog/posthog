@@ -131,8 +131,8 @@ class DeliverySummarySerializer(DataclassSerializer):
         "Mean pushes after the first approval per merged PR, over PRs with an approval."
     )
     merge_queue_attempts_per_merged_pr = _figure(
-        "Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe folds "
-        "into its attempt."
+        "Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe counts "
+        "as its own attempt."
     )
     failed_merge_queue_share = _figure(
         "Share (0 to 1) of queue-landed merged PRs with at least one failed gate attempt. A failure caused by "

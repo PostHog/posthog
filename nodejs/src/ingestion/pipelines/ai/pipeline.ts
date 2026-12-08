@@ -70,6 +70,7 @@ import { createRecordAiOverageUsageStep } from './steps/record-ai-overage-usage-
 import { createSplitAiEventsStep } from './steps/split-ai-events-step'
 import { createStampAiEventBytesStep } from './steps/stamp-ai-event-bytes-step'
 import { createValidateAiEventTokensStep } from './steps/validate-ai-event-tokens'
+import { createWarnAiContentRemovedStep } from './steps/warn-ai-content-removed-step'
 
 export interface AiIngestionPipelineConfig {
     outputs: IngestionOutputs<
@@ -191,6 +192,7 @@ export function createAiIngestionPipeline<
             .pipe(createApplyPersonProcessingRestrictionsStep(eventIngestionRestrictionManager))
             .pipe(createDropOldEventsStep())
             .pipe(createApplyEventFiltersStep(eventFilterManager))
+            .pipe(createWarnAiContentRemovedStep())
             // Cookieless processing rewrites distinct_id; person fetch keys on the
             // final distinct_id, so it must run after this batch step.
             .gather()

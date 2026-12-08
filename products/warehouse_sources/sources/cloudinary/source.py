@@ -104,11 +104,11 @@ class CloudinarySource(ResumableSource[CloudinarySourceConfig, CloudinaryResumeC
             name=ExternalDataSourceType.CLOUDINARY,
             category=DataWarehouseSourceCategory.FILE_STORAGE,
             label="Cloudinary",
-            caption="""Enter your Cloudinary cloud name, API key, and API secret to sync your media library metadata into the PostHog Data warehouse: images, videos, raw files, folders, subfolders, transformations, upload presets, daily usage, and last access reports.
+            caption="""Enter your Cloudinary cloud name, API key, and API secret to sync your media library metadata into the PostHog Data warehouse: images, videos, raw files, folders, subfolders, tags, transformations, upload presets, structured metadata fields and rules, daily usage, last access reports, and people.
 
 Find all three in your Cloudinary console under Settings, then API Keys. The source only reads metadata, so a key with read access is enough. Media files themselves are never downloaded.
 
-Cloudinary limits Admin API calls per hour, 500 on free plans, so a first sync of a large media library can take a while. Subfolders take one call per folder, and usage takes one call per day. Last access reports are an Enterprise feature that Cloudinary turns on by request.""",
+Cloudinary limits Admin API calls per hour, 500 on free plans, so a first sync of a large media library can take a while. Subfolders take one call per folder, and usage takes one call per day. Last access reports are an Enterprise feature that Cloudinary turns on by request. People needs People Search, an Assets Enterprise add-on.""",
             iconPath="/static/services/cloudinary.png",
             docsUrl="https://posthog.com/docs/cdp/sources/cloudinary",
             keywords=["cloudinary.com", "media", "images", "cdn"],

@@ -1,4 +1,5 @@
 from collections import Counter
+from itertools import count
 
 from posthog.hogql import ast
 from posthog.hogql.transforms.trino.query_wrappers import _AggregateFunctionFinder
@@ -44,7 +45,8 @@ def _layered(query: ast.SelectQuery) -> ast.SelectQuery | None:
         total_reads.update(reads)
     if max(total_reads.values(), default=0) < _MIN_SIBLING_READS_TO_LAYER:
         return None
-    if query.where is not None and _sibling_reads(query.where, names) != Counter():
+    layer_names = _unshadowed_layer_names(list(aliases), source_columns)
+    if _reads_block_layering(query, names, layer_names):
         return None
     depths = _alias_depths(aliases, names)
     if depths is None:
@@ -52,18 +54,20 @@ def _layered(query: ast.SelectQuery) -> ast.SelectQuery | None:
     layer_count = max(depths.values()) + 1
     if layer_count * (len(source_columns) + len(aliases)) > _MAX_LAYERED_COLUMNS:
         return None
-    qualifier = _SiblingAliasQualifier(names, source_alias)
+    qualifier = _SiblingAliasQualifier(layer_names, source_alias)
     layer = source
     for depth in range(layer_count):
-        carried = [*source_columns, *(name for name in aliases if depths[name] < depth)]
+        carried = [*source_columns, *(layer_names[name] for name in aliases if depths[name] < depth)]
         layer_select: list[ast.Expr] = [ast.Field(chain=[source_alias, column]) for column in carried]
         layer_select.extend(
-            ast.Alias(alias=name, expr=qualifier.visit(expr)) for name, expr in aliases.items() if depths[name] == depth
+            ast.Alias(alias=layer_names[name], expr=qualifier.visit(expr))
+            for name, expr in aliases.items()
+            if depths[name] == depth
         )
         layer_query = ast.SelectQuery(select=layer_select, select_from=layer, where=query.where if depth == 0 else None)
         layer = ast.JoinExpr(table=layer_query, alias=source_alias)
     query.select = [
-        ast.Alias(alias=expr.alias, expr=ast.Field(chain=[source_alias, expr.alias]))
+        ast.Alias(alias=expr.alias, expr=ast.Field(chain=[source_alias, layer_names[expr.alias]]))
         if isinstance(expr, ast.Alias) and expr.alias in aliases and not expr.hidden
         else qualifier.visit(expr)
         for expr in query.select
@@ -105,11 +109,33 @@ def _subquery_columns(source_type: ast.Type | None) -> list[str] | None:
 def _names_collide(aliases: dict[str, ast.Expr], source_columns: list[str]) -> bool:
     folded_aliases = {name.casefold() for name in aliases}
     folded_columns = {column.casefold() for column in source_columns}
-    return (
-        len(folded_aliases) < len(aliases)
-        or len(folded_columns) < len(source_columns)
-        or not folded_aliases.isdisjoint(folded_columns)
-    )
+    return len(folded_aliases) < len(aliases) or len(folded_columns) < len(source_columns)
+
+
+def _unshadowed_layer_names(aliases: list[str], source_columns: list[str]) -> dict[str, str]:
+    folded_columns = {column.casefold() for column in source_columns}
+    taken = folded_columns | {name.casefold() for name in aliases}
+    layer_names: dict[str, str] = {}
+    for name in aliases:
+        if name.casefold() not in folded_columns:
+            layer_names[name] = name
+            continue
+        layer_name = next(candidate for index in count(1) if (candidate := f"{name}_{index}").casefold() not in taken)
+        taken.add(layer_name.casefold())
+        layer_names[name] = layer_name
+    return layer_names
+
+
+def _reads_block_layering(query: ast.SelectQuery, names: set[str], layer_names: dict[str, str]) -> bool:
+    if query.where is not None and _sibling_reads(query.where, names) != Counter():
+        return True
+    renamed = {name for name, layer_name in layer_names.items() if layer_name != name}
+    if not renamed:
+        return False
+    finder = _RenamedAliasPropertyReadFinder(renamed)
+    for expr in [*query.select, query.where]:
+        finder.visit(expr)
+    return finder.found
 
 
 def _reads_a_property(expr: ast.Expr) -> bool:
@@ -198,16 +224,33 @@ class _SiblingAliasReadFinder(TraversingVisitor):
         return None
 
 
+class _RenamedAliasPropertyReadFinder(TraversingVisitor):
+    def __init__(self, renamed: set[str]) -> None:
+        super().__init__()
+        self.renamed = renamed
+        self.found = False
+
+    def visit(self, node: ast.AST | None) -> None:
+        if isinstance(node, ast.Type):
+            return
+        super().visit(node)
+
+    def visit_field(self, node: ast.Field) -> None:
+        if len(node.chain) > 1 and node.chain[0] in self.renamed:
+            self.found = True
+
+
 class _SiblingAliasQualifier(CloningVisitor):
-    def __init__(self, names: set[str], source_alias: str) -> None:
+    def __init__(self, layer_names: dict[str, str], source_alias: str) -> None:
         super().__init__(clear_types=False)
-        self.names = names
+        self.layer_names = layer_names
+        self.names = set(layer_names)
         self.source_alias = source_alias
 
     def visit_field(self, node: ast.Field) -> ast.Field:
         name = _sibling_alias_read(node, self.names)
         if name is not None:
-            return ast.Field(chain=[self.source_alias, name], start=node.start, end=node.end)
+            return ast.Field(chain=[self.source_alias, self.layer_names[name]], start=node.start, end=node.end)
         return super().visit_field(node)
 
     def visit_select_query(self, node: ast.SelectQuery) -> ast.SelectQuery:

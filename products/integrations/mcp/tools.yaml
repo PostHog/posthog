@@ -102,7 +102,6 @@ tools:
             integration_id:
                 input_schema: DomainConnectSenderIdSchema
                 required: true
-        feature_flag: workflows-email-from-code
     integrations-domain-connect-check-retrieve:
         operation: integrations_domain_connect_check_retrieve
         enabled: true
@@ -119,7 +118,6 @@ tools:
             `supported` is true, use integrations-domain-connect-apply-url-create to get a URL the person approves at
             their DNS host. When it is false, add the records from integrations-email-status-retrieve yourself, or give
             them to the person to add.
-        feature_flag: workflows-email-from-code
     integrations-email-create:
         operation: integrations_create
         enabled: true
@@ -176,7 +174,6 @@ tools:
             config:
                 input_schema: EmailSenderConfigSchema
                 required: true
-        feature_flag: workflows-email-from-code
     integrations-email-status-retrieve:
         operation: integrations_email_status_retrieve
         enabled: true
