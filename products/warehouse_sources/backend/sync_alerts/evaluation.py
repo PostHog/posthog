@@ -12,6 +12,7 @@ Each batch is one team's due checks, so every read here is one query for the who
 
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import field
 from datetime import datetime, timedelta
 from typing import Final
 from uuid import UUID
@@ -56,6 +57,8 @@ from products.alerts_platform.backend.facade.platform_metrics import (
     safe_record,
 )
 from products.alerts_platform.backend.facade.scheduling import is_utc_datetime_blocked, parse_blocked_windows_tuples
+from products.authorization.backend.facade.contracts import Subject
+from products.warehouse_sources.backend.facade.api import allowed_source_ids_for, allowed_table_ids_for
 from products.warehouse_sources.backend.models.external_data_destination import ExternalDataDestination
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
@@ -119,6 +122,7 @@ class _Reading:
     resolved_labels: Mapping[str, dict[str, str]]
     # Open groups that no longer fail only because a sync is running again. They stay open until it ends.
     retrying: frozenset[str] = frozenset()
+    hidden_schema_ids_by_creator: Mapping[int, frozenset[str]] = field(default_factory=dict)
 
 
 def evaluate_warehouse_alert_batch(
@@ -165,8 +169,13 @@ def _observations(source: SourceKind, check: PlatformAlertCheckInput, reading: _
 
     scope = {str(item) for item in config.get("source_ids") or []}
     statuses = FAILED_STATUSES | (BILLING_LIMIT_STATUSES if config.get("include_billing_limits") else frozenset())
+    hidden = reading.hidden_schema_ids_by_creator.get(check.created_by_id or 0, frozenset())
     in_scope = [
-        row for row in reading.failing if row.status in statuses and (not scope or row.group_ids["source"] in scope)
+        row
+        for row in reading.failing
+        if row.status in statuses
+        and (not scope or row.group_ids["source"] in scope)
+        and row.group_ids["schema"] not in hidden
     ]
     if group_by_of(config) == "schema":
         return [
@@ -398,7 +407,28 @@ def _read_sources(team_id: int, checks: Sequence[PlatformAlertCheckInput]) -> _R
         # with its source and table names.
         resolved_labels=_source_labels(team_id, open_keys),
         retrying=_retrying_keys(team_id, resolved),
+        hidden_schema_ids_by_creator=_hidden_schema_ids_by_creator(team_id, checks, schemas),
     )
+
+
+def _hidden_schema_ids_by_creator(
+    team_id: int, checks: Sequence[PlatformAlertCheckInput], schemas: Sequence[ExternalDataSchema]
+) -> dict[int, frozenset[str]]:
+    """The ids of the failing schemas each alert creator may not read, by creator."""
+    source_ids = {schema.source_id for schema in schemas}
+    table_ids = {schema.table_id for schema in schemas if schema.table_id is not None}
+    hidden: dict[int, frozenset[str]] = {}
+    for creator_id in {check.created_by_id for check in checks if check.created_by_id is not None}:
+        subject = Subject(user_id=creator_id)
+        readable_sources = allowed_source_ids_for(team_id, subject, ids=source_ids)
+        readable_tables = allowed_table_ids_for(team_id, subject, ids=table_ids)
+        hidden[creator_id] = frozenset(
+            str(schema.id)
+            for schema in schemas
+            if schema.source_id not in readable_sources
+            or (schema.table_id is not None and schema.table_id not in readable_tables)
+        )
+    return hidden
 
 
 def _secret_values(team_id: int, source_ids: set[UUID]) -> dict[str, frozenset[str]]:

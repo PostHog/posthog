@@ -10,6 +10,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from posthog.models.activity_logging.model_activity import get_current_user
+
 from products.alerts_platform.backend.facade.contracts import (
     GroupingMode,
     InvalidPlatformAlertEdit,
@@ -18,6 +20,8 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceConfigSpec,
     SourceKind,
 )
+from products.authorization.backend.facade.contracts import Subject
+from products.warehouse_sources.backend.facade.api import allowed_source_ids_for
 from products.warehouse_sources.backend.models.external_data_destination import ExternalDataDestination
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.sync_alerts.destinations import (
@@ -106,6 +110,13 @@ def _require_ids_in_team(source_kind: SourceKind, team_id: int, edit: PlatformAl
                 "id", flat=True
             )
         }
+        if (editor := get_current_user()) is not None:
+            found = {
+                str(source_id)
+                for source_id in allowed_source_ids_for(
+                    team_id, Subject(user_id=editor.id), ids=[UUID(source_id) for source_id in found]
+                )
+            }
         noun = "source"
     else:
         ids = {str(item) for item in edit.source_config.get("destination_ids") or []}

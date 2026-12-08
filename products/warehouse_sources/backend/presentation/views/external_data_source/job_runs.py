@@ -15,7 +15,9 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.utils import action
+from posthog.permissions import is_service_auth
 
+from products.warehouse_sources.backend.facade.api import denied_table_ids
 from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSource
 from products.warehouse_sources.backend.facade.source_config import SourceConfigMapResponse
 from products.warehouse_sources.backend.presentation.views.external_data_schema import (
@@ -173,7 +175,7 @@ class ExternalDataSourceJobRunsMixin(base.ExternalDataSourceViewSetBase):
         responses=ExternalDataJobSerializers(many=True),
     )
     @action(methods=["GET"], detail=True, pagination_class=None)
-    def jobs(self, request: Request, *arg: Any, **kwargs: Any):
+    def jobs(self, request: Request, *arg: Any, **kwargs: Any) -> Response:
         instance: ExternalDataSource = self.get_object()
         after = request.query_params.get("after", None)
         before = request.query_params.get("before", None)
@@ -199,6 +201,8 @@ class ExternalDataSourceJobRunsMixin(base.ExternalDataSourceViewSetBase):
 
         if schemas:
             jobs = jobs.filter(schema__name__in=schemas)
+        if not is_service_auth(request):
+            jobs = jobs.exclude(schema__table_id__in=denied_table_ids(instance.team_id, self.user_access_control))
         if after_date:
             jobs = jobs.filter(created_at__gt=after_date)
         if before_date:

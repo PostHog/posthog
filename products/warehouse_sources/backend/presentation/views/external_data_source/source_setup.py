@@ -39,6 +39,7 @@ from products.data_warehouse.backend.facade.api import (
     is_custom_source_ai_builder_enabled_for_team,
 )
 from products.warehouse_sources.backend.facade.api import (
+    denied_table_ids,
     effective_source_status,
     latest_source_error,
     schema_needs_webhook,
@@ -525,7 +526,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         if cached is None:
             schemas = self._prefetched_schemas(instance)
             if schemas is None:
-                schemas = [schema for schema in instance.schemas.exclude(deleted=True) if schema_needs_webhook(schema)]
+                schemas = [schema for schema in self._live_schemas(instance) if schema_needs_webhook(schema)]
             cached = sources_missing_webhook(instance.team_id, schemas)
             instance._webhook_missing_by_source = cached  # type: ignore[attr-defined]
         return cached
@@ -572,11 +573,24 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
     def get_connection_warning(self, instance: ExternalDataSource) -> str | None:
         return getattr(instance, "_connection_warning", None)
 
+    def _hidden_table_ids(self, team_id: int) -> frozenset[UUID]:
+        if self.user_access_control is None:
+            return frozenset()
+        cached: frozenset[UUID] | None = getattr(self, "_cached_hidden_table_ids", None)
+        if cached is None:
+            cached = denied_table_ids(team_id, self.user_access_control)
+            self._cached_hidden_table_ids = cached
+        return cached
+
+    def _live_schemas(self, instance: ExternalDataSource) -> models.QuerySet[ExternalDataSchema]:
+        return instance.schemas.exclude(deleted=True).exclude(table_id__in=self._hidden_table_ids(instance.team_id))
+
     def _prefetched_schemas(self, instance: ExternalDataSource) -> list[ExternalDataSchema] | None:
         prefetched = getattr(instance, "_prefetched_objects_cache", {}).get("schemas")
         if prefetched is None:
             return None
-        return [schema for schema in prefetched if not schema.deleted]
+        hidden = self._hidden_table_ids(instance.team_id)
+        return [schema for schema in prefetched if not schema.deleted and schema.table_id not in hidden]
 
     def _enabled_schemas(self, instance: ExternalDataSource) -> tuple[list[ExternalDataSchema], bool]:
         """The enabled live schemas and whether the source has any live schema at all.
@@ -591,7 +605,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         if prefetched is not None:
             result = ([schema for schema in prefetched if schema.should_sync], bool(prefetched))
         else:
-            live = instance.schemas.exclude(deleted=True)
+            live = self._live_schemas(instance)
             enabled = list(live.filter(should_sync=True).only("status", "should_sync", "latest_error", "updated_at"))
             result = (enabled, bool(enabled) or live.exists())
         instance._enabled_schemas = result  # type: ignore[attr-defined]
@@ -622,11 +636,9 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
 
     @extend_schema_field(serializers.ListField(child=serializers.DictField()))
     def get_schemas(self, instance: ExternalDataSource):
-        prefetched_schemas = getattr(instance, "_prefetched_objects_cache", {}).get("schemas")
-        if prefetched_schemas is not None:
-            schemas = [schema for schema in prefetched_schemas if not schema.deleted]
-        else:
-            schemas = list(instance.schemas.exclude(deleted=True).order_by("name"))
+        schemas = self._prefetched_schemas(instance)
+        if schemas is None:
+            schemas = list(self._live_schemas(instance).order_by("name"))
         if self.context.get(COMPACT_CONTEXT_KEY):
             return ExternalDataSchemaSummarySerializer(
                 schemas,

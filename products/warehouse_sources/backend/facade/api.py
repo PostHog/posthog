@@ -118,6 +118,7 @@ __all__ = [
     "publish_backing_table",
     "record_table_row_count",
     "allowed_table_ids",
+    "allowed_source_ids_for",
     "allowed_table_ids_for",
     "live_table_exists",
     "table_level_descriptions",
@@ -697,6 +698,35 @@ def allowed_table_ids_for(
                 subject=subject,
             )
             for table_id, created_by_id, source_id in rows
+        ]
+    )
+    return frozenset(row[0] for row, ok in zip(rows, allowed, strict=True) if ok)
+
+
+def allowed_source_ids_for(
+    team_id: int, subject: Subject | None, *, action: Action = Action.VIEW, ids: Collection[UUID]
+) -> frozenset[UUID]:
+    """The live sources among ``ids`` that ``subject`` may take ``action`` on, checked through the authorization SDK."""
+    if not ids:
+        return frozenset()
+    rows = list(
+        _ExternalDataSource.objects.filter(team_id=team_id, deleted=False, id__in=ids).values_list(
+            "id", "created_by_id"
+        )
+    )
+    allowed = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.EXTERNAL_DATA_SOURCE,
+                    id=str(source_id),
+                    project_id=team_id,
+                    created_by_id=created_by_id,
+                ),
+                action=action,
+                subject=subject,
+            )
+            for source_id, created_by_id in rows
         ]
     )
     return frozenset(row[0] for row, ok in zip(rows, allowed, strict=True) if ok)

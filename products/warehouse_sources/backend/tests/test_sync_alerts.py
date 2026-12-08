@@ -20,6 +20,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.test.warehouse_access import deny_warehouse_object_to_member
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.alerts.backend.facade.destinations import MAX_DESTINATIONS_PER_ALERT
@@ -44,6 +45,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
 )
 from products.data_warehouse.backend.facade.models import TeamDataWarehouseConfig
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 from products.warehouse_sources.backend.facade.sync_alerts import create_default_failure_alert
 from products.warehouse_sources.backend.models.external_data_destination import ExternalDataDestination
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
@@ -418,6 +420,40 @@ class TestWarehouseAlerts(APIBaseTest):
                 ).total
                 == 0
             )
+
+    def test_a_create_naming_a_source_the_member_cannot_read_is_refused(self) -> None:
+        source = self._source()
+        deny_warehouse_object_to_member(
+            self.organization, self.team, self.user, resource="external_data_source", resource_id=str(source.id)
+        )
+
+        response = self._create_on_the_platform(
+            {
+                "source_kind": "warehouse_source",
+                "name": "Sync failures",
+                "source_config": {"group_by": "source", "source_ids": [str(source.id)]},
+                "grouping": {"mode": "by_result_labels", "keys": ["source_id"]},
+            }
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "source_config"
+
+    def test_a_source_check_leaves_out_a_table_its_creator_cannot_read(self) -> None:
+        source = self._source()
+        visible = self._schema(source, "charges", Status.FAILED)
+        table = DataWarehouseTable.objects.create(
+            team=self.team, name="refunds", format="Parquet", url_pattern="s3://bucket/x", external_data_source=source
+        )
+        self._schema(source, "refunds", Status.FAILED, table=table)
+        deny_warehouse_object_to_member(
+            self.organization, self.team, self.user, resource="warehouse_table", resource_id=str(table.id)
+        )
+        self._alert(SourceKind.WAREHOUSE_SOURCE, {"group_by": "schema"}, "schema_id")
+
+        outcome = self._only_outcome(self._evaluate(SourceKind.WAREHOUSE_SOURCE))
+
+        assert [group.grouping_key for group in outcome.groups] == [str(visible.id)]
 
     def test_an_edit_naming_a_destination_of_another_project_changes_nothing(self) -> None:
         other = self._destination(

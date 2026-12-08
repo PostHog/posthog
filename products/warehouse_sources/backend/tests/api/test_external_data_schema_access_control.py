@@ -11,7 +11,12 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseTable,
+    ExternalDataJob,
+    ExternalDataSchema,
+    ExternalDataSource,
+)
 
 
 @pytest.mark.ee
@@ -184,6 +189,43 @@ class TestExternalDataSchemaAccessControl(APIBaseTest):
         # Deleting the source deletes every table it synced, so the same lock blocks it.
         self.assertEqual(self.client.delete(f"{source_base}/").status_code, status.HTTP_403_FORBIDDEN)
         self.assertFalse(ExternalDataSource.objects.get(id=self.source.id).deleted)
+
+    def test_source_details_leave_out_a_table_the_member_cannot_read(self):
+        readable_table = DataWarehouseTable.objects.create(
+            name="Invoices",
+            format=DataWarehouseTable.TableFormat.Parquet,
+            team=self.team,
+            external_data_source=self.source,
+            columns={"id": {"clickhouse": "Int32", "hogql": "integer", "valid": True}},
+        )
+        readable = ExternalDataSchema.objects.create(
+            name="Invoices",
+            team_id=self.team.pk,
+            source_id=self.source.id,
+            table=readable_table,
+            should_sync=True,
+            status=ExternalDataSchema.Status.COMPLETED,
+        )
+        self.schema.should_sync = True
+        self.schema.status = ExternalDataSchema.Status.FAILED
+        self.schema.latest_error = "Customers sync failed"
+        self.schema.save()
+        for schema in (self.schema, readable):
+            ExternalDataJob.objects.create(
+                team=self.team, pipeline=self.source, schema=schema, status=ExternalDataJob.Status.COMPLETED
+            )
+        self._grant(self.editor_user, "external_data_source", None, "viewer")
+        self._grant(self.editor_user, "warehouse_table", str(self.table.id), "none")
+        self.client.force_login(self.editor_user)
+        source_url = f"/api/environments/{self.team.pk}/external_data_sources/{self.source.id}/"
+
+        detail = self.client.get(source_url).json()
+        jobs = self.client.get(f"{source_url}jobs/").json()
+
+        self.assertEqual([row["id"] for row in detail["schemas"]], [str(readable.id)])
+        self.assertIsNone(detail["latest_error"])
+        self.assertEqual(detail["status"], ExternalDataSchema.Status.COMPLETED)
+        self.assertEqual([job["schema"]["id"] for job in jobs], [str(readable.id)])
 
     def test_source_wide_sync_allowed_without_locked_tables(self):
         # The guard above must not break the ordinary case.
