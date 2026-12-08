@@ -1264,7 +1264,7 @@ class ExternalDataDestinationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
                 source_secrets[source_id] = source_helpers.get_error_redaction_values(
                     job.pipeline, source_inputs.get(job.pipeline_id)
                 )
-            secrets = source_secrets[source_id].union(
+            destination_secrets: frozenset[str] = frozenset().union(
                 *(
                     integration_secrets.get(named.integration_id, frozenset())
                     for named in named_destinations
@@ -1274,7 +1274,11 @@ class ExternalDataDestinationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
             if any(named.integration_id in unreadable_integration_ids for named in named_destinations):
                 error: str | None = UNREADABLE_CREDENTIALS_ERROR
             else:
-                error = source_helpers.redact_error_message(_delivery_error_detail(reason, destination.name), secrets)
+                error = source_helpers.redact_error_message(
+                    _delivery_error_detail(reason, destination.name),
+                    source_secrets[source_id],
+                    masked_anywhere=destination_secrets,
+                )
             results.append(
                 {
                     "job_id": job.id,
