@@ -14,7 +14,7 @@ export interface scannerRailLogicActions {
         onlyMine: boolean
     }
     setSort: (sort: ScannerRailSort) => {
-        sort: ScannerRailSort
+        sort: 'name' | 'newest' | 'observations' | 'oldest'
     }
 }
 
