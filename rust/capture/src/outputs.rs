@@ -219,7 +219,10 @@ impl OutputRegistry {
     ///
     /// Callers record `capture_event_batch_size` themselves: batch size is a
     /// property of the request, not of the output it lands on.
-    pub async fn publish(&self, events: Vec<ProcessedEvent>) -> Result<(), CaptureError> {
+    pub async fn publish(&self, mut events: Vec<ProcessedEvent>) -> Result<(), CaptureError> {
+        for item in &mut events {
+            crate::ai_redaction::redact_event_data(&item.event.event, &mut item.event.data);
+        }
         self.output.publish_events(events).await
     }
 
