@@ -214,7 +214,9 @@ tools:
             Use `expected_output` for the user-authored target and `source_output` for an actual output copied from a
             trace. Supply a case-sensitive `client_item_id` for safe retries. An identical retry returns the existing
             item. A different payload or an archived matching item returns a conflict. Restore archived items
-            explicitly. For trace provenance, provide `source_trace_id` and `source_timestamp` together;
+            explicitly. On a `client_item_id_conflict`, do not resend with the same ID: read the item named by
+            `current_item_id`, then update it or use a new ID. On `limit_reached` the dataset is full, so stop and
+            tell the user, because a retry cannot succeed. For trace provenance, provide `source_trace_id` and `source_timestamp` together;
             `source_event_id` is optional.
         feature_flag: llm-analytics-datasets
         response:
@@ -299,7 +301,9 @@ tools:
         title: Update dataset item
         description: >
             Update an active item by stable item ID. Pass its current version as `base_version` to prevent a stale
-            write. Each update creates a new immutable item version and dataset revision. Only `input`,
+            write. On a `stale_version` conflict, read the item again with `llma-dataset-item-get`, reapply your
+            change, and retry once with its current version as `base_version`. Each update creates a new immutable
+            item version and dataset revision. Only `input`,
             `expected_output`, and `metadata` are editable; source fields remain unchanged.
         feature_flag: llm-analytics-datasets
         response:
