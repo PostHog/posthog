@@ -1271,6 +1271,8 @@ class _Recommender:
         return recommendations
 
     def _blocked_keywords(self) -> list[MarketingAnalyticsRecommendation]:
+        if not self.inputs.active_keywords:
+            return []
         # Every match type needs all of a negative's words in the keyword, so indexing by first word skips none.
         negatives: dict[str, dict[str, list[tuple[int, NegativeKeyword, tuple[str, ...]]]]] = defaultdict(
             lambda: defaultdict(list)
