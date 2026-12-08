@@ -22,6 +22,7 @@ from products.data_modeling.backend.logic.connection_models import (
     materialize_on_connection,
 )
 from products.data_modeling.backend.logic.saved_query_deletion import delete_saved_query
+from products.data_modeling.backend.logic.view_column_refresh import refresh_view_columns
 from products.data_modeling.backend.temporal.activities import MaterializeViewInputs, materialize_view_activity
 from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
 from products.data_warehouse.backend.facade.api import upsert_direct_postgres_table
@@ -411,3 +412,47 @@ async def test_a_connection_that_does_not_allow_builds_fails_without_retrying(
         await _materialize(activity_environment, ateam, adag, ajob, node)
 
     assert not _built_table_exists(node)
+
+
+def _int_columns(*names: str) -> dict[str, dict]:
+    return {name: {"hogql": "IntegerDatabaseField", "clickhouse": "Int32", "valid": True} for name in names}
+
+
+async def test_a_view_that_reads_a_connection_view_picks_up_its_new_columns(ateam, adag, shop_schema):
+    settings_dict = django_connection.settings_dict
+    upstream, source = await _connection_view(
+        ateam,
+        adag,
+        shop_schema,
+        settings_dict["USER"],
+        settings_dict["PASSWORD"],
+        query="SELECT id, amount FROM orders",
+    )
+
+    def refresh_after_the_upstream_view_gains_a_column() -> tuple[set[uuid.UUID], DataWarehouseSavedQuery]:
+        downstream = DataWarehouseSavedQuery.objects.create(
+            team=ateam,
+            name=f"downstream_{uuid.uuid4().hex[:8]}",
+            query={"kind": "HogQLQuery", "query": f"SELECT * FROM {upstream.name}", "connectionId": str(source.pk)},
+            columns=_int_columns("id", "amount"),
+        )
+        DataWarehouseSavedQuery.objects.filter(pk=_view_id(upstream)).update(
+            query={
+                "kind": "HogQLQuery",
+                "query": "SELECT id, amount, customer_id FROM orders",
+                "connectionId": str(source.pk),
+            },
+            columns=_int_columns("id", "amount", "customer_id"),
+        )
+        with patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG,
+        ):
+            changed = refresh_view_columns(ateam, [downstream.id], None)
+        downstream.refresh_from_db()
+        return changed, downstream
+
+    changed, downstream = await database_sync_to_async(refresh_after_the_upstream_view_gains_a_column)()
+
+    assert changed == {downstream.id}
+    assert set(downstream.columns or {}) == {"id", "amount", "customer_id"}

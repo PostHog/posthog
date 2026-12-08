@@ -16,6 +16,7 @@ from posthog.uuidt import UUIDT
 
 from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.data_modeling.backend.logic.connection_models import connection_view_columns
 from products.data_modeling.backend.logic.saved_query_reads import (
     allowed_saved_query_ids,
     downstream_saved_query_ids,
@@ -45,17 +46,19 @@ def refresh_view_columns(team: "Team", saved_query_ids: Collection[UUID | str], 
         .exclude(deleted=True)
     }
     changed: set[UUID] = set()
-    database: Database | None = None
+    databases: dict[str | None, Database] = {}
     for view_id in saved_query_ids_upstream_first(team.pk, set(views)):
-        if database is None:
-            database = _inference_database(views[view_id], user)
+        view = views[view_id]
+        connection_id = _connection_id(view)
+        database = databases.get(connection_id) or _inference_database(view, user, connection_id)
         if database is None:
             continue
-        outcome = _refresh_columns(views[view_id], user, database)
+        databases[connection_id] = database
+        outcome = _refresh_columns(view, user, database, connection_id)
         if outcome is _ColumnRefresh.SAVED:
             changed.add(view_id)
         if outcome is not _ColumnRefresh.KEPT:
-            database = None
+            del databases[connection_id]
     return changed
 
 
@@ -87,9 +90,18 @@ def _infers_masked_columns(team: "Team", user: "User | None") -> bool:
     return bool(get_restricted_properties_with_group_type_index_for_team(user=user, team_id=team.pk))
 
 
-def _inference_database(view: DataWarehouseSavedQuery, user: "User | None") -> Database | None:
+def _connection_id(view: DataWarehouseSavedQuery) -> str | None:
+    engine = view.engine
+    return engine.connection_id if engine.is_connection_model else None
+
+
+def _inference_database(
+    view: DataWarehouseSavedQuery, user: "User | None", connection_id: str | None
+) -> Database | None:
     try:
-        return Database.create_for(team=view.team, user=user, bypass_warehouse_access_control=user is None)
+        return Database.create_for(
+            team=view.team, user=user, connection_id=connection_id, bypass_warehouse_access_control=user is None
+        )
     except Exception:
         logger.warning("view_column_refresh_failed", team_id=view.team_id, saved_query_id=str(view.id), exc_info=True)
         return None
@@ -101,22 +113,26 @@ class _ColumnRefresh(Enum):
     SUPERSEDED = auto()
 
 
-def _refresh_columns(view: DataWarehouseSavedQuery, user: "User | None", database: Database) -> _ColumnRefresh:
+def _refresh_columns(
+    view: DataWarehouseSavedQuery, user: "User | None", database: Database, connection_id: str | None
+) -> _ColumnRefresh:
     with tracer.start_as_current_span(
         "view_column_refresh.view", attributes={"saved_query_id": str(view.id)}
     ) as view_span:
-        outcome = _infer_and_store_columns(view, user, database)
+        outcome = _infer_and_store_columns(view, user, database, connection_id)
         view_span.set_attribute("columns_changed", outcome is _ColumnRefresh.SAVED)
         return outcome
 
 
-def _infer_and_store_columns(view: DataWarehouseSavedQuery, user: "User | None", database: Database) -> _ColumnRefresh:
+def _infer_and_store_columns(
+    view: DataWarehouseSavedQuery, user: "User | None", database: Database, connection_id: str | None
+) -> _ColumnRefresh:
     # Inference uses the team's default modifiers, so a materialized upstream view is read from its backing table.
     # A query with useMaterializedViews=False reads that view's SQL instead. When the SQL changed and the view has
     # not materialized again, such a query can still fail on stale columns after this refresh. The refresh that
     # runs when materialization publishes the new backing table fixes it.
     try:
-        columns = view.get_columns(user=user, bypass_warehouse_access_control=user is None, database=database)
+        columns = _infer_columns(view, user, database, connection_id)
     except ConcurrencyLimitExceeded:
         raise
     except Exception:
@@ -128,6 +144,14 @@ def _infer_and_store_columns(view: DataWarehouseSavedQuery, user: "User | None",
 
     view.set_columns(columns)
     return _ColumnRefresh.SAVED if _save_columns_unless_query_changed(view) else _ColumnRefresh.SUPERSEDED
+
+
+def _infer_columns(
+    view: DataWarehouseSavedQuery, user: "User | None", database: Database, connection_id: str | None
+) -> dict[str, dict]:
+    if connection_id is not None:
+        return connection_view_columns(view, connection_id, user=user, database=database)
+    return view.get_columns(user=user, bypass_warehouse_access_control=user is None, database=database)
 
 
 def _save_columns_unless_query_changed(view: DataWarehouseSavedQuery) -> bool:

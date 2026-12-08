@@ -13,6 +13,7 @@ from psycopg import sql
 from posthog.hogql import ast
 from posthog.hogql.direct_connection import get_direct_connection_source_none_or_raise
 from posthog.hogql.direct_sql.compile import DirectCompilation, compile_for_connection
+from posthog.hogql.direct_sql.pgwire import postgres_oid_to_clickhouse_type
 from posthog.hogql.direct_sql.postgres_adapter import PostgresAdapter
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.parser import parse_select
@@ -39,6 +40,7 @@ from products.data_modeling.backend.logic.saved_query_dag_sync import link_table
 from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, upsert_direct_postgres_table
 from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_SCHEMA_OPTION, DIRECT_POSTGRES_TABLE_OPTION
 from products.warehouse_sources.backend.facade.api import discard_backing_table
+from products.warehouse_sources.backend.facade.hogql import hogql_type_name_for_clickhouse_type
 from products.warehouse_sources.backend.facade.models import postgres_columns_to_dwh_columns
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceAccessMethod
 
@@ -59,6 +61,7 @@ INCREMENT_STAGE_TABLE = "posthog_increment"
 POSTGRES_IDENTIFIER_MAX_BYTES = 63
 BUILD_STATEMENT_TIMEOUT_MS = 15 * 60 * 1000
 DROP_STATEMENT_TIMEOUT_MS = 30 * 1000
+COLUMN_PROBE_STATEMENT_TIMEOUT_MS = 30 * 1000
 SWAP_LOCK_TIMEOUT = "5s"
 SWAP_ATTEMPTS = 3
 TABLE_MISSING_REASON = "table missing"
@@ -124,6 +127,31 @@ def compile_connection_view(
     return compile_for_connection(
         team, hogql, connection_id, user=user, connection_metadata=source.connection_metadata, database=database
     )
+
+
+def connection_view_columns(
+    saved_query: "DataWarehouseSavedQuery", connection_id: str, *, user: "User | None", database: "Database"
+) -> dict[str, dict[str, Any]]:
+    """The stored columns of a view on a connection, read from the connection without reading any row."""
+    team = saved_query.team
+    source = _postgres_connection(team, connection_id, user=user)
+    compiled = compile_for_connection(
+        team,
+        saved_query.sql,
+        connection_id,
+        user=user,
+        connection_metadata=source.connection_metadata,
+        database=database,
+    )
+    with PostgresAdapter().open_connection(
+        source, team, read_only=True, statement_timeout_ms=COLUMN_PROBE_STATEMENT_TIMEOUT_MS
+    ) as connection:
+        query_columns = _query_columns(connection, compiled)
+    return {name: _stored_column(postgres_oid_to_clickhouse_type(type_code)) for name, type_code in query_columns}
+
+
+def _stored_column(clickhouse_type: str) -> dict[str, Any]:
+    return {"hogql": hogql_type_name_for_clickhouse_type(clickhouse_type), "clickhouse": clickhouse_type, "valid": True}
 
 
 def assert_user_can_build_on_connection(saved_query: "DataWarehouseSavedQuery", user: "User") -> None:
