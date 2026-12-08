@@ -117,6 +117,8 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
     _tile_dashboard_id: int | None = None
     _provenance: MetricQueryProvenanceContract | None = None
     _shadow: MetricQueryShadowCheck | None = None
+    # An anonymous share viewer has no access of their own, so a share shows only what its creator can see.
+    shared_link_checks_creator_access = True
 
     def validate_query_runner_access(self, user: "User") -> bool:
         user_access_control = UserAccessControl(user=user, team=self.team)
@@ -147,6 +149,11 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         # renders); broaden for is_anonymous.
         user = cast("Optional[User | SharedLinkUser]", self.user)
         if user is not None and not user.is_anonymous:
+            return
+        creator = user.creator() if isinstance(user, SharedLinkUser) else None
+        if creator is not None:
+            # The creator's metrics RBAC and source access apply too, not only the Snuffle flag.
+            self.validate_query_runner_access(creator)
             return
         distinct_id = str(getattr(user, "distinct_id", None) or f"shared-viewer-{self.team.pk}")
         # A team can have metrics without Snuffle, so a PromQL insight checks the Snuffle flag on every run.
