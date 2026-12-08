@@ -296,6 +296,13 @@ class EvaluationBackfillEstimateSerializer(serializers.Serializer):
             "total_units unless rerun_existing is set."
         )
     )
+    unit_ids_missing = serializers.BooleanField(
+        help_text=(
+            "True when the window has generations but none carries the id a session evaluation groups by, "
+            "$ai_session_id, so total_units is 0 because there are no sessions to evaluate. "
+            "Always false for generation and trace evaluations."
+        )
+    )
     unit = serializers.ChoiceField(
         choices=EvaluationTarget.choices,
         help_text="What one unit is: a generation, a trace, or a session.",
@@ -546,6 +553,7 @@ class EvaluationBackfillViewSet(
                 window_start=window_start,
                 window_end=window_end,
                 rerun_existing=rerun_existing,
+                report_unit_ids_missing=True,
             )
         except BaseHogQLError as error:
             raise self._condition_rejected(evaluation, error)
@@ -585,6 +593,7 @@ class EvaluationBackfillViewSet(
             {
                 "total_units": scope.to_evaluate,
                 "already_evaluated_units": scope.already_judged,
+                "unit_ids_missing": scope.unit_ids_missing,
                 "unit": evaluation.target,
                 "window_start": window.start,
                 "window_end": window.end,
@@ -677,6 +686,11 @@ class EvaluationBackfillViewSet(
         conditions = self._conditions(evaluation, data)
         rerun_existing = data["rerun_existing"]
         scope = self._count(evaluation, conditions, window.start, window.end, rerun_existing)
+        if scope.unit_ids_missing:
+            raise ValidationError(
+                "No generations in this range have an $ai_session_id, so there are no sessions to evaluate. "
+                "Send $ai_session_id with each generation to use a session evaluation."
+            )
         if scope.to_evaluate == 0:
             raise ValidationError(
                 f"Every {evaluation.target} in this range already has a result."
