@@ -1696,6 +1696,37 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         version = EndpointVersion.objects.get(endpoint__name="cohort-members", endpoint__team=self.team, version=1)
         assert (version.saved_query is not None) == (expected_status == status.HTTP_200_OK)
 
+    def test_metadata_edit_of_a_materialized_endpoint_is_not_gated_on_its_cohorts(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        cohort = Cohort.objects.create(team=self.team, name="Members", is_static=True)
+        self.client.post(
+            f"/api/environments/{self.team.id}/endpoints/",
+            {
+                "name": "cohort-members",
+                "query": {
+                    "kind": "HogQLQuery",
+                    "query": f"SELECT person_id FROM static_cohort_people WHERE cohort_id = {cohort.pk}",
+                },
+            },
+            format="json",
+        )
+        materialized = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/cohort-members/", {"is_materialized": True}, format="json"
+        )
+        assert materialized.status_code == status.HTTP_200_OK, materialized.json()
+        AccessControl.objects.create(team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none")
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/cohort-members/", {"description": "Updated"}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
     def test_create_does_not_auto_materialize(self):
         endpoint_data = self._create_endpoint_with_variables("no-auto-mat")
 

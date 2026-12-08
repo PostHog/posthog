@@ -112,16 +112,19 @@ Notices never name a cohort the user can't read or give its ID.
 The creator of a cohort keeps access to it, and org admins may query every cohort.
 Unlike system tables, cohort membership fails open: a query with no user (cohort calculation, or a caller that forgets to pass the user), a shared link (`SharedLinkUser`), or a project secret API key (`SyntheticUser`) reads every cohort.
 So the save-time gates (`denied_query_resources`) deny `cohort` when a query reads the members of a cohort that the publisher can't read.
-A query reads them when it names a hidden cohort by id, names it by a name that any hidden cohort has, references a cohort that inlining may expand and whose definition reads a hidden cohort, or names a membership table while some cohort is hidden from the publisher.
+A query reads them when it names a hidden cohort by id, names it by a name that any hidden cohort has, references a cohort that inlining may expand and whose definition reads a hidden cohort, or names `raw_cohort_people`, `static_cohort_people` or `cohort_people` while some cohort is hidden from the publisher.
 Inlining may expand a cohort whenever the query's `inlineCohortCalculation` mode and the `inline-cohort-calculation` flag allow it, whatever the cohort's calculation speed, because a reader who compiles the query later can find the cohort fast enough.
 This counts even when the publisher's own compile reads the cohort's stored rows.
 A HogQL filter in such a definition, including an event filter of a behavioral filter, counts as a read of every cohort when it contains `IN COHORT`, `NOT IN COHORT` or a subquery, or doesn't parse, because the scan can't follow what it reads (`HogQLContext.inlined_hogql_may_read_cohort_membership`).
+A behavioral filter on an action compiles the action's step filters into the definition, so the cohort filters and HogQL filters of those steps count the same way.
 `find_cohort` and `inline_cohort_query` record the hidden cohorts in `HogQLContext.hidden_cohort_ids`, and the resolver records a membership table that the query text or the body of a view that isn't materialized names.
 Code that reads membership for a cohort reference sets `JoinExpr.cohort_reference_read` with `mark_cohort_reference_reads`, and the resolver doesn't record a marked join.
 A new membership read that code generates must be marked, or the gates refuse every query that uses it for a member with any cohort restriction.
 A dashboard's filters and tile overrides apply to every tile, so the dashboard save and share gates also deny `cohort` for a cohort property filter or a cohort breakdown in them that reads a hidden cohort, and for the team's test account filters when a filter set turns on `filterTestAccounts` (`table_blocking_property_filters` with `check_cohorts`).
+These gates read the filters through `DashboardFilter`, as the render does, so a cohort id that it coerces, such as `123.0`, counts as that cohort.
 So a test account filter on a cohort that a member can't read stops that member from sharing an insight or dashboard that filters out test accounts.
 A shared or subscribed dashboard renders its SQL tiles with the dashboard's saved variable values, so the share gate, the add-insight gate and the insight query gate check each tile query with those values applied, and saving new variable values on such a dashboard checks every tile.
+A subscription that delivers only some tiles, or is paused, counts for the variables checks, because its delivery applies the variables to each tile it renders.
 A materialization run compiles a view's query with no user, so its table holds the members of every cohort the query reads.
 So `assert_user_can_read_sql` (`posthog/rbac/query_access.py`), which every materialize, run and cadence request calls, refuses a query that reads a hidden cohort by the rules above.
 The check compiles with the team's query modifiers, as the run does, so a team that forces cohort inlining is checked as inlining.

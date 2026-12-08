@@ -44,6 +44,7 @@ _CONTEXT_FIELDS_THE_SERVICE_OWNS = frozenset(
         "directly_read_ids",
         "hidden_cohort_ids",
         "reads_cohort_membership_directly",
+        "inlined_hogql_may_read_cohort_membership",
         "access_control_restricted_resources",
         "information_schema_introspection",
         "system_integrations_rows",

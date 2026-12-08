@@ -24,7 +24,7 @@ from posthog.hogql.escape_sql import backquote_escape_chars_map
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
 from posthog.api.query_access_check import denied_query_resources
 from posthog.constants import AvailableFeature
-from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_variables_to_dict
+from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_variables_to_dict, dashboard_filter_from_dict
 from posthog.models import Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
 
@@ -36,6 +36,7 @@ from products.product_analytics.backend.facade.contracts import InsightVariableD
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.api import (
     dashboard_has_active_full_subscription,
+    dashboard_ids_with_subscriptions,
     insight_has_active_subscription,
 )
 
@@ -60,6 +61,16 @@ def dashboard_shared_or_subscribed(dashboard: GatedDashboard) -> str | None:
     if is_publicly_shared(dashboard):
         return "publicly shared"
     if dashboard_has_active_full_subscription(dashboard.id):
+        return "delivered by a subscription"
+    return None
+
+
+def dashboard_shared_or_delivered(dashboard: GatedDashboard) -> str | None:
+    """Like `dashboard_shared_or_subscribed`, but a subscription that delivers only some tiles, or is paused,
+    counts too. Its delivery applies the dashboard's variables to each tile it renders."""
+    if is_publicly_shared(dashboard):
+        return "publicly shared"
+    if dashboard_ids_with_subscriptions([dashboard.id]):
         return "delivered by a subscription"
     return None
 
@@ -102,13 +113,17 @@ def insight_query_access_error(
         for tile in insight.dashboard_tiles.exclude(deleted=True)
         .filter(dashboard__deleted=False)
         .select_related("dashboard")
-        if tile.dashboard.variables and dashboard_shared_or_subscribed(tile.dashboard)
+        if tile.dashboard.variables and dashboard_shared_or_delivered(tile.dashboard)
     ]
     queries = [query]
     if variable_sets:
         team_variables = insight_variables_for_team(insight.team_id)
         for variables in variable_sets:
-            queries += _as_dashboard_renders([query], variables, insight.team, team_variables)
+            queries += [
+                render
+                for render in _as_dashboard_renders([query], variables, insight.team, team_variables)
+                if render not in queries
+            ]
     denied_resources = denied_query_resources(user, insight.team, queries)
     if not denied_resources:
         return None
@@ -140,7 +155,9 @@ def check_can_add_insight_to_dashboard(
     control entitlement, or the editor is an org admin."""
     if not isinstance(query, dict):
         return
-    denial = _dashboard_render_denial(user, dashboard, lambda: [query], dashboard.variables, user_access_control)
+    denial = _dashboard_render_denial(
+        user, dashboard, lambda: [query], dashboard.variables, user_access_control, dashboard_shared_or_subscribed
+    )
     if denial is not None:
         raise serializers.ValidationError(
             f"Can't add this insight: you don't have access to {denial.denied_names}, and this dashboard is {denial.exposure}."
@@ -151,10 +168,15 @@ def check_can_save_dashboard_variables(
     user: User, dashboard: GatedDashboard, variables: Any, user_access_control: UserAccessControl | None = None
 ) -> None:
     """Raise if the dashboard's tiles, rendered with these variable values, read what the editor can't, while the
-    dashboard is shared or delivered by a subscription. No-op in the cases `check_can_add_insight_to_dashboard`
-    skips."""
+    dashboard is shared or delivered by any subscription. No-op when the org lacks the access control entitlement
+    or the editor is an org admin."""
     denial = _dashboard_render_denial(
-        user, dashboard, lambda: _dashboard_tile_queries(dashboard), variables, user_access_control
+        user,
+        dashboard,
+        lambda: _dashboard_tile_queries(dashboard),
+        variables,
+        user_access_control,
+        dashboard_shared_or_delivered,
     )
     if denial is not None:
         raise serializers.ValidationError(
@@ -174,9 +196,11 @@ def _dashboard_render_denial(
     queries: Callable[[], list[dict[str, Any]]],
     variables: Any,
     user_access_control: UserAccessControl | None,
+    exposure_of: Callable[[GatedDashboard], str | None],
 ) -> "_DashboardDenial | None":
     """Why the dashboard may not show the queries rendered with these variable values: the editor can't read what
-    they read, and the dashboard is shared or subscribed. None when the check doesn't apply or passes."""
+    they read, and `exposure_of` names how the dashboard reaches readers. None when the check doesn't apply or
+    passes."""
     team = _dashboard_team(dashboard)
     if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return None
@@ -184,7 +208,7 @@ def _dashboard_render_denial(
     # org admins have full access, so skip the gate for a faster write
     if uac.is_organization_admin:
         return None
-    exposure = dashboard_shared_or_subscribed(dashboard)
+    exposure = exposure_of(dashboard)
     if exposure is None:
         return None
     denied_resources = denied_query_resources(user, team, _as_dashboard_renders(queries(), variables, team))
@@ -270,6 +294,11 @@ def dashboard_filter_leaves(filters: Any, test_account_filters: Any = None) -> l
     since the check cannot classify it."""
     if not isinstance(filters, dict):
         return []
+    try:
+        # The render parses the filters with `DashboardFilter`, which coerces a cohort id such as 123.0 to 123.
+        filters = dashboard_filter_from_dict(filters).model_dump(mode="json", exclude_none=True)
+    except (PydanticValidationError, ValueError, TypeError):
+        pass
     leaves = _property_leaves(filters.get("properties"))
     if _filters_test_accounts(filters.get("filterTestAccounts")):
         leaves += _property_leaves(test_account_filters)

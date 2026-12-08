@@ -1,4 +1,5 @@
 import datetime
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Optional
 
 from django.utils import timezone
@@ -125,11 +126,22 @@ def inline_cohort_query(
 def _hidden_cohorts_read_inline(cohort_id: int, context: HogQLContext) -> "InlineCohortReads":
     """The cohorts the user can't read that the cohort's inlined definition reads. A reader who can read every cohort
     inlines the definition, and the stored members of a hidden cohort then reach that reader unguarded."""
+    from products.actions.backend.facade.api import get_actions
     from products.cohorts.backend.facade.api import InlineCohortReads, cohort_ids_read_inline
 
     if not readable_cohorts(context).restricts:
         return InlineCohortReads(expanded=frozenset(), stored=frozenset())
-    reads = cohort_ids_read_inline(project_id=context.project_id, cohort_id=cohort_id)
+
+    def action_step_filters(action_ids: Collection[int]) -> list[list[Mapping[str, object]]]:
+        return [
+            [f for f in step.properties or [] if isinstance(f, dict)]
+            for action in get_actions(action_ids=action_ids, project_id=context.project_id)
+            for step in action.steps
+        ]
+
+    reads = cohort_ids_read_inline(
+        project_id=context.project_id, cohort_id=cohort_id, action_step_filters=action_step_filters
+    )
     return InlineCohortReads(
         expanded=frozenset(i for i in reads.expanded if not can_read_cohort(context, i)),
         stored=frozenset(i for i in reads.stored if not can_read_cohort(context, i)),

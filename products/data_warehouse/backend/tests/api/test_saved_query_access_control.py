@@ -666,6 +666,15 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
 
         assert response.status_code != status.HTTP_403_FORBIDDEN, response.content
 
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
+    def test_materialize_is_allowed_for_a_readable_cohort_while_another_is_hidden(self, _flag):
+        visible = Cohort.objects.create(team=self.team, name="Visible", is_static=True)
+        view = self._view(f"SELECT id FROM persons WHERE id IN COHORT {visible.pk}")
+
+        response = self.client.post(f"{self._url(view)}/materialize/")
+
+        assert response.status_code != status.HTTP_403_FORBIDDEN, response.content
+
 
 @pytest.mark.ee
 @patch("posthoganalytics.feature_enabled", new=Mock(return_value=True))

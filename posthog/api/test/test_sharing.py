@@ -42,6 +42,7 @@ from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG, deny_wa
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
+from products.actions.backend.facade.testing import create_action
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.cohorts.backend.models.cohort import Cohort
 from products.dashboards.backend.access import DashboardAccessMethod
@@ -2563,7 +2564,9 @@ class TestSharingPublishGate(APIBaseTest):
     def test_grouped_property_filters_are_leaves(self, _name: str, group):
         leaf = {"type": "cohort", "key": "id", "value": 1}
 
-        assert dashboard_filter_leaves({"properties": group(leaf)}) == [leaf]
+        leaves = dashboard_filter_leaves({"properties": group(leaf)})
+
+        assert [{key: found.get(key) for key in leaf} for found in leaves] == [leaf]
 
     @parameterized.expand([("dashboard_filters",), ("tile_overrides",)])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
@@ -3305,6 +3308,35 @@ class TestCohortPublishGate(APIBaseTest):
         )
         return self._slow_cohort_query(outer)
 
+    def _slow_cohort_on_action(self, step_properties: list[dict[str, Any]]) -> dict[str, Any]:
+        action = create_action(
+            team=self.team, name="Filtered pageview", steps_json=[{"event": "$pageview", "properties": step_properties}]
+        )
+        outer = Cohort.objects.create(
+            team=self.team,
+            name="Performed the action",
+            groups=[
+                {
+                    "properties": [
+                        {
+                            "key": action.id,
+                            "type": "behavioral",
+                            "value": "performed_event",
+                            "event_type": "actions",
+                            "time_value": 30,
+                            "time_interval": "day",
+                        }
+                    ]
+                }
+            ],
+        )
+        return self._slow_cohort_query(outer)
+
+    def _slow_cohort_with_hogql_filter(self, hogql: str) -> Cohort:
+        return Cohort.objects.create(
+            team=self.team, name="HogQL filter", groups=[{"properties": [{"type": "hogql", "key": hogql}]}]
+        )
+
     def _slow_cohort_query(self, outer: Cohort) -> dict[str, Any]:
         patcher = patch("posthog.hogql.functions.cohort._is_cohort_fast_enough_to_inline", return_value=False)
         patcher.start()
@@ -3422,6 +3454,33 @@ class TestCohortPublishGate(APIBaseTest):
                 [],
             ),
             (
+                "too_slow_to_inline_with_hidden_read_in_a_top_level_hogql_filter",
+                lambda t: t._slow_cohort_query(t._slow_cohort_with_hogql_filter(f"person_id IN COHORT {t.hidden.pk}")),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_hidden_read_in_a_nested_cohorts_hogql_filter",
+                lambda t: t._slow_outer_cohort_query(
+                    t._slow_cohort_with_hogql_filter(f"person_id IN COHORT {t.hidden.pk}")
+                ),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_hidden_cohort_in_an_action_step",
+                lambda t: t._slow_cohort_on_action([{"type": "cohort", "key": "id", "value": t.hidden.pk}]),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_hidden_read_in_an_action_step_hogql_filter",
+                lambda t: t._slow_cohort_on_action([{"type": "hogql", "key": f"person_id IN COHORT {t.hidden.pk}"}]),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_a_readable_cohort_in_an_action_step",
+                lambda t: t._slow_cohort_on_action([{"type": "cohort", "key": "id", "value": t.visible.pk}]),
+                [],
+            ),
+            (
                 "too_slow_to_inline_with_hidden_static_nested",
                 lambda t: t._slow_outer_cohort_query(t.hidden),
                 ["cohort"],
@@ -3444,7 +3503,14 @@ class TestCohortPublishGate(APIBaseTest):
     @parameterized.expand(
         [
             (f"{path}_{reference}", path, reference)
-            for path in ("share", "variables_save", "add_insight", "insight_edit", "insight_edit_unshared_dashboard")
+            for path in (
+                "share",
+                "variables_save",
+                "variables_save_partial_subscription",
+                "add_insight",
+                "insight_edit",
+                "insight_edit_unshared_dashboard",
+            )
             for reference in ("hidden", "visible")
         ]
     )
@@ -3470,12 +3536,16 @@ class TestCohortPublishGate(APIBaseTest):
             team=self.team, query=None if path.startswith("insight_edit") else query, created_by=self.user
         )
         dashboard = Dashboard.objects.create(
-            team=self.team, created_by=self.user, variables=overrides if path != "variables_save" else {}
+            team=self.team, created_by=self.user, variables={} if path.startswith("variables_save") else overrides
         )
         if path != "add_insight":
             DashboardTile.objects.create(dashboard=dashboard, insight=insight)
         if path == "insight_edit_unshared_dashboard":
             SharingConfiguration.objects.create(team=self.team, insight=insight, enabled=True)
+        elif path == "variables_save_partial_subscription":
+            create_subscription(
+                team_id=self.team.id, dashboard_id=dashboard.id, dashboard_export_insight_ids=[insight.id]
+            )
         elif path != "share":
             SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
 
@@ -3483,7 +3553,7 @@ class TestCohortPublishGate(APIBaseTest):
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing", {"enabled": True}
             )
-        elif path == "variables_save":
+        elif path.startswith("variables_save"):
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}", {"variables": overrides}, format="json"
             )
@@ -3542,6 +3612,10 @@ class TestCohortPublishGate(APIBaseTest):
     def _cohort_filters(self, kind: str, cohort: Cohort) -> dict[str, Any]:
         if kind == "property":
             return {"properties": [{"type": "cohort", "key": "id", "value": cohort.pk}]}
+        if kind == "property_float":
+            return {"properties": [{"type": "cohort", "key": "id", "value": float(cohort.pk)}]}
+        if kind == "breakdown_float":
+            return {"breakdown_filter": {"breakdown_type": "cohort", "breakdown": [float(cohort.pk)]}}
         if kind == "test_accounts":
             self.team.test_account_filters = [{"type": "cohort", "key": "id", "value": cohort.pk}]
             self.team.save()
@@ -3551,7 +3625,7 @@ class TestCohortPublishGate(APIBaseTest):
     @parameterized.expand(
         [
             (f"{kind}_{reference}_{location}_{path}", kind, reference, location, path)
-            for kind in ("property", "breakdown", "test_accounts")
+            for kind in ("property", "property_float", "breakdown", "breakdown_float", "test_accounts")
             for location in ("dashboard_filters", "tile_overrides")
             for path in ("save", "share")
             for reference in ("hidden", "visible")

@@ -63,6 +63,13 @@ def table_blocking_property_filters(
         except TableAccessDeniedError as e:
             return e.table_name
         except Exception:
+            # A cohort id that isn't an int or a string fails here, but a parser that coerces it can still read the cohort.
+            if (
+                check_cohorts
+                and property_filter.get("type") in _COHORT_TYPES
+                and not isinstance(property_filter.get("value"), int | str)
+            ):
+                return "cohort"
             continue
     if check_cohorts and reads_hidden_cohort(context):
         return "cohort"

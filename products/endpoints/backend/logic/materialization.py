@@ -302,9 +302,12 @@ class EndpointMaterializationService:
             # immediate first run; a retained enable (e.g. a metadata-only endpoint update
             # re-reconciling materialization) must not restart the workflow.
             newly_materialized = saved_query._state.adding
+            query_before = None if newly_materialized else saved_query.query
             self._configure_saved_query(saved_query, version, bucket_overrides)
             # Materialization runs with no user. Raising here unwinds the saved query written above.
-            assert_user_can_read_saved_query(saved_query, self.user)
+            # A retained enable that leaves the query unchanged materializes nothing new, so it isn't checked.
+            if newly_materialized or saved_query.query != query_before:
+                assert_user_can_read_saved_query(saved_query, self.user)
             version.enable_materialization(saved_query, bucket_overrides)
 
             # The DAG node must exist before scheduling: the v2 detection and the freshness-target

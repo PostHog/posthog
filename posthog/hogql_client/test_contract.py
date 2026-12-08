@@ -98,7 +98,15 @@ class TestExecuteRequest(SimpleTestCase):
             ("prebuilt_database", {"context": HogQLContext(database=Database())}, {"context": {}}),
             (
                 "context_an_earlier_query_wrote_to",
-                {"context": HogQLContext(values={"hogql_val_0": "x"}, referenced_saved_query_ids={"view"})},
+                {
+                    "context": HogQLContext(
+                        values={"hogql_val_0": "x"},
+                        referenced_saved_query_ids={"view"},
+                        hidden_cohort_ids={1},
+                        reads_cohort_membership_directly=True,
+                        inlined_hogql_may_read_cohort_membership=True,
+                    )
+                },
                 {"context": {}},
             ),
         ]
