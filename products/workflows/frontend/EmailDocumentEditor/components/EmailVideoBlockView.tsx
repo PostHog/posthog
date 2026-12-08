@@ -9,6 +9,7 @@ import { EmailBlockStyle } from '../emailDocument'
 import { VIDEO_PLAY_BUTTON_SIZE, playButtonUrl, safeVideoAttrs, videoThumbnail } from '../emailVideo'
 import { canPreviewImage } from '../htmlBlockPreview'
 import { safeEmailLink, safeImage } from '../renderEmailHtml'
+import { EmailThumbnailFrame } from './EmailThumbnailFrame'
 
 export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): JSX.Element {
     const style = (node.attrs.emailStyle ?? {}) as EmailBlockStyle
@@ -60,16 +61,8 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
                         </span>
                     </div>
                 ) : attrs.playButton && safeEmailLink(attrs.url) ? (
-                    <div
-                        className="email-canvas-video-frame"
-                        style={{
-                            ...frameStyle,
-                            display: 'flex',
-                            backgroundImage: `url("${thumbnail.replace(/"/g, '%22')}")`,
-                        }}
-                    >
-                        {/* A background image has no error event, so a hidden copy reports a thumbnail that won't load. */}
-                        <img src={thumbnail} alt="" hidden onError={onError} />
+                    <div className="email-canvas-video-frame" style={frameStyle}>
+                        <EmailThumbnailFrame src={thumbnail} alt={attrs.alt} cover onError={onError} />
                         <img
                             src={playButtonUrl()}
                             alt=""
@@ -79,7 +72,9 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
                         />
                     </div>
                 ) : (
-                    <img src={thumbnail} alt={attrs.alt} draggable={false} style={frameStyle} onError={onError} />
+                    <div style={frameStyle}>
+                        <EmailThumbnailFrame src={thumbnail} alt={attrs.alt} cover={false} onError={onError} />
+                    </div>
                 )}
             </div>
         </NodeViewWrapper>

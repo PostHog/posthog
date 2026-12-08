@@ -263,13 +263,16 @@
     }
 
     .email-canvas-video-frame {
-        display: flex;
-        align-items: center;
-        justify-content: center;
+        position: relative;
         aspect-ratio: 16 / 9;
         background-color: #000;
-        background-position: center;
-        background-size: cover;
+
+        > img {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+        }
     }
 
     .email-canvas-image img {
