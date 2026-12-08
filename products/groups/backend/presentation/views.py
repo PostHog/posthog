@@ -55,6 +55,7 @@ from posthog.models.group_type_mapping import (
     update_group_type_mapping_fields,
 )
 from posthog.models.user import User
+from posthog.permissions import request_subject
 from posthog.personhog_client.converters import GroupTypeMappingResult
 from posthog.ph_client import feature_enabled_or_false
 from posthog.synthetic_user import SyntheticUser
@@ -62,6 +63,9 @@ from posthog.utils import str_to_bool
 
 from products.access_control.backend.facade import api as access_control_api
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 from products.groups.backend.facade import api as groups
 from products.groups.backend.facade.contracts import GroupPropertyDefinitionInput
 from products.groups.backend.presentation.exceptions import TriggerGroupIdentifyException
@@ -179,7 +183,11 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if (
             user_access_control.access_controls_supported
             and not isinstance(user_access_control.user, SyntheticUser)
-            and not user_access_control.check_access_level_for_object(self.team, "admin")
+            and not authorization.check(
+                resource=Resource.project(self.team.pk),
+                action=Action.EDIT,
+                subject=request_subject(self.request),
+            )
         ):
             raise PermissionDenied()
 

@@ -5,9 +5,13 @@ from rest_framework.exceptions import PermissionDenied
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import GroupUsageMetric
+from posthog.permissions import request_subject
 from posthog.synthetic_user import SyntheticUser
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 _DW_FILTER_REQUIRED_FIELDS = ("table_name", "timestamp_field", "key_field")
@@ -152,7 +156,11 @@ class GroupUsageMetricViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         if (
             user_access_control.access_controls_supported
             and not isinstance(user_access_control.user, SyntheticUser)
-            and not user_access_control.check_access_level_for_object(self.team, "admin")
+            and not authorization.check(
+                resource=Resource.project(self.team.pk),
+                action=Action.EDIT,
+                subject=request_subject(self.request),
+            )
         ):
             raise PermissionDenied()
 
