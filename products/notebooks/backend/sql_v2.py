@@ -15,6 +15,7 @@ import hmac
 import time
 import uuid
 import hashlib
+from collections.abc import Callable
 from typing import Literal
 
 from django.conf import settings
@@ -143,14 +144,30 @@ def is_frame_store_ch_writes_enabled(user: User | None) -> bool:
     return _flag_enabled_for(NOTEBOOKS_FRAME_STORE_CH_WRITES_FLAG, user)
 
 
-def mint_callback_token(run_id: str, team_id: int) -> str:
-    return signing.dumps({"run_id": run_id, "team_id": team_id}, salt=_CALLBACK_TOKEN_SALT)
+def mint_callback_token(run_id: str, team_id: int, runtime_id: str | None = None) -> str:
+    claims: dict[str, str | int] = {"run_id": run_id, "team_id": team_id}
+    if runtime_id is not None:
+        claims["runtime_id"] = runtime_id
+    return signing.dumps(claims, salt=_CALLBACK_TOKEN_SALT)
 
 
-def verify_callback_token(token: str) -> tuple[str, int]:
-    """Return (run_id, team_id) from a valid token, else raise signing.BadSignature."""
+@frozen
+class CallbackClaims:
+    run_id: str
+    team_id: int
+    # The kernel the run was dispatched to. None in a token minted without it.
+    runtime_id: str | None
+
+
+def verify_callback_token(token: str) -> CallbackClaims:
+    """Return the claims of a valid token, else raise signing.BadSignature."""
     data = signing.loads(token, salt=_CALLBACK_TOKEN_SALT, max_age=_CALLBACK_TOKEN_MAX_AGE_SECONDS)
-    return str(data["run_id"]), int(data["team_id"])
+    runtime_id = data.get("runtime_id")
+    return CallbackClaims(
+        run_id=str(data["run_id"]),
+        team_id=int(data["team_id"]),
+        runtime_id=str(runtime_id) if runtime_id is not None else None,
+    )
 
 
 def kernel_server_secret(runtime_id: str) -> str:
@@ -201,7 +218,13 @@ def build_heartbeat_url() -> str:
     return f"{_backend_base_url()}/api/notebooks/sandbox/heartbeat/"
 
 
-def mint_data_plane_token(notebook_short_id: str, team_id: int, user_id: int | None, run_id: str | None = None) -> str:
+def mint_data_plane_token(
+    notebook_short_id: str,
+    team_id: int,
+    user_id: int | None,
+    run_id: str | None = None,
+    runtime_id: str | None = None,
+) -> str:
     """Sign a data-plane token for the sandbox.
 
     `run_id` names the run the fetch belongs to, so a data-plane query counts as observable
@@ -210,7 +233,13 @@ def mint_data_plane_token(notebook_short_id: str, team_id: int, user_id: int | N
     the backend dispatched to it.
     """
     return signing.dumps(
-        {"notebook_short_id": notebook_short_id, "team_id": team_id, "user_id": user_id, "run_id": run_id},
+        {
+            "notebook_short_id": notebook_short_id,
+            "team_id": team_id,
+            "user_id": user_id,
+            "run_id": run_id,
+            "runtime_id": runtime_id,
+        },
         salt=_DATA_PLANE_TOKEN_SALT,
     )
 
@@ -223,6 +252,9 @@ class DataPlaneClaims:
     # Absent on a token minted before the run-progress claim existed, so it stays optional:
     # such a token still fetches data, it just cannot advance its run's watchdog clock.
     run_id: str | None = None
+    # The kernel the run was dispatched to, so its reads are recorded on the kernel that holds the rows
+    # even after a retry moves the run elsewhere. Absent on older tokens.
+    runtime_id: str | None = None
 
 
 def verify_data_plane_token(token: str) -> DataPlaneClaims:
@@ -235,10 +267,11 @@ def verify_data_plane_token(token: str) -> DataPlaneClaims:
         team_id=int(data["team_id"]),
         user_id=int(user_id) if user_id is not None else None,
         run_id=str(run_id) if run_id else None,
+        runtime_id=str(data["runtime_id"]) if data.get("runtime_id") else None,
     )
 
 
-def _find_running_runtime(notebook: Notebook, user: User | None) -> KernelRuntime | None:
+def find_running_runtime(notebook: Notebook, user: User | None) -> KernelRuntime | None:
     runtime = (
         KernelRuntime.objects.filter(
             team_id=notebook.team_id,
@@ -376,7 +409,7 @@ def ensure_sql_v2_server(notebook: Notebook, user: User | None) -> KernelRuntime
     matches and from the freshly built tarball when it does not (this is the dev
     loop: edit `kernel/`, next run redeploys, no image rebuild).
     """
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     if runtime is None:
         raise SQLV2KernelNotRunning()
 
@@ -385,7 +418,7 @@ def ensure_sql_v2_server(notebook: Notebook, user: User | None) -> KernelRuntime
         return runtime
 
     sandbox_class = get_sandbox_class_for_backend(runtime.backend)
-    assert runtime.sandbox_id  # _find_running_runtime only returns runtimes with a sandbox
+    assert runtime.sandbox_id  # find_running_runtime only returns runtimes with a sandbox
     sandbox = sandbox_class.get_by_id(runtime.sandbox_id)
     _deploy_kernel_server(sandbox, runtime, package, version)
 
@@ -412,6 +445,7 @@ def dispatch_sql_v2_run(
     output_name: str = "",
     inputs: list[dict] | None = None,
     variables: dict | None = None,
+    authorize: Callable[[KernelRuntime], None] | None = None,
 ) -> None:
     """Dispatch a run to the in-sandbox kernel-server with a single authed HTTP POST.
 
@@ -424,6 +458,8 @@ def dispatch_sql_v2_run(
     """
     runtime = ensure_sql_v2_server(notebook, user)
     assert runtime.server_url  # ensure_sql_v2_server always returns a runtime with a live server_url
+    if authorize is not None:
+        authorize(runtime)
     # Record which kernel took the run: the sandbox can't name it (its secret is a one-way
     # derivation of the runtime id, not the id), and letting it name one would let a sandbox
     # write over another kernel's state. So the backend decides here and the callback follows.
@@ -434,9 +470,11 @@ def dispatch_sql_v2_run(
     payload: dict = {
         "run_id": str(run.id),
         "callback_url": build_callback_url(str(run.id)),
-        "callback_token": mint_callback_token(str(run.id), notebook.team_id),
+        "callback_token": mint_callback_token(str(run.id), notebook.team_id, str(runtime.id)),
         "data_plane_url": build_data_plane_url(),
-        "data_plane_token": mint_data_plane_token(notebook.short_id, notebook.team_id, user_id, str(run.id)),
+        "data_plane_token": mint_data_plane_token(
+            notebook.short_id, notebook.team_id, user_id, str(run.id), str(runtime.id)
+        ),
         # Authenticated with the data-plane token above.
         "heartbeat_url": build_heartbeat_url(),
         "page_limit": DISPLAY_PAGE_LIMIT,
@@ -470,7 +508,7 @@ def fetch_sql_v2_page(notebook: Notebook, user: User | None, run: NotebookNodeRu
     fallback exists for it. Unlike a run this never bootstraps the server (no control
     plane from a web worker); a missing or unreachable server means the user has to re-run.
     """
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     if runtime is None or not runtime.server_url:
         raise SQLV2KernelNotRunning()
 
@@ -518,7 +556,7 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
     when no reachable kernel exists at all, in which case the run's callback can never
     arrive and the caller may mark the run terminal itself.
     """
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     if runtime is None or not runtime.server_url:
         raise SQLV2KernelNotRunning()
 
@@ -551,7 +589,7 @@ def introspect_in_kernel(
     namespace a run already built. An older kernel-server without the route answers 404 until
     the next run redeploys it.
     """
-    runtime = _find_running_runtime(notebook, user)
+    runtime = find_running_runtime(notebook, user)
     if runtime is None or not runtime.server_url:
         return None
     # The command token is bound to an id; an introspection request is not a run, so it gets its own.

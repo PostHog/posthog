@@ -17,15 +17,16 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.schema import QueryStatus
 
-from posthog.hogql.database.database import Database
+from posthog.hogql.database.database import Database, record_posthog_table_read
 from posthog.hogql.parser import parse_select
 
 from posthog.clickhouse.client import connection
 from posthog.clickhouse.client.connection import ClickHouseCredentials, ClickHouseUser
 from posthog.clickhouse.client.execute import _KILL_SWITCH_SETTINGS, KillSwitchLevel
-from posthog.clickhouse.client.execute_async import QueryStatusManager
+from posthog.clickhouse.client.execute_async import QueryStatusManager, get_query_status
 from posthog.errors import ExposedCHQueryError, InternalCHQueryError
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQuerySizeExceeded, ClickHouseQueryTimeOut
+from posthog.query_status_access import read_scopes_from_labels
 from posthog.storage import object_storage
 from posthog.storage.object_storage import ObjectStorageError
 from posthog.temporal.common.clickhouse import ClickHouseMemoryLimitExceededError, ClickHouseTooManyRowsOrBytesError
@@ -95,8 +96,24 @@ class TestFrameMaterializeEnqueue(APIBaseTest):
             first = self._enqueue(user_id=101, query=query, _test_only_inline=True)
             same_user_again = self._enqueue(user_id=101, query=query, _test_only_inline=True)
             other_user = self._enqueue(user_id=202, query=query, _test_only_inline=True)
+            narrower_key = self._enqueue(
+                user_id=101, query=query, credential_denied_scopes=["tracing"], _test_only_inline=True
+            )
         self.assertEqual(first.id, same_user_again.id)  # same user + query → dedup join
         self.assertNotEqual(first.id, other_user.id)  # different user → separate job
+        self.assertNotEqual(first.id, narrower_key.id)  # a key denied more → separate job
+
+    def test_worker_refuses_a_table_the_runs_credential_is_denied(self):
+        # The worker has no request to read the key's scopes from, so the job carries its denials.
+        status = self._enqueue(
+            user_id=self.user.id,
+            query="select name from posthog.trace_spans",
+            credential_denied_scopes=["tracing"],
+            _test_only_inline=True,
+        )
+        final = get_query_status(self.team.id, status.id)
+        self.assertTrue(final.error)
+        self.assertIn("trace_spans", final.error_message or "")
 
     def test_failed_dispatch_lets_the_retry_enqueue_a_fresh_job(self):
         # A Temporal dispatch failure must roll back the status + dedup mapping. Otherwise a
@@ -535,6 +552,23 @@ class TestFrameMaterializePrintPasses(APIBaseTest):
 
         assert printed.passes == expected_passes
         assert ("toString" in printed.sql) is (expected_passes == 2)
+
+    def test_status_carries_the_scopes_the_query_read(self):
+        # This lane refuses trace tables before printing, so stand in for a resolved read of one.
+        trace_spans = Database.create_for(team=self.team).get_table("posthog.trace_spans")
+
+        def print_passes(*_args, **_kwargs):
+            record_posthog_table_read(trace_spans)
+            return _printed_sql()
+
+        with patch.object(frame_materialize, "_print_clickhouse_sql_passes", side_effect=print_passes):
+            printed = frame_materialize._print_clickhouse_sql(
+                lambda _sql, _values: [], self.team, self.user, "select 1", output_format=None
+            )
+        inputs, manager = _registered_inputs(self.team.id, "nbscope", self.user.id)
+        frame_materialize._finalize_status(manager, inputs, results={}, read_scopes=printed.read_scopes)
+
+        assert read_scopes_from_labels(manager.get_query_status().labels) == {"tracing"}
 
     def test_both_print_passes_share_one_database(self):
         # The executor keeps the database it builds on a private copy of the context, so the

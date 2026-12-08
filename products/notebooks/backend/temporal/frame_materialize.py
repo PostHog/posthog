@@ -37,9 +37,9 @@ import time
 import uuid
 import hashlib
 import datetime as dt
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import IO, cast
 
 from django.conf import settings
@@ -53,6 +53,12 @@ from posthog.schema import QueryStatus
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import (
+    READ_SCOPE_QUERY_STATUS_LABEL_PREFIX,
+    READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+    credential_denied_scopes,
+    read_posthog_table_scopes,
+)
 from posthog.hogql.errors import ExposedHogQLError, QueryError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import HogQLQueryExecutor
@@ -247,7 +253,7 @@ FRAME_PRINT_PASSES_COUNTER = Counter(
 )
 
 
-@dataclass
+@dataclass(frozen=False)
 class FrameMaterializeInputs:
     query_id: str
     team_id: int
@@ -263,6 +269,9 @@ class FrameMaterializeInputs:
     # decodes to the streaming path on the interactive pool, which keeps in-flight runs
     # replayable across the deploy.
     ch_writes: bool = False
+    # Resources the credential that started the run may not read, whatever its user may. The
+    # worker has no request to read them from, so they travel with the job.
+    credential_denied_scopes: list[str] = field(default_factory=list)
 
 
 @frozen
@@ -546,9 +555,19 @@ class _PrintedFrameSQL:
     print_seconds: float
     describe_seconds: float
     resolve_seconds: float
+    # Resources gating the `posthog.*` tables the query read; the status carries them to readers.
+    read_scopes: frozenset[str] = frozenset()
 
 
 def _print_clickhouse_sql(
+    describe: _DescribeFn, team: Team, user: User | None, query: str, *, output_format: str | None
+) -> _PrintedFrameSQL:
+    with read_posthog_table_scopes() as read_scopes:
+        printed = _print_clickhouse_sql_passes(describe, team, user, query, output_format=output_format)
+    return replace(printed, read_scopes=frozenset(read_scopes))
+
+
+def _print_clickhouse_sql_passes(
     describe: _DescribeFn, team: Team, user: User | None, query: str, *, output_format: str | None
 ) -> _PrintedFrameSQL:
     """Print the HogQL to guarded ClickHouse SQL with the standing caps.
@@ -749,6 +768,7 @@ def _finalize_status(
     *,
     results: dict[str, object] | None = None,
     error_message: str | None = None,
+    read_scopes: frozenset[str] = frozenset(),
 ) -> None:
     """Write the terminal query status and release the dedup mapping."""
     try:
@@ -765,6 +785,13 @@ def _finalize_status(
     status.error = error_message is not None
     status.error_message = error_message
     status.results = results
+    if error_message is None:
+        # The poll serves the object only to a reader cleared for these, and holds an unmarked status to all.
+        status.labels = [
+            *(status.labels or []),
+            READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+            *(f"{READ_SCOPE_QUERY_STATUS_LABEL_PREFIX}{scope}" for scope in sorted(read_scopes)),
+        ]
     status.end_time = dt.datetime.now(dt.UTC)
     manager.store_query_status(status)
     manager.unregister_cache_key_mapping(inputs.cache_key)
@@ -846,6 +873,11 @@ def materialize_frame(inputs: FrameMaterializeInputs) -> str:
     Raises on failure so Temporal retries per policy; user-safe HogQL errors are written
     to the query status here (terminal — retrying can't fix a bad query) before raising.
     """
+    with credential_denied_scopes(inputs.credential_denied_scopes):
+        return _materialize_frame(inputs)
+
+
+def _materialize_frame(inputs: FrameMaterializeInputs) -> str:
     # The new flow rides one flag, resolved per user in the web process and carried on the
     # job. Off, this run is the path that has been serving frames all along: interactive
     # pool, default credentials.
@@ -1141,7 +1173,12 @@ def materialize_frame(inputs: FrameMaterializeInputs) -> str:
 
     # The bucket travels with the key: a status outlives the deploy that changes
     # NOTEBOOKS_FRAME_STORE_S3_BUCKET, and the key alone does not say where the object went.
-    _finalize_status(manager, inputs, results={"object_key": key, "bucket": settings.NOTEBOOKS_FRAME_STORE_S3_BUCKET})
+    _finalize_status(
+        manager,
+        inputs,
+        results={"object_key": key, "bucket": settings.NOTEBOOKS_FRAME_STORE_S3_BUCKET},
+        read_scopes=printed.read_scopes,
+    )
     FRAME_MATERIALIZATIONS_FINISHED_COUNTER.labels(outcome="succeeded", mode=mode).inc()
     FRAME_OBJECT_BYTES_HISTOGRAM.observe(object_bytes)
     FRAME_MATERIALIZE_SECONDS_HISTOGRAM.observe((dt.datetime.now(dt.UTC) - started_at).total_seconds())
@@ -1246,6 +1283,7 @@ def enqueue_frame_materialization(
     notebook_short_id: str,
     query: str,
     ch_writes: bool = False,
+    credential_denied_scopes: Collection[str] = (),
     _test_only_inline: bool = False,
 ) -> QueryStatus:
     """Register a materialize job for `query` and dispatch the workflow; returns its status.
@@ -1261,7 +1299,10 @@ def enqueue_frame_materialization(
     same key). Scoping the hash by user keeps both the dedup mapping and the object key
     per-user within the team.
     """
-    query_hash = hashlib.sha256(f"{user_id}:{query}".encode()).hexdigest()
+    denied = sorted(credential_denied_scopes)
+    # A key's denials narrow what the printed SQL reads, so a narrower run must not join a wider one.
+    hashed = f"{user_id}:{query}" if not denied else f"{user_id}:{','.join(denied)}:{query}"
+    query_hash = hashlib.sha256(hashed.encode()).hexdigest()
     cache_key = f"notebook-frame:{team.id}:{query_hash}"
     query_id = uuid.uuid4().hex
     manager = QueryStatusManager(query_id, team.id)
@@ -1293,6 +1334,7 @@ def enqueue_frame_materialization(
         query_hash=query_hash,
         cache_key=cache_key,
         ch_writes=ch_writes,
+        credential_denied_scopes=denied,
     )
     if _test_only_inline:
         # Tests have no Temporal worker; mirror the workflow's failure handling inline.
