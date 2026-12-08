@@ -42,10 +42,53 @@ const segmentUnlistedPartnerActionTotal = new Counter({
 
 type SegmentPresetActionMode = 'off' | 'warn' | 'enforce'
 
+const UNLISTED_ACTION_WARN_WINDOW_MS = 60_000
+const UNLISTED_ACTION_WARN_MAX_KEYS = 1_024
+const warnedInvalidPresetModes = new Set<string>()
+const unlistedActionWarnedAt = new Map<string, number>()
+
+const shouldLogUnlistedActionWarning = (key: string, now: number = Date.now()): boolean => {
+    const previous = unlistedActionWarnedAt.get(key)
+    if (previous !== undefined && now - previous < UNLISTED_ACTION_WARN_WINDOW_MS) {
+        return false
+    }
+    if (unlistedActionWarnedAt.size >= UNLISTED_ACTION_WARN_MAX_KEYS && !unlistedActionWarnedAt.has(key)) {
+        for (const [entryKey, timestamp] of unlistedActionWarnedAt) {
+            if (now - timestamp >= UNLISTED_ACTION_WARN_WINDOW_MS) {
+                unlistedActionWarnedAt.delete(entryKey)
+            }
+        }
+        if (unlistedActionWarnedAt.size >= UNLISTED_ACTION_WARN_MAX_KEYS) {
+            const oldestKey = unlistedActionWarnedAt.keys().next().value
+            if (oldestKey !== undefined) {
+                unlistedActionWarnedAt.delete(oldestKey)
+            }
+        }
+    }
+    unlistedActionWarnedAt.set(key, now)
+    return true
+}
+
+export const resetSegmentPresetWarningStateForTests = (): void => {
+    warnedInvalidPresetModes.clear()
+    unlistedActionWarnedAt.clear()
+}
+
 const resolveSegmentPresetActionMode = (): SegmentPresetActionMode => {
     const raw = process.env.CDP_SEGMENT_PRESET_ACTION_MODE
-    if (raw === 'off' || raw === 'warn' || raw === 'enforce') {
-        return raw
+    const normalized = raw?.trim().toLowerCase()
+    if (!normalized) {
+        return 'warn'
+    }
+    if (normalized === 'off' || normalized === 'warn' || normalized === 'enforce') {
+        return normalized
+    }
+    if (warnedInvalidPresetModes.size < 32 && !warnedInvalidPresetModes.has(raw!)) {
+        warnedInvalidPresetModes.add(raw!)
+        logger.warn('Unrecognized CDP_SEGMENT_PRESET_ACTION_MODE; falling back to warn', {
+            rawValue: raw,
+            fallbackMode: 'warn',
+        })
     }
     return 'warn'
 }
@@ -242,11 +285,20 @@ export class SegmentDestinationExecutorService {
             const allowedPresetActions = SEGMENT_PRESET_ACTIONS_BY_TEMPLATE_ID.get(segmentDestination.template.id)
             if (presetMode !== 'off' && allowedPresetActions && !allowedPresetActions.has(actionName)) {
                 segmentUnlistedPartnerActionTotal.inc({ mode: presetMode })
-                logger.warn('Segment destination executed action outside template presets', {
-                    mode: presetMode,
-                    templateId: segmentDestination.template.id,
-                    actionName,
-                })
+                const warnKey = `${presetMode}:${invocation.teamId}:${invocation.functionId}:${segmentDestination.template.id}:${actionName}`
+                if (shouldLogUnlistedActionWarning(warnKey)) {
+                    const warnMessage =
+                        presetMode === 'enforce'
+                            ? 'Segment destination blocked action outside template presets'
+                            : 'Segment destination executed action outside template presets'
+                    logger.warn(warnMessage, {
+                        mode: presetMode,
+                        teamId: invocation.teamId,
+                        hogFunctionId: invocation.functionId,
+                        templateId: segmentDestination.template.id,
+                        actionName,
+                    })
+                }
                 if (presetMode === 'enforce') {
                     throw new Error(
                         `Action ${actionName} is not allowed for template ${segmentDestination.template.id}`

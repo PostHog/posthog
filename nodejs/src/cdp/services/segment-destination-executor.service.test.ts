@@ -4,6 +4,7 @@ import { DateTime, Settings } from 'luxon'
 
 import { defaultConfig } from '~/common/config/config'
 import { parseJSON } from '~/common/utils/json-parse'
+import { logger } from '~/common/utils/logger'
 
 import { createHogFunction } from '../_tests/fixtures'
 import {
@@ -13,7 +14,10 @@ import {
     pipedriveResponse,
 } from '../_tests/fixtures-segment'
 import { SEGMENT_DESTINATIONS_BY_ID } from '../segment/segment-templates'
-import { SegmentDestinationExecutorService } from './segment-destination-executor.service'
+import {
+    SegmentDestinationExecutorService,
+    resetSegmentPresetWarningStateForTests,
+} from './segment-destination-executor.service'
 
 type RecordedRequest = { url: string; method: string; headers: Record<string, string>; body: unknown }
 
@@ -473,6 +477,81 @@ describe('SegmentDestinationExecutorService', () => {
                 expect(String(result.error)).toContain('not allowed for template')
                 expect(mockFetch).not.toHaveBeenCalled()
             } finally {
+                if (previous === undefined) {
+                    delete process.env.CDP_SEGMENT_PRESET_ACTION_MODE
+                } else {
+                    process.env.CDP_SEGMENT_PRESET_ACTION_MODE = previous
+                }
+            }
+        })
+        it('normalizes mode casing, attributes warnings, dedupes repeats, and warns once on unknown mode', async () => {
+            resetSegmentPresetWarningStateForTests()
+            const presetActions = new Set(
+                (amplitudePlugin.template.mapping_templates ?? [])
+                    .map(
+                        (mapping) =>
+                            mapping.inputs_schema?.find((input) => input.key === 'internal_partner_action')?.default
+                    )
+                    .filter((value): value is string => typeof value === 'string')
+            )
+            const nonPresetAction = Object.keys(amplitudePlugin.destination.actions).find(
+                (key) => !presetActions.has(key)
+            )
+            expect(nonPresetAction).toBeDefined()
+
+            const previous = process.env.CDP_SEGMENT_PRESET_ACTION_MODE
+            const warnings: Array<[string, unknown]> = []
+            const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(((msg: string, meta?: unknown) => {
+                warnings.push([msg, meta])
+            }) as typeof logger.warn)
+            try {
+                const fn = createHogFunction({
+                    name: 'Plugin test',
+                    template_id: 'segment-actions-amplitude',
+                })
+                process.env.CDP_SEGMENT_PRESET_ACTION_MODE = ' ENFORCE '
+                const inv1 = createExampleSegmentInvocation(fn, {
+                    ...amplitudeInputs,
+                    internal_partner_action: nonPresetAction,
+                })
+                const res1 = await service.execute(inv1)
+                const res2 = await service.execute(
+                    createExampleSegmentInvocation(fn, {
+                        ...amplitudeInputs,
+                        internal_partner_action: nonPresetAction,
+                    })
+                )
+                expect(String(res1.error)).toContain('not allowed for template')
+                expect(String(res2.error)).toContain('not allowed for template')
+                const blockedWarnings = warnings.filter(([msg]) => msg.includes('blocked action outside'))
+                expect(blockedWarnings).toHaveLength(1)
+                expect(blockedWarnings[0][1]).toMatchObject({
+                    mode: 'enforce',
+                    teamId: inv1.teamId,
+                    hogFunctionId: inv1.functionId,
+                    actionName: nonPresetAction,
+                })
+
+                process.env.CDP_SEGMENT_PRESET_ACTION_MODE = 'enforc'
+                fakeDestinationServer(200, { code: 200 })
+                await service.execute(
+                    createExampleSegmentInvocation(fn, {
+                        ...amplitudeInputs,
+                        internal_partner_action: nonPresetAction,
+                    })
+                )
+                await service.execute(
+                    createExampleSegmentInvocation(fn, {
+                        ...amplitudeInputs,
+                        internal_partner_action: nonPresetAction,
+                    })
+                )
+                expect(
+                    warnings.filter(([msg]) => msg.includes('Unrecognized CDP_SEGMENT_PRESET_ACTION_MODE'))
+                ).toHaveLength(1)
+            } finally {
+                warnSpy.mockRestore()
+                resetSegmentPresetWarningStateForTests()
                 if (previous === undefined) {
                     delete process.env.CDP_SEGMENT_PRESET_ACTION_MODE
                 } else {
