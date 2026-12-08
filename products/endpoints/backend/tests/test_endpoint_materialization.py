@@ -186,6 +186,38 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, expected, response.json())
         self.assertEqual(endpoint.versions.get().bucket_overrides == {"unused_column": "hour"}, expected == 200)
 
+    @parameterized.expand([("team_rule", status.HTTP_200_OK), ("own_rule", status.HTTP_403_FORBIDDEN)])
+    def test_restoring_a_paused_cadence_follows_property_access(self, rule: str, expected: int) -> None:
+        set_member_property_access(
+            team=self.team,
+            membership=self.organization_membership,
+            access="restricted" if rule == "team_rule" else "granted",
+        )
+        endpoint = create_endpoint_with_version(
+            name="paused_endpoint",
+            team=self.team,
+            query=self.sample_hogql_query,
+            created_by=self.user,
+            is_active=True,
+        )
+        url = f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/"
+        self.client.patch(url, {"is_materialized": True, "data_freshness_seconds": 86400}, format="json")
+        saved_query = endpoint.versions.get().saved_query
+        assert saved_query is not None
+        paused = self.client.patch(
+            f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query.id}",
+            {"sync_frequency": "never"},
+            format="json",
+        )
+        assert paused.status_code == status.HTTP_200_OK, paused.json()
+        if rule == "own_rule":
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
+
+        # The schedule then refreshes the table without the editor's own rules.
+        response = self.client.patch(url, {"data_freshness_seconds": 86400}, format="json")
+
+        self.assertEqual(response.status_code, expected, response.json())
+
     def test_enable_materialization_drops_the_cached_throttle_snapshot(self):
         endpoint = create_endpoint_with_version(
             name="throttle_snapshot_endpoint",

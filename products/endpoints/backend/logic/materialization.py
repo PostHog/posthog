@@ -35,6 +35,7 @@ from products.data_modeling.backend.facade.api import (
     UnsatisfiableFrequencyError,
     UnsupportedFrequencyTargetError,
     assert_user_can_read_saved_query,
+    declared_targets_by_saved_query,
     is_materialization_fresh,
     latest_saved_query_materialization_job,
     link_endpoint_nodes,
@@ -409,6 +410,8 @@ class EndpointMaterializationService:
             or saved_query.query != query
             # New bucketing triggers a refresh even when the query text is unchanged.
             or (bucket_overrides is not None and bucket_overrides != version.bucket_overrides)
+            # So does a cadence set again on a view whose schedule was paused.
+            or str(saved_query.id) not in declared_targets_by_saved_query(saved_query.team_id, [saved_query.id])
         )
         saved_query.query = query
         if starts_a_new_read:
