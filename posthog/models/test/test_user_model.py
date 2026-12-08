@@ -138,6 +138,22 @@ class TestUser(BaseTest):
         self.assertEqual(raised.exception.get_codes(), {"level": "service_account_level"})
         self.assertFalse(OrganizationMembership.objects.filter(user=service_account).exists())
 
+    def test_join_refuses_a_second_organization_for_a_service_account(self):
+        service_account = User.objects.create(email="deploys@example.com", type=UserType.SERVICE_ACCOUNT)
+        service_account.join(organization=self.organization)
+        other_organization = Organization.objects.create(name="Other")
+
+        with self.assertRaises(ValidationError) as raised:
+            service_account.join(organization=other_organization)
+
+        self.assertEqual(raised.exception.get_codes(), {"organization": "service_account_organization"})
+        self.assertEqual(
+            list(OrganizationMembership.objects.filter(user=service_account).values_list("organization_id", flat=True)),
+            [self.organization.id],
+        )
+        service_account.refresh_from_db()
+        self.assertEqual(service_account.current_organization, self.organization)
+
     def test_join_admin_prefers_first_project_even_with_rbac(self):
         # Admins bypass RBAC filtering
         org = Organization.objects.create(name="Admin Org")

@@ -890,11 +890,29 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
         return str(self.Level(self.level))
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        if self.level > OrganizationMembership.Level.MEMBER and self.user.is_service_account:
+        if not self.user.is_service_account:
+            super().save(*args, **kwargs)
+            return
+        if self.level > OrganizationMembership.Level.MEMBER:
             raise exceptions.ValidationError(
                 {"level": "Service accounts can only have the member level."}, code="service_account_level"
             )
-        super().save(*args, **kwargs)
+        if not self._state.adding:
+            super().save(*args, **kwargs)
+            return
+        with transaction.atomic():
+            # Two concurrent joins would each find no other membership, so they take turns on the user row.
+            type(self.user).objects.select_for_update(of=("self",)).get(pk=self.user_id)
+            if (
+                OrganizationMembership.objects.filter(user_id=self.user_id)
+                .exclude(organization_id=self.organization_id)
+                .exists()
+            ):
+                raise exceptions.ValidationError(
+                    {"organization": "Service accounts can only belong to one organization."},
+                    code="service_account_organization",
+                )
+            super().save(*args, **kwargs)
 
     @property
     def effective_level(self) -> Level:
