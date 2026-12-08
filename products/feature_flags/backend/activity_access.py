@@ -16,21 +16,16 @@ def readable_flag_item_ids(*, team_id: int, user_id: int) -> QuerySet | None:
     Only a user whom no flag access rule restricts sees the entries of a hard-deleted flag.
     A creator does not count, because the creator exemption needs the flag's row.
     """
+    resource = Resource(type=ResourceType.FEATURE_FLAG, project_id=team_id)
+    subject = Subject(user_id=user_id)
     # QUERY keeps every flag for an org admin, as the flag list does.
-    visible = authorization.list_objects(
-        resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=team_id),
-        action=Action.QUERY,
-        subject=Subject(user_id=user_id),
-    )
+    visible = authorization.list_objects(resource=resource, action=Action.QUERY, subject=subject)
     if not visible.restricts:
         return None
-    return (
-        filter_visible_project_objects(
-            FeatureFlag.objects_including_soft_deleted.filter(team__project_id=team_id),
-            team_id=team_id,
-            include_all_if_admin=True,
-            user_id=user_id,
-        )
-        .annotate(item_id=Cast("id", output_field=TextField()))
-        .values("item_id")
-    )
+    flags = FeatureFlag.objects_including_soft_deleted.filter(team__project_id=team_id)
+    # The flag list refuses a user without access to flags before it applies the creator exemption.
+    if authorization.check(resource=resource, action=Action.VIEW, subject=subject):
+        flags = filter_visible_project_objects(flags, team_id=team_id, include_all_if_admin=True, user_id=user_id)
+    else:
+        flags = flags.none()
+    return flags.annotate(item_id=Cast("id", output_field=TextField())).values("item_id")
