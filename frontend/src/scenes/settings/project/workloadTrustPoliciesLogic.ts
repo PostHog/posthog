@@ -149,21 +149,6 @@ export interface workloadTrustPoliciesLogicActions {
         payload?: any
     }
     loadProviders: () => any
-    loadServiceAccounts: () => any
-    loadServiceAccountsFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
-    }
-    loadServiceAccountsSuccess: (
-        serviceAccounts: ServiceAccountApi[],
-        payload?: any
-    ) => {
-        serviceAccounts: ServiceAccountApi[]
-        payload?: any
-    }
     loadProvidersFailure: (
         error: string,
         errorObject?: any
@@ -177,6 +162,21 @@ export interface workloadTrustPoliciesLogicActions {
     ) => {
         providers: WorkloadProvidersResponseApi
         payload?: any
+    }
+    loadServiceAccounts: (_: void) => void
+    loadServiceAccountsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadServiceAccountsSuccess: (
+        serviceAccounts: ServiceAccountApi[],
+        payload?: void
+    ) => {
+        serviceAccounts: ServiceAccountApi[]
+        payload?: void
     }
     lookUpSubject: () => {
         value: true
@@ -224,6 +224,9 @@ export interface workloadTrustPoliciesLogicActions {
     setEditingPolicyValues: (values: DeepPartial<WorkloadTrustPolicyFormValues>) => {
         values: DeepPartial<WorkloadTrustPolicyFormValues>
     }
+    setNewServiceAccountName: (name: string | null) => {
+        name: string | null
+    }
     setPolicyEnabled: ({ policy, enabled }: { enabled: boolean; policy: WorkloadTrustPolicyApi }) => {
         policy: WorkloadTrustPolicyApi
         enabled: boolean
@@ -254,9 +257,6 @@ export interface workloadTrustPoliciesLogicActions {
     ) => {
         key: string
         level: ScopeAccessLevel
-    }
-    setNewServiceAccountName: (name: string | null) => {
-        name: string | null
     }
     setScopeSearchTerm: (searchTerm: string) => {
         searchTerm: string
