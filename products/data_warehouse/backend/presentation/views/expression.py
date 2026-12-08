@@ -1,4 +1,5 @@
 import hashlib
+from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -44,6 +45,7 @@ FIELD_NAME_REGEX = r"^[A-Za-z_$][A-Za-z0-9_$]*$"
 # so both per-expression size and total count have to stay bounded.
 MAX_EXPRESSION_LENGTH = 10_000
 MAX_EXPRESSIONS_PER_TEAM = 500
+CATALOG_FIELDS = ("table_name", "field_name", "expression", "connection_id", "deleted")
 
 # First key of the two-key advisory lock serializing per-team cap checks; the second key is the
 # team id. Same keying scheme as HealthIssue's upsert lock.
@@ -170,7 +172,7 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
             )
 
         # Nothing reads a soft-deleted expression. The probe would refuse one that queries can no longer read.
-        if self._becomes_active(attrs):
+        if self._becomes_active(attrs) and _changes_catalog(instance, attrs):
             self._probe_expression(expression, field_name, table, table_name, team, source, database)
 
         return attrs
@@ -270,10 +272,12 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
     def _scheduled_views_checked(
         self, instance: Optional[DataWarehouseExpression], validated_data: dict[str, Any]
     ) -> AbstractContextManager[None]:
-        connection_id = validated_data.get("connection_id", instance.connection_id if instance else None)
-        if connection_id is not None or not self._becomes_active(validated_data):
-            return nullcontext()
-        return modeling_api.checked_expression_write(self.context["team_id"], self.context["request"].user)
+        return _scheduled_views_checked(
+            self.context["team_id"],
+            self.context["request"].user,
+            _catalog_fields(instance) if instance else None,
+            _pending_catalog_fields(instance, validated_data),
+        )
 
     def _enforce_expression_cap(self, team_id: int, instance: Optional[DataWarehouseExpression]) -> None:
         active = DataWarehouseExpression.objects.for_team(team_id).exclude(deleted=True)
@@ -324,6 +328,35 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
             )
 
 
+def _catalog_fields(instance: DataWarehouseExpression) -> dict[str, Any]:
+    return {field: getattr(instance, field) for field in CATALOG_FIELDS}
+
+
+def _pending_catalog_fields(
+    instance: Optional[DataWarehouseExpression], validated_data: Mapping[str, Any]
+) -> dict[str, Any]:
+    current = _catalog_fields(instance) if instance else {"connection_id": None, "deleted": False}
+    return {**current, **{field: validated_data[field] for field in CATALOG_FIELDS if field in validated_data}}
+
+
+def _changes_catalog(instance: Optional[DataWarehouseExpression], validated_data: Mapping[str, Any]) -> bool:
+    return instance is None or _catalog_fields(instance) != _pending_catalog_fields(instance, validated_data)
+
+
+def _in_default_catalog(fields: Mapping[str, Any]) -> bool:
+    return not fields["deleted"] and fields["connection_id"] is None
+
+
+def _scheduled_views_checked(
+    team_id: int, user: User, current: Optional[Mapping[str, Any]], pending: Mapping[str, Any]
+) -> AbstractContextManager[None]:
+    if current == pending:
+        return nullcontext()
+    if not _in_default_catalog(pending) and not (current is not None and _in_default_catalog(current)):
+        return nullcontext()
+    return modeling_api.checked_expression_write(team_id, user)
+
+
 class DataWarehouseExpressionViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
     """
     Create, read, update and delete saved HogQL expressions that appear as virtual fields on tables.
@@ -352,4 +385,11 @@ class DataWarehouseExpressionViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         return response.Response(serializer.data)
 
     def perform_destroy(self, instance: DataWarehouseExpression) -> None:
-        instance.soft_delete()
+        current = _catalog_fields(instance)
+        with (
+            transaction.atomic(),
+            _scheduled_views_checked(
+                self.team_id, cast(User, self.request.user), current, {**current, "deleted": True}
+            ),
+        ):
+            instance.soft_delete()

@@ -250,8 +250,8 @@ def _assert_changed_views_read_nothing_hidden(
     worker_database = build_worker_database(team)
     for saved_query in _materialized_views(team.pk):
         sql = bind_window_start_sql(_stored_query_text(saved_query))
-        compiled_now = _worker_compiled_query(sql, team, worker_database)
-        if compiled_now is None or compiled_now == _worker_compiled_query(sql, team, previous_worker_database):
+        run_now = _worker_run_inputs(sql, team, worker_database)
+        if run_now is None or run_now == _worker_run_inputs(sql, team, previous_worker_database):
             continue
         user_database = user_database or Database.create_for(team=team, user=user)
         try:
@@ -272,16 +272,29 @@ def build_worker_database(team: Team) -> Database:
 
 
 def _worker_compiled_query(sql: str, team: Team, database: Database) -> tuple[str, dict[str, Any]] | None:
-    context = HogQLContext(
+    try:
+        return _compiled_query(sql, _worker_context(team, database))
+    except exceptions.ValidationError:
+        return None
+
+
+def _worker_run_inputs(
+    sql: str, team: Team, database: Database
+) -> tuple[tuple[str, dict[str, Any]], dict[str, Any]] | None:
+    context = _worker_context(team, database)
+    try:
+        return _compiled_query(sql, context), dict(context.external_tables)
+    except exceptions.ValidationError:
+        return None
+
+
+def _worker_context(team: Team, database: Database) -> HogQLContext:
+    return HogQLContext(
         team_id=team.pk,
         enable_select_queries=True,
         database=database,
         modifiers=create_default_modifiers_for_team(team),
     )
-    try:
-        return _compiled_query(sql, context)
-    except exceptions.ValidationError:
-        return None
 
 
 def _materialized_views(team_id: int) -> list[DataWarehouseSavedQuery]:

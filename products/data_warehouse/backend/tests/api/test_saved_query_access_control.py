@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from temporalio.service import RPCError, RPCStatusCode
@@ -50,6 +51,10 @@ from products.warehouse_sources.backend.facade.types import ExternalDataSourceTy
 
 SECRET_KEY = "properties.secret_field"
 READS_SECRET_THROUGH_LOOKUP = "select lookup.properties.secret_field as value from events"
+
+
+def _hogql_database_builds(trigger: str) -> float:
+    return REGISTRY.get_sample_value("hogql_database_build_total", {"trigger": trigger}) or 0.0
 
 
 @pytest.mark.ee
@@ -771,6 +776,98 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         self.assertEqual(response.status_code, expected_status, response.content)
         gate.refresh_from_db()
         self.assertEqual(gate.expression == "true", expected_status == status.HTTP_200_OK)
+
+    @parameterized.expand(
+        [
+            ("delete", "delete", "properties.secret_field", status.HTTP_403_FORBIDDEN),
+            ("soft_delete", "patch", "properties.secret_field", status.HTTP_403_FORBIDDEN),
+            (
+                "delete_under_a_view_reading_another_property",
+                "delete",
+                "properties.other_field",
+                status.HTTP_204_NO_CONTENT,
+            ),
+        ]
+    )
+    def test_expression_removal_checks_the_scheduled_views_that_read_it(
+        self, _name, method, view_column, expected_status
+    ):
+        self._deny_event_property_to_editor("secret_field")
+        redaction = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="redacted", expression="'hidden'", created_by=self.user
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="redacted_values",
+            query={
+                "kind": "HogQLQuery",
+                "query": f"select coalesce(*COLUMNS('^(redacted|distinct_id)$'), {view_column}) as value from events",
+            },
+            is_materialized=True,
+            created_by=self.user,
+        )
+        url = f"/api/environments/{self.team.pk}/warehouse_expressions/{redaction.id}/"
+
+        if method == "delete":
+            response = self.client.delete(url)
+        else:
+            response = self.client.patch(url, {"deleted": True}, format="json")
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK
+            if method == "patch" and expected_status != status.HTTP_403_FORBIDDEN
+            else expected_status,
+            response.content,
+        )
+        redaction.refresh_from_db()
+        self.assertEqual(redaction.deleted, expected_status != status.HTTP_403_FORBIDDEN)
+
+    def test_expression_writes_check_views_whose_catalog_rows_change(self):
+        self._deny_event_property_to_editor("secret_field")
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="gated_by_catalog",
+            query={
+                "kind": "HogQLQuery",
+                "query": "select properties.secret_field as value from events where "
+                "(select count() from system.information_schema.columns "
+                "where table_name = 'events' and column_name = 'export_gate') > 0",
+            },
+            is_materialized=True,
+            created_by=self.user,
+        )
+
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/warehouse_expressions/",
+            {"table_name": "events", "field_name": "export_gate", "expression": "true"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        self.assertFalse(DataWarehouseExpression.objects.unscoped().filter(field_name="export_gate").exists())
+
+    def test_expression_write_that_changes_nothing_builds_no_worker_catalog(self):
+        gate = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="export_gate", expression="true", created_by=self.user
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="gated_values",
+            query={"kind": "HogQLQuery", "query": "select event from events where export_gate"},
+            is_materialized=True,
+            created_by=self.user,
+        )
+        worker_builds_before = _hogql_database_builds("materialization_read_check")
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/warehouse_expressions/{gate.id}/",
+            {"expression": "true"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(_hogql_database_builds("materialization_read_check") - worker_builds_before, 0)
 
     @parameterized.expand(
         [
