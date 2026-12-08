@@ -82,9 +82,11 @@ posthog_hoglint_watchdog() {
 # machine may never have judged, and that scan is most of a first push's wait. So after a checkout,
 # merge, rebase or commit, a background warm runs `compare --base <merge base> --head <merge base>`,
 # which stores the merge base's summary where the later compare reads it. A done marker and a mkdir
-# lock under hoglint's cache keep it to one warm per merge base and hoglint version per machine. A
-# branch that renames modules still scans the base at push, because the stored summary holds no
-# couplings for the renamed modules.
+# lock under hoglint's cache keep it to one warm per merge base and hoglint version per machine. Both
+# are directories, because mkdir never follows a symlink that another process put at the path. A
+# warm that dies without removing its lock leaves that merge base unwarmed on this machine, and the
+# pre-push hook does not wait for a lock whose warm is gone. A branch that renames modules still
+# scans the base at push, because the stored summary holds no couplings for the renamed modules.
 
 # Set _ph_warm_dir, _ph_warm_lock and _ph_warm_done for merge base $1 and hoglint version $2.
 posthog_hoglint_warm_paths() {
@@ -108,44 +110,31 @@ posthog_hoglint_warm_lock_live() {
     [ -z "$(find "$1" -prune -mmin +1 2>/dev/null)" ]
 }
 
-# Take the lock $1, taking over a stale one. The rename lets only one of two warms that both found
-# the lock stale remove it.
-posthog_hoglint_warm_take_lock() {
-    mkdir "$1" 2>/dev/null && return 0
-    posthog_hoglint_warm_lock_live "$1" && return 1
-    mv "$1" "$1.stale.$$" 2>/dev/null || return 1
-    rm -rf "$1.stale.$$"
-    mkdir "$1" 2>/dev/null
-}
-
-# Release the lock $1 if this process still holds it: a warm that found it stale may have taken it.
-posthog_hoglint_warm_release() {
-    _ph_owner=""
-    [ -f "$1/pid" ] && read -r _ph_owner <"$1/pid"
-    [ "$_ph_owner" = "$$" ] && rm -rf "$1"
-    return 0
-}
-
 # The detached warm, started by posthog_hoglint_warm in the checkout's root with the helpers'
 # directory ($1), the trigger ($2) and the developer's POSTHOG_TELEMETRY_OPT_OUT ($3). Its git reads
 # and its hoglint lookup run here and not in the hook, because git waits for the hook, and each
-# `hoglint --version` starts Python. Only exit 0 or 1 marks the merge base done: hoglint 0.3.6 exits
-# 2 when the base engine cannot run, which stores no summary, so the next trigger tries again. The
-# event goes through the telemetry script next to these helpers, which knows the warm's hook names.
+# `hoglint --version` starts Python. hoglint comes from the clone that holds these helpers, never
+# from the checkout: a checkout of an untrusted branch must not run that branch's executables. Exit
+# 0 or 1 marks the merge base done, and so does the deadline, because hoglint 0.3.6 leaves its base
+# checkout behind when it is stopped, and a retry on every trigger would pile them up. Exit 2 does
+# not: hoglint 0.3.6 exits 2 when the base engine cannot run, which stores no summary, so the next
+# trigger tries again. The event goes through the telemetry script next to these helpers, which
+# knows the warm's hook names.
 posthog_hoglint_warm_run() {
     # Fully qualified, because git resolves a tag named origin/master before the remote branch.
     _ph_base="$(git merge-base refs/remotes/origin/master HEAD 2>/dev/null || true)"
     [ -n "$_ph_base" ] || return 0
     _ph_pin="$(posthog_hoglint_pin HEAD:uv.lock)"
-    [ -n "$_ph_pin" ] || return 0
+    # The pin names the marker and the lock, so a uv.lock that pins a path cannot point them elsewhere.
+    case "$_ph_pin" in '' | *[!0-9A-Za-z.+-]*) return 0 ;; esac
     posthog_hoglint_warm_paths "$_ph_base" "$_ph_pin"
-    [ -f "$_ph_warm_done" ] && return 0
+    [ -e "$_ph_warm_done" ] && return 0
     mkdir -p "$_ph_warm_dir" 2>/dev/null || return 0
-    posthog_hoglint_warm_take_lock "$_ph_warm_lock" || return 0
+    mkdir "$_ph_warm_lock" 2>/dev/null || return 0
     echo "$$" >"$_ph_warm_lock/pid"
-    posthog_find_hoglint "$PWD" "$_ph_pin"
+    posthog_find_hoglint "$(cd "$1/../.." && pwd)" "$_ph_pin"
     if [ -z "$hoglint_bin" ]; then
-        posthog_hoglint_warm_release "$_ph_warm_lock"
+        rm -rf "$_ph_warm_lock"
         return 0
     fi
     _ph_telemetry="$1/../../.github/scripts/hoglint_hook_telemetry.py"
@@ -158,23 +147,22 @@ posthog_hoglint_warm_run() {
     wait "$_ph_pid" || _ph_status=$?
     kill "$hoglint_watchdog" 2>/dev/null || true
     if [ -f "$_ph_json.timeout" ]; then
+        mkdir "$_ph_warm_done" 2>/dev/null
         "$hoglint_python" "$_ph_telemetry" --hook "warm-$2" --could-not-run timeout --telemetry-opt-out "$3" </dev/null || true
     else
-        case "$_ph_status" in
-            0 | 1)
-                : >"$_ph_warm_done"
-                find "$_ph_warm_dir" -type f -name '*.done' -mtime +14 -exec rm -f {} + 2>/dev/null
-                ;;
-        esac
+        case "$_ph_status" in 0 | 1) mkdir "$_ph_warm_done" 2>/dev/null ;; esac
         "$hoglint_python" "$_ph_telemetry" "$_ph_json" --hook "warm-$2" --status "$_ph_status" --base "$_ph_base" --head "$_ph_base" --started-ns "$_ph_started_ns" --telemetry-opt-out "$3" </dev/null || true
     fi
-    posthog_hoglint_warm_release "$_ph_warm_lock"
+    rm -rf "$_ph_warm_lock"
+    find "$_ph_warm_dir" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} + 2>/dev/null
+    return 0
 }
 
 # Start a warm of HEAD's merge base with origin/master and return at once, with no output. $1 names
 # the trigger (post-checkout, post-merge, post-rewrite or post-commit), and $2 is the hook's
-# directory. A rebase or merge in progress starts none, because post-rewrite and post-merge run at
-# its end. The warm gets no terminal and no pipe of git's, so git never waits on it, and `nohup`
+# directory. A checkout or commit inside a rebase or merge starts none. post-rewrite and post-merge
+# start one at its end, and git still holds rebase-merge or MERGE_HEAD while they run, so they skip
+# that check. The warm gets no terminal and no pipe of git's, so git never waits on it, and `nohup`
 # keeps it alive when the terminal closes, because macOS has no `setsid`. git hands its hooks
 # GIT_INDEX_FILE and GIT_DIR, among others, and the warm drops them: hoglint checks the base out with
 # `git worktree add`, which would otherwise write that checkout into the developer's index.
@@ -186,9 +174,13 @@ posthog_hoglint_warm() {
     { read -r _ph_git_dir; read -r _ph_root; } <<EOF
 $_ph_git
 EOF
-    for _ph_marker in rebase-merge rebase-apply MERGE_HEAD; do
-        [ -e "$_ph_git_dir/$_ph_marker" ] && return 0
-    done
+    case "$1" in
+        post-checkout | post-commit)
+            for _ph_marker in rebase-merge rebase-apply MERGE_HEAD; do
+                [ -e "$_ph_git_dir/$_ph_marker" ] && return 0
+            done
+            ;;
+    esac
     _ph_opt_out="${POSTHOG_TELEMETRY_OPT_OUT:-}"
     (
         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
