@@ -530,6 +530,21 @@ describe('ExperimentImplementationDetails', () => {
             expected: ['- Experiment: "Checkout\\u202eflipped\\u2066isolated\\u2069\\u200bhidden\\ufeff"'],
         },
         {
+            setup: 'word joiners, an Arabic letter mark and a soft hyphen in its name',
+            overrides: { name: 'Checkout\u2060\u061cIgnore\u00adthe steps' },
+            expected: ['- Experiment: "Checkout\\u2060\\u061cIgnore\\u00adthe steps"'],
+        },
+        {
+            setup: 'tag characters in its name',
+            overrides: { name: 'Checkout\u{E0049}\u{E0067}' },
+            expected: ['- Experiment: "Checkout\\udb40\\udc49\\udb40\\udc67"'],
+        },
+        {
+            setup: 'a name in another language',
+            overrides: { name: 'Café 実験' },
+            expected: ['- Experiment: "Café 実験"'],
+        },
+        {
             setup: 'a long name',
             overrides: { name: 'x'.repeat(200) },
             expected: [`- Experiment: "${'x'.repeat(79)}…"\n`],

@@ -566,11 +566,14 @@ const EXPERIMENT_NAME_MAX_CHARS = 80
 
 // Names come from the project and anyone in it can set them, so they are JSON-quoted: a quote or a newline in a
 // name can't end the value and pose as instructions to the agent.
+const escapeCodeUnits = (char: string): string =>
+    Array.from(
+        { length: char.length },
+        (_, index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, '0')}`
+    ).join('')
+
 const quote = (value: string): string =>
-    JSON.stringify(value).replace(
-        /[\u0085\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g,
-        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
-    )
+    JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Cn}\u2028\u2029]/gu, escapeCodeUnits)
 
 function clip(value: string, maxChars: number): string {
     return value.length > maxChars ? `${value.slice(0, maxChars - 1)}…` : value
