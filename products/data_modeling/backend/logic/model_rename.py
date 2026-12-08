@@ -3,7 +3,7 @@
 import json
 import uuid
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from django.db.models import Q, QuerySet
 from django.utils import timezone
@@ -161,7 +161,7 @@ def _renamed_join_destinations(
 
 
 def _readers_hiding_a_name(
-    live_queries: QuerySet[DataWarehouseSavedQuery],
+    live_queries: Iterable[DataWarehouseSavedQuery],
     database: Database,
     renamed: DataWarehouseSavedQuery,
     dependents: list[DataWarehouseSavedQuery],
@@ -345,7 +345,11 @@ def _compute_within_budget(
         blocked.extend(
             entry
             for entry in _readers_hiding_a_name(
-                live_queries, database, renamed, [rewrite.dependent for rewrite in rewrites], hiding_names
+                [query for query in live_queries if query.stored_engine.connection_id == connection_id],
+                database,
+                renamed,
+                [rewrite.dependent for rewrite in rewrites],
+                hiding_names,
             )
             if entry.saved_query_id not in already_blocked
         )

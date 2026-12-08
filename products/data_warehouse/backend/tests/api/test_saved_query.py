@@ -628,6 +628,40 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(response.status_code, 400, response.content)
         self.assertEqual(DataWarehouseSavedQuery.objects.get(pk=upstream.json()["id"]).name, "paid_orders")
 
+    def test_a_rename_plan_on_a_connection_ignores_views_on_another_connection(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+        other_source = self._direct_postgres_source_with_orders(prefix="archive")
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            upstream = self._save_view_on_connection(source, "SELECT id FROM orders")
+            self._save_view_on_connection(source, "SELECT id FROM paid_orders", name="big_orders")
+            DataWarehouseTable.objects.create(
+                name="big_orders",
+                format="Parquet",
+                team=self.team,
+                external_data_source=other_source,
+                url_pattern="",
+                columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
+            )
+            unrelated = self._save_view_on_connection(
+                other_source,
+                "WITH settled_orders AS (SELECT 1 AS id) SELECT id FROM big_orders",
+                name="archived_orders",
+            )
+            plan = self.client.post(
+                f"/api/environments/{self.team.id}/warehouse_saved_queries/{upstream.json()['id']}/rename_plan/",
+                {"name": "settled_orders"},
+            )
+
+        self.assertEqual(unrelated.status_code, 201, unrelated.content)
+        self.assertEqual(plan.status_code, 200, plan.content)
+        self.assertEqual(
+            ([dependent["name"] for dependent in plan.json()["dependents"]], plan.json()["blocked"]),
+            (["big_orders"], []),
+        )
+
     def test_views_on_two_connections_with_one_prefix_read_separate_source_nodes(self) -> None:
         first_source = self._direct_postgres_source_with_orders()
         second_source = self._direct_postgres_source_with_orders()
