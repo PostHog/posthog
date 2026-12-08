@@ -37,6 +37,11 @@ MAX_TAG_FILTER_VALUES = 50
 # Matches MAX_ASSIGNEE_FILTER_ENTRIES in products/conversations/frontend/components/Assignee.
 MAX_ASSIGNEE_FILTER_ENTRIES = 100
 MAX_SEARCH_LENGTH = 200
+# Each search term adds one scan of the team's ticket messages, so the count is bounded.
+MAX_SEARCH_TERMS = 8
+# pg_trgm builds its index from three-character sequences. A shorter term cannot use the
+# message content index, and Postgres reads every ticket message of the team instead.
+MIN_INDEXED_SEARCH_TERM_LENGTH = 3
 
 SLA_FILTER_VALUES = ["breached", "at-risk", "on-track"]
 AI_TRIAGE_FILTER_VALUES = [
@@ -238,8 +243,10 @@ class TicketViewFiltersSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         max_length=MAX_SEARCH_LENGTH,
-        help_text="Free-text search. A numeric value matches a ticket number exactly; otherwise matches "
-        "the customer's name or email, the email subject, or message content.",
+        help_text="Free-text search. A numeric value matches a ticket number exactly. Otherwise the text is "
+        "split into words, and a ticket matches when every word appears in the customer's name or email, "
+        "the email subject, or a message, in any order. Words shorter than 3 characters are ignored when "
+        "a longer word is present.",
     )
 
 
@@ -468,28 +475,43 @@ def is_ticket_number_search(search: str) -> bool:
     return ticket_number_search.isascii() and ticket_number_search.isdigit()
 
 
+def search_terms(search: str) -> list[str]:
+    """Split a free-text search into the terms that each have to match a ticket."""
+    terms = list(dict.fromkeys(search.lower().split()))
+    indexed_terms = [term for term in terms if len(term) >= MIN_INDEXED_SEARCH_TERM_LENGTH]
+    if not indexed_terms:
+        # No term can use the index, so one scan for the whole text costs less than one per term.
+        return [" ".join(terms)] if terms else []
+    return indexed_terms[:MAX_SEARCH_TERMS]
+
+
 def _apply_search(queryset: QuerySet, search: str, team: Team) -> QuerySet:
     if is_ticket_number_search(search):
         return queryset.filter(ticket_number=int(search.removeprefix("#")))
 
-    # Comment match as a non-correlated subquery: self-contained, so Postgres hashes
-    # it once per query (scanning posthog_comment through its trigram index) instead
-    # of probing comments per ticket the way a correlated EXISTS would. The ticket id
-    # is cast to text rather than item_id to uuid — the id side is always a valid
-    # UUID, while a malformed item_id row would make the whole search error.
-    comment_match = Comment.objects.filter(
-        team_id=team.id,
-        scope="conversations_ticket",
-        deleted=False,
-        content__icontains=search,
-    ).values("item_id")
+    queryset = queryset.alias(id_text=Cast("id", output_field=CharField()))
+    # Each term is its own filter, so two terms can match in different fields or in
+    # different messages of the same ticket.
+    for term in search_terms(search):
+        # Comment match as a non-correlated subquery: self-contained, so Postgres hashes
+        # it once per query (scanning posthog_comment through its trigram index) instead
+        # of probing comments per ticket the way a correlated EXISTS would. The ticket id
+        # is cast to text rather than item_id to uuid — the id side is always a valid
+        # UUID, while a malformed item_id row would make the whole search error.
+        comment_match = Comment.objects.filter(
+            team_id=team.id,
+            scope="conversations_ticket",
+            deleted=False,
+            content__icontains=term,
+        ).values("item_id")
 
-    return queryset.alias(id_text=Cast("id", output_field=CharField())).filter(
-        Q(anonymous_traits__name__icontains=search)
-        | Q(anonymous_traits__email__icontains=search)
-        | Q(email_subject__icontains=search)
-        | Q(id_text__in=comment_match)
-    )
+        queryset = queryset.filter(
+            Q(anonymous_traits__name__icontains=term)
+            | Q(anonymous_traits__email__icontains=term)
+            | Q(email_subject__icontains=term)
+            | Q(id_text__in=comment_match)
+        )
+    return queryset
 
 
 def apply_ticket_filters(queryset: QuerySet, filters: Mapping[str, Any], *, team: Team, user: User | None) -> QuerySet:

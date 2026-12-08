@@ -54,7 +54,7 @@ from posthog.test.persons import create_person
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.role import Role
 from products.conversations.backend import reply_dedupe
-from products.conversations.backend.api.ticket_filters import query_params_to_view_filters
+from products.conversations.backend.api.ticket_filters import query_params_to_view_filters, search_terms
 from products.conversations.backend.api.tickets import (
     MAX_TAGS_ADDED_PER_UPDATE,
     ComposeTicketSerializer,
@@ -144,6 +144,21 @@ class TestTicketUpdateRequestSerializer(SimpleTestCase):
 # Patch on_commit to execute immediately in tests
 def immediate_on_commit(func):
     func()
+
+
+class TestSearchTerms(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("splits_on_whitespace", "refund  for\tjohn", ["refund", "for", "john"]),
+            ("drops_repeated_words", "Refund refund john", ["refund", "john"]),
+            ("drops_short_words_next_to_long_ones", "how do i export", ["how", "export"]),
+            ("keeps_the_whole_text_when_every_word_is_short", "a b", ["a b"]),
+            ("blank", "   ", []),
+            ("stops_at_the_term_limit", " ".join(f"word{i}" for i in range(12)), [f"word{i}" for i in range(8)]),
+        ]
+    )
+    def test_search_terms(self, _name, search, expected):
+        assert search_terms(search) == expected
 
 
 @patch.object(transaction, "on_commit", side_effect=immediate_on_commit)
@@ -988,6 +1003,30 @@ class TestTicketAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["count"], 1)
         self.assertEqual(response.json()["results"][0]["id"], str(self.ticket.id))
+
+    @parameterized.expand(
+        [
+            ("words_reordered_in_one_message", "twice charged", 1),
+            ("words_in_different_messages", "charged refund", 1),
+            ("words_in_name_and_message", "alice refund", 1),
+            ("short_word_is_ignored", "refund to alice", 1),
+            ("one_word_matches_nothing", "alice invoice", 0),
+        ]
+    )
+    def test_search_matches_every_word(self, mock_on_commit, _name, query, expected_count):
+        self.ticket.anonymous_traits = {"name": "Alice Wonder"}
+        self.ticket.save()
+        for content in ("I was charged twice", "Please refund the second payment"):
+            Comment.objects.create(
+                team=self.team,
+                scope="conversations_ticket",
+                item_id=str(self.ticket.id),
+                content=content,
+            )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/", {"search": query})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["count"], expected_count)
 
     def test_search_matches_older_comment_not_just_last(self, mock_on_commit):
         Comment.objects.create(

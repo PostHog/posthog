@@ -880,7 +880,7 @@ export const ConversationsViewsCreateBody = /* @__PURE__ */ zod.object({
                 .max(conversationsViewsCreateBodyFiltersOneSearchMax)
                 .optional()
                 .describe(
-                    "Free-text search. A numeric value matches a ticket number exactly; otherwise matches the customer's name or email, the email subject, or message content."
+                    "Free-text search. A numeric value matches a ticket number exactly. Otherwise the text is split into words, and a ticket matches when every word appears in the customer's name or email, the email subject, or a message, in any order. Words shorter than 3 characters are ignored when a longer word is present."
                 ),
         })
         .describe(
@@ -1028,7 +1028,7 @@ export const ConversationsViewsPartialUpdateBody = /* @__PURE__ */ zod.object({
                 .max(conversationsViewsPartialUpdateBodyFiltersOneSearchMax)
                 .optional()
                 .describe(
-                    "Free-text search. A numeric value matches a ticket number exactly; otherwise matches the customer's name or email, the email subject, or message content."
+                    "Free-text search. A numeric value matches a ticket number exactly. Otherwise the text is split into words, and a ticket matches when every word appears in the customer's name or email, the email subject, or a message, in any order. Words shorter than 3 characters are ignored when a longer word is present."
                 ),
         })
         .describe(

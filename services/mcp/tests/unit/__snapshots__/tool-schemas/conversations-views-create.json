@@ -96,7 +96,7 @@
                     "type": "array"
                 },
                 "search": {
-                    "description": "Free-text search. A numeric value matches a ticket number exactly; otherwise matches the customer's name or email, the email subject, or message content.",
+                    "description": "Free-text search. A numeric value matches a ticket number exactly. Otherwise the text is split into words, and a ticket matches when every word appears in the customer's name or email, the email subject, or a message, in any order. Words shorter than 3 characters are ignored when a longer word is present.",
                     "maxLength": 200,
                     "type": "string"
                 },
