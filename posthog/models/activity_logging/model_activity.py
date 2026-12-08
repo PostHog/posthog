@@ -83,6 +83,7 @@ class ModelActivityMixin(models.Model):
                 scope=self.__class__.__name__,
                 before_update=before_update,
                 after_update=self,
+                update_fields=kwargs.get("update_fields"),
                 activity=change_type,
                 user=get_current_user(),
                 was_impersonated=get_was_impersonated(),

@@ -1,7 +1,7 @@
 import sys
 import time
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import timedelta
 from typing import Literal, Optional, Unpack
 
@@ -303,6 +303,7 @@ def log_user_change_activity(
     activity: str,
     user: User | None,
     was_impersonated: bool = False,
+    update_fields: Collection[str] | None = None,
     **kwargs,
 ) -> None:
     """
@@ -328,6 +329,11 @@ def log_user_change_activity(
             return
 
         changes = changes_between(scope, previous=before_update, current=after_update)
+        if update_fields is not None:
+            written_fields = {User._meta.get_field(field).name for field in update_fields}
+            changes = [change for change in changes if change.field in written_fields]
+            if not changes:
+                return
         user_name = f"{target_user.first_name} {target_user.last_name}".strip() or target_user.email
 
         log_entries: list[LogActivityEntry] = []

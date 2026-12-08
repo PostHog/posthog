@@ -70,8 +70,8 @@ export function StaffUsersTab({ adminPortalEnabled }: { adminPortalEnabled?: boo
                 )}
                 {adminPortalEnabled === false && (
                     <span>
-                        To manage staff access, set <code>ADMIN_PORTAL_ENABLED=1</code> on the web service and restart
-                        it to enable Django admin.
+                        To manage staff access, protect <code>/admin/</code> with multi-factor authentication. Then set{' '}
+                        <code>ADMIN_PORTAL_ENABLED=1</code> on the web service and restart it.
                     </span>
                 )}
             </div>

@@ -298,7 +298,8 @@ class TestUserActivitySignalHandler(ActivityLogTestHelper):
 class TestUserActivityLoggingIntegration(ActivityLogTestHelper):
     """Integration tests for User activity logging."""
 
-    def test_user_update_triggers_activity_log(self) -> None:
+    @parameterized.expand([("full", None), ("partial", ["last_name"])])
+    def test_user_update_triggers_activity_log(self, _name: str, update_fields: list[str] | None) -> None:
         """Test user update triggers activity log when user is in an organization."""
         ActivityLog.objects.filter(scope="User").delete()
 
@@ -313,8 +314,9 @@ class TestUserActivityLoggingIntegration(ActivityLogTestHelper):
 
         activity_storage.set_user(self.user)
         try:
+            User.objects.filter(pk=new_user.pk).update(first_name="Independent")
             new_user.last_name = "TestUpdated"
-            new_user.save()
+            new_user.save(update_fields=update_fields)
         finally:
             activity_storage.clear_user()
 
@@ -322,7 +324,11 @@ class TestUserActivityLoggingIntegration(ActivityLogTestHelper):
             organization_id=self.organization.id, scope="User", activity="updated", item_id=str(new_user.id)
         ).first()
 
-        self.assertIsNotNone(log, "ActivityLog should be created for user update")
+        assert log is not None
+        assert log.detail is not None
+        changed_fields = {change["field"] for change in log.detail["changes"]}
+        assert "last_name" in changed_fields
+        assert ("first_name" in changed_fields) == (update_fields is None)
 
     def test_activity_log_visibility_manager_filters_user_activities_for_non_staff(self) -> None:
         """Test ActivityLogVisibilityManager correctly filters User activities for non-staff."""

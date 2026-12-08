@@ -494,7 +494,7 @@ To connect to ClickHouse using a tool like DataGrip or PyCharm, use these connec
 ## Extra: Accessing the Django Admin
 
 To grant or revoke staff access, open **System status → Staff Users → Manage staff access in Django admin**, select the user, and change **Staff status** under **Permissions**.
-If the portal is disabled on a self-hosted instance, set `ADMIN_PORTAL_ENABLED=1` on the web service and restart it.
+Before enabling the portal on a self-hosted instance, protect `/admin/` with multi-factor authentication, for example through an identity-aware proxy. Then set `ADMIN_PORTAL_ENABLED=1` on the web service and restart it.
 Grant staff access to another active user before removing or deactivating the last active staff account.
 The users API exposes staff status as a read-only field.
 
