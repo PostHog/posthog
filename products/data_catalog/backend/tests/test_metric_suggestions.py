@@ -603,6 +603,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["enabled"] is True
+        assert response["Cache-Control"] == "private, no-store"
         assert {
             variant["proposal"]["name"]: [chart["insight_short_id"] for chart in variant["proposal"]["charts"]]
             for entry in response.json()["results"]

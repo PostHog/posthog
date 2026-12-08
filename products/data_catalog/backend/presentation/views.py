@@ -819,8 +819,10 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             self.team_id,
             lambda: api.project_usage_reader(self.team, user, self.user_access_control, _token_scopes(request)),
         )
+        # The draft SQL is filtered for this reader, so a shared HTTP cache must not keep it or serve it to anyone else.
         return Response(
-            MetricSuggestionListSerializer({"enabled": True, "query_access": True, "results": entries}).data
+            MetricSuggestionListSerializer({"enabled": True, "query_access": True, "results": entries}).data,
+            headers={"Cache-Control": "private, no-store"},
         )
 
     @action(
