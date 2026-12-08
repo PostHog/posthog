@@ -305,6 +305,7 @@ function tierGroups(
 }
 
 function ResultsSkeleton({ view }: { view: ResultsView }): JSX.Element {
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const lines = (
         <div className="flex flex-col gap-1.5 min-w-0 flex-1">
             <LemonSkeleton className="h-4 w-1/3" />

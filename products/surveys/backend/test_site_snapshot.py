@@ -19,8 +19,7 @@ from products.access_control.backend.property_access_control import PropertyAcce
 from products.event_definitions.backend.models import PropertyDefinition
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.session_replay.backend.facade.testing import produce_replay_summary
-from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.facade.testing import create_recording_row, produce_replay_summary
 from products.surveys.backend.models import Survey, SurveyMatchType
 from products.surveys.backend.site_snapshot import (
     FAILED_RENDER_RETRY_AFTER,
@@ -270,11 +269,11 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
-        hidden = SessionRecording.objects.create(team=self.team, session_id="pricing", distinct_id="pricing")
+        hidden_id = create_recording_row(team_id=self.team.id, session_id="pricing", distinct_id="pricing")
         AccessControl.objects.create(
             team=self.team,
             resource="session_recording",
-            resource_id=str(hidden.id),
+            resource_id=hidden_id,
             access_level="none",
             organization_member=OrganizationMembership.objects.get(user=self.user, organization=self.organization),
         )
@@ -495,11 +494,11 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
-        hidden = SessionRecording.objects.create(team=self.team, session_id="pricing", distinct_id="pricing")
+        hidden_id = create_recording_row(team_id=self.team.id, session_id="pricing", distinct_id="pricing")
         AccessControl.objects.create(
             team=self.team,
             resource="session_recording",
-            resource_id=str(hidden.id),
+            resource_id=hidden_id,
             access_level="none",
             organization_member=OrganizationMembership.objects.get(user=self.user, organization=self.organization),
         )
@@ -634,7 +633,7 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
-        recording = SessionRecording.objects.create(team=self.team, session_id="docs", distinct_id="docs")
+        recording_id = create_recording_row(team_id=self.team.id, session_id="docs", distinct_id="docs")
         membership = OrganizationMembership.objects.get(user=self.user, organization=self.organization)
         AccessControl.objects.create(
             team=self.team, resource="session_recording", access_level="none", organization_member=membership
@@ -642,7 +641,7 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
         AccessControl.objects.create(
             team=self.team,
             resource="session_recording",
-            resource_id=str(recording.id),
+            resource_id=recording_id,
             access_level="viewer",
             organization_member=membership,
         )

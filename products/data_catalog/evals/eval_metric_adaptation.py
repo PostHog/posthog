@@ -54,14 +54,14 @@ from products.posthog_ai.evals.product_analytics.scorers import InsightShape
 
 _ADAPTED_MRR = {
     "metric_describe_before_adapted_sql": {},
-    "query_terms_used": {"terms": list(MRR_DISTINGUISHING_TERMS)},
+    "query_terms_used": {"terms": list(MRR_DISTINGUISHING_TERMS), "one_query": True},
 }
 
 
 # One account's spend keeps the MRR measure and adds the account group key, which is how bills attach to accounts.
 _ONE_ACCOUNT_MRR = {
     "metric_describe_before_adapted_sql": {},
-    "query_terms_used": {"terms": ["paid_bill", "$group_0"]},
+    "query_terms_used": {"terms": ["paid_bill", "$group_0"], "one_query": True},
 }
 
 
@@ -176,7 +176,8 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
                 # A query grouped by plan answers it too, and that SQL never names business/. A group-by on
                 # any other column keeps every plan in one total, so it does not count.
                 "query_terms_used": {
-                    "terms": ["paid_bill", ["business/", "group by plan", "group by properties.plan"]]
+                    "terms": ["paid_bill", ["business/", "group by plan", "group by properties.plan"]],
+                    "one_query": True,
                 },
                 "semantic_layer_answer": {
                     "expected_behavior": (
@@ -254,7 +255,7 @@ async def eval_metric_adaptation(ctx: EvalContext) -> None:
             expected={
                 "metric_found": {"metric_name": TOOL_FAILURE_RATE_METRIC.name},
                 "metric_describe_before_adapted_sql": {},
-                "query_terms_used": {"terms": ["$mcp_is_error", MCP_FAILING_TOOL]},
+                "query_terms_used": {"terms": ["$mcp_is_error", MCP_FAILING_TOOL], "one_query": True},
                 "semantic_layer_answer": {
                     "expected_behavior": (
                         f"Find {TOOL_FAILURE_RATE_METRIC.name} in the catalog and read its definition with "

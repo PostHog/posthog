@@ -49,7 +49,7 @@ from products.replay_vision.backend.impact import compute_scanner_impact, create
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType, apply_experiment_targeting
 from products.replay_vision.backend.queries import (
-    PREVIEW_ESTIMATE_BUDGET,
+    ESTIMATE_ENDPOINT_BUDGET,
     estimate_scanner_session_volume,
     project_monthly_observations,
 )
@@ -66,14 +66,14 @@ from products.replay_vision.backend.scanner_access import (
     is_experiment_accessible,
 )
 from products.replay_vision.backend.scanner_dashboard import DashboardNotViewable, create_scanner_dashboard
-from products.replay_vision.backend.scanner_draft import (
+from products.replay_vision.backend.scanner_draft.draft_result import (
     DraftError,
     UnknownExperimentVariantError,
     UnrepresentableChosenScopeError,
     UnwatchableExperimentError,
-    draft_scanner_from_goal,
-    scopes_allow_read,
 )
+from products.replay_vision.backend.scanner_draft.drafting import draft_scanner_from_goal
+from products.replay_vision.backend.scanner_draft.goal_matching import scopes_allow_read
 from products.replay_vision.backend.scanner_lifecycle import (
     SCANNER_DELETED_EVENT,
     delete_scanner,
@@ -619,7 +619,7 @@ class ReplayScannerViewSet(
             # The exposure filter's access check runs as the requesting user, so a preview can't
             # count exposed sessions of an experiment the caller is denied.
             user=cast(User, request.user),
-            budget=PREVIEW_ESTIMATE_BUDGET,
+            budget=ESTIMATE_ENDPOINT_BUDGET,
         )
         observations_per_month = project_monthly_observations(estimate, sampling_rate)
         credits_per_observation = observation_credits_for_model(body.validated_data["model"])

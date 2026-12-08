@@ -5,6 +5,7 @@ from typing import Any, Optional
 from dateutil import parser
 
 from products.warehouse_sources.sources.sdk import (
+    Endpoint,
     HttpBasicAuth,
     OffsetPaginator,
     RESTAPIConfig,
@@ -16,7 +17,11 @@ from products.warehouse_sources.sources.sdk import (
     rest_api_resource,
     validate_via_probe,
 )
-from products.warehouse_sources.sources.shopwired.settings import PAGE_SIZE, SHOPWIRED_ENDPOINTS
+from products.warehouse_sources.sources.shopwired.settings import (
+    PAGE_SIZE,
+    SHOPWIRED_ENDPOINTS,
+    ShopWiredEndpointConfig,
+)
 
 # ShopWired's dedicated API domain; the version segment is mandatory in every path.
 SHOPWIRED_BASE_URL = "https://api.ecommerceapi.uk/v1"
@@ -64,14 +69,14 @@ def to_unix_timestamp(value: Any) -> int | None:
     return None
 
 
-def _product_variations_source(
+def _product_fanout_source(
+    config: ShopWiredEndpointConfig,
     api_key: str,
     api_secret: str,
     team_id: int,
     job_id: str,
     resumable_source_manager: ResumableSourceManager[ShopWiredResumeConfig],
 ) -> SourceResponse:
-    config = SHOPWIRED_ENDPOINTS["product_variations"]
     assert config.fanout is not None
     initial_fanout_state: dict[str, Any] | None = None
     if resumable_source_manager.can_resume():
@@ -82,7 +87,13 @@ def _product_variations_source(
     def save_fanout_checkpoint(state: dict[str, Any] | None) -> None:
         resumable_source_manager.save_state(ShopWiredResumeConfig(fanout_state=state))
 
-    variations = build_dependent_resource(
+    # Paginated children (reviews) inherit the client's count/offset paginator; unpaginated
+    # children (variations) return the whole list in one call.
+    child_endpoint_extra: Endpoint = {"data_selector_malformed_retryable": True}
+    if not config.paginated:
+        child_endpoint_extra["paginator"] = SinglePagePaginator()
+
+    rows = build_dependent_resource(
         endpoint_configs=SHOPWIRED_ENDPOINTS,
         child_endpoint=config.name,
         fanout=config.fanout,
@@ -98,14 +109,15 @@ def _product_variations_source(
         db_incremental_field_last_value=None,
         page_size_param=None,
         parent_endpoint_extra={"data_selector_malformed_retryable": True},
-        child_endpoint_extra={"paginator": SinglePagePaginator(), "data_selector_malformed_retryable": True},
+        child_endpoint_extra=child_endpoint_extra,
+        child_params_extra={"sort": config.sort_param} if config.sort_param is not None else None,
         resume_hook=save_fanout_checkpoint,
         initial_paginator_state=initial_fanout_state,
         resume_parent_pagination=True,
     )
     return SourceResponse(
         name=config.name,
-        items=lambda: variations,
+        items=lambda: rows,
         primary_keys=config.primary_keys,
         partition_count=1,
         partition_size=1,
@@ -124,7 +136,7 @@ def shopwired_source(
 ) -> SourceResponse:
     config = SHOPWIRED_ENDPOINTS[endpoint]
     if config.fanout is not None:
-        return _product_variations_source(api_key, api_secret, team_id, job_id, resumable_source_manager)
+        return _product_fanout_source(config, api_key, api_secret, team_id, job_id, resumable_source_manager)
 
     # Orders and incomplete orders support a creation-date filter. The value is pinned into the
     # resume state so a resumed run keeps the same window even if the DB watermark advanced.
@@ -148,7 +160,7 @@ def shopwired_source(
         params["from"] = from_timestamp
 
     # ShopWired list endpoints paginate with count/offset and return a bare JSON array with no total;
-    # the order-statuses endpoint documents no pagination params and returns the full list in one call.
+    # unpaginated endpoints (order statuses, payment methods) return the full list in one call.
     paginator = (
         OffsetPaginator(limit=PAGE_SIZE, offset_param="offset", limit_param="count", total_path=None)
         if config.paginated

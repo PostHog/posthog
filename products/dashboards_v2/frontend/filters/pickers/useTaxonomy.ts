@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 
+import {
+    type TaxonomyLoadCache,
+    type TaxonomyLoadKind,
+    type TaxonomyLoadPhase,
+    captureTaxonomyLoad,
+} from 'lib/components/TaxonomicFilter/taxonomyLoadTiming'
+
 import type { TaxonomyItem, TaxonomyKind, TaxonomyList } from './taxonomy'
 
 const SEARCH_DELAY_MS = 200
@@ -27,7 +34,28 @@ function remember(key: string, list: TaxonomyList): void {
     }
 }
 
-type Part = { key: string; load: (signal: AbortSignal) => Promise<TaxonomyList> }
+type Part = {
+    key: string
+    kind: string
+    phase: TaxonomyLoadPhase
+    load: (signal: AbortSignal) => Promise<TaxonomyList>
+}
+
+const TIMED_KINDS = new Set<string>(['event', 'person', 'cohort'])
+
+function reportLoad({ kind, phase }: Part, cache: TaxonomyLoadCache, durationMs: number, list: TaxonomyList): void {
+    if (!TIMED_KINDS.has(kind)) {
+        return
+    }
+    captureTaxonomyLoad({
+        picker: 'dashboards_v2',
+        kind: kind as TaxonomyLoadKind,
+        phase,
+        cache,
+        durationMs,
+        resultCount: list.total ?? list.items.length,
+    })
+}
 
 const SEEN = '\u0002seen'
 
@@ -35,10 +63,17 @@ function partsOf(namespace: string, kinds: TaxonomyKind[], search: string | type
     return kinds.map((kind) => {
         const key = `${namespace}\u0000${kind.id}\u0000${search}`
         if (search !== SEEN) {
-            return { key, load: (signal) => kind.load(search, signal) }
+            return {
+                key,
+                kind: kind.id,
+                phase: search ? 'search' : 'open',
+                load: (signal) => kind.load(search, signal),
+            }
         }
         const { loadSeen } = kind
-        return loadSeen ? { key, load: (signal) => loadSeen(signal).then((items) => ({ items })) } : null
+        return loadSeen
+            ? { key, kind: kind.id, phase: 'coverage', load: (signal) => loadSeen(signal).then((items) => ({ items })) }
+            : null
     })
 }
 
@@ -124,15 +159,25 @@ function useKindLists(parts: (Part | null)[], enabled: boolean, attempt: number)
                 return
             }
             const { key } = part
+            const startedAt = performance.now()
             const hit = cache.get(key)
             if (hit) {
                 put({ key, list: hit.list, failed: false })
-                if (Date.now() - hit.at < FRESH_MS) {
+                const fresh = Date.now() - hit.at < FRESH_MS
+                reportLoad(part, fresh ? 'hit' : 'stale', 0, hit.list)
+                if (fresh) {
                     return
                 }
             }
+            // A stale hit already reported the list the person saw, so its refresh is not timed.
+            const missed: TaxonomyLoadCache | null = hit ? null : inFlight.has(key) ? 'shared' : 'miss'
             loadShared(part, controller.signal).then(
-                (list) => put({ key, list, failed: false }),
+                (list) => {
+                    put({ key, list, failed: false })
+                    if (missed) {
+                        reportLoad(part, missed, performance.now() - startedAt, list)
+                    }
+                },
                 () => {
                     if (!controller.signal.aborted) {
                         put({ key, list: cache.get(key)?.list ?? EMPTY, failed: true })

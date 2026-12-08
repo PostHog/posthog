@@ -8,6 +8,7 @@ Every GitHub API call in the codebase goes through it.
 The GitHub App **installation id**, because GitHub meters the rate limit per installation.
 Several PostHog integration rows can share one installation, and they all draw on its one budget.
 The limiter keys are `github:installation:<id>`, `github_search:installation:<id>`, and `github_code_search:installation:<id>`.
+PostHog's own shared token (`settings.GITHUB_TOKEN`) has no installation, so a caller that budgets it passes `POSTHOG_SHARED_TOKEN_SCOPE_ID` from `limiter.py` in place of an installation id.
 
 ## Budget
 
@@ -23,7 +24,8 @@ GraphQL routes to `core`. GitHub meters GraphQL by points, which a request count
 ## Lanes and callers
 
 Tasks validates PR links for Slack runs without a preset repository on `NORMAL`, with source `tasks_slack_pr` and the run's GitHub credentials.
-Opted-in agent egress enrollment uses the existing App-JWT path to mint repository-scoped read tokens. Those calls record volume under `integration`; they do not consume an installation budget. Refresh uses the existing Tasks credential schedule; a failed refresh retains the previous grant only until its original expiry.
+The Tasks agent egress API executor uses `BATCH` with source `agent_egress_github`, the published installation token and its installation ID. Before charging the shared core or search budget, it charges an agent allowance keyed by the same installation and resource across all teams and executions. The `github_agent_read*` policies take one tenth of each shared window, rounded down with a minimum of one, and keep the default priority reserve. Unknown core tiers use 5,000/hour rather than the largest tier. This is a conservative initial operator allocation, not measured capacity. Successful core responses update the shared observed tier. A shed call returns a retry delay; the executor does not retry inline or substitute another credential.
+Opted-in agent egress enrollment uses the existing App-JWT path to mint repository-scoped read tokens. Those calls record volume under `integration`; they do not consume an installation budget. The API publisher reserves the whole batch against `github_agent_mint:app:<client_id>` on BATCH before minting. `GITHUB_AGENT_MINT_PER_MINUTE` (30) and `GITHUB_AGENT_MINT_PER_HOUR` (300) are conservative operator ceilings with the default reserve, not GitHub's published quota. Retry-After sets a shared App cooldown; concurrent responses can extend it but cannot shorten it. Other App callers keep their existing behavior. Refresh uses the existing Tasks credential schedule; a failed refresh retains the previous grant only until its original expiry.
 
 All three budgets use the default reserve ladder.
 Every GitHub client (`GitHubIntegration`, `UserGitHubIntegration`, `GitHubIntegration.first_for_team_repository`) and every `github_request` call must pass `priority` and `source`.
@@ -50,6 +52,7 @@ Its merge base read (compare) stays on `CRITICAL`, because the review checkout n
 Its Broadcast request card refreshes read the pull request and its reviews on `NORMAL`, and a shed refresh retries later.
 The knowledge writer merge check (source `knowledge_writer`) reads each master merge's pull request and diff on `NORMAL`, because a merge whose reads are shed on all three attempts, one and then two minutes apart, is recorded as failed and never checked. Its search of the docs repository for a pull request that already covers the merge runs on `BATCH` and reads at most ten pull request file or comment lists. A shed read retries with the check; on the final attempt, or past a cap, the search stops and marks the verdict low confidence instead of failing the check. Its replay CLI sends the same reads through `github_request` with a personal token, so they record volume only.
 The Tasks infrastructure admin reads the sandbox version pin and recent image build runs on `NORMAL`, using a regional cache. When the GitHub App is configured, it discovers the `PostHog/posthog` installation and mints an ephemeral token restricted to that repository with Contents and Actions read permissions. Calls share the installation budget. Deployments without App credentials retain the shared-token behavior.
+Error tracking resolves a stack frame's source file link (source `error_tracking`) with one code search on `NORMAL`, because a person waits on the issue page. It searches with PostHog's shared token first, budgeted under `POSTHOG_SHARED_TOKEN_SCOPE_ID`, so the shared token's searches stay inside GitHub's code search limit. The budget is shared by every project, so one busy project can still use most of it. A shed or failed shared-token search falls through to the project's own installation, also on `NORMAL`, and a shed search there returns not found.
 Self-driving PR browsing (`signals_pr_browser`) searches the caller’s authored PRs on `NORMAL` (cached for one minute) and refreshes stale installation repository caches in the background on `BATCH`. Budget exhaustion returns a retryable unavailable response. PR monitoring (`signals_monitor_pr`) verifies the requested PR on `NORMAL`.
 
 The `BATCH` floor on the `core` resource is **demand-responsive**, because a reserve is only worth holding against traffic that exists.
@@ -74,7 +77,7 @@ from posthog.egress.limiter.policies import Priority
 
 resp = github_request(
     "GET",
-    url,
+    f"/repos/{repository}/pulls",                 # API path with optional query; never a URL
     source="visual_review",
     headers={"Authorization": f"Bearer {token}"},  # caller owns auth; the client adds Accept + API version
     installation_id=installation_id,               # budget owner; None = identity-blind (records volume only)
@@ -82,14 +85,22 @@ resp = github_request(
 )
 ```
 
+`github_request` takes an API path, which goes through the shared `api_url` check; it raises `ValueError` for a path that does not start with a single `/` or that could change the host.
+The transport prepends the private `_API_URL`, so the GitHub API host is named only in this package, and the recorder still sees the full URL.
+A caller that follows a `Link` header `next` URL or a URL from a GitHub payload converts it with `github_api_path(url)`, which refuses any host but `https://api.github.com`.
+Files on `raw.githubusercontent.com` go through `github_raw_request(method, path, ...)`, gated and recorded the same way.
+
 `raise_if_github_rate_limited` and `GitHubRateLimitError` (GitHub's own 429, the reactive twin of `GitHubEgressBudgetExhausted`) live in `transport.py` for callers that want to raise and retry.
 The model-coupled `GitHubIntegrationBase.api_request` layers the installation-token lifecycle (proactive refresh, 401 refresh-retry, rate-limit raising, per-instance `source` attribution) on top. Hold an integration, call that. Hold a bare token, call `github_request`.
-The `github-api-calls-go-through-egress` semgrep rule reads the URL argument only, so a call that builds its URL into a variable first gets past it, and review is the only check on that shape.
+The shared `vendor-api-hosts-go-through-egress` semgrep rule fails any string outside `posthog/egress/` that names `api.github.com` or `uploads.github.com`, whatever client would send it.
+It does not cover `raw.githubusercontent.com`, which the Content Security Policy and public asset links name, so review is the only check on raw-host calls.
+A caller that needs a pooled session, such as a threaded fetch, takes it from `github_api_session(pool_size)` or `github_raw_session(pool_size)`.
+Unlike the other domains, GitHub requests follow redirects, because job logs and tarballs redirect to download hosts; `requests` drops `Authorization` on a redirect to another host, and GitHub callers send no other credential header.
 
 ## Identity-blind callers and the PAT scope decision
 
 Some callers have no installation in scope.
-The important one is a warehouse source authenticated with a **personal access token (PAT)**: a customer's own token on the customer's own budget, disconnected from any PostHog installation (error tracking's public-repo path is the other).
+The important one is a warehouse source authenticated with a **personal access token (PAT)**: a customer's own token on the customer's own budget, disconnected from any PostHog installation (PostHog's shared token is the other; its callers stay identity-blind unless they pass `POSTHOG_SHARED_TOKEN_SCOPE_ID`).
 These record the counter only, under an empty `installation_id`, and skip both the limiter and the gauges.
 `GitHubClient` sets `unscoped_calls_skip_gate` for them; a gated client without it refuses a call with no scope.
 The counter still sums correctly, but identity-blind callers are **not distinguishable from one another**: every PAT lands on the same empty series, and writing headroom to a shared empty gauge would let unrelated tokens clobber each other.

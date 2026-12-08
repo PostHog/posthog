@@ -647,6 +647,13 @@ runcmd:
                     f"Capture failed for {event['event']}: HTTP {capture_resp.status_code} - {capture_resp.text[:200]}",
                 )
 
+        # Legacy capture above and capture v1 here both stay covered while SDKs on both are supported.
+        v1_event = {"event": "hobby_ci_smoke_test_v1", "properties": {"source": "hobby-ci", "capture_id": capture_id}}
+        v1_error = self._capture_v1_event(base_url, project_api_token, v1_event)
+        if v1_error:
+            return False, v1_error
+        events.append(v1_event)
+
         print(f"⏳ Polling for events (timeout {timeout_seconds}s)...", flush=True)
         deadline = time.time() + timeout_seconds
         attempt = 0
@@ -930,6 +937,39 @@ runcmd:
             time.sleep(poll_interval)
 
         return False, f"Trace did not appear within {timeout_seconds}s ({attempt} polls)"
+
+    def _capture_v1_event(self, base_url: str, project_api_token: str, event: dict) -> str | None:
+        """Send one event through the public capture v1 endpoint and require capture to store it."""
+        print(f"📤 Sending test event '{event['event']}' through capture v1...", flush=True)
+        event_uuid = str(uuid.uuid4())
+        sent_at = datetime.datetime.now(datetime.UTC).isoformat(timespec="milliseconds")
+        try:
+            response = requests.post(
+                f"{base_url}/i/v1/analytics/events",  # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http
+                json={
+                    "created_at": sent_at,
+                    "batch": [{"uuid": event_uuid, "distinct_id": "ci-test-user", "timestamp": sent_at, **event}],
+                },
+                headers={
+                    "Authorization": f"Bearer {project_api_token}",
+                    "PostHog-Sdk-Info": "posthog-hobby-ci/1.0",
+                    "PostHog-Attempt": "1",
+                    "PostHog-Request-Id": str(uuid.uuid4()),
+                    "PostHog-Request-Timestamp": sent_at,
+                },
+                timeout=30,
+            )
+        except requests.RequestException as e:
+            return f"Capture v1 request failed for {event['event']}: {e}"
+        if response.status_code != 200:
+            return f"Capture v1 failed for {event['event']}: HTTP {response.status_code} - {response.text[:200]}"
+        try:
+            result = response.json()["results"][event_uuid]["result"]
+        except (ValueError, KeyError, TypeError):
+            result = None
+        if result not in ("ok", "warning"):
+            return f"Capture v1 did not store {event['event']}: {response.text[:200]}"
+        return None
 
     def check_required_services(self, timeout_seconds: int, poll_interval: int) -> str | None:
         """Return an error naming each required service without a running container at the deadline, or None."""

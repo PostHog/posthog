@@ -11,6 +11,7 @@ from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.models.team.team import Team
 
 from products.experiments.backend.hogql_queries.cuped_config import CupedQueryConfig
+from products.experiments.backend.hogql_queries.exposure_query_logic import PERSON_ENTITY_KEY
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ class ExperimentQueryContext:
         instead, which follows a later identify or merge. Two rows that were built for different
         persons and now belong to one person then count as one entity, as they do on the events scan.
         """
-        if self.entity_key != "person_id":
+        if self.entity_key != PERSON_ENTITY_KEY:
             return "t.entity_id"
         return "t.person_id" if self.resolve_precomputed_persons else "toUUID(t.entity_id)"
 
@@ -71,7 +72,7 @@ class ExperimentQueryContext:
         aggregates in order. A read that resolves persons groups by the resolved person, which is
         not a sort column, so it keeps the hash GROUP BY whatever the flag says.
         """
-        if self.entity_key == "person_id" and self.resolve_precomputed_persons:
+        if self.entity_key == PERSON_ENTITY_KEY and self.resolve_precomputed_persons:
             return False
         return self.in_order_metric_events_dedup
 
@@ -85,7 +86,7 @@ class ExperimentQueryContext:
         byte for byte the same. The job hash includes the source position of each node, so a
         template that changes matches no cached job.
         """
-        if self.entity_key != "person_id" or not self.resolve_precomputed_persons:
+        if self.entity_key != PERSON_ENTITY_KEY or not self.resolve_precomputed_persons:
             return ""
         return f",\n                {distinct_id_sql} AS distinct_id"
 

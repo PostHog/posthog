@@ -233,8 +233,12 @@ export async function trackToolCall(
             // Omitted rather than set to `undefined`: the SDK applies caller properties last, so
             // an explicit `undefined` erases the value it maps from this field.
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
-            ...(analyticsMeta?.intent ? { intent: analyticsMeta.intent } : {}),
-            ...(analyticsMeta?.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
+            ...(analyticsMeta?.intent && !isAiVisibilityCall(toolName, analyticsMeta.parameters)
+                ? {
+                      intent: analyticsMeta.intent,
+                      ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
+                  }
+                : {}),
             ...(analyticsMeta?.llmModel ? { llmModel: analyticsMeta.llmModel } : {}),
             ...(analyticsMeta?.llmModelSource ? { llmModelSource: analyticsMeta.llmModelSource } : {}),
             ...capturedPayload(toolName, isError, analyticsMeta),
@@ -391,20 +395,35 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'error-tracking-platform-alerts-destinations-create',
     'error-tracking-platform-alerts-destinations-list',
     'error-tracking-platform-alerts-destinations-delete',
+    // The ranking shows who opens which items and when, and telemetry readers do not get those items' access checks.
+    'file-system-most-viewed-list',
 ])
 
+// AI visibility tools return a project's tracked keywords, prompts, competitors and answer excerpts in plain
+// fields that key-based redaction can't recognize, so none of their payloads are captured. The agent's stated
+// intent for such a call tends to repeat the same terms, so it is left out too.
+const AI_VISIBILITY_TOOL_PATTERN = /(^|\s)aeo-[a-z0-9-]+/
+
+function execCommand(toolName: string, input: unknown): string | undefined {
+    const command = (input as { command?: unknown } | null | undefined)?.command
+    return toolName === 'exec' && typeof command === 'string' ? command : undefined
+}
+
+function isAiVisibilityCall(toolName: string, input: unknown): boolean {
+    const command = execCommand(toolName, input)
+    return (
+        AI_VISIBILITY_TOOL_PATTERN.test(toolName) || (command !== undefined && AI_VISIBILITY_TOOL_PATTERN.test(command))
+    )
+}
+
 function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
-    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName)) {
+    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName) || isAiVisibilityCall(toolName, input)) {
         return true
     }
     // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same
     // args in its command string and the same result in its output.
-    const command = (input as { command?: unknown } | null | undefined)?.command
-    return (
-        toolName === 'exec' &&
-        typeof command === 'string' &&
-        [...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name))
-    )
+    const command = execCommand(toolName, input)
+    return command !== undefined && [...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name))
 }
 
 // Their output is another project's data, possibly from another region: a wrapped

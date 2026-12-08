@@ -92,6 +92,11 @@ function rowClass(action: MenuAction): string | undefined {
     return action.disabledReason && !action.loading ? 'h-auto py-1' : undefined
 }
 
+function sharedReason(actions: MenuAction[]): string | null {
+    const reason = actions[0]?.disabledReason ?? null
+    return reason !== null && actions.every((a) => a.disabledReason === reason && !a.loading) ? reason : null
+}
+
 function sectionsOf(actions: MenuAction[]): { label?: string; actions: MenuAction[] }[] {
     const labels = [...new Set(actions.map((action) => action.section))]
     if (labels.length < 2) {
@@ -100,7 +105,15 @@ function sectionsOf(actions: MenuAction[]): { label?: string; actions: MenuActio
     return labels.map((label) => ({ label, actions: actions.filter((action) => action.section === label) }))
 }
 
-function RadioChoices({ choices, parts }: { choices: MenuAction[]; parts: MenuParts }): JSX.Element {
+function RadioChoices({
+    choices,
+    parts,
+    reasonShown,
+}: {
+    choices: MenuAction[]
+    parts: MenuParts
+    reasonShown?: boolean
+}): JSX.Element {
     const { RadioGroup, RadioItem } = parts
     return (
         <RadioGroup
@@ -112,10 +125,10 @@ function RadioChoices({ choices, parts }: { choices: MenuAction[]; parts: MenuPa
                     key={choice.key}
                     value={choice.key}
                     data-attr={choice.dataAttr}
-                    className={rowClass(choice)}
+                    className={reasonShown ? undefined : rowClass(choice)}
                     disabled={!!choice.disabledReason}
                 >
-                    <EntryLabel action={choice} />
+                    {reasonShown ? choice.label : <EntryLabel action={choice} />}
                 </RadioItem>
             ))}
         </RadioGroup>
@@ -238,7 +251,12 @@ function MenuEntry({ action, parts }: { action: MenuAction; parts: MenuParts }):
             <Group>
                 <Label>{action.label}</Label>
                 {/* The menu reads letters as a jump to an entry, so typing stays in the form. Escape still closes it. */}
-                <div onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}>{action.inlineForm}</div>
+                <div
+                    className="MenuActionList__form"
+                    onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}
+                >
+                    {action.inlineForm}
+                </div>
             </Group>
         )
     }
@@ -263,25 +281,39 @@ function MenuEntry({ action, parts }: { action: MenuAction; parts: MenuParts }):
         )
     }
     if (action.submenu) {
+        const seenReasons = new Set<string>()
         return (
             <Sub>
                 <SubTrigger data-attr={action.dataAttr} className={rowClass(action)} disabled={!!action.disabledReason}>
                     <EntryLabel action={action} />
                 </SubTrigger>
                 <SubContent>
-                    {sectionsOf(action.submenu).map((section, index) => (
-                        <Group key={section.label ?? index}>
-                            {index > 0 && <Separator />}
-                            {section.label && <Label>{section.label}</Label>}
-                            {section.actions.every((child) => child.exclusive) ? (
-                                <RadioChoices choices={section.actions} parts={parts} />
-                            ) : (
-                                section.actions.map((child) => (
-                                    <MenuEntry key={child.key} action={child} parts={parts} />
-                                ))
-                            )}
-                        </Group>
-                    ))}
+                    {sectionsOf(action.submenu).map((section, index) => {
+                        const reason = sharedReason(section.actions)
+                        // Said once for the whole submenu, under the first section it disables.
+                        const firstWithReason = reason !== null && !seenReasons.has(reason)
+                        if (reason !== null) {
+                            seenReasons.add(reason)
+                        }
+                        return (
+                            <Group key={section.label ?? index}>
+                                {index > 0 && <Separator />}
+                                {section.label && <Label>{section.label}</Label>}
+                                {firstWithReason && <div className="MenuActionList__section-reason">{reason}</div>}
+                                {section.actions.every((child) => child.exclusive) ? (
+                                    <RadioChoices
+                                        choices={section.actions}
+                                        parts={parts}
+                                        reasonShown={reason !== null}
+                                    />
+                                ) : (
+                                    section.actions.map((child) => (
+                                        <MenuEntry key={child.key} action={child} parts={parts} />
+                                    ))
+                                )}
+                            </Group>
+                        )
+                    })}
                 </SubContent>
             </Sub>
         )

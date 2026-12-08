@@ -21,6 +21,7 @@ from products.feature_flags.backend.api.feature_flag import (
     APPROVED_FLAG_CHANGE_REPLAY,
     FeatureFlagSerializer,
     flag_version_conflict_message,
+    lock_flag_for_write,
 )
 from products.feature_flags.backend.api.filters_schema import FEATURE_FLAG_OPERATOR_ALIASES
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -560,8 +561,9 @@ class FeatureFlagActionBase(BaseAction):
             return _apply_create(validated_intent, context)
 
         with transaction.atomic():
-            # nosemgrep: idor-lookup-without-team (flag_id from validated change request intent, originally team-scoped)
-            flag = FeatureFlag.objects.select_for_update().get(id=validated_intent["flag_id"])
+            flag = lock_flag_for_write(validated_intent["flag_id"])
+            if flag.deleted:
+                raise FeatureFlag.DoesNotExist
 
             if flag.version != validated_intent["preconditions"]["version"]:
                 raise PreconditionFailed(
@@ -917,8 +919,9 @@ class UpdateFeatureFlagAction(BaseAction):
             return _apply_create(validated_intent, context)
 
         with transaction.atomic():
-            # nosemgrep: idor-lookup-without-team (flag_id from validated change request intent, originally team-scoped)
-            flag = FeatureFlag.objects.select_for_update().get(id=validated_intent["flag_id"])
+            flag = lock_flag_for_write(validated_intent["flag_id"])
+            if flag.deleted:
+                raise FeatureFlag.DoesNotExist
 
             if flag.version != validated_intent["preconditions"]["version"]:
                 raise PreconditionFailed(
