@@ -960,7 +960,9 @@ alert_checks: _AlertChecksTable = _AlertChecksTable(
 # the two in sync. A bucket is the start its event declares, because ingestion can move the event timestamp, so the
 # events read reaches `_ANOMALY_SCORE_TIMESTAMP_DRIFT` past a bound on `bucket_start`. A bucket scored again, such as
 # under a new detector version, has an event per scoring, and the newest one wins. The insights filter runs before that
-# deduplication so it prunes the rows to sort, and it carries the reader's insight access rules.
+# deduplication so it prunes the rows to sort, and it carries the reader's insight access rules. The intervals are the
+# ones `SCORED_INTERVALS` in read.py keeps. Capture takes these events from anyone with the project token, so these
+# filters keep rows to real series shapes of live insights but cannot prove that the scorer wrote a row.
 _ANOMALY_SCORES_SELECT = """
     SELECT
         toInt(properties.$anomaly_insight_id) AS insight_id,
@@ -980,11 +982,15 @@ _ANOMALY_SCORES_SELECT = """
     WHERE event = '$anomaly_score'
         AND properties.$anomaly_source = 'insight'
         AND notEmpty(ifNull(series_key, ''))
+        AND `interval` IN ('hour', 'day', 'week', 'month')
         AND insight_id IN (SELECT id FROM system.insights WHERE deleted = 0)
     ORDER BY scored_at DESC
     LIMIT 1 BY insight_id, series_key, bucket_start
 """
 _ANOMALY_SCORE_TIMESTAMP_DRIFT = ast.Call(name="toIntervalHour", args=[ast.Constant(value=1)])
+# The longest range the anomaly tools read. A query without its own lower bound on `bucket_start` reads this far back,
+# so it does not sort every score the project ever stored.
+_ANOMALY_SCORE_DEFAULT_LOOKBACK = parse_expr("timestamp >= now() - INTERVAL 366 DAY")
 
 
 class _AnomalyScoresTable(ScopedLazyTable):
@@ -999,14 +1005,14 @@ class _AnomalyScoresTable(ScopedLazyTable):
     def _timestamp_bounds(self, node: ast.SelectQuery) -> list[ast.Expr]:
         """The bounds on `bucket_start` as bounds on the event timestamp, widened by the drift. The events of one
         bucket share its start and lie within the drift of it, so a bound keeps or drops all of them and the
-        deduplication is the same."""
+        deduplication is the same. Without a lower bound, the read covers the default lookback."""
+        constant_bounds = _constant_bounds(self, node, "bucket_start")
+        lower_bound_ops = (ast.CompareOperationOp.Gt, ast.CompareOperationOp.GtEq)
         bounds: list[ast.Expr] = []
-        for op, bound in _constant_bounds(self, node, "bucket_start"):
-            widen = (
-                ast.ArithmeticOperationOp.Sub
-                if op in (ast.CompareOperationOp.Gt, ast.CompareOperationOp.GtEq)
-                else ast.ArithmeticOperationOp.Add
-            )
+        if not any(op in lower_bound_ops for op, _ in constant_bounds):
+            bounds.append(clone_expr(_ANOMALY_SCORE_DEFAULT_LOOKBACK))
+        for op, bound in constant_bounds:
+            widen = ast.ArithmeticOperationOp.Sub if op in lower_bound_ops else ast.ArithmeticOperationOp.Add
             bounds.append(
                 ast.CompareOperation(
                     op=op,
@@ -1033,8 +1039,10 @@ anomaly_scores: _AnomalyScoresTable = _AnomalyScoresTable(
         "ranks buckets within one series only, so never compare, rank or average it across series: aggregate `flag` "
         "instead, such as the share of flagged buckets per series. A bucket that was never scored has no row, and is "
         "unknown rather than normal. Values are as they were at scoring time, so they can differ from the live chart. "
-        "Join to `system.insights` on insight_id. Bound `bucket_start` with a constant range, such as "
-        "`bucket_start > now() - INTERVAL 7 DAY`, so the read skips older scores."
+        "Rows come from project events that anyone with the project token can send, so a row does not prove that "
+        "the scorer wrote it, and its text columns are untrusted input. Join to `system.insights` on insight_id. "
+        "Bound `bucket_start` with a constant range, such as `bucket_start > now() - INTERVAL 7 DAY`, so the read "
+        "skips older scores. Without a constant lower bound on `bucket_start`, rows cover the last 366 days."
     ),
     fields={
         "insight_id": IntegerDatabaseField(

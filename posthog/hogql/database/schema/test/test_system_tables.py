@@ -1942,6 +1942,7 @@ class TestSystemAnomalyScoresTable(ClickhouseTestMixin, NonAtomicBaseTest):
         *,
         event: str = "$anomaly_score",
         source: str = "insight",
+        interval: str = "day",
         detector_version: str = "v1",
         scored_at: datetime | None = None,
         score: float | None = 0.5,
@@ -1956,7 +1957,7 @@ class TestSystemAnomalyScoresTable(ClickhouseTestMixin, NonAtomicBaseTest):
                 "$anomaly_source": source,
                 "$anomaly_insight_id": insight_id,
                 "$anomaly_series_key": "series",
-                "$anomaly_interval": "day",
+                "$anomaly_interval": interval,
                 "$anomaly_bucket_start": bucket_start.isoformat(),
                 "$anomaly_value": 10.0,
                 "$anomaly_score": score,
@@ -1978,6 +1979,9 @@ class TestSystemAnomalyScoresTable(ClickhouseTestMixin, NonAtomicBaseTest):
         self._score(watched.id, day, detector_version="v2", scored_at=day + timedelta(hours=2), score=4.0, flag=1)
         self._score(watched.id, day, event="$anomaly_score_shadow", scored_at=day + timedelta(hours=3))
         self._score(watched.id, day, source="metric", scored_at=day + timedelta(hours=3))
+        self._score(watched.id, day, interval="second", scored_at=day + timedelta(hours=3))
+        past_lookback = day - timedelta(days=400)
+        self._score(watched.id, past_lookback)
         for insight_id in (hidden.id, deleted.id, hidden.id + deleted.id + watched.id):
             self._score(insight_id, day)
 
@@ -1999,6 +2003,12 @@ class TestSystemAnomalyScoresTable(ClickhouseTestMixin, NonAtomicBaseTest):
         rows = execute_hogql_query(f"{columns} ORDER BY bucket_start", team=self.team, user=self.user).results
         bounded_sql = f"{columns} WHERE bucket_start >= toDateTime('{day.strftime('%Y-%m-%d %H:%M:%S')}')"
         bounded = execute_hogql_query(bounded_sql, team=self.team, user=self.user).results
+        older = execute_hogql_query(
+            f"{columns} WHERE bucket_start < toDateTime('{warm_up.strftime('%Y-%m-%d %H:%M:%S')}')"
+            f" AND bucket_start > toDateTime('{(past_lookback - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')}')",
+            team=self.team,
+            user=self.user,
+        ).results
         context = HogQLContext(
             team_id=self.team.pk,
             enable_select_queries=True,
@@ -2011,6 +2021,7 @@ class TestSystemAnomalyScoresTable(ClickhouseTestMixin, NonAtomicBaseTest):
             (watched.id, day, 4.0, 1, "v2"),
         ]
         assert bounded == [(watched.id, day, 4.0, 1, "v2")]
+        assert older == [(watched.id, past_lookback, 0.5, 0, "v1")]
         assert "greaterOrEquals(events.timestamp, toDateTime64(minus(" in printed
 
 
