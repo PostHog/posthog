@@ -438,10 +438,11 @@ class DeltaBatchConsumerAdapter:
 
             try:
                 # `to_export_signal()` hands back a dict, so it needs parsing the same way the
-                # delivery path does before anything reads a field off it.
-                await sync_to_async(abort_destinations)(
-                    ExportSignalMessage.from_dict(batch.to_export_signal()), failure_reason=reason
-                )
+                # delivery path does before anything reads a field off it. The cleanup reads only the
+                # run and its destinations, so a projections value the loader refused cannot stop it.
+                signal = batch.to_export_signal()
+                signal.pop("projections", None)
+                await sync_to_async(abort_destinations)(ExportSignalMessage.from_dict(signal), failure_reason=reason)
             except Exception as e:
                 # Best effort by design: a leftover table costs the customer storage, not
                 # correctness, and is not worth failing the fail path over.
