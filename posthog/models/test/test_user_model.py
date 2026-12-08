@@ -181,18 +181,97 @@ class TestUser(BaseTest):
         self.assertFalse(loaded._original_is_active)
         self.assertEqual(loaded._original_is_active, loaded.is_active)
 
-    def test_saving_a_user_with_withheld_staff_rights_keeps_the_stored_value(self):
+    @parameterized.expand(
+        [
+            ("withheld_by_caller", False, {}),
+            ("withheld_on_load_and_by_caller", True, {}),
+            ("withheld_on_load_and_by_caller_update_fields", True, {"update_fields": ["first_name", "is_staff"]}),
+        ]
+    )
+    def test_saving_a_user_with_withheld_staff_rights_keeps_the_stored_value(
+        self, _name: str, enforced: bool, save_kwargs: dict
+    ) -> None:
         user = User.objects.create(email="withheld@example.com", is_staff=True)
-        loaded = User.objects.get(pk=user.pk)
-        loaded.withhold_staff_rights()
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=enforced, POSTHOG_INTERNAL_ORG_IDS=[]):
+            loaded = User.objects.get(pk=user.pk)
+            loaded.withhold_staff_rights()
 
-        loaded.first_name = "Changed"
-        loaded.save()
+            loaded.first_name = "Changed"
+            loaded.save(**save_kwargs)
 
         assert loaded.is_staff is False
-        stored = User.objects.get(pk=user.pk)
-        assert stored.is_staff is True
-        assert stored.first_name == "Changed"
+        assert User.objects.filter(pk=user.pk).values_list("is_staff", "first_name").get() == (True, "Changed")
+
+    @parameterized.expand(
+        [
+            ("meets_all", {}, True, True, True),
+            ("inactive", {"is_active": False}, True, True, False),
+            ("unverified", {"is_email_verified": False}, True, True, False),
+            ("verification_unknown", {"is_email_verified": None}, True, True, False),
+            ("member_of_another_org_only", {}, False, True, False),
+            ("no_internal_org_ids", {}, True, False, False),
+        ]
+    )
+    def test_loading_a_staff_user_keeps_staff_only_when_the_requirements_hold(
+        self, _name: str, fields: dict, member_of_internal_org: bool, internal_org_listed: bool, keeps_staff: bool
+    ) -> None:
+        internal_org = Organization.objects.create(name="Internal")
+        user = User.objects.create(email="staff@posthog.com", is_staff=True, **{"is_email_verified": True, **fields})
+        OrganizationMembership.objects.create(
+            user=user, organization=internal_org if member_of_internal_org else self.organization
+        )
+        internal_org_ids = [str(internal_org.id)] if internal_org_listed else []
+
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=False, POSTHOG_INTERNAL_ORG_IDS=internal_org_ids):
+            assert User.objects.get(pk=user.pk).is_staff is True
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=True, POSTHOG_INTERNAL_ORG_IDS=internal_org_ids):
+            assert User.objects.get(pk=user.pk).is_staff is keeps_staff
+
+    @parameterized.expand(
+        [
+            ("create_inactive_staff", {"is_active": False, "is_staff": True}, [], False, (False, True)),
+            (
+                "reactivate_then_make_staff",
+                {"is_active": False},
+                [{"is_active": True}, {"is_staff": True}],
+                False,
+                (True, True),
+            ),
+            ("deactivate_staff", {"is_staff": True}, [{"is_active": False}], False, (False, True)),
+            ("reactivate_staff", {"is_active": False, "is_staff": True}, [{"is_active": True}], False, (True, True)),
+            (
+                "reactivate_and_make_staff_at_once",
+                {"is_active": False},
+                [{"is_active": True, "is_staff": True}],
+                True,
+                (False, False),
+            ),
+            (
+                "remove_then_restore_staff_while_inactive",
+                {"is_active": False, "is_staff": True},
+                [{"is_staff": False}, {"is_staff": True}],
+                True,
+                (False, False),
+            ),
+        ]
+    )
+    def test_saving_staff_and_active_changes(
+        self, _name: str, created: dict, saves: list[dict], refused: bool, expected: tuple[bool, bool]
+    ) -> None:
+        user = User.objects.create(email="staff@posthog.com", **created)
+        loaded = User.objects.get(pk=user.pk)
+        was_refused = False
+        for changes in saves:
+            for field, value in changes.items():
+                setattr(loaded, field, value)
+            try:
+                loaded.save()
+            except ValidationError:
+                was_refused = True
+                break
+
+        assert was_refused is refused
+        assert User.objects.filter(pk=user.pk).values_list("is_active", "is_staff").get() == expected
 
     @parameterized.expand(
         [

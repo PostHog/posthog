@@ -5,13 +5,14 @@ from posthog.test.base import BaseTest
 
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth.hashers import make_password
-from django.test import SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase
 from django.urls import reverse
 
 from parameterized import parameterized
 
 from posthog.admin.admins.user_admin import UserAdmin, UserChangeForm
 from posthog.models import User
+from posthog.models.user import STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE, STAFF_REQUIREMENTS_MESSAGE
 
 
 class TestUserAdminTicketParam(BaseTest):
@@ -73,6 +74,40 @@ class TestUserAdminTicketParam(BaseTest):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["cl"].result_count, 1)
+
+
+class TestUserChangeFormStaff(BaseTest):
+    @parameterized.expand(
+        [
+            ("inactive_account", {"is_active": False}, False, [STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE]),
+            ("inactive_account_already_staff", {"is_active": False, "is_staff": True}, False, None),
+            ("requirements_not_met", {}, True, [STAFF_REQUIREMENTS_MESSAGE]),
+            ("requirements_not_met_already_staff", {"is_staff": True}, True, None),
+        ]
+    )
+    def test_making_a_user_staff_reports_the_unmet_requirement(
+        self, _name: str, fields: dict, enforced: bool, expected_errors: list[str] | None
+    ):
+        user = User.objects.create(email="candidate@posthog.com", **fields)
+
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=enforced, POSTHOG_INTERNAL_ORG_IDS=[]):
+            form = UserChangeForm(data={"is_staff": "on"}, instance=User.objects.get(pk=user.pk))
+            errors = form.errors.get("is_staff")
+
+        self.assertEqual(errors, expected_errors)
+
+    def test_admin_shows_and_removes_stored_staff_that_no_longer_meets_the_requirements(self):
+        user = User.objects.create(email="former@posthog.com", is_staff=True)
+
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=True, POSTHOG_INTERNAL_ORG_IDS=[]):
+            loaded = UserAdmin(User, AdminSite()).get_object(RequestFactory().get("/"), str(user.pk))
+            assert loaded is not None
+            shown_as_staff = loaded.is_staff
+            loaded.is_staff = False
+            loaded.save()
+
+        assert shown_as_staff is True
+        assert User.objects.filter(pk=user.pk).values_list("is_staff", flat=True).get() is False
 
 
 class TestUserAdminPasswordDisplay(SimpleTestCase):

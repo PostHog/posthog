@@ -1,9 +1,11 @@
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import timedelta
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NoReturn, Optional, Self, TypedDict, cast
 
+from django.conf import settings
 from django.contrib.auth.models import AbstractUser, BaseUserManager
 from django.core.management.base import CommandError
 from django.db import models, transaction
@@ -14,6 +16,7 @@ from django.utils.translation import gettext_lazy as _
 
 from rest_framework.exceptions import ValidationError
 
+from posthog.cache_utils import cache_for
 from posthog.cloud_utils import get_cached_instance_license, is_cloud, is_hobby
 from posthog.constants import POSTHOG_INTERNAL_EMAIL_SUFFIX, AvailableFeature, UserType
 from posthog.egress.limiter.policies import Priority
@@ -159,6 +162,21 @@ ROLE_CHOICES = (
 )
 
 STAFF_EMAIL_REQUIRED_MESSAGE = "Only users with a posthog.com email address can be staff."
+STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE = "Reactivate this account and save it before making it staff."
+STAFF_REQUIREMENTS_MESSAGE = (
+    "Only active accounts with a verified posthog.com email that belong to PostHog's own organization can be staff."
+)
+
+
+# `User.from_db` asks this for every staff row that a query loads. Without the cache, a list of
+# objects that staff users created runs one membership query for each row.
+@cache_for(timedelta(minutes=1))
+def _internal_organization_member_ids() -> frozenset[int]:
+    return frozenset(
+        OrganizationMembership.objects.filter(organization_id__in=settings.POSTHOG_INTERNAL_ORG_IDS).values_list(
+            "user_id", flat=True
+        )
+    )
 
 
 def email_allows_staff(email: str) -> bool:
@@ -429,20 +447,39 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
     # Snapshot of is_active at load time, used by signal handlers to detect changes.
     # Set in from_db(); not a model field.
     _original_is_active: bool
+    _original_is_staff: bool
 
     @classmethod
     def from_db(cls, db: str | None, field_names: Collection[str], values: Collection[Any], **kwargs: Any) -> Self:
         instance = super().from_db(db, field_names, values, **kwargs)
         instance._original_is_active = instance.is_active
+        if "is_staff" in field_names:
+            instance._original_is_staff = instance.is_staff
+            if instance.is_staff and not instance.may_hold_staff():
+                instance.withhold_staff_rights()
         return instance
+
+    def may_hold_staff(self) -> bool:
+        if not settings.STAFF_REQUIREMENTS_ENFORCED:
+            return True
+        if not (email_allows_staff(self.email) and self.is_active and self.is_email_verified is True):
+            return False
+        return self.pk in _internal_organization_member_ids()
 
     # The stored `is_staff` of an instance whose staff rights are withheld, or None when nothing is withheld.
     _withheld_is_staff: bool | None = None
 
     def withhold_staff_rights(self) -> None:
         """Make this instance act as non-staff without changing the stored value."""
-        self._withheld_is_staff = self.is_staff
+        if self._withheld_is_staff is None:
+            self._withheld_is_staff = self.is_staff
         self.is_staff = False
+
+    def stop_withholding_staff_rights(self) -> None:
+        """Put the stored value back in `is_staff`, for code that edits the stored value."""
+        if self._withheld_is_staff is not None:
+            self.is_staff = self._withheld_is_staff
+            self._withheld_is_staff = None
 
     @property
     def staff_rights_withheld(self) -> bool:
@@ -453,15 +490,22 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
         stored_is_staff = self.is_staff if self._withheld_is_staff is None else self._withheld_is_staff
         if stored_is_staff and not email_allows_staff(self.email):
             raise ValidationError({"is_staff": STAFF_EMAIL_REQUIRED_MESSAGE})
+        if self.grants_staff(stored_is_staff) and not getattr(self, "_original_is_active", True):
+            raise ValidationError({"is_staff": STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE})
         if self._withheld_is_staff is None:
             super().save(*args, **kwargs)
-            return
-        # Write the stored value back, so a save neither drops the person's staff rights nor logs a change.
-        self.is_staff = self._withheld_is_staff
-        try:
-            super().save(*args, **kwargs)
-        finally:
-            self.is_staff = False
+        else:
+            # Write the stored value back, so a save neither drops the person's staff rights nor logs a change.
+            self.is_staff = self._withheld_is_staff
+            try:
+                super().save(*args, **kwargs)
+            finally:
+                self.is_staff = False
+        self._original_is_staff = stored_is_staff
+
+    def grants_staff(self, is_staff: bool) -> bool:
+        """Whether storing `is_staff` makes staff an account that was not staff when loaded."""
+        return is_staff and not getattr(self, "_original_is_staff", False)
 
     @property
     def is_human(self) -> bool:

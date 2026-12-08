@@ -23,7 +23,12 @@ from posthog.admin.inlines.totp_device_inline import TOTPDeviceInline
 from posthog.admin.inlines.user_social_auth_inline import UserSocialAuthInline
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.models import User
-from posthog.models.user import STAFF_EMAIL_REQUIRED_MESSAGE, email_allows_staff
+from posthog.models.user import (
+    STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE,
+    STAFF_EMAIL_REQUIRED_MESSAGE,
+    STAFF_REQUIREMENTS_MESSAGE,
+    email_allows_staff,
+)
 from posthog.models.webauthn_credential import WebauthnCredential
 
 
@@ -39,6 +44,11 @@ class UserChangeForm(DjangoUserChangeForm):
         is_staff = bool(self.cleaned_data.get("is_staff", False))
         if is_staff and not email_allows_staff(self.instance.email):
             raise ValidationError(STAFF_EMAIL_REQUIRED_MESSAGE)
+        if self.instance.grants_staff(is_staff):
+            if not self.instance.is_active:
+                raise ValidationError(STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE)
+            if not self.instance.may_hold_staff():
+                raise ValidationError(STAFF_REQUIREMENTS_MESSAGE)
 
         return is_staff
 
@@ -211,6 +221,14 @@ class UserAdmin(DjangoUserAdmin):
             )
         else:
             return mark_safe('<p style="color: gray;">✗ Not configured</p>')
+
+    def get_object(self, request: HttpRequest, object_id: str, from_field: str | None = None) -> User | None:
+        user = super().get_object(request, object_id, from_field)
+        if user is not None:
+            # The change form edits the stored value. A withheld value shows as not staff and a save
+            # writes the stored value back, so the admin could neither see nor remove it.
+            user.stop_withholding_staff_rights()
+        return user
 
     def has_delete_permission(self, request, obj=None):
         # Deleting a user asks for a reason, checks what cascades with the account and logs the reason to every
