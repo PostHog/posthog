@@ -47,8 +47,9 @@ Without the code, pick with [references/runtime-without-code.md](references/runt
 
 ## Step 4: Create the flag off
 
-Check the key is free with `feature-flag-get-definition-by-key`. `found: false` means it's free, archived flags included.
+Check the key is free with `feature-flag-get-definition-by-key`. `found: false` means no current flag has it, archived flags included.
 If a flag already has the key, tell the person and suggest another key, or ask whether they meant that flag.
+A deleted flag keeps its key while an experiment or early access feature uses it, so `create-feature-flag` can refuse a key the check found free. Then tell the person and suggest another key.
 Follow [references/best-practices.md](references/best-practices.md) for the key name, the conditions and persistence.
 Then create the flag with `active: false` and the conditions and rollout the person asked for.
 When they named no rollout for a new release, start at 5 to 10% and list it under "Best guess, please check". When they asked for everyone, set that and mention the 5 to 10% practice in the report.
