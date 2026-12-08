@@ -9453,6 +9453,10 @@ def soft_delete_task(task_id: str | UUID, team_id: int, user_id: int | None) -> 
     return True
 
 
+def purge_hog_tasks(team_id: int, task_ids: set[UUID], *, run_ids: set[UUID]) -> bool:
+    return storage_deletion.purge_hog_tasks(team_id, task_ids, run_ids=run_ids)
+
+
 def release_task_origin_key(team_id: int, origin_key: str) -> int:
     """Soft-delete the tasks holding ``origin_key`` and clear it, since the unique keys ignore ``deleted``."""
     with transaction.atomic():

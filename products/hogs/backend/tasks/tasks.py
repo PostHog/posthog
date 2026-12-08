@@ -15,6 +15,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import ChatTurn, FileRevision, Topic, goal_check_slot
 from products.hogs.backend.topic_domain.needs import budget_current, week
+from products.tasks.backend.facade import api as tasks_api
 
 logger = structlog.get_logger(__name__)
 WATCH_POLL_PAGE = 100
@@ -83,6 +84,7 @@ def schedule_delegated_task_recovery() -> None:
         .order_by()
     )
     deleted_chats = ChatTurn.objects.unscoped().filter(topic__deleted=True).order_by()
+    deleted_tasks = Topic.objects.unscoped().filter(deleted=True, state__task_purge_pending=True).order_by()
     deleted_files = FileRevision.objects.unscoped().filter(topic__deleted=True).order_by()
     fields = ("team_id", "topic_id")
     topics = pending.values_list(*fields).union(
@@ -96,6 +98,7 @@ def schedule_delegated_task_recovery() -> None:
         pending_followups.values_list("team_id", "pk"),
         deleted_chats.values_list(*fields),
         deleted_files.values_list(*fields),
+        deleted_tasks.values_list("team_id", "pk"),
     )
     for team_id, topic_id in topics.iterator():
         schedule_topic_reconciliation(team_id, topic_id)
@@ -184,13 +187,24 @@ def reconcile_goal_scouts(team_id: int, topic_id: str, trigger_id: str) -> None:
 
 
 def purge_deleted_topic(team_id: int, topic_id: UUID) -> None:
+    topic = Topic.objects.for_team(team_id).filter(pk=topic_id, deleted=True).first()
+    if topic is None:
+        return
+    turns = ChatTurn.objects.for_team(team_id).filter(topic=topic)
+    turns.exclude(text="").update(text="")
+    FileRevision.objects.for_team(team_id).filter(topic=topic).delete()
+    if turns.filter(finished_at=None).exists():
+        return
+    task_ids = set(topic.board_runs.values_list("task_id", flat=True))
+    if topic.conversation_id:
+        task_ids.add(topic.conversation_id)
+    if not tasks_api.purge_hog_tasks(team_id, task_ids, run_ids=set(turns.values_list("run_id", flat=True))):
+        return
     with transaction.atomic():
-        turns = ChatTurn.objects.for_team(team_id).filter(topic_id=topic_id, topic__deleted=True)
-        if turns.filter(finished_at=None).exists():
-            turns.exclude(text="").update(text="")
-        else:
-            turns.delete()
-        FileRevision.objects.for_team(team_id).filter(topic_id=topic_id, topic__deleted=True).delete()
+        topic = Topic.objects.for_team(team_id).select_for_update().get(pk=topic_id, deleted=True)
+        turns.delete()
+        if topic.state.pop("task_purge_pending", None):
+            topic.save_internal_state()
 
 
 @shared_task(ignore_result=True)

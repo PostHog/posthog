@@ -128,20 +128,17 @@ class TestTopicScouts(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("multiple_open_proposals", 2, ["Yes"], "More than one proposal is open."),
+            ("multiple_open_proposals", 2, ["Yes"]),
             (
                 "later_person_turn",
                 1,
                 ["What changed?", "Would that fix the issue?"],
-                "Only the first reply can approve a proposal.",
             ),
-            ("only_open_proposal_first_reply", 1, ["Yes"], None),
-            ("first_reply_question_with_agent_approval", 1, ["What changed?"], None),
+            ("only_open_proposal_first_reply", 1, ["Yes"]),
+            ("first_reply_question", 1, ["What changed?"]),
         ]
     )
-    def test_chat_approval_requires_one_open_proposal_and_first_reply(
-        self, _name: str, proposal_count: int, messages: list[str], reason: str | None
-    ) -> None:
+    def test_proposal_requires_person_approval(self, _name: str, proposal_count: int, messages: list[str]) -> None:
         insight = Insight.objects.create(team=self.team, name="Weekly rage clicks")
         goal_id = uuid4()
         apply_command(
@@ -220,27 +217,25 @@ class TestTopicScouts(APIBaseTest):
             assert not self.topic.turns.filter(message_id=message_id).exists()
 
         create = api.create_and_run_task
-        with (
-            patch("products.hogs.backend.board.check_access"),
-            patch.object(api, "personal_repository_available", return_value=True),
+        self.enterContext(patch("products.hogs.backend.board.check_access"))
+        self.enterContext(patch.object(api, "personal_repository_available", return_value=True))
+        self.enterContext(
             patch.object(
                 api,
                 "create_and_run_task",
                 side_effect=lambda **kw: create(**{**kw, "repositories": None}, start_workflow=False),
-            ),
-        ):
-            response = self.agent.post(
-                self.url + "proposals/respond/", {"proposal_id": proposal_ids[0], "approve": True}, format="json"
             )
-        self.topic.refresh_from_db()
-        if reason is None:
-            assert response.status_code == 200, response.content
-            assert self.topic.state["goal_proposals"][proposal_ids[0]]["status"] == "approved"
-            assert self.topic.board_runs.filter(item_id=proposal_ids[0]).exists()
-            return
-
+        )
+        response = self.agent.post(
+            self.url + "proposals/respond/", {"proposal_id": proposal_ids[0], "approve": True}, format="json"
+        )
         assert response.status_code == 403, response.content
-        assert response.json()["detail"] == f"{reason} Use the Approve or Decline button on the proposal in chat."
+        approve = self.agent.post(
+            self.url + "needs/respond/", {"need_id": card_ids[0], "option": "approve"}, format="json"
+        )
+        assert approve.status_code == 403, approve.content
+        assert '"id": "approve"' not in initial_context
+        self.topic.refresh_from_db()
         later_context = needs.reply_context(self.topic.state)
         assert all(self.topic.state["goal_proposals"][proposal_id]["status"] == "open" for proposal_id in proposal_ids)
         assert not self.topic.board_runs.exists()
@@ -255,10 +250,28 @@ class TestTopicScouts(APIBaseTest):
 
         assert card_ids[0] in later_context
         assert '"id": "decline"' in later_context and '"id": "approve"' not in later_context
-        approve = self.agent.post(
-            self.url + "needs/respond/", {"need_id": card_ids[0], "option": "approve"}, format="json"
-        )
-        assert approve.status_code == 403, approve.content
+        if len(messages) == 1:
+            response = self.client.post(
+                f"/api/projects/{self.team.pk}/hogs/v1/commands/",
+                {
+                    "commands": [
+                        {
+                            "id": str(uuid4()),
+                            "topic": str(self.topic.pk),
+                            "command": {"kind": "ResolveNeed", "need_id": card_ids[0], "option": "approve"},
+                        }
+                    ]
+                },
+                format="json",
+            )
+            assert response.status_code == 200 and response.json()["results"][0]["status"] == "applied", (
+                response.content
+            )
+            self.topic.refresh_from_db()
+            assert self.topic.state["goal_proposals"][proposal_ids[0]]["status"] == "approved"
+            assert self.topic.board_runs.filter(item_id=proposal_ids[0]).exists()
+            return
+
         with (
             patch("products.hogs.backend.chat.check_access"),
             patch.object(api, "signal_task_run_user_message", return_value=True),

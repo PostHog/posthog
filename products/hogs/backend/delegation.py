@@ -17,13 +17,7 @@ from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, CommandR
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.task_results import research_result
 from products.hogs.backend.topic_domain.needs import BUTTONS, open_needs
-from products.hogs.backend.topic_domain.research import (
-    MULTIPLE_PROPOSALS,
-    PROPOSAL_BUTTONS,
-    first_person_message_after,
-    open_proposals,
-    proposal_posted_at,
-)
+from products.hogs.backend.topic_domain.research import PROPOSAL_BUTTONS, first_person_message_after, proposal_posted_at
 from products.hogs.backend.topic_domain.threads import find_thread
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.contracts import TaskRunDTO
@@ -65,43 +59,21 @@ def respond_to_proposal(
     approve: bool,
 ) -> CommandOutcome:
     topic = _parent(team, user, parent_task_id, topic_id, parent_run_id)
+    if approve:
+        raise PermissionDenied("Use the Approve button on the proposal in chat.")
     proposal = topic.state.get("goal_proposals", {}).get(str(proposal_id))
     if not proposal:
         raise NotFound("This proposal is unavailable.")
     posted_at = proposal_posted_at(topic.state, proposal)
     turn = topic.turns.filter(run_id=parent_run_id, finished_at=None, target_message_id=None).last()
-    if approve:
-        if proposal["status"] != "open":
-            raise PermissionDenied(f"This proposal is closed. {PROPOSAL_BUTTONS}")
-        if len(open_proposals(topic.state)) != 1:
-            raise PermissionDenied(MULTIPLE_PROPOSALS)
-        if len(open_needs(topic.state)) != 1:
-            raise PermissionDenied(f"More than one item is waiting. {BUTTONS}")
-        if (
-            turn is None
-            or posted_at is None
-            or turn.created_at <= posted_at
-            or first_person_message_after(topic.state, posted_at) != str(turn.message_id)
-        ):
-            raise PermissionDenied(f"Only the first reply can approve a proposal. {PROPOSAL_BUTTONS}")
-    if (
-        len(open_needs(topic.state)) != 1
-        or posted_at is None
-        or turn is None
-        or turn.created_at <= posted_at
-        or (approve and first_person_message_after(topic.state, posted_at) != str(turn.message_id))
-    ):
-        if not approve:
-            raise PermissionDenied(
-                f"Decline the only open proposal from the person's current reply. {PROPOSAL_BUTTONS}"
-            )
-        raise PermissionDenied(f"Only the first reply to the only open item can resolve a proposal. {PROPOSAL_BUTTONS}")
+    if len(open_needs(topic.state)) != 1 or posted_at is None or turn is None or turn.created_at <= posted_at:
+        raise PermissionDenied(f"Decline the only open proposal from the person's current reply. {PROPOSAL_BUTTONS}")
     result = apply_command(
         team.pk,
         user,
         uuid5(turn.message_id, f"proposal:{proposal_id}"),
         topic_id,
-        {"kind": "ResolveNeed", "need_id": proposal["trigger_id"], "option": "approve" if approve else "decline"},
+        {"kind": "ResolveNeed", "need_id": proposal["trigger_id"], "option": "decline"},
         agent_task_id=parent_task_id,
     )
     return CommandOutcome(**result)

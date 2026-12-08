@@ -311,7 +311,6 @@ def _proposal(topic: Topic, thread: dict, change: dict) -> dict:
         "gap_unit": "value",
         "gap_label": "Based on the report.",
         "secondary_effects": {},
-        "requested_in_chat": True,
         "where": f"repository:{repositories[0]}" if len(repositories) == 1 else None,
         "brief": (
             "Implement the approved step only. Treat the report as evidence to verify. "

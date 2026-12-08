@@ -223,6 +223,8 @@ def apply_command(
     topic.mission = state["topic"]["mission"]
     topic.archived = state["archived"]
     topic.deleted = state["deleted"]
+    if kind == "DeleteTopic":
+        state["task_purge_pending"] = True
     topic.state = state
     topic.save(force_insert=topic._state.adding)
     if created and command["kind"] == "CreateTopic" and command["mission"].strip():

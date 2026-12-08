@@ -254,7 +254,6 @@ def post_chat_change(topic: Topic, payload: dict, now: str, expected_trigger_id:
     proposal = _product_proposal(
         topic, trigger, goal, idea_for(finding.idea, evidence), context.rows, context.bases[payload["basis_id"]]
     )
-    proposal["requested_in_chat"] = True
     research.publish_proposal(topic.state, proposal, "", now)
     topic.state["pending_goal_research"].remove(trigger)
     return (

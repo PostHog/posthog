@@ -76,7 +76,7 @@ CHAT_OUTPUT_SCHEMA = {
     "additionalProperties": False,
 }
 PRODUCT_CHANGE_INSTRUCTIONS = (
-    "Code changes happen through a separate task, after the person approves the exact proposed step. "
+    "Code changes happen through a separate task, after the person presses Approve on the proposal card. "
     "When the person asks for a product change or agrees to a change you described, return product_change with "
     "the exact step, effect and the supporting record's basis_id. Do not start a task or ask for approval in prose. "
     "Write one sentence for the step, for example: Record first-week shares from the file detail page. "

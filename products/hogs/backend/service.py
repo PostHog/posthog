@@ -366,6 +366,7 @@ def _plain_state(state: dict) -> dict:
         if key
         not in {
             "pending_chat_stops",
+            "task_purge_pending",
             "pending_board_followups",
             "board_followup_receipts",
             "goal_scout_runs",

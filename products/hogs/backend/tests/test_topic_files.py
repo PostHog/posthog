@@ -2,14 +2,18 @@ from uuid import uuid4
 
 from unittest.mock import patch
 
+from django.conf import settings
+from django.test import override_settings
 from django.utils import timezone
+
+from posthog.storage import object_storage
 
 from products.hogs.backend.chat import finish_turn
 from products.hogs.backend.models import ChatTurn, Topic
 from products.hogs.backend.task_profiles import HOGS_CHAT
 from products.hogs.backend.tasks import reconcile_topic_tasks
 from products.tasks.backend.facade import api
-from products.tasks.backend.facade.testing import complete_task_run
+from products.tasks.backend.facade.testing import complete_task_run, create_task_artifact
 
 from . import conftest
 
@@ -39,7 +43,19 @@ class TestTopicFiles(conftest.TopicsTestCase):
         topic.refresh_from_db()
         assert any(thread["key"] == "file-review/3/notes/readme.txt" for thread in topic.state["threads"])
 
-        run_id = uuid4()
+        conversation = api.create_and_run_task(
+            team=self.team,
+            user_id=self.user.pk,
+            profile=HOGS_CHAT,
+            title="Hog conversation",
+            description="Private original brief",
+            start_workflow=False,
+        )
+        assert conversation.latest_run
+        run_id = conversation.latest_run.id
+        complete_task_run(team_id=self.team.pk, run_id=run_id, output={"reply": "Private original reply"})
+        topic.conversation_id = conversation.task_id
+        topic.save(update_fields=["conversation_id"])
         ChatTurn.objects.for_team(self.team.pk).create(
             team_id=self.team.pk,
             topic=topic,
@@ -58,6 +74,20 @@ class TestTopicFiles(conftest.TopicsTestCase):
         )
         assert report.latest_run
         active_run_id = report.latest_run.id
+        create_task_artifact(
+            team_id=self.team.pk, task_id=report.task_id, task_run_id=active_run_id, name="Private report"
+        )
+        folder = settings.OBJECT_STORAGE_TASKS_FOLDER
+        log = f"{folder}/logs/team_{self.team.pk}/task_{conversation.task_id}/run_{run_id}.jsonl"
+        artifact = f"{folder}/artifacts/team_{self.team.pk}/task_{report.task_id}/run_{active_run_id}/report.txt"
+        session = f"task-sessions/{self.organization.pk}/{report.task_id}/snapshot"
+        other_task = f"{folder}/logs/team_{self.team.pk}/task_{uuid4()}/run_{uuid4()}.jsonl"
+        stored = {log, artifact, session, other_task}
+
+        def delete_objects(keys: list[str]) -> list[str]:
+            stored.difference_update(keys)
+            return []
+
         ChatTurn.objects.for_team(self.team.pk).create(
             team_id=self.team.pk,
             topic=topic,
@@ -81,8 +111,25 @@ class TestTopicFiles(conftest.TopicsTestCase):
         assert stop.call_args.args == (active_run_id, report.task_id, self.team.pk)
         complete_task_run(team_id=self.team.pk, run_id=active_run_id, output={"reply": "Late reply"})
         finish_turn(active_run_id, self.team.pk)
-        reconcile_topic_tasks(self.team.pk, str(topic.pk))
+        assert stored == {log, artifact, session, other_task}
+        assert api.list_task_artifacts(team_id=self.team.pk, task_id=report.task_id)
+        with (
+            override_settings(OBJECT_STORAGE_ENABLED=True),
+            patch.object(
+                object_storage,
+                "iter_keys",
+                side_effect=lambda prefix, **_: iter(sorted(key for key in stored if key.startswith(prefix))),
+            ),
+            patch.object(object_storage, "delete_objects", side_effect=delete_objects),
+        ):
+            reconcile_topic_tasks(self.team.pk, str(topic.pk))
         assert not topic.turns.exists()
+        assert stored == {other_task}
+        assert not api.list_task_artifacts(team_id=self.team.pk, task_id=report.task_id)
+        for task_run_id in [run_id, active_run_id]:
+            purged = self.run_details(task_run_id)
+            assert purged.output is None
+            assert not purged.state
         assert self.client.get(url).status_code == 404
         feed = self.client.get(f"/api/projects/{self.team.pk}/hogs/v1/changes/").json()
         [tombstone] = [row for row in feed["topics"] if row["state"]["topic"]["id"] == str(topic.pk)]

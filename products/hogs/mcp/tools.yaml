@@ -128,7 +128,7 @@ tools:
             destructive: false
             idempotent: true
         title: Resolve a proposal from chat
-        description: Apply the person's clear approval or decline only on their first reply to the Hog's only open request. Pass the exact proposal ID. If this condition does not hold, ask them for an explicit decision on the proposal. Approval starts the proposed task under the Hog's rules and budget.
+        description: Record the person's clear decline of the only open proposal on any reply. Pass the exact proposal ID and set approve to false. The person approves using the button on the proposal card.
     hogs-need-respond:
         operation: hogs_topics_respond_to_need
         enabled: true
@@ -140,7 +140,7 @@ tools:
             destructive: false
             idempotent: true
         title: Pass a reply to the open request
-        description: Use the request ID and offered option only when this is the person's first reply to the only open request and they clearly gave that answer. For a task or goal research question pass answer as the option. Hogs uses the person's own message. The person must directly authorize changes to their budget, rules, access, or model.
+        description: Use the request ID and offered option only when this is the person's first reply to the only open request and they clearly gave that answer. For a task or goal research question pass answer as the option. Hogs uses the person's own message. For a clear decline of the only open proposal, pass decline on any reply. The person approves proposals on the card and directly authorizes changes to budget, rules, access, or model.
     hogs-stop-work:
         operation: hogs_topics_stop_work
         enabled: true

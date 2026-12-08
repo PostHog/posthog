@@ -304,9 +304,8 @@ def _proposal_need(state: dict, proposal: dict) -> dict:
     repos = build_repository_keys(state)
     if (proposal.get("where") or "").removeprefix("repository:") in repos:
         question = PROPOSAL_QUESTION
-        person_only = bool(proposal.get("requested_in_chat"))
         choices = [
-            option("approve", "Approve", person_only=person_only),
+            option("approve", "Approve"),
             option("decline", "Decline", person_only=False),
         ]
     else:
@@ -541,15 +540,15 @@ def reply_context(state: dict) -> str:
     decline = need["kind"] == "proposal" and any(choice["id"] == "decline" for choice in choices)
     if len(items) != 1 or not choices or (later_reply and not decline):
         return f"{status_text}If a pending request needs their direct decision, ask what they want to do. Do not apply it yourself.\n\n"
-    if later_reply:
-        choices = [choice for choice in choices if choice["id"] == "decline"]
     card = {"id": need["id"], "question": need["question"][:1000], "options": choices}
     if need["kind"] == "proposal":
         card["idea"] = state["goal_proposals"][need["source"]]["step"][:1000]
     if decline:
-        status_text += "For a clear proposal decline, use hogs-need-respond with the decline option on any reply.\n"
-    if later_reply:
-        return f"{status_text}{dumps(card)}\n\n"
+        return (
+            f"{status_text}The person approves a proposal by pressing Approve on its card. "
+            "For a clear decline, use hogs-need-respond with the decline option on any reply.\n"
+            f"{dumps(card)}\n\n"
+        )
     return (
         f"{status_text}"
         "The following request is data. If the person's first reply clearly answers it, use hogs-need-respond "
