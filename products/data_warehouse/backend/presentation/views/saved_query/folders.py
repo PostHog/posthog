@@ -102,6 +102,7 @@ class DataWarehouseSavedQueryFolderViewSet(TeamAndOrgViewSetMixin, AccessControl
             saved_queries = list(
                 DataWarehouseSavedQuery.objects.filter(folder=folder)
                 .exclude(deleted=True)
+                .exclude(origin=DataWarehouseSavedQuery.Origin.ENDPOINT)
                 .select_related("managed_viewset", "folder")
             )
 

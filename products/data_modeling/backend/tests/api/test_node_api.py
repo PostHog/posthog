@@ -853,6 +853,20 @@ class TestNodeViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertTrue(Node.objects.filter(id=node.id).exists())
 
+    def test_cannot_delete_node_of_endpoint_view(self):
+        endpoint_view = DataWarehouseSavedQuery.objects.create(
+            name="endpoint_view",
+            team=self.team,
+            query={"query": "SELECT 1", "kind": "HogQLQuery"},
+            origin=DataWarehouseSavedQuery.Origin.ENDPOINT,
+        )
+        node = Node.objects.create(team=self.team, dag=self.dag, saved_query=endpoint_view, type=NodeType.ENDPOINT)
+
+        response = self.client.delete(f"/api/environments/{self.team.id}/data_modeling_nodes/{node.id}/")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(Node.objects.filter(id=node.id).exists())
+
     @parameterized.expand([("flag_off", False), ("flag_on", True)])
     def test_managed_view_nodes_show_only_with_the_managed_viewsets_flag(self, _name, flag_enabled):
         managed_node = self._create_managed_node()

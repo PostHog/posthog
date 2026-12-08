@@ -54,7 +54,11 @@ from products.data_modeling.backend.facade.api import (
     watched_node_ids,
     write_node_description,
 )
-from products.data_modeling.backend.facade.contracts import NodeDescription, NodeDescriptionTarget
+from products.data_modeling.backend.facade.contracts import (
+    ENDPOINT_VIEW_REFUSAL,
+    NodeDescription,
+    NodeDescriptionTarget,
+)
 from products.data_modeling.backend.facade.models import (
     SAVED_QUERY_NODE_TYPES,
     DataModelingJob,
@@ -770,6 +774,8 @@ class NodeViewSet(
             raise serializers.ValidationError("A view PostHog manages reads from this node, so it can't be deleted.")
         if instance.type == NodeType.METRIC:
             raise serializers.ValidationError("Metric nodes are deleted by deleting their metric.")
+        if instance.belongs_to_endpoint:
+            raise serializers.ValidationError(ENDPOINT_VIEW_REFUSAL)
         delete_node(instance.team_id, instance.pk)
 
     def safely_get_object(self, queryset: models.QuerySet) -> Node:

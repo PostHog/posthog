@@ -1003,6 +1003,36 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             mock_inline.assert_called_once()
             mock_materialized.assert_not_called()
 
+    @parameterized.expand([("materialized", True), ("materialization_turned_off", False)])
+    def test_materialized_hogql_endpoint_serves_from_table_only_while_view_is_materialized(
+        self, _name: str, view_is_materialized: bool
+    ):
+        endpoint = create_endpoint_with_version(
+            name="mat_hogql_flag",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT count() FROM events"},
+            created_by=self.user,
+            is_active=True,
+        )
+        saved_query = self._materialize_endpoint(endpoint)
+        DataWarehouseSavedQuery.objects.filter(id=saved_query.id).update(is_materialized=view_is_materialized)
+
+        with (
+            mock.patch.object(
+                EndpointExecutionService, "_execute_materialized_endpoint", return_value=Response({})
+            ) as mock_materialized,
+            mock.patch.object(
+                EndpointExecutionService, "_execute_inline_endpoint", return_value=Response({})
+            ) as mock_inline,
+        ):
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/run/", {}, format="json"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_materialized.called, view_is_materialized)
+        self.assertEqual(mock_inline.called, not view_is_materialized)
+
     def test_materialized_hogql_endpoint_filters_by_multiple_variables(self):
         var2 = InsightVariable.objects.create(
             team=self.team,

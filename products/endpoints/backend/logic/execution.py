@@ -349,7 +349,12 @@ def can_serve_from_materialized(
     Reads materialization state from the DB — the authoritative source. The throttle
     caches the same snapshot in rate_limit.py; that cache is intentionally not consulted here.
     """
-    if not version.is_materialized or not version.saved_query or not version.saved_query.table:
+    if (
+        not version.is_materialized
+        or not version.saved_query
+        or not version.saved_query.is_materialized
+        or not version.saved_query.table
+    ):
         return False
     state = serving_state_for_version(
         version, strategy_for(endpoint, version, team), ready=True, materialized_at=materialized_at

@@ -9,7 +9,11 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import Detail, Trigger, log_activity
 
-from products.data_modeling.backend.facade.contracts import HasDependentsError, SavedQueryNotFoundError
+from products.data_modeling.backend.facade.contracts import (
+    ENDPOINT_VIEW_REFUSAL,
+    HasDependentsError,
+    SavedQueryNotFoundError,
+)
 from products.data_modeling.backend.logic.saved_query_dag_sync import check_saved_query_deletable
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseJoin
@@ -25,6 +29,8 @@ def delete_saved_query(saved_query: DataWarehouseSavedQuery) -> None:
         raise serializers.ValidationError(
             "Cannot delete a query from a managed viewset directly. Disable the managed viewset instead."
         )
+    if saved_query.origin == DataWarehouseSavedQuery.Origin.ENDPOINT:
+        raise serializers.ValidationError(ENDPOINT_VIEW_REFUSAL)
 
     try:
         check_saved_query_deletable(saved_query.team_id, saved_query.id)

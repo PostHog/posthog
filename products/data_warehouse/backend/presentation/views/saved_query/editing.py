@@ -48,6 +48,7 @@ from posthog.rate_limit import ModelRenameBurstRateThrottle, ModelRenameSustaine
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.data_modeling.backend.facade import api as modeling_api
 from products.data_modeling.backend.facade.api import has_incremental_history
+from products.data_modeling.backend.facade.contracts import ENDPOINT_VIEW_REFUSAL
 from products.data_modeling.backend.facade.modeling import ResolutionCycleError, get_parents_from_model_query
 from products.data_modeling.backend.facade.models import (
     CONNECTION_SAVE_REASON,
@@ -229,6 +230,7 @@ RENAME_NEEDS_PLAN_DETAIL = (
     "so their SQL is updated in the same change."
 )
 RENAMED_BY_SOMEONE_ELSE_DETAIL = "Someone else renamed this view. Reload it and try again."
+ENDPOINT_OWNED_FIELDS = frozenset({"name", "query", "incremental_config", "sync_frequency"})
 
 
 class DataWarehouseSavedQuerySerializer(
@@ -735,6 +737,8 @@ class DataWarehouseSavedQuerySerializer(
 
         if instance.managed_viewset is not None:
             raise serializers.ValidationError("Cannot update a query from a managed viewset")
+        if instance.origin == DataWarehouseSavedQuery.Origin.ENDPOINT and ENDPOINT_OWNED_FIELDS & validated_data.keys():
+            raise serializers.ValidationError(ENDPOINT_VIEW_REFUSAL)
 
         frequency_given = "sync_frequency" in validated_data
         sync_frequency = validated_data.pop("sync_frequency", None)

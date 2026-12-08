@@ -551,6 +551,52 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(response.status_code, 200, response.content)
         mock_report_user_action.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("patch_query", "patch", "", {"query": {"kind": "HogQLQuery", "query": "SELECT 2 AS a"}}),
+            ("patch_name", "patch", "", {"name": "renamed_endpoint_view"}),
+            ("patch_sync_frequency", "patch", "", {"sync_frequency": "never"}),
+            ("upsert_query", "upsert", "", {"query": {"kind": "HogQLQuery", "query": "SELECT 2 AS a"}}),
+            ("delete", "delete", "", None),
+            ("materialize", "post", "materialize/", {}),
+            ("revert_materialization", "post", "revert_materialization/", {}),
+        ]
+    )
+    def test_endpoint_view_refuses_warehouse_writes(
+        self, _case: str, method: str, action: str, body: dict[str, Any] | None
+    ) -> None:
+        table = DataWarehouseTable.objects.create(
+            team=self.team, name="endpoint_view_table", format="Parquet", url_pattern="https://example.com/x"
+        )
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="endpoint_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS a"},
+            origin=DataWarehouseSavedQuery.Origin.ENDPOINT,
+            table=table,
+            is_materialized=True,
+        )
+        list_url = f"/api/environments/{self.team.id}/warehouse_saved_queries/"
+        detail_url = f"{list_url}{view.id}/"
+        edit = {**(body or {}), "types": [["a", "Int64"]], "edited_history_id": str(view.query_revision)}
+
+        if method == "patch":
+            response = self.client.patch(detail_url, edit, format="json")
+        elif method == "upsert":
+            response = self.client.post(list_url, {"name": view.name, **edit}, format="json")
+        elif method == "delete":
+            response = self.client.delete(detail_url)
+        else:
+            response = self.client.post(f"{detail_url}{action}", body, format="json")
+
+        self.assertEqual(response.status_code, 400, response.content)
+        view.refresh_from_db()
+        self.assertEqual(view.name, "endpoint_view")
+        self.assertEqual(view.query, {"kind": "HogQLQuery", "query": "SELECT 1 AS a"})
+        self.assertFalse(view.deleted)
+        self.assertTrue(view.is_materialized)
+        self.assertEqual(view.table_id, table.id)
+
     @patch(
         "products.data_warehouse.backend.presentation.views.saved_query.editing.report_user_action",
         side_effect=Exception("capture failed"),
@@ -1153,7 +1199,7 @@ class TestSavedQuery(APIBaseTest):
         self.assertTrue(Node.objects.filter(id=node_a.id).exists())
         self.assertTrue(Node.objects.filter(id=node_b.id).exists())
 
-    def test_delete_folder_deletes_endpoint_views(self):
+    def test_delete_folder_unfiles_endpoint_views(self):
         folder = DataWarehouseSavedQueryFolder.objects.create(team=self.team, name="Endpoints", created_by=self.user)
         endpoint_view = DataWarehouseSavedQuery.objects.create(
             team=self.team,
@@ -1168,7 +1214,8 @@ class TestSavedQuery(APIBaseTest):
         self.assertFalse(DataWarehouseSavedQueryFolder.objects.filter(id=folder.id).exists())
 
         endpoint_view.refresh_from_db()
-        self.assertTrue(endpoint_view.deleted)
+        self.assertFalse(endpoint_view.deleted)
+        self.assertIsNone(endpoint_view.folder_id)
 
     def test_rename_folder(self):
         folder = DataWarehouseSavedQueryFolder.objects.create(team=self.team, name="Finance", created_by=self.user)

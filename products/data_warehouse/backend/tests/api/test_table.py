@@ -16,6 +16,7 @@ from posthog.models import Organization, Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_warehouse.backend.direct_postgres import DIRECT_POSTGRES_URL_PATTERN
 from products.data_warehouse.backend.presentation.views.table import (
     SELF_MANAGED_CREATE_BLOCKED_MESSAGE,
@@ -280,6 +281,49 @@ class TestTable(APIBaseTest):
         table.refresh_from_db()
 
         assert table.deleted is False
+
+    @parameterized.expand(
+        [
+            ("endpoint_view_delete", DataWarehouseSavedQuery.Origin.ENDPOINT, False, "delete", 400),
+            ("endpoint_view_patch_deleted", DataWarehouseSavedQuery.Origin.ENDPOINT, False, "patch_deleted", 400),
+            ("endpoint_view_patch_format", DataWarehouseSavedQuery.Origin.ENDPOINT, False, "patch_format", 400),
+            ("endpoint_view_update_schema", DataWarehouseSavedQuery.Origin.ENDPOINT, False, "update_schema", 400),
+            ("deleted_endpoint_view_delete", DataWarehouseSavedQuery.Origin.ENDPOINT, True, "delete", 204),
+            ("authored_view_delete", DataWarehouseSavedQuery.Origin.DATA_WAREHOUSE, False, "delete", 204),
+        ]
+    )
+    def test_write_to_table_backing_a_view(
+        self, _name: str, origin: str, view_deleted: bool, request_kind: str, expected_status: int
+    ):
+        columns = {"a": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True}}
+        table = DataWarehouseTable.objects.create(
+            name="view_table", format="Parquet", team=self.team, team_id=self.team.pk, columns=columns
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="backed_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            origin=origin,
+            table=table,
+            deleted=view_deleted,
+        )
+        url = f"/api/projects/{self.team.pk}/warehouse_tables/{table.id}"
+
+        if request_kind == "delete":
+            response = self.client.delete(url)
+        elif request_kind == "patch_deleted":
+            response = self.client.patch(url, {"deleted": True})
+        elif request_kind == "patch_format":
+            response = self.client.patch(url, {"format": "CSV"})
+        else:
+            response = self.client.post(f"{url}/update_schema", {"updates": {"a": "String"}}, format="json")
+
+        assert response.status_code == expected_status, response.content
+        table.refresh_from_db()
+        if expected_status == 204:
+            assert table.deleted is True
+        else:
+            assert (table.deleted, table.format, table.columns) == (False, "Parquet", columns)
 
     @parameterized.expand(
         [
