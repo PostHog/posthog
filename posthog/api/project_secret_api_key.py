@@ -111,11 +111,11 @@ IMPERSONATION_CANNOT_ISSUE_KEYS = (
 )
 
 
-STALE_SESSION_CANNOT_ISSUE_KEYS = "Confirm it's you before creating, rolling or widening a project secret API key."
+STALE_SESSION_CANNOT_ISSUE_KEYS = "Confirm it's you before you create, roll or add scopes to a project secret API key."
 
 TOKEN_CANNOT_ISSUE_GATEWAY_KEYS = (
-    "You can only create, roll or widen a project secret API key with the llm_gateway:read scope "
-    "from the PostHog app, not with an API key or token."
+    "Use the PostHog app to create or roll a project secret API key with the llm_gateway:read scope, "
+    "or to add that scope to a key. API keys and tokens can't do this."
 )
 
 

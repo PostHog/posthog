@@ -206,6 +206,24 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
             "sha256$existing"
         ]
 
+    def test_older_session_can_issue_keys_right_after_a_reauth(self):
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read"]
+        )
+        session = self.client.session
+        session[settings.SESSION_COOKIE_CREATED_AT_KEY] = time.time() - 30 * 60
+        session[settings.SESSION_LAST_REAUTH_AT_KEY] = time.time()
+        session.save()
+
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/project_secret_api_keys",
+            {"label": "after reauth", "scopes": ["endpoint:read"]},
+        )
+        rolled = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}/roll")
+
+        assert created.status_code == 201, created.content
+        assert rolled.status_code == 200, rolled.content
+
     @parameterized.expand(
         [
             (f"{caller}_{name}", caller, payload, expected_status)
