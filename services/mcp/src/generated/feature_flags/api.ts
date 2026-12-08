@@ -1023,6 +1023,9 @@ export const FeatureFlagsActivityRetrieveQueryParams = () => zod.object({
  * they are, and linked experiment and survey history is preserved. Archiving an enabled
  * flag is refused when other active flags depend on it. An already-archived flag is
  * returned unchanged.
+ *
+ * Archived flags don't count toward the team's flag limit, so archiving makes room for new
+ * flags. Archived flags have a separate limit, and archiving is refused when the team is at it.
  */
 export const FeatureFlagsArchiveCreateParams = () => zod.object({
     id: zod.number().describe('A unique integer value identifying this feature flag.'),
@@ -1271,6 +1274,9 @@ export const FeatureFlagsTestEvaluationCreateBody = () => zod.object({
  * Sets `archived` to false and changes nothing else. The flag stays disabled; enable it
  * with a separate call. A flag whose release conditions target a deleted cohort is
  * refused: remove that condition first. An already-unarchived flag is returned unchanged.
+ *
+ * An unarchived flag counts toward the team's flag limit again, so unarchiving is refused
+ * when the team is at that limit.
  */
 export const FeatureFlagsUnarchiveCreateParams = () => zod.object({
     id: zod.number().describe('A unique integer value identifying this feature flag.'),

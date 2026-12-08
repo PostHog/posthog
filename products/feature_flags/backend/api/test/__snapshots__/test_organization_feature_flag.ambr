@@ -169,6 +169,7 @@
   FROM "posthog_featureflag"
   INNER JOIN "posthog_team" ON ("posthog_featureflag"."team_id" = "posthog_team"."id")
   WHERE (NOT ("posthog_featureflag"."deleted")
+         AND NOT "posthog_featureflag"."archived"
          AND ("posthog_featureflag"."team_id" =
                 (SELECT "U0"."parent_team_id" AS "parent_team_id"
                  FROM "posthog_team" "U0"

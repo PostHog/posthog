@@ -50,6 +50,7 @@ from products.feature_flags.backend.api.feature_flag import (
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
 from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format
 from products.feature_flags.backend.facade.filters import set_feature_enrollment
+from products.feature_flags.backend.flag_limits import check_flag_limits_for_write
 from products.feature_flags.backend.flag_status import ROLLOUT_PARTIAL, FeatureFlagStatusChecker
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import MINTED_OWNER_CONTEXT_KEY, flag_owner_kind
@@ -268,7 +269,7 @@ def unarchive_flag(flag: FeatureFlag, *, team: Team, user: Any, request: Any | N
 
 
 def validate_flag_restorable(flag_id: int, *, team_id: int, user: User | None = None) -> None:
-    """Raise ``ValidationError`` when a restored flag could not evaluate its conditions.
+    """Raise ``ValidationError`` when a restored flag could not evaluate its conditions or would exceed a flag limit.
 
     A restored flag fails every evaluation that reaches a release condition on a missing or deleted cohort. An
     active flag also fails where a dependency evaluates in a runtime the flag does not, and the error code is
@@ -280,6 +281,7 @@ def validate_flag_restorable(flag_id: int, *, team_id: int, user: User | None = 
     flag = FeatureFlag.objects_including_soft_deleted.filter(pk=flag_id, team_id=team_id).first()
     if flag is not None:
         _validate_stored_cohort_references(flag, ServiceRequest(user))
+        check_flag_limits_for_write(team_id, current=flag, deleted=False, archived=flag.archived)
         serializer = FeatureFlagSerializer(
             flag,
             data={"deleted": False},

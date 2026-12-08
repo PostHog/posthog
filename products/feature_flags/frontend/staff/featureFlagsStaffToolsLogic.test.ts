@@ -408,7 +408,12 @@ describe('featureFlagsStaffToolsLogic', () => {
             expect(handleSet).toHaveBeenCalledTimes(1)
         })
 
-        it.each([500, null])('setMaxFeatureFlagsOverride(%p) sends only its own field', async (override) => {
+        it.each([
+            ['setMaxFeatureFlagsOverride', 'max_feature_flags_override', 500],
+            ['setMaxFeatureFlagsOverride', 'max_feature_flags_override', null],
+            ['setMaxArchivedFeatureFlagsOverride', 'max_archived_feature_flags_override', 500],
+            ['setMaxArchivedFeatureFlagsOverride', 'max_archived_feature_flags_override', null],
+        ] as const)('%s sends only %s (%p)', async (action, field, override) => {
             let lastBody: StaffTeamConfigMutationApi | undefined
             useMocks({
                 // Seeded with the full row so the response below is a genuinely partial one, and
@@ -422,6 +427,9 @@ describe('featureFlagsStaffToolsLogic', () => {
                                 max_feature_flags_override: null,
                                 effective_max_feature_flags: 2000,
                                 feature_flag_count: 7,
+                                max_archived_feature_flags_override: null,
+                                effective_max_archived_feature_flags: 5000,
+                                archived_feature_flag_count: 3,
                             },
                         ],
                     },
@@ -429,7 +437,7 @@ describe('featureFlagsStaffToolsLogic', () => {
                 post: {
                     [SET_URL]: async ({ request }: { request: Request }) => {
                         lastBody = await request.json()
-                        return [200, { team_id: 5, max_feature_flags_override: override }]
+                        return [200, { team_id: 5, [field]: override }]
                     },
                 },
             })
@@ -437,7 +445,7 @@ describe('featureFlagsStaffToolsLogic', () => {
             logic.actions.setSelectedTeamIds([5])
             await expectLogic(logic).toDispatchActions(['loadTeamConfigSuccess'])
 
-            logic.actions.setMaxFeatureFlagsOverride(5, override)
+            logic.actions[action](5, override)
             // Drives the pencil button's loading state and disabledReason while the write is in
             // flight; without it staff get no feedback on a click that issues a request.
             expect(logic.values.pendingTeamConfigTeamIds).toEqual([5])
@@ -447,15 +455,19 @@ describe('featureFlagsStaffToolsLogic', () => {
             // Sending a stale minimal_flag_called_events alongside the limit would silently
             // revert a concurrent staff change to that setting, which is why the backend takes
             // partial updates and each mutation sends only the field it owns.
-            expect(lastBody).toEqual({ team_id: 5, max_feature_flags_override: override })
+            expect(lastBody).toEqual({ team_id: 5, [field]: override })
             // The fields the response omits keep the values list() fetched. Replacing the row
             // instead of merging would blank the whole Flag limit cell to "Loading…" after a save.
             expect(logic.values.teamConfigByTeamId[5]).toEqual({
                 team_id: 5,
                 minimal_flag_called_events: true,
-                max_feature_flags_override: override,
+                max_feature_flags_override: null,
                 effective_max_feature_flags: 2000,
                 feature_flag_count: 7,
+                max_archived_feature_flags_override: null,
+                effective_max_archived_feature_flags: 5000,
+                archived_feature_flag_count: 3,
+                [field]: override,
             })
         })
 

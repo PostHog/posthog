@@ -277,18 +277,18 @@ export const getFeatureFlagsStaffTeamConfigListUrl = (params: FeatureFlagsStaffT
 
 /**
  * Staff-only, unscoped read/write for TeamFeatureFlagsConfig: behavior rollout gates and the
- * per-team feature-flag count override.
+ * per-team overrides of the flag limit and the archived-flag limit.
  *
  * set() writes one team only, by design. Rollout settings are changed after staff verify SDK
- * compatibility, and max_feature_flags_override is a per-customer capacity grant. Neither is a
+ * compatibility, and the limit overrides are per-customer capacity grants. Neither is a
  * bulk operation, unlike the cache tools' rebuild and clear. flag_evaluations_mode belongs to the
  * organization, and only set_flag_evaluations_mode() writes it, for the organizations of the given
  * teams. It uses the same helpers as the set_flag_evaluations_mode command, including the guard
  * against lowering an organization, and it writes every organization of a request in one
  * transaction.
  *
- * set() takes partial updates: omit a setting to leave it unchanged, and send
- * max_feature_flags_override as null to clear the override.
+ * set() takes partial updates: omit a setting to leave it unchanged, and send a limit override as
+ * null to clear it.
  *
  * Registered on the root router so it is not team-nested; staff act on teams they do not
  * belong to, same as staff_cache.py / staff_teams.py.
@@ -309,18 +309,18 @@ export const getFeatureFlagsStaffTeamConfigSetCreateUrl = () => {
 
 /**
  * Staff-only, unscoped read/write for TeamFeatureFlagsConfig: behavior rollout gates and the
- * per-team feature-flag count override.
+ * per-team overrides of the flag limit and the archived-flag limit.
  *
  * set() writes one team only, by design. Rollout settings are changed after staff verify SDK
- * compatibility, and max_feature_flags_override is a per-customer capacity grant. Neither is a
+ * compatibility, and the limit overrides are per-customer capacity grants. Neither is a
  * bulk operation, unlike the cache tools' rebuild and clear. flag_evaluations_mode belongs to the
  * organization, and only set_flag_evaluations_mode() writes it, for the organizations of the given
  * teams. It uses the same helpers as the set_flag_evaluations_mode command, including the guard
  * against lowering an organization, and it writes every organization of a request in one
  * transaction.
  *
- * set() takes partial updates: omit a setting to leave it unchanged, and send
- * max_feature_flags_override as null to clear the override.
+ * set() takes partial updates: omit a setting to leave it unchanged, and send a limit override as
+ * null to clear it.
  *
  * Registered on the root router so it is not team-nested; staff act on teams they do not
  * belong to, same as staff_cache.py / staff_teams.py.
@@ -343,18 +343,18 @@ export const getFeatureFlagsStaffTeamConfigSetFlagEvaluationsModeCreateUrl = () 
 
 /**
  * Staff-only, unscoped read/write for TeamFeatureFlagsConfig: behavior rollout gates and the
- * per-team feature-flag count override.
+ * per-team overrides of the flag limit and the archived-flag limit.
  *
  * set() writes one team only, by design. Rollout settings are changed after staff verify SDK
- * compatibility, and max_feature_flags_override is a per-customer capacity grant. Neither is a
+ * compatibility, and the limit overrides are per-customer capacity grants. Neither is a
  * bulk operation, unlike the cache tools' rebuild and clear. flag_evaluations_mode belongs to the
  * organization, and only set_flag_evaluations_mode() writes it, for the organizations of the given
  * teams. It uses the same helpers as the set_flag_evaluations_mode command, including the guard
  * against lowering an organization, and it writes every organization of a request in one
  * transaction.
  *
- * set() takes partial updates: omit a setting to leave it unchanged, and send
- * max_feature_flags_override as null to clear the override.
+ * set() takes partial updates: omit a setting to leave it unchanged, and send a limit override as
+ * null to clear it.
  *
  * Registered on the root router so it is not team-nested; staff act on teams they do not
  * belong to, same as staff_cache.py / staff_teams.py.
@@ -877,6 +877,9 @@ export const getFeatureFlagsArchiveCreateUrl = (projectId: string, id: number) =
  * they are, and linked experiment and survey history is preserved. Archiving an enabled
  * flag is refused when other active flags depend on it. An already-archived flag is
  * returned unchanged.
+ *
+ * Archived flags don't count toward the team's flag limit, so archiving makes room for new
+ * flags. Archived flags have a separate limit, and archiving is refused when the team is at it.
  */
 export const featureFlagsArchiveCreate = async (
     projectId: string,
@@ -1232,6 +1235,9 @@ export const getFeatureFlagsUnarchiveCreateUrl = (projectId: string, id: number)
  * Sets `archived` to false and changes nothing else. The flag stays disabled; enable it
  * with a separate call. A flag whose release conditions target a deleted cohort is
  * refused: remove that condition first. An already-unarchived flag is returned unchanged.
+ *
+ * An unarchived flag counts toward the team's flag limit again, so unarchiving is refused
+ * when the team is at that limit.
  */
 export const featureFlagsUnarchiveCreate = async (
     projectId: string,

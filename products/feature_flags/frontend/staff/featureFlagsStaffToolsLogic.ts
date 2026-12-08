@@ -327,6 +327,13 @@ export interface featureFlagsStaffToolsLogicActions {
     setFlagEvaluationsModeRequest: (request: Partial<FlagEvaluationsModeRequest>) => {
         request: Partial<FlagEvaluationsModeRequest>
     }
+    setMaxArchivedFeatureFlagsOverride: (
+        teamId: number,
+        maxArchivedFeatureFlagsOverride: number | null
+    ) => {
+        maxArchivedFeatureFlagsOverride: number | null
+        teamId: number
+    }
     setMaxFeatureFlagsOverride: (
         teamId: number,
         maxFeatureFlagsOverride: number | null
@@ -412,6 +419,10 @@ export const featureFlagsStaffToolsLogic = kea<featureFlagsStaffToolsLogicType>(
         setMaxFeatureFlagsOverride: (teamId: number, maxFeatureFlagsOverride: number | null) => ({
             teamId,
             maxFeatureFlagsOverride,
+        }),
+        setMaxArchivedFeatureFlagsOverride: (teamId: number, maxArchivedFeatureFlagsOverride: number | null) => ({
+            teamId,
+            maxArchivedFeatureFlagsOverride,
         }),
         teamConfigMutationSucceeded: (teamConfig: StaffTeamConfig) => ({ teamConfig }),
         teamConfigMutationSettled: (teamId: number) => ({ teamId }),
@@ -623,12 +634,13 @@ export const featureFlagsStaffToolsLogic = kea<featureFlagsStaffToolsLogicType>(
             },
         ],
         // Reactive per-row in-flight flag for the row controls' `loading`/`disabledReason` props.
-        // Both mutations share it, so editing either setting disables the whole row.
+        // Every mutation shares it, so editing any setting disables the whole row.
         pendingTeamConfigTeamIds: [
             [] as number[],
             {
                 setMinimalFlagCalledEvents: appendTeamId,
                 setMaxFeatureFlagsOverride: appendTeamId,
+                setMaxArchivedFeatureFlagsOverride: appendTeamId,
                 teamConfigMutationSettled: (state, { teamId }) => state.filter((id) => id !== teamId),
             },
         ],
@@ -783,6 +795,12 @@ export const featureFlagsStaffToolsLogic = kea<featureFlagsStaffToolsLogicType>(
                 ),
             setMaxFeatureFlagsOverride: async ({ teamId, maxFeatureFlagsOverride }) =>
                 await mutateTeamConfig(teamId, { max_feature_flags_override: maxFeatureFlagsOverride }, 'flag limit'),
+            setMaxArchivedFeatureFlagsOverride: async ({ teamId, maxArchivedFeatureFlagsOverride }) =>
+                await mutateTeamConfig(
+                    teamId,
+                    { max_archived_feature_flags_override: maxArchivedFeatureFlagsOverride },
+                    'archived flag limit'
+                ),
             loadWarmRunSuccess: ({ warmRun }) => {
                 const desiredMs =
                     warmRun?.state === 'running' && !warmRun.is_stale ? WARM_RUN_ACTIVE_POLL_MS : WARM_RUN_IDLE_POLL_MS

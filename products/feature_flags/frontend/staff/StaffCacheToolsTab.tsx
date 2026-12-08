@@ -18,7 +18,10 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonProgress } from 'lib/lemon-ui/LemonProgress'
 import { truncate } from 'lib/utils/strings'
 
-import { featureFlagsStaffTeamConfigSetCreateBodyMaxFeatureFlagsOverrideMax } from '../generated/api.zod'
+import {
+    featureFlagsStaffTeamConfigSetCreateBodyMaxArchivedFeatureFlagsOverrideMax,
+    featureFlagsStaffTeamConfigSetCreateBodyMaxFeatureFlagsOverrideMax,
+} from '../generated/api.zod'
 import {
     CACHE_LABELS,
     FLAG_EVALUATIONS_MODE_LABELS,
@@ -27,7 +30,6 @@ import {
     StaffCacheEntryStatus,
     StaffCacheKind,
     StaffReadableCacheKind,
-    StaffTeamConfig,
     StaffTeamResult,
     StaffWarmRun,
 } from './featureFlagsStaffToolsLogic'
@@ -37,8 +39,9 @@ import { StaffTeamSearchInput } from './StaffTeamSearchInput'
 
 const NO_SELECTION_REASON = 'Select at least one team'
 
-// Sourced from the generated zod schema so the input bound can't drift from the serializer's.
+// Sourced from the generated zod schema so the input bounds can't drift from the serializer's.
 const MAX_FLAG_LIMIT = featureFlagsStaffTeamConfigSetCreateBodyMaxFeatureFlagsOverrideMax
+const MAX_ARCHIVED_FLAG_LIMIT = featureFlagsStaffTeamConfigSetCreateBodyMaxArchivedFeatureFlagsOverrideMax
 
 const ALL_CACHES: StaffCacheKind[] = ['evaluation', 'definitions']
 
@@ -156,36 +159,88 @@ function CacheStatusCell({ status, onView }: { status?: StaffCacheEntryStatus; o
     )
 }
 
-function openFlagLimitDialog(
-    team: StaffTeamResult,
-    config: StaffTeamConfig,
-    setMaxFeatureFlagsOverride: (teamId: number, maxFeatureFlagsOverride: number | null) => Promise<void>
-): void {
+interface FlagLimit {
+    title: string
+    // Names the limit inside sentences, such as "flag limit" or "archived flag limit".
+    name: string
+    fieldLabel: string
+    countDescription: string
+    effectiveLimit: number
+    override: number | null
+    maxOverride: number
+    blockedDescription: string
+    save: (override: number | null) => Promise<void>
+}
+
+function openFlagLimitDialog(team: StaffTeamResult, limit: FlagLimit): void {
     LemonDialog.openForm({
-        title: `Flag limit for ${team.name}`,
-        description: `This team has ${config.feature_flag_count.toLocaleString()} flags, with a limit of ${config.effective_max_feature_flags.toLocaleString()}. Leave the field empty to use the default limit. A limit at or below the current count blocks all new flags for this team, including the ones surveys and experiments create.`,
-        initialValues: { maxFeatureFlags: config.max_feature_flags_override ?? '' },
+        title: `${limit.title} for ${team.name}`,
+        description: `This team has ${limit.countDescription}, with a limit of ${limit.effectiveLimit.toLocaleString()}. Leave the field empty to use the default limit. ${limit.blockedDescription}`,
+        initialValues: { limit: limit.override ?? '' },
         shouldAwaitSubmit: true,
         content: (
-            <LemonField name="maxFeatureFlags" label="Maximum flags">
-                <LemonInput type="number" min={1} max={MAX_FLAG_LIMIT} placeholder="Use the default" autoFocus />
+            <LemonField name="limit" label={limit.fieldLabel}>
+                <LemonInput type="number" min={1} max={limit.maxOverride} placeholder="Use the default" autoFocus />
             </LemonField>
         ),
         errors: {
-            maxFeatureFlags: (value) => {
-                const limit = parseFlagLimit(value)
-                if (limit === null || (Number.isInteger(limit) && limit >= 1 && limit <= MAX_FLAG_LIMIT)) {
+            limit: (value) => {
+                const parsed = parseFlagLimit(value)
+                if (parsed === null || (Number.isInteger(parsed) && parsed >= 1 && parsed <= limit.maxOverride)) {
                     return undefined
                 }
-                return `Enter a whole number between 1 and ${MAX_FLAG_LIMIT.toLocaleString()}, or leave the field empty to use the default.`
+                return `Enter a whole number between 1 and ${limit.maxOverride.toLocaleString()}, or leave the field empty to use the default.`
             },
         },
-        onSubmit: async ({ maxFeatureFlags }) => {
+        onSubmit: async ({ limit: value }) => {
             // Null clears the override, which the backend reads as "fall back to the global default".
             // Awaited so the dialog keeps its submit button in a loading state until the write lands.
-            await setMaxFeatureFlagsOverride(team.id, parseFlagLimit(maxFeatureFlags))
+            await limit.save(parseFlagLimit(value))
         },
     })
+}
+
+function FlagLimitCell({
+    team,
+    limit,
+    inUse,
+    pending,
+    dataAttr,
+}: {
+    team: StaffTeamResult
+    limit: FlagLimit
+    inUse: number
+    pending: boolean
+    dataAttr: string
+}): JSX.Element {
+    const hasOverride = limit.override !== null
+    // Search returns environment teams too, and the endpoint refuses an override on one. Keying on
+    // parent_team_id matches what the backend enforces on, so the button is disabled for exactly
+    // the rows whose write would be rejected.
+    const rootTeamId = team.parent_team_id
+    return (
+        <span className="flex items-center gap-2 whitespace-nowrap">
+            <span>{limit.effectiveLimit.toLocaleString()} limit</span>
+            <LemonTag type={hasOverride ? 'completion' : 'muted'}>{hasOverride ? 'Override' : 'Default'}</LemonTag>
+            <span className="text-secondary">{inUse.toLocaleString()} in use</span>
+            <LemonButton
+                size="small"
+                icon={<IconPencil />}
+                noPadding
+                loading={pending}
+                disabledReason={
+                    pending
+                        ? 'Update in progress'
+                        : rootTeamId !== null
+                          ? `The ${limit.name} is set on the project's root team (#${rootTeamId})`
+                          : undefined
+                }
+                tooltip={`Edit this team's ${limit.name}`}
+                onClick={() => openFlagLimitDialog(team, limit)}
+                data-attr={dataAttr}
+            />
+        </span>
+    )
 }
 
 export function StaffCacheToolsTab(): JSX.Element {
@@ -208,7 +263,8 @@ export function StaffCacheToolsTab(): JSX.Element {
         openFlagEvaluationsModeModal,
     } = useActions(featureFlagsStaffToolsLogic)
     // Async so the dialog can await the write and keep its submit button loading meanwhile.
-    const { setMaxFeatureFlagsOverride } = useAsyncActions(featureFlagsStaffToolsLogic)
+    const { setMaxFeatureFlagsOverride, setMaxArchivedFeatureFlagsOverride } =
+        useAsyncActions(featureFlagsStaffToolsLogic)
 
     const hasSelection = selectedTeamIds.length > 0
     const mutating = rebuildResultLoading || clearResultLoading
@@ -265,39 +321,58 @@ export function StaffCacheToolsTab(): JSX.Element {
             key: 'max_feature_flags_override',
             render: (_, team) => {
                 const config = teamConfigByTeamId[team.id]
-                const pending = pendingTeamConfigTeamIds.includes(team.id)
                 if (!config) {
                     return <span className="text-secondary">Loading…</span>
                 }
-                const hasOverride = config.max_feature_flags_override !== null
-                // Search returns environment teams too, and the endpoint refuses an override on
-                // one. Keying on parent_team_id matches what the backend enforces on, so the
-                // button is disabled for exactly the rows whose write would be rejected.
-                const rootTeamId = team.parent_team_id
                 return (
-                    <span className="flex items-center gap-2">
-                        <span>{config.effective_max_feature_flags.toLocaleString()} limit</span>
-                        <LemonTag type={hasOverride ? 'completion' : 'muted'}>
-                            {hasOverride ? 'Override' : 'Default'}
-                        </LemonTag>
-                        <span className="text-secondary">{config.feature_flag_count.toLocaleString()} in use</span>
-                        <LemonButton
-                            size="small"
-                            icon={<IconPencil />}
-                            noPadding
-                            loading={pending}
-                            disabledReason={
-                                pending
-                                    ? 'Update in progress'
-                                    : rootTeamId !== null
-                                      ? `The flag limit is set on the project's root team (#${rootTeamId})`
-                                      : undefined
-                            }
-                            tooltip="Edit this team's flag limit"
-                            onClick={() => openFlagLimitDialog(team, config, setMaxFeatureFlagsOverride)}
-                            data-attr="ff-staff-team-config-max-feature-flags-override"
-                        />
-                    </span>
+                    <FlagLimitCell
+                        team={team}
+                        inUse={config.feature_flag_count}
+                        pending={pendingTeamConfigTeamIds.includes(team.id)}
+                        dataAttr="ff-staff-team-config-max-feature-flags-override"
+                        limit={{
+                            title: 'Flag limit',
+                            name: 'flag limit',
+                            fieldLabel: 'Maximum flags',
+                            countDescription: `${config.feature_flag_count.toLocaleString()} flags, not counting archived ones`,
+                            effectiveLimit: config.effective_max_feature_flags,
+                            override: config.max_feature_flags_override,
+                            maxOverride: MAX_FLAG_LIMIT,
+                            blockedDescription:
+                                'A limit at or below the current count blocks all new flags for this team, including the ones surveys and experiments create.',
+                            save: (override) => setMaxFeatureFlagsOverride(team.id, override),
+                        }}
+                    />
+                )
+            },
+        },
+        {
+            title: 'Archived flag limit',
+            key: 'max_archived_feature_flags_override',
+            render: (_, team) => {
+                const config = teamConfigByTeamId[team.id]
+                if (!config) {
+                    return <span className="text-secondary">Loading…</span>
+                }
+                return (
+                    <FlagLimitCell
+                        team={team}
+                        inUse={config.archived_feature_flag_count}
+                        pending={pendingTeamConfigTeamIds.includes(team.id)}
+                        dataAttr="ff-staff-team-config-max-archived-feature-flags-override"
+                        limit={{
+                            title: 'Archived flag limit',
+                            name: 'archived flag limit',
+                            fieldLabel: 'Maximum archived flags',
+                            countDescription: `${config.archived_feature_flag_count.toLocaleString()} archived flags`,
+                            effectiveLimit: config.effective_max_archived_feature_flags,
+                            override: config.max_archived_feature_flags_override,
+                            maxOverride: MAX_ARCHIVED_FLAG_LIMIT,
+                            blockedDescription:
+                                'A limit at or below the current count blocks this team from archiving more flags.',
+                            save: (override) => setMaxArchivedFeatureFlagsOverride(team.id, override),
+                        }}
+                    />
                 )
             },
         },

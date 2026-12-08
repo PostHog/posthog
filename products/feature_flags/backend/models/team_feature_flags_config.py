@@ -20,6 +20,11 @@ logger = logging.getLogger(__name__)
 # imports this module, so the constant has to sit on the lower side of that edge.
 MAX_FEATURE_FLAGS_OVERRIDE_CEILING = 20_000
 
+# Ceiling on a staff-granted max_archived_feature_flags_override, for the same reasons. Archived flags
+# are disabled, so the flags service leaves them out of its payload, but loading them still costs
+# memory when the flag caches are built. This assumes MAX_ARCHIVED_FEATURE_FLAGS_PER_TEAM stays below it.
+MAX_ARCHIVED_FEATURE_FLAGS_OVERRIDE_CEILING = 20_000
+
 
 class PropertyMatchingVersion(models.IntegerChoices):
     LEGACY = 1, "Legacy"
@@ -76,7 +81,8 @@ class TeamFeatureFlagsConfig(models.Model):
 
     # Raises or lowers this team's flag-count cap. Null means no override, falling back to the
     # global settings.MAX_FEATURE_FLAGS_PER_TEAM. Resolved by
-    # products/feature_flags/backend/flag_limits.py, and read only when a flag is created.
+    # products/feature_flags/backend/flag_limits.py, and read only when a write adds a flag to the
+    # set the limit counts.
     # The validators only fire under full_clean() (a Django admin ModelForm), which no writer
     # uses today; the CHECK constraint below is what actually holds the bounds on every path,
     # including a management command that writes the field directly.
@@ -85,6 +91,16 @@ class TeamFeatureFlagsConfig(models.Model):
         blank=True,
         default=None,
         validators=[MinValueValidator(1), MaxValueValidator(MAX_FEATURE_FLAGS_OVERRIDE_CEILING)],
+    )
+
+    # Raises or lowers this team's archived-flag cap. Null means no override, falling back to the
+    # global settings.MAX_ARCHIVED_FEATURE_FLAGS_PER_TEAM. Resolved by flag_limits.py, and read only
+    # when a write adds a flag to the archived set. The CHECK constraint below holds the bounds.
+    max_archived_feature_flags_override = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        validators=[MinValueValidator(1), MaxValueValidator(MAX_ARCHIVED_FEATURE_FLAGS_OVERRIDE_CEILING)],
     )
 
     # Nothing reads or writes this column. OrganizationFeatureFlagsConfig.flag_evaluations_mode holds
@@ -105,7 +121,15 @@ class TeamFeatureFlagsConfig(models.Model):
                     max_feature_flags_override__gte=1,
                     max_feature_flags_override__lte=MAX_FEATURE_FLAGS_OVERRIDE_CEILING,
                 ),
-            )
+            ),
+            models.CheckConstraint(
+                name="max_archived_feature_flags_override_in_range",
+                condition=models.Q(max_archived_feature_flags_override__isnull=True)
+                | models.Q(
+                    max_archived_feature_flags_override__gte=1,
+                    max_archived_feature_flags_override__lte=MAX_ARCHIVED_FEATURE_FLAGS_OVERRIDE_CEILING,
+                ),
+            ),
         ]
 
 

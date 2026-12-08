@@ -27,6 +27,7 @@ from products.feature_flags.backend.facade.flags import get_organization_flag_ev
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.feature_flags.backend.models.team_feature_flags_config import (
+    MAX_ARCHIVED_FEATURE_FLAGS_OVERRIDE_CEILING,
     MAX_FEATURE_FLAGS_OVERRIDE_CEILING,
     PropertyMatchingVersion,
     TeamFeatureFlagsConfig,
@@ -93,16 +94,26 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
         config.property_matching_version = PropertyMatchingVersion.EXPLICIT
         config.null_counts_as_not_set = True
         config.max_feature_flags_override = 5000
+        config.max_archived_feature_flags_override = 300
         config.save(
             update_fields=[
                 "minimal_flag_called_events",
                 "property_matching_version",
                 "null_counts_as_not_set",
                 "max_feature_flags_override",
+                "max_archived_feature_flags_override",
             ]
         )
         FeatureFlag.objects.create(team=other_team, created_by=self.user, key="other-1", filters={"groups": []})
         FeatureFlag.objects.create(team=other_team, created_by=self.user, key="other-2", filters={"groups": []})
+        FeatureFlag.objects.create(
+            team=other_team,
+            created_by=self.user,
+            key="other-archived",
+            filters={"groups": []},
+            active=False,
+            archived=True,
+        )
         OrganizationFeatureFlagsConfig.objects.filter(organization=self.organization).update(
             flag_evaluations_mode=FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY, keep_writing_flag_calls_to_events=True
         )
@@ -121,18 +132,21 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
                 row["flag_evaluations_mode"],
                 row["keep_writing_flag_calls_to_events"],
                 row["feature_flag_count"],
+                row["max_archived_feature_flags_override"],
+                row["effective_max_archived_feature_flags"],
+                row["archived_feature_flag_count"],
             )
             for row in response.json()["results"]
         }
         # self.team's row was auto-created (still False, no override) by the team-creation
         # signal; missing_id doesn't correspond to a real team and must not appear at all.
         # other_team's count of 2 (not 0) proves feature_flag_count reflects the real count
-        # rather than a hardcoded placeholder.
+        # rather than a hardcoded placeholder. Its archived flag is counted only against the archived limit.
         self.assertEqual(
             results,
             {
-                self.team.id: (False, 1, False, None, 2000, 2, True, 0),
-                other_team.id: (True, 2, True, 5000, 5000, 2, True, 2),
+                self.team.id: (False, 1, False, None, 2000, 2, True, 0, None, 5000, 0),
+                other_team.id: (True, 2, True, 5000, 5000, 2, True, 2, 300, 300, 1),
             },
         )
 
@@ -158,6 +172,9 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
                     "flag_evaluations_mode": 0,
                     "keep_writing_flag_calls_to_events": False,
                     "feature_flag_count": 0,
+                    "max_archived_feature_flags_override": None,
+                    "effective_max_archived_feature_flags": 5000,
+                    "archived_feature_flag_count": 0,
                 }
             ],
         )
@@ -182,6 +199,10 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
         ]
     )
     def test_set_updates_db_value_and_enqueues_cache_refresh_tasks(self, setting, new_value):
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="counted", filters={"groups": []})
+        FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="archived", filters={"groups": []}, active=False, archived=True
+        )
         OrganizationFeatureFlagsConfig.objects.filter(organization=self.organization).update(
             flag_evaluations_mode=FlagEvaluationsMode.READ_FLAG_EVALUATIONS
         )
@@ -204,7 +225,10 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
                 "effective_max_feature_flags": 2000,
                 "flag_evaluations_mode": 1,
                 "keep_writing_flag_calls_to_events": False,
-                "feature_flag_count": 0,
+                "feature_flag_count": 1,
+                "max_archived_feature_flags_override": None,
+                "effective_max_archived_feature_flags": 5000,
+                "archived_feature_flag_count": 1,
                 setting: new_value,
             },
         )
@@ -305,26 +329,27 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
         self.assertEqual(config.max_feature_flags_override, expected_override)
         self.assertEqual(config.minimal_flag_called_events, expected_minimal_flag_called_events)
 
-    def test_set_clears_the_override_when_sent_null(self):
+    @parameterized.expand(
+        [("flag_limit", "max_feature_flags_override"), ("archived_flag_limit", "max_archived_feature_flags_override")]
+    )
+    def test_set_clears_the_override_when_sent_null(self, _name, field):
         # DRF gives absent-vs-null three-way semantics for free (required=False, allow_null=True),
         # but only if the view actually distinguishes them. A regression that treats a present
         # `None` the same as an absent key would make the override permanently un-clearable from
         # the UI: the empty-input dialog submits an explicit null to mean "remove the override".
         config = get_or_create_team_extension(self.team, TeamFeatureFlagsConfig)
-        config.max_feature_flags_override = 5000
-        config.save(update_fields=["max_feature_flags_override"])
+        setattr(config, field, 5000)
+        config.save(update_fields=[field])
 
         with (
             patch("posthog.tasks.team_metadata.update_team_metadata_cache_task"),
             patch("products.feature_flags.backend.tasks.update_team_flags_cache"),
         ):
-            response = self.client.post(
-                SET_URL, {"team_id": self.team.id, "max_feature_flags_override": None}, format="json"
-            )
+            response = self.client.post(SET_URL, {"team_id": self.team.id, field: None}, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         config.refresh_from_db()
-        self.assertIsNone(config.max_feature_flags_override)
+        self.assertIsNone(getattr(config, field))
 
     def test_set_does_not_enqueue_cache_tasks_for_an_override_only_write(self):
         # Nothing outside Django reads max_feature_flags_override (the limit is read straight
@@ -362,8 +387,14 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
         config.refresh_from_db()
         self.assertTrue(config.minimal_flag_called_events)
 
-    @parameterized.expand([("a_value", 5000), ("an_explicit_null", None)])
-    def test_set_refuses_an_override_on_an_environment_team(self, _name, override):
+    @parameterized.expand(
+        [
+            (f"{field}_{case}", field, override)
+            for field in ("max_feature_flags_override", "max_archived_feature_flags_override")
+            for case, override in (("a_value", 5000), ("an_explicit_null", None))
+        ]
+    )
+    def test_set_refuses_an_override_on_an_environment_team(self, _name, field, override):
         # Flags are project-scoped, so get_max_feature_flags_for_team reads the override off the
         # project root. A row written on an environment team would never be read, leaving staff
         # believing they had granted capacity that was silently inert.
@@ -376,13 +407,11 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
             organization=self.organization, project=self.project, parent_team=self.team, name="Environment"
         )
 
-        response = self.client.post(
-            SET_URL, {"team_id": environment.id, "max_feature_flags_override": override}, format="json"
-        )
+        response = self.client.post(SET_URL, {"team_id": environment.id, field: override}, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn(str(self.team.id), str(response.json()))
-        self.assertIsNone(TeamFeatureFlagsConfig.objects.get(team=environment).max_feature_flags_override)
+        self.assertIsNone(getattr(TeamFeatureFlagsConfig.objects.get(team=environment), field))
 
     def test_list_shows_an_environment_team_its_project_roots_override(self):
         # The override is enforced against the project root, so displaying the environment team's
@@ -390,7 +419,8 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
         # override. list() must resolve the override to the root.
         root_config = get_or_create_team_extension(self.team, TeamFeatureFlagsConfig)
         root_config.max_feature_flags_override = 5000
-        root_config.save(update_fields=["max_feature_flags_override"])
+        root_config.max_archived_feature_flags_override = 300
+        root_config.save(update_fields=["max_feature_flags_override", "max_archived_feature_flags_override"])
         environment = Team.objects.create(
             organization=self.organization, project=self.project, parent_team=self.team, name="Environment"
         )
@@ -401,6 +431,8 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
         row = response.json()["results"][0]
         self.assertEqual(row["max_feature_flags_override"], 5000)
         self.assertEqual(row["effective_max_feature_flags"], 5000)
+        self.assertEqual(row["max_archived_feature_flags_override"], 300)
+        self.assertEqual(row["effective_max_archived_feature_flags"], 300)
 
     def test_set_response_shows_an_environment_team_its_project_roots_override(self):
         # An environment team reaches set() only on a minimal_flag_called_events-only edit, and its
@@ -408,7 +440,8 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
         # staff table renders Default right after an edit.
         root_config = get_or_create_team_extension(self.team, TeamFeatureFlagsConfig)
         root_config.max_feature_flags_override = 5000
-        root_config.save(update_fields=["max_feature_flags_override"])
+        root_config.max_archived_feature_flags_override = 300
+        root_config.save(update_fields=["max_feature_flags_override", "max_archived_feature_flags_override"])
         environment = Team.objects.create(
             organization=self.organization, project=self.project, parent_team=self.team, name="Environment"
         )
@@ -424,6 +457,7 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["max_feature_flags_override"], 5000)
         self.assertEqual(response.json()["effective_max_feature_flags"], 5000)
+        self.assertEqual(response.json()["max_archived_feature_flags_override"], 300)
 
     @parameterized.expand(
         [
@@ -602,6 +636,16 @@ class TestStaffTeamConfigMutationSerializerBounds(SimpleTestCase):
                 "above_ceiling_rejected",
                 {"team_id": 1, "max_feature_flags_override": MAX_FEATURE_FLAGS_OVERRIDE_CEILING + 1},
                 "max_feature_flags_override",
+            ),
+            (
+                "archived_zero_rejected",
+                {"team_id": 1, "max_archived_feature_flags_override": 0},
+                "max_archived_feature_flags_override",
+            ),
+            (
+                "archived_above_ceiling_rejected",
+                {"team_id": 1, "max_archived_feature_flags_override": MAX_ARCHIVED_FEATURE_FLAGS_OVERRIDE_CEILING + 1},
+                "max_archived_feature_flags_override",
             ),
             ("neither_setting_present_rejected", {"team_id": 1}, "non_field_errors"),
         ]
