@@ -9320,15 +9320,18 @@ class HogFlowViewSet(
         serializer = HogFlowReplaceSchedulesSerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data["schedule"]
-        if fields is not None:
-            self._require_schedule_create_allowed(request, hog_flow)
+
+        def check_create() -> None:
+            self._require_schedule_create_allowed(request, self._workflow_ref())
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
+
         try:
             result = replace_workflow_schedules(
                 team_id=self.team_id,
                 hog_flow_id=hog_flow.id,
                 fields=fields,
                 require_draft=serializer.validated_data["require_draft"],
+                check_create=check_create,
             )
         except WorkflowNotDraft:
             raise WorkflowNotDraftError()

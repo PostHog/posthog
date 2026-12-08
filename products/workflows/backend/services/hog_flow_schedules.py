@@ -1,5 +1,5 @@
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any, NoReturn
 from uuid import UUID
@@ -154,13 +154,18 @@ def _matches(schedule: HogFlowSchedule, values: Mapping[str, Any]) -> bool:
 
 
 def replace_schedules(
-    *, team_id: int, hog_flow_id: UUID, fields: Mapping[str, Any] | None, require_draft: bool
+    *,
+    team_id: int,
+    hog_flow_id: UUID,
+    fields: Mapping[str, Any] | None,
+    require_draft: bool,
+    check_create: Callable[[], None] | None = None,
 ) -> ReplacedSchedules:
     """Leaves the workflow with exactly the given schedule, or none.
 
     Takes the same row lock as a workflow update, so a draft-only replace and a launch never interleave.
     Raises WorkflowNotDraft when require_draft is set and the workflow is not a draft, and BroadcastLocked
-    for a schedule on a broadcast that already sent.
+    for a schedule on a broadcast that already sent. check_create runs under the lock before a schedule is created.
     """
     values = (
         None if fields is None else {key: value for key, value in fields.items() if key in WRITABLE_SCHEDULE_FIELDS}
@@ -171,12 +176,14 @@ def replace_schedules(
             raise WorkflowNotDraft()
         if values is not None and broadcast_is_locked(flow):
             raise BroadcastLocked()
+        if values is not None and check_create is not None:
+            check_create()
         existing = list(
             HogFlowSchedule.objects.filter(hog_flow_id=hog_flow_id, team_id=team_id).order_by("created_at", "id")
         )
         if values is not None and len(existing) == 1 and _matches(existing[0], values):
             return ReplacedSchedules(removed=[], created=None, schedules=[_to_schedule(existing[0])])
-        HogFlowSchedule.objects.filter(id__in=[schedule.id for schedule in existing]).delete()
+        HogFlowSchedule.objects.filter(team_id=team_id, id__in=[schedule.id for schedule in existing]).delete()
         created = (
             None
             if values is None
