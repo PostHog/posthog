@@ -58,6 +58,7 @@ from products.exports.backend.source_authentication import (
     required_scopes_for_export_target,
 )
 from products.exports.backend.stuck_exports import STUCK_EXPORT_MESSAGE, is_stuck_export
+from products.exports.backend.tasks.image_size import MAX_EXPORT_VIEWPORT_PIXELS
 from products.exports.backend.url_security import is_heatmap_url_allowed
 from products.product_analytics.backend.facade.models import Insight
 
@@ -128,6 +129,25 @@ def _blocking_export_slot(team_id: int, asset_id: int) -> Iterator[bool]:
                 logger.warning("export_blocking_slot_release_failed", team_id=team_id, asset_id=asset_id, error=str(e))
 
 
+class ExportViewportSerializer(serializers.Serializer):
+    width = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+        max_value=MAX_EXPORT_VIEWPORT_PIXELS,
+        help_text=f"Browser viewport width in pixels for recording and heatmap exports, from 1 to {MAX_EXPORT_VIEWPORT_PIXELS}. "
+        "Omit or use null for the default.",
+    )
+    height = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+        max_value=MAX_EXPORT_VIEWPORT_PIXELS,
+        help_text=f"Browser viewport height in pixels for recording and heatmap exports, from 1 to {MAX_EXPORT_VIEWPORT_PIXELS}. "
+        "Omit or use null for the default.",
+    )
+
+
 class ExportedAssetSerializer(TeamScopedRelationsMixin, UserAccessControlSerializerMixin, serializers.ModelSerializer):
     """Standard ExportedAsset serializer that doesn't return content."""
 
@@ -184,6 +204,7 @@ class ExportedAssetSerializer(TeamScopedRelationsMixin, UserAccessControlSeriali
 
         export_context = data.get("export_context") or {}
         self._validate_image_size(export_context, data["export_format"])
+        self._validate_viewport(export_context)
         for internal_key in ("limit_context", "execution_mode", "kind"):
             if internal_key in export_context:
                 raise ValidationError({"export_context": [f"{internal_key} is not supported for exports."]})
@@ -280,6 +301,13 @@ class ExportedAssetSerializer(TeamScopedRelationsMixin, UserAccessControlSeriali
         if not size.is_valid():
             raise ValidationError({"export_context": {"image_size": size.errors}})
         export_context["image_size"] = size.validated_data
+
+    def _validate_viewport(self, export_context: dict) -> None:
+        viewport = ExportViewportSerializer(
+            data={key: export_context[key] for key in ("width", "height") if key in export_context}
+        )
+        if not viewport.is_valid():
+            raise ValidationError({"export_context": viewport.errors})
 
     def _validate_heatmap_url(self, export_context: dict) -> None:
         get_team = self.context.get("get_team")

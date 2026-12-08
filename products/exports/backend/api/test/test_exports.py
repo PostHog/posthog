@@ -11,6 +11,7 @@ from posthog.test.base import APIBaseTest, _create_event, flush_persons_and_even
 from unittest.mock import ANY, AsyncMock, patch
 
 from django.http import HttpResponse
+from django.test import SimpleTestCase
 from django.utils.timezone import now
 
 import redis.exceptions
@@ -44,7 +45,11 @@ from posthog.test.insight_queries import browser_filtered_pageview_query
 from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
-from products.exports.backend.api.exports import BLOCKING_EXPORTS_PER_TEAM, _blocking_exports_limiter
+from products.exports.backend.api.exports import (
+    BLOCKING_EXPORTS_PER_TEAM,
+    ExportViewportSerializer,
+    _blocking_exports_limiter,
+)
 from products.exports.backend.facade import exporters as export_handlers
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
 from products.exports.backend.facade.exporters import AssetRenderer, get_asset_renderer
@@ -603,20 +608,21 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("too_wide", {"width": 4001}),
-            ("too_tall", {"height": 5001}),
-            ("negative", {"width": -1}),
-            ("fraction", {"height": 200.5}),
-            ("not_a_size", "1200x630"),
+            ("too_wide", {"image_size": {"width": 4001}}, "image_size"),
+            ("too_tall", {"image_size": {"height": 5001}}, "image_size"),
+            ("negative", {"image_size": {"width": -1}}, "image_size"),
+            ("fraction", {"image_size": {"height": 200.5}}, "image_size"),
+            ("not_a_size", {"image_size": "1200x630"}, "image_size"),
+            ("viewport_too_tall", {"height": 10_000_000}, "export_context__height"),
         ]
     )
-    def test_rejects_invalid_image_size(self, _name, size) -> None:
+    def test_rejects_invalid_export_size(self, _name, export_context, attr) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/exports",
-            {"export_format": "image/png", "dashboard": self.dashboard.id, "export_context": {"image_size": size}},
+            {"export_format": "image/png", "dashboard": self.dashboard.id, "export_context": export_context},
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "image_size" in response.json()["attr"]
+        assert attr in response.json()["attr"]
 
     def test_errors_if_missing_related_instance(self) -> None:
         response = self.client.post(f"/api/projects/{self.team.id}/exports", {"export_format": "image/png"})
@@ -2193,6 +2199,24 @@ class TestExports(APIBaseTest):
             [status.HTTP_201_CREATED, status.HTTP_201_CREATED, status.HTTP_429_TOO_MANY_REQUESTS],
         )
         self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+
+
+class TestExportViewportValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("none_given", {}, True),
+            ("typical_recording", {"width": 1440, "height": 900}, True),
+            ("fractional_heatmap_width", {"width": 1023.5}, True),
+            ("tallest_heatmap", {"width": 1024, "height": 8000}, True),
+            ("null_uses_default", {"width": None, "height": None}, True),
+            ("too_wide", {"width": 8001}, False),
+            ("too_tall", {"height": 10_000_000}, False),
+            ("zero", {"width": 0}, False),
+            ("not_a_number", {"height": "tall"}, False),
+        ]
+    )
+    def test_viewport_bounds(self, _name: str, viewport: dict, valid: bool) -> None:
+        assert ExportViewportSerializer(data=viewport).is_valid() is valid
 
 
 class TestExportHeatmapSSRFValidation(APIBaseTest):
