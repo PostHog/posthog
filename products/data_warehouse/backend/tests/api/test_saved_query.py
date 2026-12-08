@@ -541,7 +541,7 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(response.status_code, 400, response.content)
         self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
 
-    @parameterized.expand([("create",), ("rename",)])
+    @parameterized.expand([("create",), ("rename",), ("rename_plan",)])
     def test_a_view_on_a_direct_connection_cannot_take_the_name_of_a_table_on_it(self, action: str) -> None:
         source = self._direct_postgres_source_with_orders()
         DataWarehouseTable.objects.create(
@@ -558,9 +558,15 @@ class TestSavedQuery(APIBaseTest):
         ):
             if action == "create":
                 response = self._save_view_on_connection(source, "SELECT 42 AS id", name="public.accounts")
-            else:
+            elif action == "rename":
                 saved = self._save_view_on_connection(source, "SELECT 42 AS id")
                 response = self._update_view_on_connection(saved, {"name": "public.accounts"})
+            else:
+                saved = self._save_view_on_connection(source, "SELECT 42 AS id")
+                response = self.client.post(
+                    f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved.json()['id']}/rename_plan/",
+                    {"name": "public.accounts"},
+                )
 
         self.assertEqual(response.status_code, 400, response.content)
         self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="public.accounts").exists())

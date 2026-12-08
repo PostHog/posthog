@@ -50,6 +50,7 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 MANAGED_VIEW_RENAME_REFUSAL = "Cannot update a query from a managed viewset"
+CONNECTION_NAME_TAKEN_REFUSAL = "A table or view on this connection already has this name. Choose a different name."
 ENDPOINT_VIEW_RENAME_REFUSAL = "This view belongs to an endpoint, so it cannot be renamed."
 TOO_MANY_VIEWS_TO_CHECK = "This rename affects too many views to check at once."
 
@@ -250,6 +251,8 @@ def _compute_within_budget(
         modifiers=HogQLQueryModifiers(useMaterializedViews=False),
         bypass_warehouse_access_control=True,
     )
+    if connection_id is not None and database.has_table(new_name):
+        raise ModelRenameRefusedError(CONNECTION_NAME_TAKEN_REFUSAL)
     spellings = model_spellings(renamed, database)
     new_chain = new_name.split(".")
     joins = _load_joins(team, spellings)
