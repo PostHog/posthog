@@ -97,8 +97,9 @@ if rawTs == false then
     available = capacity
 else
     local lastTs = tonumber(rawTs)
-    -- A backward step of the Valkey clock keeps the later stored time, so no refill
-    -- counts twice, but the bucket loses at most one full bucket of refill to it.
+    -- A backward step of the Valkey clock keeps the later stored time, so a step shorter than
+    -- one full bucket of refill counts no refill twice. The cap holds the stored time at most
+    -- one full bucket of refill ahead of the clock, so a longer step stops refill no longer.
     storedTs = math.max(lastTs, now)
     if refillPerSecond > 0 then
         storedTs = math.min(storedTs, now + (capacity / refillPerSecond) * 1000)
