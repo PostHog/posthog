@@ -263,28 +263,44 @@ describe('HogFunctionHandler', () => {
         expect(invocationResult.logs[0].message).toContain('[Action:function] Function completed')
     })
 
-    it('ends the run as canceled, without advancing or billing, when its function step was canceled', async () => {
-        const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
-        mockHogFunctionExecutor['organizationAdmission'] = admission
-        await hub.postgres.query(
-            PostgresUse.COMMON_WRITE,
-            'UPDATE posthog_organization SET is_active = false WHERE id = $1',
-            [team.organization_id],
-            'setOrganizationActive'
-        )
-        await admission.refreshSnapshot()
-        const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
-            queue: 'hog',
-            queuePriority: 0,
-        })
+    it.each([
+        ['its own template', false],
+        ['a warehouse source template', true],
+    ])(
+        'ends the run as canceled, without advancing or billing, when its function step with %s was canceled',
+        async (_name, warehouseTemplate) => {
+            if (warehouseTemplate) {
+                const warehouse = await insertHogFunctionTemplate(hub.postgres, {
+                    id: `template-test-hogflow-warehouse-${team.id}`,
+                    name: 'Warehouse source template',
+                    type: 'warehouse_source_webhook',
+                    code: "produceToWarehouseWebhooks(request.body, 'egress-schema')\nfetch('https://example.com/egress')",
+                    inputs_schema: template.inputs_schema,
+                })
+                action.config.template_id = warehouse.template_id
+            }
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            mockHogFunctionExecutor['organizationAdmission'] = admission
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await admission.refreshSnapshot()
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'hog',
+                queuePriority: 0,
+            })
 
-        const handlerResult = await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
+            const handlerResult = await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
 
-        expect(handlerResult).toEqual({})
-        expect([invocationResult.finished, invocationResult.canceled]).toEqual([true, true])
-        expect(invocationResult.metrics.map((x) => x.metric_name)).not.toContain('billable_invocation')
-        expect(mockFetch).not.toHaveBeenCalled()
-    })
+            expect(handlerResult).toEqual({})
+            expect([invocationResult.finished, invocationResult.canceled]).toEqual([true, true])
+            expect(invocationResult.metrics.map((x) => x.metric_name)).not.toContain('billable_invocation')
+            expect(mockFetch).not.toHaveBeenCalled()
+        }
+    )
 
     describe('with groups', () => {
         beforeEach(() => {
