@@ -492,6 +492,9 @@ class SignalReport(UUIDModel):
     # LLM-generated during signal matching
     title = models.TextField(null=True, blank=True)
     summary = models.TextField(null=True, blank=True)
+    # One plain line between the title and the summary, written by a scout (see report_brief.py). Null
+    # on every report the pipeline or a project member authors.
+    brief = models.TextField(null=True, blank=True)
     error = models.TextField(null=True, blank=True)
     startup_failure = models.JSONField(null=True, blank=True)
     # The charts this report currently shows, each a `ReportChart` (see report_charts.py). Part of

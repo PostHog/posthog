@@ -18,18 +18,15 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.sdk.internals import NamingConvention, initial_datetime
 
 from .client import BingAdsClient
-from .schemas import RESOURCE_SCHEMAS, BingAdsResource
-from .utils import BingAdsResumeConfig, fetch_data_in_yearly_chunks
+from .schemas import DAILY_RETENTION_MONTHS, RESOURCE_SCHEMAS, BingAdsResource
+from .utils import DEFAULT_CHUNK_SPAN, BingAdsResumeConfig, fetch_data_in_yearly_chunks
 
 logger = structlog.get_logger()
 
-# Microsoft Advertising retains daily-aggregated performance report data for 36 months. Requesting an
-# end date older than that is rejected with InvalidCustomDateRangeEnd, so don't look back past it —
-# older data simply doesn't exist to fetch.
-BING_ADS_REPORT_RETENTION = relativedelta(months=36)
+BING_ADS_REPORT_RETENTION = relativedelta(months=DAILY_RETENTION_MONTHS)
 
 
-@dataclass
+@dataclass(frozen=True)
 class BingAdsSchema:
     name: str
     primary_keys: list[str]
@@ -40,6 +37,9 @@ class BingAdsSchema:
     is_stats: bool
     partition_size: int
     filter_field_names: list[tuple[str, IncrementalFieldType]] | None = None
+    retention: relativedelta = BING_ADS_REPORT_RETENTION
+    chunk_span: relativedelta = DEFAULT_CHUNK_SPAN
+    should_sync_default: bool = True
 
 
 def get_incremental_fields() -> dict[str, list[tuple[str, IncrementalFieldType]]]:
@@ -64,6 +64,9 @@ def get_schemas() -> dict[str, BingAdsSchema]:
             is_stats=resource_contents.get("is_stats", False),
             filter_field_names=resource_contents.get("filter_field_names", None),
             partition_size=resource_contents.get("partition_size", 1),
+            retention=relativedelta(months=resource_contents.get("retention_months", DAILY_RETENTION_MONTHS)),
+            chunk_span=relativedelta(months=resource_contents.get("chunk_months", 12)),
+            should_sync_default=resource_contents.get("should_sync_default", True),
         )
         schemas[schema.name] = schema
 
@@ -129,7 +132,7 @@ def bing_ads_source(
                 is_first_sync = db_incremental_field_last_value is None
 
                 if is_first_sync:
-                    start_date = today - BING_ADS_REPORT_RETENTION
+                    start_date = today - schema.retention
                 else:
                     last_value = db_incremental_field_last_value
 
@@ -149,9 +152,10 @@ def bing_ads_source(
                     start_date=start_date,
                     end_date=today,
                     resumable_source_manager=resumable_source_manager,
+                    chunk_span=schema.chunk_span,
                 )
             else:
-                start_date = today - BING_ADS_REPORT_RETENTION
+                start_date = today - schema.retention
                 yield from fetch_data_in_yearly_chunks(
                     client=client,
                     resource=resource,
@@ -159,6 +163,7 @@ def bing_ads_source(
                     start_date=start_date,
                     end_date=today,
                     resumable_source_manager=resumable_source_manager,
+                    chunk_span=schema.chunk_span,
                 )
         else:
             data_pages = client.get_data_by_resource(
