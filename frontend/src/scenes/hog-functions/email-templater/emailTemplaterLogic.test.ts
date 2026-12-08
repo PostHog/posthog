@@ -512,6 +512,7 @@ describe('emailTemplaterLogic', () => {
                                 '<a href="https://{person.properties.slug}.example.com/login">Workspace</a>' +
                                 '<img src="https://example.com/a.png" onerror="{person.properties.slug}" alt="">' +
                                 '<img src="https://example.com/b.png" srcset="https://example.com/{person.properties.slug}.png 2x" alt="">' +
+                                '<a href="https://example.com/c" ping="https://example.com/{person.properties.slug}">Ping</a>' +
                                 '<a href="{extractRegex(event.properties.text, \'(https://.*)\')}">Found</a>' +
                                 '<p style="color:{person.properties.color}" {person.properties.attrs}>Styled</p>',
                         },
@@ -557,8 +558,9 @@ describe('emailTemplaterLogic', () => {
             )
             expect(saved.html).not.toContain('onerror')
             expect(saved.html).not.toContain('srcset')
+            expect(saved.html).not.toContain('ping=')
             expect(saved.html).toContain(
-                `<p style="{extractRegex(f'color:{person.properties.color}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Styled</p>`
+                `<p style="{extractRegex(f'color:{extractRegex(toString((person.properties.color) ?? '\'), '^([A-Za-z0-9#%.,\\x20-]*)$')}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Styled</p>`
             )
             expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
             expect(saved.html).not.toContain('{{')

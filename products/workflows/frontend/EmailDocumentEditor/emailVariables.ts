@@ -175,6 +175,10 @@ function hogString(value: string, check?: ExpressionCheck): string {
         .join('')
 }
 
+// A value in a style fills one property's value, like a color, size or font name, and can't start another declaration.
+const STYLE_VALUE_PATTERN = '^([A-Za-z0-9#%.,\\x20-]*)$'
+const styleValue: ExpressionCheck = (expression) =>
+    `extractRegex(toString((${expression}) ?? ''), '${STYLE_VALUE_PATTERN}')`
 const encodedValue: ExpressionCheck = (expression) => `encodeURLComponent(toString((${expression}) ?? ''))`
 // Inside a written host a value can only add letters, digits and hyphens. At the end of the host it can only start the
 // path, query or fragment, since anything else, like `-other.example` or `:x@other.example`, would change the host.
@@ -237,7 +241,10 @@ function checkedAttribute(tagName: string, name: string, value: string): string 
     }
     // In a mailto link a filled-in `&bcc=` would add a recipient, so each value is sent encoded.
     const writtenMailto = LINK_ATTRIBUTES.has(key) && /^mailto:/i.test(trimmed)
-    const template = hogString(trimmed, writtenMailto ? encodedValue : isUrl ? hostChecks(trimmed) : undefined)
+    const template = hogString(
+        trimmed,
+        writtenMailto ? encodedValue : isUrl ? hostChecks(trimmed) : key === 'style' ? styleValue : undefined
+    )
     if (!isUrl) {
         return `${name}="${CHECKED_VALUE}f'${template}', '${key === 'style' ? STYLE_PATTERN : PLAIN_PATTERN}')}"`
     }
@@ -321,9 +328,9 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
             value = html.slice(valueStart, j)
         }
         const original = html.slice(attributeStart, j)
-        // Event handlers run what they hold, and a filled-in srcset could add an image from another host, so neither
-        // takes a filled-in value.
-        if (nameHasVariable || (value.includes('{') && /^(?:on|(?:image)?srcset$)/i.test(name))) {
+        // Event handlers run what they hold, and in a list like srcset or ping a filled-in value could add a url from
+        // another host, so none of these takes a filled-in value.
+        if (nameHasVariable || (value.includes('{') && /^(?:on|(?:image)?srcset$|ping$|archive$)/i.test(name))) {
             text += ''
         } else {
             text += value.includes('{') && !isCheckedValue(value) ? checkedAttribute(tagKey, name, value) : original
