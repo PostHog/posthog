@@ -446,7 +446,6 @@ OK_NEEDS_VENDOR_BODY: set[str] = {
     "PgAnalyze",
     "Pinecone",
     "Plain",
-    "PosthogBilling",
     "PromptWatch",
     "Qdrant",
     "Railway",
