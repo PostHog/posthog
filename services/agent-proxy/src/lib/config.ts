@@ -92,7 +92,11 @@ export function loadConfig(): Config {
 
     const djangoCallbackBaseUrl = requireEnv('AGENT_PROXY_DJANGO_CALLBACK_URL', isProd)
 
-    const agentProxyCallbackSecret = getEnv('AGENT_PROXY_CALLBACK_SECRET') ?? ''
+    const agentProxyCallbackSecret =
+        (getEnv('AGENT_PROXY_CALLBACK_SECRET') ?? '')
+            .split(',')
+            .map((secret) => secret.trim())
+            .find(Boolean) ?? ''
 
     const maxConcurrentStreamsRaw = getEnv('AGENT_PROXY_MAX_CONCURRENT_STREAMS')
     const maxConcurrentStreams = maxConcurrentStreamsRaw !== undefined ? parseInt(maxConcurrentStreamsRaw, 10) : 1000

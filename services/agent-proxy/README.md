@@ -52,6 +52,21 @@ the durable run log when its cursor has been trimmed out of Redis.
 | `NODE_ENV`                        | no         | —                         | `production` enables strict startup checks                                                                                                                                       |
 | `AGENT_PROXY_LOG_LEVEL`           | no         | `debug` dev / `info` prod | One of `debug`, `info`, `warn`, `error`. `debug` logs every connect / read / write                                                                                               |
 
+## Rotating the callback secret
+
+`AGENT_PROXY_CALLBACK_SECRET` takes a comma-separated list on both Django and this service.
+This service sends the first entry as `X-Agent-Proxy-Secret`, and Django accepts any entry.
+A secret cannot contain a comma.
+
+To rotate with no rejected callbacks, set the same value on both sides at each step.
+Wait for both to finish restarting before the next step.
+
+1. `old,new`: Django accepts both secrets, and this service still sends `old`.
+2. `new,old`: this service sends `new`, and Django still accepts both.
+3. `new`: Django stops accepting `old`.
+
+Both services must run a version that reads the list before you set more than one entry.
+
 ## Running locally (end to end)
 
 Both stream legs (browser read + sandbox ingest) route to this service when

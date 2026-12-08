@@ -10,6 +10,7 @@ from drf_spectacular.utils import OpenApiResponse, extend_schema
 from jwt import PyJWTError
 
 from posthog.dataclasses import frozen
+from posthog.settings.utils import get_list
 
 from products.tasks.backend.awaiting_input import dispatch_awaiting_input
 from products.tasks.backend.facade.api import signal_workflow_completion
@@ -109,10 +110,10 @@ class CallbackRequest:
         # is the agent-proxy. Require the shared secret so a sandbox cannot drive this callback directly
         # (bypassing the proxy's Redis sequencing/throttle). An unset secret fails closed except in
         # local dev/test, where no proxy deployment exists to share a secret with.
-        expected_secret = settings.AGENT_PROXY_CALLBACK_SECRET
-        if expected_secret:
+        accepted_secrets = [secret for secret in get_list(settings.AGENT_PROXY_CALLBACK_SECRET or "") if secret]
+        if accepted_secrets:
             provided_secret = request.headers.get("X-Agent-Proxy-Secret", "")
-            if not hmac.compare_digest(provided_secret, expected_secret):
+            if not any(hmac.compare_digest(provided_secret, secret) for secret in accepted_secrets):
                 raise CallbackRejected(403, "Invalid agent-proxy callback secret")
         elif not (settings.DEBUG or settings.TEST):
             raise CallbackRejected(403, "Agent-proxy callback secret is not configured")
