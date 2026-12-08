@@ -85,7 +85,7 @@ Each change writes an `AutoresearchProjectSettings` row to the activity log (`ba
 The read uses a synthetic distinct id, so a flag with release conditions on people serves no payload and every project silently gets the code constants.
 Until the payload moves, a read that gets no payload from `autoresearch-limits` falls back to the `autoresearch` payload.
 When neither flag serves a payload on PostHog Cloud, `limits.py` logs `autoresearch_limits_payload_missing`.
-The pipeline viewset's `limits` action reports each limit with the project's current usage, for the Setup tab, the layer each limit came from (`project`, `default` or `code`, or `project_setting` for a training spend cap the project stored), and the training spend ceiling.
+The pipeline viewset's `limits` action reports each limit with the project's current usage, for the Setup tab and the training budget card on the model list (where a person changes the cap), the layer each limit came from (`project`, `default` or `code`, or `project_setting` for a training spend cap the project stored), and the training spend ceiling.
 Each run also records the runtime adapter, model and reasoning effort it was dispatched with (see `backend/training/AGENTS.md`).
 `iteration_budget` and `iteration_budget_remaining` are deprecated: nothing scheduled reads them.
 
