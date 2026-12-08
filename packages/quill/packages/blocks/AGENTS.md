@@ -10,7 +10,7 @@ A block is an opinionated shape that every product surface shares, such as a pag
 
 ## PageHeader
 
-Use it once per page, at the top, on a page built with quill behind `today-rail-nav`. Not on a LemonUI scene: that scene's header is `SceneTitleSection`. Not for a section inside a page or a step of a flow, such as onboarding: use `Heading`. Not for a card or a dialog: use `CardHeader` or `DialogHeader`.
+Use it once per page, at the top. A scene in the app does not render it: the scene calls `SceneTitleSection`, which picks the LemonUI or the quill header from `today-rail-nav` in one place. Not for a section inside a page or a step of a flow, such as onboarding: use `Heading`. Not for a card or a dialog: use `CardHeader` or `DialogHeader`.
 
 ```tsx
 <PageHeader>
