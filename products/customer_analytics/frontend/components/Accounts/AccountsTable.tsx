@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 import { useMemo, useState } from 'react'
 
@@ -33,9 +34,14 @@ import { DataNodeLogicProps, dataNodeLogic } from '~/queries/nodes/DataNode/data
 import { DataTable } from '~/queries/nodes/DataTable/DataTable'
 import type {
     AccountsTableCustomPropertyDefinition,
+    AccountsTableQuery,
     AccountsTableRelationshipDefinition,
 } from '~/queries/schema/schema-general'
-import { DataTableNode } from '~/queries/schema/schema-general'
+import {
+    AccountsTableAccountField,
+    AccountsTableAccountFieldOperator,
+    DataTableNode,
+} from '~/queries/schema/schema-general'
 import { QueryContext, QueryContextColumn, QueryContextColumnComponent } from '~/queries/types'
 
 import { ACCOUNTS_TABLE_DATA_NODE_KEY } from '../../constants'
@@ -893,6 +899,31 @@ function AccountsTableSkeleton(): JSX.Element {
     )
 }
 
+export function getAccountsTableSearchEmptyState(query: AccountsTableQuery | null): {
+    emptyStateHeading: string
+    emptyStateDetail: string
+} | null {
+    if (!query?.filters?.some((filter) => filter.kind === 'search')) {
+        return null
+    }
+
+    const hasLifecycleInclusionFilter = [...query.filters, ...(query.filterGroups ?? []).flat()].some(
+        (filter) =>
+            filter.kind === 'account_field' &&
+            (filter.field === AccountsTableAccountField.ChurnedAt ||
+                filter.field === AccountsTableAccountField.IgnoredAt) &&
+            filter.operator !== AccountsTableAccountFieldOperator.IsNotSet
+    )
+
+    return {
+        emptyStateHeading: 'No accounts match your search with these filters',
+        emptyStateDetail:
+            query.includeChurned || hasLifecycleInclusionFilter
+                ? 'Try a different search or adjust your filters.'
+                : 'Churned accounts are hidden by default. To search them, add the “Churned at” filter and choose “is set”.',
+    }
+}
+
 export function AccountsTable(): JSX.Element {
     const { accountsDataTableQuery, accountsQuerySource, sortedRowsTransformer } = useValues(accountsLogic)
     const { columnWidths } = useValues(accountsViewsLogic)
@@ -908,6 +939,7 @@ export function AccountsTable(): JSX.Element {
         hasAutoSizedColumns,
     } = useAccountColumnAutoSizing(useContextColumns(), response, responseLoading)
     const expandable = useExpandable()
+    const searchEmptyState = useMemo(() => getAccountsTableSearchEmptyState(accountsQuerySource), [accountsQuerySource])
     const dataTableContext = useMemo<QueryContext<DataTableNode>>(
         () => ({
             columns: contextColumns,
@@ -917,16 +949,23 @@ export function AccountsTable(): JSX.Element {
             expandable,
             dataTableRowsTransformer: sortedRowsTransformer,
             dataNodeLogicKey: ACCOUNTS_TABLE_DATA_NODE_KEY,
-            emptyStateHeading: 'There are no matching accounts for this query',
-            emptyStateDetail: 'Try adjusting the filters or refreshing',
+            emptyStateHeading: searchEmptyState?.emptyStateHeading ?? 'There are no matching accounts for this query',
+            emptyStateDetail: searchEmptyState?.emptyStateDetail ?? 'Try adjusting the filters or refreshing',
         }),
-        [contextColumns, columnWidths, hasAutoSizedColumns, expandable, sortedRowsTransformer]
+        [contextColumns, columnWidths, hasAutoSizedColumns, expandable, sortedRowsTransformer, searchEmptyState]
     )
     if ((responseLoading || !accountsQuerySource) && !response) {
         return <AccountsTableSkeleton />
     }
     return (
-        <div ref={tableRef} className="@container">
+        <div
+            ref={tableRef}
+            className={clsx(
+                '@container',
+                searchEmptyState &&
+                    '[&_[data-attr=insight-empty-state]]:sticky [&_[data-attr=insight-empty-state]]:left-0 [&_[data-attr=insight-empty-state]]:w-[100cqw] [&_[data-attr=insight-empty-state]]:max-w-full'
+            )}
+        >
             <DataTable
                 uniqueKey="customer-analytics-accounts-table"
                 query={accountsDataTableQuery}

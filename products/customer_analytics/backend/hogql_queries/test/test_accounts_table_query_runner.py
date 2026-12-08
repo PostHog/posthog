@@ -659,6 +659,25 @@ class TestAccountsTableQueryRunner(BaseTest):
         assert [row.id for row in response.results] == [str(active_account.id)]
         assert str(untagged_account.id) not in {row.id for row in response.results}
 
+    def test_domain_search_finds_churned_account_only_with_lifecycle_filter(self) -> None:
+        timestamp = datetime(2026, 1, 1, tzinfo=UTC)
+        churned_account = create_account(
+            team_id=self.team.id,
+            name="Former customer",
+            churned_at=timestamp,
+            _properties={"website_domain": "example.com"},
+        )
+        create_account(team_id=self.team.id, name="Another former customer", churned_at=timestamp)
+        search = AccountsTableSearchFilter(query="example.com")
+        churned_filter = AccountsTableAccountFieldFilter(
+            field=AccountsTableAccountField.CHURNED_AT, operator=AccountsTableAccountFieldOperator.IS_SET
+        )
+
+        assert self._run(AccountsTableQuery(columns=[], filters=[search])).results == []
+
+        response = self._run(AccountsTableQuery(columns=[], filters=[search, churned_filter]))
+        assert [row.id for row in response.results] == [str(churned_account.id)]
+
     @patch(
         "products.customer_analytics.backend.logic.account_member_search.posthog_feature_flag_enabled",
         return_value=True,
