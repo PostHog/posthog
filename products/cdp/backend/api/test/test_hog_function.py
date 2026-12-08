@@ -3742,60 +3742,6 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
             assert response.json() == {"status": "error", "errors": expected}
 
-    @parameterized.expand(
-        [
-            # What the app's own test panel sends back for a saved function, captured from the browser.
-            (
-                "echoed_by_the_test_panel",
-                {
-                    "bytecode": ["_H", 1, 32, "caller-code"],
-                    "transpiled": "caller-code",
-                    "filters": {**EXAMPLE_FULL["filters"], "bytecode": ["_H", 1, 32, "caller-code"]},
-                },
-                {},
-                None,
-            ),
-            (
-                "on_an_input",
-                {},
-                {"bytecode": ["_H", 1, 32, "caller-code"], "transpiled": "x", "bytecode_sig": "v1.caller-code"},
-                ["bytecode", "bytecode_sig", "transpiled"],
-            ),
-            ("absent", {}, {}, None),
-        ]
-    )
-    def test_test_invocation_counts_compiled_keys_sent_by_the_client(
-        self, _name, top_level_keys, url_input_keys, expected_keys
-    ):
-        labels = {"route": "hog_function", "auth": "session"}
-        before = REGISTRY.get_sample_value("cdp_test_invocations_with_client_compiled_keys_total", labels) or 0
-        configuration = {
-            **EXAMPLE_FULL,
-            **top_level_keys,
-            "inputs": {**EXAMPLE_FULL["inputs"], "url": {**EXAMPLE_FULL["inputs"]["url"], **url_input_keys}},
-        }
-
-        with (
-            patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation,
-            capture_logs() as logs,
-        ):
-            mock_invocation.return_value = MagicMock(status_code=200, json=lambda: {"status": "success", "logs": []})
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/hog_functions/new/invocations/",
-                data={"configuration": configuration},
-            )
-
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        after = REGISTRY.get_sample_value("cdp_test_invocations_with_client_compiled_keys_total", labels) or 0
-        reported = [log for log in logs if log["event"] == "test_invocation_with_client_compiled_keys"]
-        if expected_keys is None:
-            assert after == before
-            assert reported == []
-            return
-        assert after == before + 1
-        assert [log["keys"] for log in reported] == [expected_keys]
-        assert "caller-code" not in json.dumps(reported)
-
     def test_webhook_source_saves_inputs_reading_request_variables(self) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/hog_functions/",
@@ -4930,6 +4876,60 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json() == {"error": "Each filter must have a 'type' of one of: 'event', 'hogql', 'person'"}
         assert HogFunction.objects.get(id=function_id).batch_export_id is None
+
+    @parameterized.expand(
+        [
+            # What the app's own test panel sends back for a saved function, captured from the browser.
+            (
+                "echoed_by_the_test_panel",
+                {
+                    "bytecode": ["_H", 1, 32, "caller-code"],
+                    "transpiled": "caller-code",
+                    "filters": {**EXAMPLE_FULL["filters"], "bytecode": ["_H", 1, 32, "caller-code"]},
+                },
+                {},
+                None,
+            ),
+            (
+                "on_an_input",
+                {},
+                {"bytecode": ["_H", 1, 32, "caller-code"], "transpiled": "x", "bytecode_sig": "v1.caller-code"},
+                ["bytecode", "bytecode_sig", "transpiled"],
+            ),
+            ("absent", {}, {}, None),
+        ]
+    )
+    def test_test_invocation_counts_compiled_keys_sent_by_the_client(
+        self, _name, top_level_keys, url_input_keys, expected_keys
+    ):
+        labels = {"route": "hog_function", "auth": "session"}
+        before = REGISTRY.get_sample_value("cdp_test_invocations_with_client_compiled_keys_total", labels) or 0
+        configuration = {
+            **EXAMPLE_FULL,
+            **top_level_keys,
+            "inputs": {**EXAMPLE_FULL["inputs"], "url": {**EXAMPLE_FULL["inputs"]["url"], **url_input_keys}},
+        }
+
+        with (
+            patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation,
+            capture_logs() as logs,
+        ):
+            mock_invocation.return_value = MagicMock(status_code=200, json=lambda: {"status": "success", "logs": []})
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/new/invocations/",
+                data={"configuration": configuration},
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        after = REGISTRY.get_sample_value("cdp_test_invocations_with_client_compiled_keys_total", labels) or 0
+        reported = [log for log in logs if log["event"] == "test_invocation_with_client_compiled_keys"]
+        if expected_keys is None:
+            assert after == before
+            assert reported == []
+            return
+        assert after == before + 1
+        assert [log["keys"] for log in reported] == [expected_keys]
+        assert "caller-code" not in json.dumps(reported)
 
 
 _LOG_FILTER_GROUP = {
