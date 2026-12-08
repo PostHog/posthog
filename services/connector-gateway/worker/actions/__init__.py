@@ -3,8 +3,8 @@
 A handler gets the decoded request and the call's deadline, and returns the action's result model
 (`ACTIONS[action].result_model`). It raises `ClassifiedSourceError` for a failure in the customer's system
 that it has classified, or `TokenRefreshRequired` when a connector needs a new access token. Any other
-exception becomes a `SourceError` with code `unexpected`. `REGISTRY` is the worker's registry: the source
-actions register into it.
+exception becomes a `SourceError` with code `unexpected`. `REGISTRY` is the worker's registry: the source,
+webhook, CDC and destination actions register into it.
 """
 
 import time
@@ -65,8 +65,10 @@ class ActionRegistry:
 REGISTRY = ActionRegistry()
 
 
-# The source handler registers after the registry exists, because it imports `ActionRegistry` from this module.
+# The handlers register after the registry exists, because they import `ActionRegistry` from this module.
 # nosemgrep: no-init-reexports -- registration boundary, not a re-export of names
+from .families import register_family_handlers  # noqa: E402
 from .source import register_source_handlers  # noqa: E402
 
 register_source_handlers(REGISTRY)
+register_family_handlers(REGISTRY)

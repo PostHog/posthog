@@ -13,12 +13,12 @@ from products.batch_exports.backend.facade.contracts import (
     DestinationTestStep,
     DestinationTestStepResult,
 )
-from products.warehouse_sources.backend.models.external_data_destination import ExternalDataDestination
-from products.warehouse_sources.backend.presentation.destination_connection_check import (
+from products.warehouse_sources.backend.logic.destination_check_messages import (
     FAILURE_MESSAGES,
     MOTHERDUCK_FAILURE_MESSAGES,
     CheckFailure,
 )
+from products.warehouse_sources.backend.models.external_data_destination import ExternalDataDestination
 from products.warehouse_sources.backend.temporal.data_imports.schema_flags import WAREHOUSE_SOURCES_PAUSED_FLAG
 
 CHECK_MODULE = "products.warehouse_sources.backend.presentation.destination_connection_check"

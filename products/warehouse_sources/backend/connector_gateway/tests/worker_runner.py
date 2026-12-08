@@ -10,8 +10,12 @@ It reads one JSON object from stdin and writes one JSON object to stdout:
 - `{"mode": "requests", "requests": [<encoded ActionRequest>, ...], "allow_hosts": [...]}` returns the encoded
   responses. The calls can reach this machine and the hosts in `allow_hosts`.
 - `{"mode": "orm_probe"}` calls a source that reads the database, and returns its encoded response and events.
-- `{"mode": "sweep"}` calls `source.validate_credentials` once for each registered source type with a
-  placeholder config, and reports what each call did.
+- `{"mode": "sweep"}` calls `source.validate` once for each registered source type with a placeholder
+  config, and reports what each call did.
+- `{"mode": "webhook_sweep"}` calls each `webhook.*` action once for each source type that implements webhooks,
+  with a placeholder config, and reports what each call did.
+- `{"mode": "orm_action", "request": <encoded ActionRequest>}` runs a `webhook.*`, `cdc.*` or `destination.*`
+  request against a call that reads the database, and returns its encoded response and events.
 """
 
 import os
@@ -101,6 +105,9 @@ from products.warehouse_sources.backend.facade.connector_gateway import (  # noq
     ResolvedConfig,
     TeamContext,
     ValidateArgs,
+    WebhookArgs,
+    WebhookInputsUpdatedArgs,
+    WebhookSyncEventsArgs,
     build_request,
     decode_request,
     encode_response,
@@ -160,6 +167,139 @@ def run_orm_probe() -> dict:
         deadline_seconds=10.0,
     )
     return dispatch(request)
+
+
+def _webhook_sweep_args(action: ConnectorAction):
+    url = "https://hooks.example.com/w/1"
+    if action == ConnectorAction.WEBHOOK_SYNC_EVENTS:
+        return WebhookSyncEventsArgs(webhook_url=url, eligible_schema_names=[])
+    if action == ConnectorAction.WEBHOOK_INPUTS_UPDATED:
+        return WebhookInputsUpdatedArgs(webhook_url=url, inputs={})
+    return WebhookArgs(webhook_url=url)
+
+
+def run_webhook_sweep() -> dict[str, dict]:
+    dispatcher._ensure_django()
+
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookSource
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
+    from products.warehouse_sources.backend.temporal.data_imports.sources.tests.contract_harness import (
+        native_driver,
+        placeholder_configs,
+    )
+
+    report: dict[str, dict] = {}
+    for source_type in sorted(SourceRegistry.get_registered_types(), key=str):
+        source = SourceRegistry.get_source(source_type)
+        if not isinstance(source, WebhookSource):
+            continue
+        driver = native_driver(source)
+        if driver is not None:
+            report[str(source_type)] = {"outcome": "native_driver", "driver": driver}
+            continue
+        job_inputs = None
+        for config in placeholder_configs(source._config_class):
+            try:
+                candidate = source.serialize_config(config)
+                source.parse_config(candidate)
+            except Exception:
+                continue
+            job_inputs = candidate
+            break
+        if job_inputs is None:
+            report[str(source_type)] = {"outcome": "no_config"}
+            continue
+        calls: dict[str, dict] = {}
+        for action in (a for a in ConnectorAction if str(a).startswith("webhook.")):
+            request = build_request(
+                action=action,
+                args=_webhook_sweep_args(action),
+                request_id="webhook-sweep",
+                team=TeamContext(team_id=1, organization_id="org", region="us"),
+                config=ResolvedConfig(
+                    source_type=str(source_type), job_inputs=json.loads(json.dumps(job_inputs, default=str))
+                ),
+                deadline_seconds=10.0,
+            )
+            signal.alarm(SOURCE_TIME_LIMIT_SECONDS)
+            try:
+                outcome = dispatch(request)
+            except BaseException:
+                calls[str(action)] = {"outcome": "crashed", "detail": traceback.format_exc()[-1500:]}
+                continue
+            finally:
+                signal.alarm(0)
+            error = json.loads(outcome["response"])["error"]
+            calls[str(action)] = {
+                "outcome": "ok" if error is None else f"{error['category']}:{error.get('code') or error.get('kind')}",
+                "exception_type": None if error is None else error.get("exception_type"),
+                "events": outcome["events"],
+            }
+        report[str(source_type)] = {"outcome": "ran", "calls": calls}
+    return report
+
+
+def run_orm_action(encoded: str) -> dict:
+    """Runs a request against a call that reads a row, as a handler that the worker cannot serve would."""
+    dispatcher._ensure_django()
+
+    from posthog.models import Team
+
+    from products.batch_exports.backend.facade import api as batch_exports_api
+    from products.warehouse_sources.backend.connector_gateway import destination_checks
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookSource
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
+    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter import PostgresCDCAdapter
+    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
+
+    def read_a_row(*args, **kwargs):
+        Team.objects.filter(id=1).exists()
+
+    class OrmWebhookProbe(WebhookSource):
+        source_type = "GatewayWebhookProbe"
+        get_source_config = webhook_template = webhook_resource_map = get_webhook_source_manager = None
+
+        def parse_config(self, job_inputs):
+            return job_inputs
+
+        def get_non_retryable_errors(self):
+            return {}
+
+        get_external_webhook_info = create_webhook = sync_webhook_events = read_a_row
+        delete_webhook = webhook_inputs_updated = read_a_row
+
+    cast("dict[str, Any]", SourceRegistry._sources)["GatewayWebhookProbe"] = OrmWebhookProbe()
+    request = decode_request(encoded.encode())
+    family = str(request.action).split(".")[0]
+    patches = []
+    if family == "cdc":
+        patches = [
+            patch.object(PostgresSource, "check_cdc_prerequisites", read_a_row),
+            *(
+                patch.object(PostgresCDCAdapter, name, read_a_row)
+                for name in (
+                    "validate_prerequisites",
+                    "get_status",
+                    "setup_resources",
+                    "cleanup_resources",
+                    "recreate_stream",
+                    "add_table",
+                    "remove_table",
+                )
+            ),
+        ]
+    elif family == "destination":
+        patches = [
+            patch.dict(destination_checks.DESTINATION_PROBES, {"Postgres": read_a_row}),
+            patch.object(batch_exports_api, "execute_destination_test_step", read_a_row),
+        ]
+    for item in patches:
+        item.start()
+    try:
+        return dispatch(request)
+    finally:
+        for item in patches:
+            item.stop()
 
 
 def run_requests(encoded: list[str]) -> list[dict]:
@@ -231,6 +371,10 @@ def main() -> None:
         result: object = run_requests(payload["requests"])
     elif payload["mode"] == "orm_probe":
         result = run_orm_probe()
+    elif payload["mode"] == "webhook_sweep":
+        result = run_webhook_sweep()
+    elif payload["mode"] == "orm_action":
+        result = run_orm_action(payload["request"])
     else:
         result = run_sweep()
     sys.stdout.write("\n" + json.dumps(result))

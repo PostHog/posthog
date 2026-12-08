@@ -18,13 +18,17 @@ def run_in_product(request: ActionRequest) -> Any:
     return run_source_action(request)
 
 
-def handle_source_action(request: ActionRequest, deadline: Deadline) -> ActionResult:
-    outcome = run_in_product(request)
+def result_of(request: ActionRequest, outcome: Any) -> ActionResult:
+    """The result of a product outcome, or `ClassifiedSourceError` for its error. Every product handler uses it."""
     if outcome.error is not None:
         raise ClassifiedSourceError(outcome.error)
     if outcome.result is None:
         raise ValueError(f"{request.action} gave neither a result nor an error")
     return outcome.result
+
+
+def handle_source_action(request: ActionRequest, deadline: Deadline) -> ActionResult:
+    return result_of(request, run_in_product(request))
 
 
 def register_source_handlers(registry: ActionRegistry, actions: Iterable[ConnectorAction] = SOURCE_ACTIONS) -> None:

@@ -15,10 +15,12 @@ from psycopg import errors as pg_errors
 from posthog.models.integration import Integration
 
 from products.warehouse_sources.backend.connector_gateway.destination_checks import _query_deadline
-from products.warehouse_sources.backend.presentation.destination_connection_check import (
+from products.warehouse_sources.backend.logic.destination_check_messages import (
     FAILURE_MESSAGES,
     MOTHERDUCK_FAILURE_MESSAGES,
     CheckFailure,
+)
+from products.warehouse_sources.backend.presentation.destination_connection_check import (
     DestinationConnectionCheckError,
     check_motherduck_destination,
     check_postgres_destination,

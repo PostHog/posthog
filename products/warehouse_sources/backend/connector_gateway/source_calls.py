@@ -138,6 +138,23 @@ def source_call(
             )
         )
 
+    with _call_scope(request, classifier, source) as team_id:
+        yield SourceCall(source=source, config=config, team_id=team_id, api_version=request.config.api_version)
+
+
+@contextlib.contextmanager
+def destination_call(request: ActionRequest, *, classifier: Classifier | None = None) -> Iterator[int]:
+    """Run one destination call. It yields the team id.
+
+    A destination has no source class, so the config is in `request.config.job_inputs` and the caller reads it.
+    The scope and the classification are the ones of `source_call`.
+    """
+    with _call_scope(request, classifier, None) as team_id:
+        yield team_id
+
+
+@contextlib.contextmanager
+def _call_scope(request: ActionRequest, classifier: Classifier | None, source: AnySource | None) -> Iterator[int]:
     team_id = request.team.team_id
     endpoint = request.team.managed_warehouse_target
     context = GatewayRequestContext(
@@ -151,11 +168,11 @@ def source_call(
     backend = _RecordingBackend(team_id=team_id, snapshots=request.config.integrations)
     with _CALL_LOCK, use_backend(backend), gateway_request_context(context):
         try:
-            yield SourceCall(source=source, config=config, team_id=team_id, api_version=request.config.api_version)
+            yield team_id
         except SourceCallFailed:
             raise
         except Exception as error:
-            # A refresh that the source asked for wins over the exception that it raised after catching the first.
+            # A refresh that the call asked for wins over the exception that it raised after catching the first.
             refresh = backend.refresh_requests[0] if backend.refresh_requests else _refresh_in_chain(error)
             if refresh is not None:
                 raise refresh from error
@@ -164,7 +181,7 @@ def source_call(
             if classified is None:
                 raise
             raise SourceCallFailed(classified) from error
-        # A source can swallow the refresh request and return a result built without the fresh token.
+        # A call can swallow the refresh request and return a result built without the fresh token.
         if backend.refresh_requests:
             raise backend.refresh_requests[0]
 

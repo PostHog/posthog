@@ -89,6 +89,7 @@ So a pod that inherits a shared environment still cannot reach those stores thro
 | `worker/server.py`                      | The Flight server and `main()`                                                      |
 | `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ClassifiedSourceError` types |
 | `worker/actions/source.py`              | The handler of the `source.*` actions                                               |
+| `worker/actions/families.py`            | The handlers of the `webhook.*`, `cdc.*` and `destination.*` actions                |
 | `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                                   |
 | `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`                      |
 | `worker/state.py`                       | Readiness, draining and the call slots                                              |
@@ -141,6 +142,35 @@ The worker classifies a failure, so the web process never matches on driver text
 
 A token refresh that a connector asks for is a `TokenRefreshError`, also when the source catches the exception.
 Any other exception, and any call that needs a store the worker lacks, is `unexpected`.
+
+## Webhook, CDC and destination actions
+
+`worker/actions/families.py` registers one handler for each family. Each calls `run_webhook_action`, `run_cdc_action` or `run_destination_action` in `products/warehouse_sources/backend/connector_gateway/`, through `facade/connector_gateway_sources.py`.
+
+| Action                                                                                      | Runs                                                                                                                                        | Result model                                                                                |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `webhook.get_info`, `create`, `sync_events`, `delete`, `inputs_updated`                     | `get_external_webhook_info`, `create_webhook`, `sync_webhook_events`, `delete_webhook`, `webhook_inputs_updated` of `WebhookSource`         | `WebhookInfoResult`, `WebhookCreateResult`, `WebhookOutcomeResult` (the other three)        |
+| `cdc.check_prerequisites`                                                                   | `check_cdc_prerequisites` of the source without `source_id`, else `validate_prerequisites` of the adapter                                   | `CdcPrerequisitesResult`                                                                    |
+| `cdc.get_status`, `setup_resources`, `cleanup_resources`, `recreate_stream`, `alter_tables` | `get_status`, `setup_resources`, `cleanup_resources`, `recreate_stream`, `add_table` or `remove_table` of the CDC adapter, on a `CDCTarget` | `CdcStatusResult`, `CdcSourceFieldsResult`, `NoResult`, `CdcSourceFieldsResult`, `NoResult` |
+| `destination.check_connection`                                                              | The probe of the destination type in `destination_checks.DESTINATION_PROBES`                                                                | `DestinationCheckResult` (`failure`, and the `message` that the web process shows)          |
+| `destination.run_test_step`                                                                 | `execute_destination_test_step` of batch exports                                                                                            | `DestinationTestStepResult`                                                                 |
+
+A webhook or CDC call uses the config in `request.config.job_inputs` and the source type in `request.config.source_type`. A CDC call builds a `CDCTarget` from the config and the args, so it reads no source row. Django stores the `cdc_*` fields that a call returns.
+A destination call reads the destination type from `request.config.source_type` and the resolved config from `job_inputs`. For `destination.run_test_step` that config is the output of `resolve_destination_test_config`, so the call reads no integration row.
+Webhook results can hold a signing secret and destination configs hold credentials, so nothing logs a request or a result.
+
+A failed destination check is a result, not an error. Each failure keeps the code and the message of the web process.
+A webhook or CDC call that raises comes back as a `SourceError` whose `user_message` is `str(error)`, because the views show that text:
+
+| Action                         | Failure                                                                                                                      | Code                                                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `webhook.*`                    | `HostNotAllowedError`, `NotImplementedError`, any other exception                                                            | `host_not_allowed`, `not_supported`, `unexpected`                                                                       |
+| `webhook.*`                    | A source without webhooks                                                                                                    | `not_supported`                                                                                                         |
+| `cdc.*`                        | `HostNotAllowedError`, `SSLRequiredError`, `TemporaryHostResolutionError`, an SSH tunnel error, a psycopg `OperationalError` | `host_not_allowed`, `ssl_required`, `temporary_host_resolution`, `ssh_tunnel_failed`, `connection_failed`, all expected |
+| `cdc.*`                        | A source type with no adapter                                                                                                | `cdc_unsupported_source_type`                                                                                           |
+| `cdc.alter_tables` with `add`  | A failure that the customer can fix (`customer_fixable_error_message`)                                                       | `permission_denied`, with the fix as the message                                                                        |
+| `cdc.*`                        | Any other exception                                                                                                          | `unexpected`                                                                                                            |
+| `destination.check_connection` | A destination type with no check                                                                                             | `invalid_input`                                                                                                         |
 
 ## Run it locally
 

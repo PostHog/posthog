@@ -5,7 +5,7 @@ The worker's handler calls `run_source_action` and nothing else of the product. 
 `TokenRefreshRequired`. Any other exception propagates, and the dispatcher answers it with the `unexpected` code.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from posthog.dataclasses import frozen
@@ -62,16 +62,23 @@ class SourceActionOutcome:
 
 
 def run_source_action(request: ActionRequest) -> SourceActionOutcome:
-    handler = _HANDLERS.get(request.action)
+    return run_action_handlers(request, _HANDLERS, family="source")
+
+
+def run_action_handlers(
+    request: ActionRequest, handlers: Mapping[ConnectorAction, Callable[[ActionRequest], ActionResult]], *, family: str
+) -> SourceActionOutcome:
+    """Run the handler of the request's action. The webhook, CDC and destination actions use it too."""
+    handler = handlers.get(request.action)
     if handler is None:
-        raise ValueError(f"{request.action} is not a source action")
+        raise ValueError(f"{request.action} is not a {family} action")
     try:
         return SourceActionOutcome(result=handler(request), error=None)
     except SourceCallFailed as failed:
         return SourceActionOutcome(result=None, error=failed.error)
 
 
-def _args[Args: ActionArgs](request: ActionRequest, model: type[Args]) -> Args:
+def args_of[Args: ActionArgs](request: ActionRequest, model: type[Args]) -> Args:
     # The contract builds a request with the args model of its action, so this only narrows the type.
     if not isinstance(request.args, model):
         raise TypeError(f"{request.action} takes {model.__name__}")
@@ -86,7 +93,7 @@ def _method(prepared: SourceCall, name: str) -> Callable[..., Any]:
 
 
 def _validate(request: ActionRequest) -> ActionResult:
-    args = _args(request, ValidateArgs)
+    args = args_of(request, ValidateArgs)
     with source_call(request, classifier=classify_validate, guard_custom_oauth2=True) as prepared:
         if args.access_method is not None:
             check = getattr(prepared.source, "validate_credentials_for_access_method", None)
@@ -119,7 +126,7 @@ def _validate(request: ActionRequest) -> ActionResult:
 
 
 def _discover_schemas(request: ActionRequest) -> ActionResult:
-    args = _args(request, DiscoverSchemasArgs)
+    args = args_of(request, DiscoverSchemasArgs)
     classifier = make_discovery_classifier(request.config.source_type)
     with source_call(request, classifier=classifier) as prepared:
         schemas = prepared.source.get_schemas(
@@ -133,7 +140,7 @@ def _discover_schemas(request: ActionRequest) -> ActionResult:
 
 
 def _describe_schema(request: ActionRequest) -> ActionResult:
-    args = _args(request, DescribeSchemaArgs)
+    args = args_of(request, DescribeSchemaArgs)
     classifier = make_discovery_classifier(request.config.source_type)
     with source_call(request, classifier=classifier) as prepared:
         schema = prepared.source.describe_pinned_schema(
@@ -143,7 +150,7 @@ def _describe_schema(request: ActionRequest) -> ActionResult:
 
 
 def _get_endpoint_permissions(request: ActionRequest) -> ActionResult:
-    args = _args(request, EndpointPermissionsArgs)
+    args = args_of(request, EndpointPermissionsArgs)
     classifier = make_discovery_classifier(request.config.source_type)
     with source_call(request, classifier=classifier) as prepared:
         permissions = prepared.source.get_endpoint_permissions(
@@ -153,7 +160,7 @@ def _get_endpoint_permissions(request: ActionRequest) -> ActionResult:
 
 
 def _get_connection_metadata(request: ActionRequest) -> ActionResult:
-    args = _args(request, ConnectionMetadataArgs)
+    args = args_of(request, ConnectionMetadataArgs)
     classifier = make_discovery_classifier(request.config.source_type)
     with source_call(request, classifier=classifier) as prepared:
         fetch = getattr(prepared.source, "get_connection_metadata", None)
@@ -162,7 +169,7 @@ def _get_connection_metadata(request: ActionRequest) -> ActionResult:
 
 
 def _list_accounts(request: ActionRequest) -> ActionResult:
-    args = _args(request, ListAccountsArgs)
+    args = args_of(request, ListAccountsArgs)
     classifier = make_list_accounts_classifier(args.kind, request.config.source_type)
     if args.kind == AccountKind.OAUTH:
         # The account picker runs before the config is complete, and the view that serves it builds no config.
@@ -181,7 +188,7 @@ def _list_accounts(request: ActionRequest) -> ActionResult:
 
 
 def _preview_resource(request: ActionRequest) -> ActionResult:
-    args = _args(request, PreviewResourceArgs)
+    args = args_of(request, PreviewResourceArgs)
     classifier = make_preview_classifier(request.config.source_type)
     with source_call(request, classifier=classifier, guard_custom_oauth2=True) as prepared:
         preview = _method(prepared, "preview_resource")(
@@ -207,4 +214,4 @@ _HANDLERS: dict[ConnectorAction, Callable[[ActionRequest], ActionResult]] = {
     ConnectorAction.SOURCE_PREVIEW_RESOURCE: _preview_resource,
 }
 
-__all__ = ["SourceActionOutcome", "run_source_action"]
+__all__ = ["SourceActionOutcome", "args_of", "run_action_handlers", "run_source_action"]

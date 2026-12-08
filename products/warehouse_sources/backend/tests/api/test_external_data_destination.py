@@ -35,6 +35,7 @@ from products.batch_exports.backend.facade.contracts import (
     DestinationTestStep,
     DestinationTestStepResult,
 )
+from products.warehouse_sources.backend.logic.destination_check_messages import FAILURE_MESSAGES, CheckFailure
 from products.warehouse_sources.backend.migration.types import ItemProposal, ProposedDestination
 from products.warehouse_sources.backend.models.external_data_destination import (
     ExternalDataDestination,
@@ -51,11 +52,7 @@ from products.warehouse_sources.backend.presentation.destination_connect_tokens 
     CONNECT_TOKEN_TTL,
     issue_connect_token,
 )
-from products.warehouse_sources.backend.presentation.destination_connection_check import (
-    FAILURE_MESSAGES,
-    CheckFailure,
-    DestinationConnectionCheckError,
-)
+from products.warehouse_sources.backend.presentation.destination_connection_check import DestinationConnectionCheckError
 from products.warehouse_sources.backend.presentation.destination_connection_testing import (
     CONNECTION_TEST_TABLE_PREFIX,
     new_connection_test_table,

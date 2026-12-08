@@ -15,17 +15,26 @@ A function here returns None for an exception that no rule names, so the dispatc
 from collections.abc import Callable
 from typing import Any
 
+from psycopg import OperationalError
+from sshtunnel import BaseSSHTunnelForwarderError
+
 from products.warehouse_sources.backend.connector_gateway.contract import (
     AccountKind,
     ConnectorAction,
     SourceError,
     SourceErrorCode,
 )
+from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import (
+    CDCSourceAdapter,
+    CDCUnsupportedSourceTypeError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccountListingError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import (
     DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
+    HostNotAllowedError,
+    TemporaryHostResolutionError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.setup_error_messages import (
     INVALID_CREDENTIALS_FALLBACK_MESSAGE,
@@ -36,12 +45,14 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.set
     exception_text,
     source_unavailable_message,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres import SSLRequiredError
 
 type Classifier = Callable[[Exception, Any], SourceError | None]
 
 # The views answer each of these with a 400.
 CLIENT_ERROR_STATUS = 400
 NOT_SUPPORTED_STATUS = 501
+SERVER_ERROR_STATUS = 500
 
 # The code for each message that `REFRESH_SCHEMAS_EXPECTED_ERROR_MESSAGES` can give. A test fails when the map
 # gets a message that this table lacks.
@@ -168,6 +179,81 @@ def make_preview_classifier(source_type: str) -> Classifier:
     return classify
 
 
+def classify_webhook(error: Exception, source: Any) -> SourceError:
+    """The webhook calls: the views show `str(error)` for a call that raises, so that text is the user message.
+
+    The views capture every such error except a host the guard refused, and a Django view turns the message
+    into its own sentence, for example "PostHog couldn't read this source's webhook to check its status".
+    """
+    text = str(error) or type(error).__name__
+    if isinstance(error, HostNotAllowedError):
+        return source_error(SourceErrorCode.HOST_NOT_ALLOWED, text, error)
+    if isinstance(error, NotImplementedError):
+        return source_error(
+            SourceErrorCode.NOT_SUPPORTED, text, error, expected=False, http_status=NOT_SUPPORTED_STATUS
+        )
+    return source_error(
+        SourceErrorCode.UNEXPECTED, text, error, retryable=False, expected=False, http_status=SERVER_ERROR_STATUS
+    )
+
+
+# Failures to reach the source database that only the customer can fix. The CDC views answer them with a 400
+# and do not capture them (`_EXPECTED_CONNECTION_ERRORS`).
+_CDC_CONNECTION_CODES: tuple[tuple[type[BaseException], SourceErrorCode], ...] = (
+    (HostNotAllowedError, SourceErrorCode.HOST_NOT_ALLOWED),
+    (SSLRequiredError, SourceErrorCode.SSL_REQUIRED),
+    (TemporaryHostResolutionError, SourceErrorCode.TEMPORARY_HOST_RESOLUTION),
+    (BaseSSHTunnelForwarderError, SourceErrorCode.SSH_TUNNEL_FAILED),
+    (OperationalError, SourceErrorCode.CONNECTION_FAILED),
+)
+
+
+def _expected_cdc_connection_error(error: Exception) -> SourceError | None:
+    for error_class, code in _CDC_CONNECTION_CODES:
+        if isinstance(error, error_class):
+            return source_error(code, str(error), error)
+    return None
+
+
+def classify_cdc(error: Exception, source: Any) -> SourceError:
+    """The CDC calls: the user message is `str(error)`, which the views put after their own sentence.
+
+    A failure to reach the database is expected. Any other error is one that the views capture.
+    """
+    if isinstance(error, CDCUnsupportedSourceTypeError):
+        return source_error(SourceErrorCode.CDC_UNSUPPORTED_SOURCE_TYPE, str(error), error, retryable=False)
+    expected = _expected_cdc_connection_error(error)
+    if expected is not None:
+        return expected
+    return source_error(
+        SourceErrorCode.UNEXPECTED,
+        str(error) or type(error).__name__,
+        error,
+        retryable=False,
+        expected=False,
+        http_status=SERVER_ERROR_STATUS,
+    )
+
+
+def make_add_table_classifier(adapter: CDCSourceAdapter[Any]) -> Classifier:
+    """`add_table_failure_message`: a failure that the customer can fix has its own message, and one that is not a
+    connection failure is captured."""
+
+    def classify(error: Exception, source: Any) -> SourceError:
+        fixable = adapter.customer_fixable_error_message(error)
+        if fixable:
+            return source_error(SourceErrorCode.PERMISSION_DENIED, fixable, error)
+        # The view words every connection failure alike, and the code says which one it was.
+        known = _expected_cdc_connection_error(error)
+        if known is not None:
+            return known
+        if adapter.is_connection_error(error):
+            return source_error(SourceErrorCode.CONNECTION_FAILED, str(error), error)
+        return classify_cdc(error, source)
+
+    return classify
+
+
 def make_classifier(action: ConnectorAction, *, source_type: str, kind: AccountKind | None = None) -> Classifier | None:
     match action:
         case ConnectorAction.SOURCE_VALIDATE:
@@ -188,6 +274,9 @@ def make_classifier(action: ConnectorAction, *, source_type: str, kind: AccountK
 
 
 __all__ = [
+    "classify_cdc",
+    "classify_webhook",
+    "make_add_table_classifier",
     "REFRESH_SCHEMAS_EXPECTED_ERROR_MESSAGES",
     "REFRESH_SCHEMAS_MESSAGE_CODES",
     "classify_validate",
