@@ -39,7 +39,7 @@ def _row(evaluation_key: str, occurred_at: datetime, source_kind: str = "insight
                 },
             }
         ),
-        "error_message": "",
+        "error_message": "Unable to resolve field acme.example.com",
         "consecutive_failures": 0,
         "occurred_at": occurred_at,
         "source_kind": source_kind,
@@ -79,12 +79,14 @@ def test_export_keeps_one_row_per_insight_check_of_the_day_without_breakdown_val
     assert len(rows) == 2
     assert "acme.example.com" not in json.dumps(by_key["second"], default=str)
     assert {
-        key: by_key["second"][key] for key in ("configuration_id", "anomaly_scores", "interval", "triggered_metadata")
+        key: by_key["second"][key]
+        for key in ("configuration_id", "anomaly_scores", "interval", "triggered_metadata", "errored")
     } == {
         "configuration_id": str(CONFIGURATION_ID),
         "anomaly_scores": "[0.1,3.2]",
         "interval": "day",
         "triggered_metadata": '{"detector_type":"zscore","series_index":1}',
+        "errored": 1,
     }
 
 

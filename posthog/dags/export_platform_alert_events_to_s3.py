@@ -61,7 +61,7 @@ def _allowed_triggered_metadata() -> str:
 
 
 def platform_alert_events_select(day: date) -> str:
-    # Breaches, labels and grouping_key stay out because they hold raw breakdown values.
+    # Breaches, labels, grouping_key and error text stay out because they can hold raw breakdown values or query text.
     # UUIDs go out as strings, because Parquet stores them as raw bytes the warehouse shows as binary.
     return f"""SELECT
     team_id,
@@ -73,7 +73,7 @@ def platform_alert_events_select(day: date) -> str:
     previous_state,
     state,
     value,
-    error_message,
+    error_message != '' AS errored,
     consecutive_failures,
     query_duration_ms,
     JSONExtractRaw(source_detail, 'anomaly_scores') AS anomaly_scores,
@@ -90,14 +90,9 @@ WHERE source_kind = '{SourceKind.INSIGHT}'
 LIMIT 1 BY configuration_id, alert_id, evaluation_key"""
 
 
-class PlatformAlertEventsExportConfig(dagster.Config):
-    s3_bucket: str = settings.QUERY_LOG_ARCHIVE_EXPORT_S3_BUCKET
-
-
 @dagster.op
 def export_platform_alert_events_day(
     context: dagster.OpExecutionContext,
-    config: PlatformAlertEventsExportConfig,
     cluster: dagster.ResourceParam[ClickhouseCluster],
 ) -> None:
     day = date.fromisoformat(context.partition_key)
@@ -105,7 +100,7 @@ def export_platform_alert_events_day(
         context,
         cluster,
         node_role=NodeRole.AUX,
-        bucket=config.s3_bucket,
+        bucket=settings.QUERY_LOG_ARCHIVE_EXPORT_S3_BUCKET,
         prefix=S3_PREFIX,
         day=day,
         select=platform_alert_events_select(day),
