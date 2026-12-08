@@ -7,7 +7,6 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("posthog", "1471_seal_replay_reverse_accessors"),
         ("replay", "0006_move_session_recording_models"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
