@@ -2159,7 +2159,7 @@ class TestSignupChallengeAPI(APIBaseTest):
         self.assertEqual(user.first_name, "John")
         mock_call_api.assert_not_called()
         mock_put.assert_called_once()
-        assert mock_put.call_args[0][0] == "https://api.workos.com/radar/attempts/radar_att_01ABC"
+        assert mock_put.call_args[0][0] == "radar_att_01ABC"
         assert mock_put.call_args[1]["json"] == {"attempt_status": "success", "challenge_status": "success"}
 
     @parameterized.expand(
@@ -3668,7 +3668,7 @@ class TestInviteSignupAPI(APIBaseTest):
             )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        assert [c[0][0] for c in mock_put.call_args_list] == ["https://api.workos.com/radar/attempts/radar_att_02DEF"]
+        assert [c[0][0] for c in mock_put.call_args_list] == ["radar_att_02DEF"]
         user = User.objects.get(email="challenge+test@posthog.com")
         self.assertEqual(user.first_name, "Challenged")
         mock_consume_nonce.assert_called_once()
