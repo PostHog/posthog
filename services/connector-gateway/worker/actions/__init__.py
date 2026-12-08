@@ -1,9 +1,10 @@
 """The handlers the worker runs, one for each `ConnectorAction` it supports.
 
-A handler gets the decoded request and the call's deadline, and returns a JSON-serializable result. It
-raises `ActionFailed` for a failure it understands, such as a source that refuses the credentials. Any other
-exception becomes an `internal` error. `REGISTRY` is the worker's registry: the source actions register
-into it.
+A handler gets the decoded request and the call's deadline, and returns the action's result model
+(`ACTIONS[action].result_model`). It raises `ClassifiedSourceError` for a failure in the customer's system
+that it has classified, or `TokenRefreshRequired` when a connector needs a new access token. Any other
+exception becomes a `SourceError` with code `unexpected`. `REGISTRY` is the worker's registry: the source
+actions register into it.
 """
 
 import time
@@ -12,9 +13,9 @@ from dataclasses import dataclass
 
 from products.warehouse_sources.backend.facade.connector_gateway import (
     ActionRequest,
+    ActionResult,
     ConnectorAction,
-    GatewayErrorKind,
-    JsonValue,
+    SourceError,
 )
 
 
@@ -32,25 +33,15 @@ class Deadline:
         return time.monotonic() >= self.expires_at
 
 
-Handler = Callable[[ActionRequest, Deadline], JsonValue]
+Handler = Callable[[ActionRequest, Deadline], ActionResult]
 
 
-class ActionFailed(Exception):
-    def __init__(
-        self,
-        message: str,
-        *,
-        kind: GatewayErrorKind = GatewayErrorKind.SOURCE_ERROR,
-        expected: bool = True,
-        exception_type: str | None = None,
-        enum_code: str | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.message = message
-        self.kind = kind
-        self.expected = expected
-        self.exception_type = exception_type
-        self.enum_code = enum_code
+class ClassifiedSourceError(Exception):
+    """A failure in the customer's system that a handler has classified. The caller gets `error` as it is."""
+
+    def __init__(self, error: SourceError) -> None:
+        super().__init__(error.code.value)
+        self.error = error
 
 
 class ActionRegistry:

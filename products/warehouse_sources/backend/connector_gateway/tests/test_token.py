@@ -28,18 +28,17 @@ import json
 import sys
 
 from products.warehouse_sources.backend.connector_gateway.contract import (
-    ActionRequest, ConnectorAction, ResolvedConfig, TeamContext, encode_request,
+    ConnectorAction, DiscoverSchemasArgs, ResolvedConfig, TeamContext, build_request, encode_request,
 )
 from products.warehouse_sources.backend.connector_gateway.minting import ConnectorGatewayNotConfigured, mint_request_token
 from products.warehouse_sources.backend.connector_gateway.token import body_sha256, verify_request_token
 
-request = ActionRequest(
+request = build_request(
+    action=ConnectorAction.SOURCE_DISCOVER_SCHEMAS,
+    args=DiscoverSchemasArgs(),
     request_id="req-1",
-    action=ConnectorAction.SOURCE_GET_SCHEMAS,
-    team=TeamContext(team_id=7, organization_id="org-1", region="us", managed_warehouse_target=None),
-    config=ResolvedConfig(source_type="Stripe", job_inputs={}, integrations=[], api_version=None),
-    args={},
-    deadline_seconds=10,
+    team=TeamContext(team_id=7, organization_id="org-1", region="us"),
+    config=ResolvedConfig(source_type="Stripe", job_inputs={}),
 )
 body = encode_request(request)
 try:
@@ -93,7 +92,7 @@ def test_django_mints_with_the_keys_from_the_environment(
 def _token(*, algorithm: str = JWT_ALGORITHM, **claims: Any) -> str:
     values = {
         "team_id": 7,
-        "action": "source.get_schemas",
+        "action": "source.discover_schemas",
         "request_id": "req-1",
         "body_sha256": "a" * 64,
         "exp": time.time() + 60,
