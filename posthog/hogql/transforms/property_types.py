@@ -1,3 +1,4 @@
+import re
 import dataclasses
 from datetime import datetime
 from typing import Literal, Optional
@@ -175,6 +176,20 @@ STRING_INPUT_CONVERSIONS = frozenset({"toFloatOrZero", "toIntOrZero", "toFloatOr
 NULL_DEFAULT_FUNCTIONS = frozenset({"ifnull", "coalesce"})
 _AI_STRING_AGGREGATES = frozenset({"any", "anylast", "argmax", "argmin", "max", "min"})
 _AI_STRING_CONDITIONALS = frozenset({"if", "multiif", "_casewithexpression"})
+
+_WHOLE_SECOND_INTERVALS = frozenset(
+    {
+        "toIntervalSecond",
+        "toIntervalMinute",
+        "toIntervalHour",
+        "toIntervalDay",
+        "toIntervalWeek",
+        "toIntervalMonth",
+        "toIntervalQuarter",
+        "toIntervalYear",
+    }
+)
+_SUB_MICROSECOND_FRACTION = re.compile(r"\.\d{7}")
 
 
 class PropertySwapper(CloningVisitor):
@@ -809,9 +824,12 @@ class PropertySwapper(CloningVisitor):
                         swapped=not left_is_tz,
                     )
             column = self._datetime_column_behind_select_alias(inner)
-            # _anchor_to_timezone casts the other side to DateTime64(6). A DateTime64(9) column there loses its
-            # sub-microsecond part, so the rewritten filter could keep other rows than the alias comparison.
-            if column is not None and not GetFieldsTraverser(other_side).fields:
+            # The rewrite helps only a bound that reads no column, because pruning needs a constant bound.
+            if (
+                column is not None
+                and not GetFieldsTraverser(other_side).fields
+                and self._anchoring_keeps_bound(other_side)
+            ):
                 return ToTimeZoneParts(
                     bare_field=column,
                     timezone=self.timezone,
@@ -845,6 +863,50 @@ class PropertySwapper(CloningVisitor):
         if not isinstance(column_type.resolve_database_field(self.context), DateTimeDatabaseField):
             return None
         return ast.Field(chain=[column_type.name], type=column_type)
+
+    @classmethod
+    def _anchoring_keeps_bound(cls, expr: ast.Expr) -> bool:
+        """Whether _anchor_to_timezone leaves the value of this range bound unchanged.
+
+        _anchor_to_timezone casts a bound it does not recognise to DateTime64(6), and it parses a zoned string
+        in Python. Both drop the digits past the microsecond. The comparison on the alias keeps those digits
+        of a DateTime64(9) expression, and of a string without a zone compared with a DateTime64(9) column
+        such as logs.timestamp.
+        """
+        inner = expr.expr if isinstance(expr, ast.Alias) else expr
+        if isinstance(inner, ast.Call) and inner.name in ("toDateTime", "toDateTime64"):
+            return True
+        if isinstance(inner, ast.Call) and inner.name == "assumeNotNull" and len(inner.args) == 1:
+            return cls._anchoring_keeps_bound(inner.args[0])
+        if isinstance(inner, ast.Constant) and isinstance(inner.value, str):
+            return _SUB_MICROSECOND_FRACTION.search(inner.value) is None
+        return cls._has_at_most_microsecond_precision(inner)
+
+    @classmethod
+    def _has_at_most_microsecond_precision(cls, expr: ast.Expr) -> bool:
+        if isinstance(expr, ast.Constant):
+            return isinstance(expr.value, datetime)
+        if isinstance(expr, ast.ArithmeticOperation):
+            return (
+                expr.op in (ast.ArithmeticOperationOp.Add, ast.ArithmeticOperationOp.Sub)
+                and cls._is_whole_second_interval(expr.right)
+                and cls._has_at_most_microsecond_precision(expr.left)
+            )
+        if not isinstance(expr, ast.Call):
+            return False
+        if expr.name in ("plus", "minus") and len(expr.args) == 2:
+            return cls._is_whole_second_interval(expr.args[1]) and cls._has_at_most_microsecond_precision(expr.args[0])
+        if expr.name == "assumeNotNull" and len(expr.args) == 1:
+            return cls._has_at_most_microsecond_precision(expr.args[0])
+        if expr.name == "toDateTime64" and len(expr.args) > 1:
+            precision = expr.args[1]
+            return isinstance(precision, ast.Constant) and isinstance(precision.value, int) and precision.value <= 6
+        # HogQL prints toDateTime, toDateTime64 without a precision and now() with at most six digits.
+        return expr.name in ("toDateTime", "toDateTime64", "now")
+
+    @staticmethod
+    def _is_whole_second_interval(expr: ast.Expr) -> bool:
+        return isinstance(expr, ast.Call) and expr.name in _WHOLE_SECOND_INTERVALS
 
     @staticmethod
     def _anchor_to_timezone(expr: ast.Expr, tz: str) -> ast.Expr:

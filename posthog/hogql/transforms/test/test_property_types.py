@@ -3205,13 +3205,21 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
         assert "less(events.timestamp, toDateTime64" in where_clause, where_clause
         assert "toTimeZone" in select_clause, f"Expected toTimeZone in SELECT for display, got:\n{select_clause}"
 
-    def test_select_alias_compared_with_a_column_keeps_its_comparison(self):
+    @parameterized.expand(
+        [
+            ("column", "observed"),
+            ("computed_nanosecond_bound", "coalesce(toDateTime64('2024-03-01 12:00:00.000000500', 9), NULL)"),
+            ("nanosecond_bound_plus_interval", "toDateTime64('2024-03-01 12:00:00', 9) + INTERVAL 1 SECOND"),
+            ("nanosecond_string", "'2024-03-01 12:00:00.000000500'"),
+        ]
+    )
+    def test_select_alias_keeps_its_comparison_when_the_bound_may_carry_nanoseconds(self, _name, bound):
         sql, _ = self._compile_hogql(
-            "SELECT timestamp AS ts, observed_timestamp AS observed FROM logs WHERE ts <= observed",
+            f"SELECT timestamp AS ts, observed_timestamp AS observed FROM logs WHERE ts <= {bound}",
             timezone="America/New_York",
         )
         where_clause = sql.split("WHERE")[1]
-        assert "lessOrEquals(ts, observed)" in where_clause, where_clause
+        assert "lessOrEquals(ts, " in where_clause, where_clause
 
     @parameterized.expand(
         [
@@ -3328,12 +3336,18 @@ class TestTimezoneIndexPruning(ClickhouseTestMixin, BaseTest):
         hogql = f"SELECT count() FROM (SELECT timestamp AS ts FROM events WHERE event = 'tokyo_date_test' AND {where})"
         self._assert_correct_results(hogql, timezone="Asia/Tokyo", expected_count=2)
 
-    def test_nanosecond_bound_keeps_its_precision(self):
+    @parameterized.expand(
+        [
+            ("column", "timestamp >= toDateTime64('2024-03-01 12:00:00.000000500', 9)"),
+            ("select_alias", "ts >= coalesce(toDateTime64('2024-03-01 12:00:00.000000500', 9), NULL)"),
+        ]
+    )
+    def test_nanosecond_bound_keeps_its_precision(self, _name, where):
         for timestamp in (datetime(2024, 3, 1, 12, 0, 0), datetime(2024, 3, 1, 12, 0, 1)):
             _create_event(team=self.team, distinct_id="nano_user", event="nano_test", timestamp=timestamp)
         flush_persons_and_events()
 
-        hogql = "SELECT count() FROM events WHERE event = 'nano_test' AND timestamp >= toDateTime64('2024-03-01 12:00:00.000000500', 9)"
+        hogql = f"SELECT count() FROM (SELECT timestamp AS ts FROM events WHERE event = 'nano_test' AND {where})"
         self._assert_correct_results(hogql, timezone="UTC", expected_count=1)
 
     @parameterized.expand(
