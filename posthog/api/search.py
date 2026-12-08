@@ -31,7 +31,6 @@ from rest_framework.response import Response
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.helpers.full_text_search import build_rank, integer_id_query, process_query
-from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.oauth_provenance import is_sandbox_oauth_request
@@ -192,16 +191,8 @@ def _search_canvases(
     limit: int,
     with_access_levels: bool,
     include_count: bool,
-    viewer: CanvasViewer | None = None,
+    viewer: CanvasViewer,
 ) -> tuple[list[dict[str, Any]], int]:
-    # Without a `viewer` the caller is the access control's user, outside a sandbox.
-    if viewer is None:
-        viewer = CanvasViewer(
-            team_id=resolve_effective_team_id(project_id),
-            user_id=access_control.user.id,
-            sandboxed=False,
-            sandbox_task_id=None,
-        )
     found = search_canvases(project_id=project_id, viewer=viewer, query=query, limit=limit, include_count=include_count)
     results: list[dict[str, Any]] = []
     for hit in found.hits:
@@ -225,8 +216,15 @@ FACADE_SEARCHES: dict[str, FacadeSearch] = {
     DASHBOARD_ENTITY: search_dashboards,
     ACTION_ENTITY: _search_actions,
     WORKFLOW_ENTITY: _search_workflows,
-    CANVAS_ENTITY: _search_canvases,
 }
+
+
+def canvas_facade_search(viewer: CanvasViewer) -> FacadeSearch:
+    """The canvas search for one caller. Canvas visibility depends on who asks and from which sandbox, so
+    canvases are searched only where the caller names its viewer, never through the default `FACADE_SEARCHES`."""
+    return partial(_search_canvases, viewer=viewer)
+
+
 # Actions keep their place between notebooks and cohorts in the entity choices and the counts.
 _UNION_ENTITY_NAMES = [*ENTITY_MAP]
 _DASHBOARD_SLOT = _UNION_ENTITY_NAMES.index("insight") + 1
@@ -298,7 +296,7 @@ class SearchViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             self.project_id,
             self,
             ENTITY_MAP,
-            facade_searches={**FACADE_SEARCHES, CANVAS_ENTITY: partial(_search_canvases, viewer=canvas_viewer)},
+            facade_searches={**FACADE_SEARCHES, CANVAS_ENTITY: canvas_facade_search(canvas_viewer)},
             include_counts=include_counts,
             annotate_access_levels=self.user_access_control,
             counted_entities=_COUNTED_ENTITIES,
@@ -332,7 +330,8 @@ def search_entities(
     defaults to the `entity_map` keys.
     """
     requested_facades = [name for name in facade_searches if name in entities]
-    entities = entities - set(facade_searches)
+    # An entity with no search here, such as canvases without a viewer, contributes no results.
+    entities = (entities - set(facade_searches)) & set(entity_map)
 
     # empty queryset to union things onto it
     counts: dict[str, int | None] = (
@@ -361,9 +360,8 @@ def search_entities(
         if include_counts:
             counts[entity_name] = klass_qs.count()
 
-    # order by rank. Ordering an empty union by a column no member added raises, which only
-    # happens here when facade-searched entities were the only ones requested.
-    if entities or not requested_facades:
+    # order by rank. Ordering an empty union by a column no member added raises.
+    if entities:
         if query:
             # `ts_rank` sums every prefix match, so it has no ceiling an ID match could sit above.
             qs = qs.order_by(F("_id_match").desc(), F("rank").desc())

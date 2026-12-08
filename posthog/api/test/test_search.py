@@ -9,13 +9,22 @@ from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
-from posthog.api.search import ENTITY_MAP, SEARCHABLE_ENTITIES, class_queryset, search_entities
+from posthog.api.search import (
+    CANVAS_ENTITY,
+    ENTITY_MAP,
+    FACADE_SEARCHES,
+    SEARCHABLE_ENTITIES,
+    canvas_facade_search,
+    class_queryset,
+    search_entities,
+)
 from posthog.helpers.full_text_search import build_search_vector, process_query
 from posthog.models import OrganizationMembership, Team, User
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.authorization.backend.facade.contracts import ObjectIds
 from products.canvas.backend.facade import testing as canvas_testing
+from products.canvas.backend.facade.contracts import CanvasViewer
 from products.canvas.backend.facade.enums import CanvasKind
 from products.cohorts.backend.facade.api import create_empty_static_cohort
 from products.dashboards.backend.models.dashboard import Dashboard
@@ -474,6 +483,8 @@ class TestSearch(APIBaseTest):
         mock_view.user_access_control.team = self.team
         mock_view.user_access_control.user = self.user
         mock_view.user_access_control.filter_queryset_by_access_level = lambda qs: qs
+        viewer = CanvasViewer(team_id=self.team.id, user_id=self.user.id, sandboxed=False, sandbox_task_id=None)
+        facade_searches = {**FACADE_SEARCHES, CANVAS_ENTITY: canvas_facade_search(viewer)}
 
         with CaptureQueriesContext(connection) as ctx_with:
             search_entities(
@@ -483,6 +494,7 @@ class TestSearch(APIBaseTest):
                 view=mock_view,
                 entity_map=ENTITY_MAP,
                 include_counts=True,
+                facade_searches=facade_searches,
             )
 
         with CaptureQueriesContext(connection) as ctx_without:
@@ -493,12 +505,32 @@ class TestSearch(APIBaseTest):
                 view=mock_view,
                 entity_map=ENTITY_MAP,
                 include_counts=False,
+                facade_searches=facade_searches,
             )
 
         assert len(ctx_with) - len(ctx_without) >= 13
         # One query for the unioned entities, and one each for the actions, dashboards, workflows and canvases merged in through their facades.
-        # The canvas search also resolves the project's canonical team twice: once for its viewer and once to check its scope.
-        assert len(ctx_without) == 7
+        # The canvas search also resolves the project's canonical team to check its scope.
+        assert len(ctx_without) == 6
+
+    def test_default_facade_searches_leave_canvases_out(self):
+        channel = tasks_testing.create_channel(team_id=self.team.id, name="shared", created_by_id=self.user.id)
+        canvas_testing.create_canvas(
+            team_id=self.team.id, channel_id=channel, name="Revenue board", created_by_id=self.user.id
+        )
+        mock_view = Mock()
+        mock_view.user_access_control.user = self.user
+
+        results, counts, _ = search_entities(
+            entities={CANVAS_ENTITY},
+            query="revenue",
+            project_id=self.team.project_id,
+            view=mock_view,
+            entity_map=ENTITY_MAP,
+        )
+
+        assert results == []
+        assert counts is not None and counts.get(CANVAS_ENTITY) is None
 
     def test_search_entities_returns_total_count(self):
         for i in range(5):
