@@ -592,6 +592,37 @@ describe('emailTemplaterLogic', () => {
             editor.destroy()
         })
 
+        it.each(['<p>z</p></p <!--x>', '<!x <!--x>'])(
+            "keeps a destination email's Outlook block escaped when the email check read it as part of %s",
+            async (before) => {
+                const onChange = jest.fn()
+                const { editor } = await mountDocumentEditor(
+                    { html: '<p>Old</p>', text: 'Old' },
+                    onChange,
+                    'inline',
+                    'email'
+                )
+
+                editor.commands.setContent({
+                    type: 'doc',
+                    content: [
+                        {
+                            type: 'emailHtml',
+                            attrs: {
+                                html: `${before}<!--[if mso]><a href="{person.properties.url}">y</a><![endif]-->`,
+                            },
+                        },
+                    ],
+                })
+                await logic.asyncActions.flushPendingDesignEdit()
+
+                expect(onChange.mock.lastCall[0].html).toContain(
+                    '<!--[if mso]><a href="\\{person.properties.url}">y</a><![endif]-->'
+                )
+                editor.destroy()
+            }
+        )
+
         it('keeps the html when the plain text tab is edited, and keeps that text on later edits', async () => {
             const onChange = jest.fn()
             const { editor } = await mountDocumentEditor({ html: '<p>Old</p>', text: 'Old' }, onChange)

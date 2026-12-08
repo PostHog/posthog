@@ -393,20 +393,7 @@ function conditionalHtml(comment: string): RegExpMatchArray | null {
     return conditional && !PARSER_DEPENDENT_MARKUP.test(conditional[2]) ? conditional : null
 }
 
-/**
- * Applies `map` to a comment's text when a Hog template must not read variables in it. The html of a conditional comment
- * is left alone, because `withCheckedHogUrls` checks it like the rest of the email.
- */
-export function mapCommentCode(comment: string, map: (code: string) => string): string {
-    return conditionalHtml(comment) ? comment : map(comment)
-}
-
-/**
- * A variable's value is written into the email as it is, so an attribute that holds one could end early or, for a url,
- * point anywhere. The send checks each such value once it's filled in, and leaves the attribute empty when it isn't
- * safe. Text between tags is left alone.
- */
-export function withCheckedHogUrls(html: string): string {
+function checkedHtml(html: string, checkedComments: string[]): string {
     let out = ''
     let i = 0
     while (i < html.length) {
@@ -419,6 +406,9 @@ export function withCheckedHogUrls(html: string): string {
         if (html.startsWith('<!--', open)) {
             const { textEnd, end } = commentEnd(html, open)
             const conditional = conditionalHtml(html.slice(open + 4, textEnd))
+            if (conditional) {
+                checkedComments.push(html.slice(open + 4, textEnd))
+            }
             out += conditional
                 ? `<!--${conditional[1]}${withCheckedHogUrls(conditional[2])}${conditional[3]}${html.slice(textEnd, end)}`
                 : html.slice(open, end)
@@ -433,4 +423,23 @@ export function withCheckedHogUrls(html: string): string {
         }
     }
     return out
+}
+
+/**
+ * A variable's value is written into the email as it is, so an attribute that holds one could end early or, for a url,
+ * point anywhere. The send checks each such value once it's filled in, and leaves the attribute empty when it isn't
+ * safe. Text between tags is left alone.
+ */
+export function withCheckedHogUrls(html: string): string {
+    return checkedHtml(html, [])
+}
+
+/**
+ * The text of each comment in `html` that `withCheckedHogUrls` checks as Outlook html. Every other comment is only
+ * copied, so its variables must not be sent.
+ */
+export function checkedConditionalComments(html: string): string[] {
+    const checkedComments: string[] = []
+    checkedHtml(html, checkedComments)
+    return checkedComments
 }

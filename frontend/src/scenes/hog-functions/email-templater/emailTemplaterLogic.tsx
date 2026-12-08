@@ -46,7 +46,7 @@ import {
 } from 'products/workflows/frontend/EmailDocumentEditor/emailDocument'
 import {
     type EmailVariableSyntax,
-    mapCommentCode,
+    checkedConditionalComments,
 } from 'products/workflows/frontend/EmailDocumentEditor/emailVariables'
 import type { EmailDocumentConversion } from 'products/workflows/frontend/EmailDocumentEditor/unlayerToEmailDocument'
 import { NEW_TEMPLATE } from 'products/workflows/frontend/TemplateLibrary/constants'
@@ -1744,6 +1744,9 @@ function escapeHTMLStringCurlies(htmlString: string): string {
 function mapHogCodeText(htmlString: string, map: (text: string) => string): string {
     const parser = new DOMParser()
     const doc = parser.parseFromString(htmlString, 'text/html')
+    // A browser can find a comment the email check read as part of something else, so only a comment the check itself
+    // checked keeps its variables.
+    const checkedComments = checkedConditionalComments(htmlString)
 
     function processNode(node: Node): void {
         if (node.nodeType === Node.ELEMENT_NODE) {
@@ -1755,12 +1758,17 @@ function mapHogCodeText(htmlString: string, map: (text: string) => string): stri
             }
         } else if (node.nodeType === Node.COMMENT_NODE) {
             const comment = node as Comment
-            comment.nodeValue = mapCommentCode(comment.nodeValue || '', map)
+            const checked = checkedComments.indexOf(comment.nodeValue || '')
+            if (checked === -1) {
+                comment.nodeValue = map(comment.nodeValue || '')
+            } else {
+                checkedComments.splice(checked, 1)
+            }
         }
     }
 
-    processNode(doc.head)
-    processNode(doc.body)
+    // A comment before <html> or after </body> sits outside the head and the body.
+    Array.from(doc.childNodes).forEach(processNode)
 
     const serializer = new XMLSerializer()
     return serializer.serializeToString(doc)
