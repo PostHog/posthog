@@ -117,6 +117,15 @@ class TestBroadcastABTestSweep(BaseTest):
                 "test",
             ),
             (
+                # The resolver is gone, so nothing would send the held members.
+                "resolver_gone",
+                {"ab_test_pilot_ended_at": NOW - timedelta(hours=5), "ab_test_decision": {"arm": "test"}},
+                True,
+                None,
+                {"ended": True, "arm": "test", "status": "failed"},
+                "test",
+            ),
+            (
                 "cancelled",
                 {"ab_test_pilot_ended_at": NOW - timedelta(hours=5), "status": "cancelled"},
                 True,
@@ -143,10 +152,12 @@ class TestBroadcastABTestSweep(BaseTest):
             **{"status": "active", "ab_test_pilot_enqueued_at": NOW - timedelta(hours=1), **fields},
         )
         counts = BatchRunSendCounts(started=10, finished=10 if settled else 5, errored=0)
+        resumed = MagicMock(status_code=200)
+        resumed.json.return_value = {"outcome": "job_missing" if _name == "resolver_gone" else "resumed"}
         with (
             patch(f"{JUDGE}.fetch_batch_run_send_counts", return_value=counts),
             patch(f"{JUDGE}.read_ab_test", side_effect=[read] if not isinstance(read, Exception) else read),
-            patch(f"{JUDGE}.resume_hog_flow_batch_job", return_value=MagicMock(status_code=200)) as resume,
+            patch(f"{JUDGE}.resume_hog_flow_batch_job", return_value=resumed) as resume,
             patch(f"{JUDGE}._end_experiment") as end_experiment,
         ):
             sweep_broadcast_ab_tests(NOW)
@@ -156,6 +167,7 @@ class TestBroadcastABTestSweep(BaseTest):
         assert (job.ab_test_pilot_ended_at is not None) == bool(expected.get("ended"))
         assert (decision.get("arm"), decision.get("reason")) == (expected.get("arm"), expected.get("reason"))
         assert bool(decision.get("released_at")) == bool(expected.get("released"))
+        assert job.status == expected.get("status", fields.get("status", "active"))
         assert [c.args[1] for c in end_experiment.call_args_list] == (
             [expected["experiment"]] if "experiment" in expected else []
         )

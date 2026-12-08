@@ -145,6 +145,12 @@ def _step(job: HogFlowBatchJob, now: datetime) -> None:
             job.team_id, str(job.hog_flow_id), str(job.id), release_arm=job.ab_test_decision["arm"]
         )
         response.raise_for_status()
+        outcome = response.json().get("outcome")
+        if outcome not in ("resumed", "already_resumed"):
+            # The resolver is gone, so nothing would send the held members.
+            logger.error("broadcast_ab_test_release_lost", batch_job_id=str(job.id), outcome=outcome)
+            _write_once(job, Q(), status=HogFlowBatchJobState.FAILED)
+            return
         released = {**job.ab_test_decision, "released_at": now.isoformat()}
         _write_once(job, Q(ab_test_decision=job.ab_test_decision), ab_test_decision=released)
 
