@@ -1,0 +1,9 @@
+{
+    "repository": "https://github.com/PostHog/sdk-specs",
+    "commit": "a9414d852ab29da0b6b32b4a5e81a4958ebece2b",
+    "path": "acceptance/private",
+    "spec": "openspec/specs/identity-resolution/spec.md",
+    "files": {
+        "identity-resolution.examples.json": "64f42df38f734d95d13ce4b04d72da5658266695726c906a395691b6fd6d5c8f"
+    }
+}
