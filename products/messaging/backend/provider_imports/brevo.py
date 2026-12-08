@@ -777,6 +777,9 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     read = 0
     for page in client.pages("/contacts", "contacts", limit=CONTACTS_PAGE_SIZE):
         read += len(page.items)
+        # A contact without a usable address never reaches the collector's limit, so every contact read counts here.
+        if read > MAX_CONTACT_MEMBERSHIPS:
+            raise ImportTooLarge(TOO_MANY_CONTACTS_MESSAGE)
         for contact in page.items:
             properties = contact_properties(contact, attributes)
             for blocklist, attribute in _BLOCKED_CHANNEL_NUMBERS.items():

@@ -359,7 +359,7 @@ class TestBrevoImport(BaseTest):
 
     @parameterized.expand(
         [
-            ("redirect", 302, {"message": "Moved"}, None, "Brevo returned HTTP 302."),
+            ("redirect", 302, {"message": "Moved"}, None, "Couldn't reach Brevo (EgressRedirectRefused)."),
             ("count_without_records", 200, {"count": 3}, None, "Brevo sent no records for /smtp/templates"),
             ("too_large", None, None, 2000, "Brevo's response for /smtp/templates is larger than one import takes."),
         ]
@@ -590,6 +590,19 @@ class TestBrevoImport(BaseTest):
         assert run.progress[step]["status"] == "failed"
         assert not self._opt_outs()
         assert not MessageCategory.objects.filter(team_id=self.team.id).exists()
+
+    def test_contacts_without_a_usable_address_still_count_toward_the_contact_limit(self) -> None:
+        # Room for every contact in the fixture and its list memberships, but not for the unusable ones added below.
+        limit = 2 * len(self.fake.data["contacts"])
+        self._patch("products.messaging.backend.provider_imports.brevo.MAX_CONTACT_MEMBERSHIPS", limit)
+        self.fake.data["contacts"].extend(
+            {"id": 90_000 + index, "email": "not an address", "listIds": [], "attributes": {}} for index in range(limit)
+        )
+
+        run = self._run(["blocked_contacts", "opt_outs", "contacts"])
+
+        assert run.progress["contacts"]["status"] == "failed"
+        assert "more contacts" in run.progress["contacts"]["last_error"]
 
     def test_a_copy_of_the_global_bounce_list_becomes_the_teams_own_block(self) -> None:
         MessageSuppression.objects.for_team(self.team.id).create(
