@@ -104,10 +104,22 @@ describe('customSourceManifestBuilderLogic', () => {
             expect(logic.values.showBuilder).toBe(true)
         })
 
-        it('mirrors the saved manifest into the outer form on mount', () => {
+        it('asks for the credentials again only while the saved manifest is changed', () => {
+            expect(logic.values.credentialsRequired).toBe(false)
+            logic.actions.updateState({ base_url: 'https://other.example.com' })
+            expect(logic.values.credentialsRequired).toBe(true)
+            logic.actions.updateState({ base_url: 'https://saved.example.com' })
+            expect(logic.values.credentialsRequired).toBe(false)
+            logic.actions.updateState({ base_url: 'https://other.example.com', auth_type: 'none' })
+            expect(logic.values.credentialsRequired).toBe(false)
+        })
+
+        it('sends the saved manifest back unchanged until the user edits it', () => {
+            expect(pushedFields(setValue)['payload.manifest_json']).toBe(savedManifest)
+            logic.actions.updateState({ base_url: 'https://other.example.com' })
             const pushed = pushedFields(setValue)
             expect(JSON.parse(pushed['payload.manifest_json'] as string).client.base_url).toBe(
-                'https://saved.example.com'
+                'https://other.example.com'
             )
         })
     })

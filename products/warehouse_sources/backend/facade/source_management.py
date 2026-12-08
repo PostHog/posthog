@@ -124,7 +124,6 @@ _LAZY = {
     "PREVIEW_DEFAULT_ROWS": "sources.custom.source",
     "PREVIEW_MAX_ROWS": "sources.custom.source",
     "CustomSource": "sources.custom.source",
-    "manifest_request_hosts": "sources.custom.source",
     "CustomSourceConfig": "sources.generated_configs.custom",
     "GithubSource": "sources.github.source",
     "GithubSourceConfig": "sources.generated_configs.github",

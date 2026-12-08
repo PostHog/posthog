@@ -7,7 +7,7 @@ import inspect
 import graphlib
 from collections.abc import Callable
 from datetime import date
-from typing import Any, Literal, NamedTuple, Optional, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, cast
 from urllib.parse import parse_qsl, quote, quote_plus, urlparse, urlsplit, urlunsplit
 
 from django.db import IntegrityError
@@ -84,6 +84,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.custom import CustomSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 from products.warehouse_sources.backend.types import ExternalDataSourceType, IncrementalField, IncrementalFieldType
+
+if TYPE_CHECKING:
+    from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 
 # Credential keys that must NOT appear inline in the manifest — they belong in
 # the dedicated secret `auth_*` config fields so the API layer can redact them.
@@ -689,7 +692,7 @@ def validate_manifest_urls(manifest: dict[str, Any], team_id: int) -> tuple[bool
     # client_secret. Vet it like base_url: https-on-Cloud + internal-host rejection.
     # Defense-in-depth (Smokescreen already guards egress); the load-bearing control
     # against repointing token_url to exfiltrate the secret is the re-entry gate, which
-    # sees token_url via manifest_request_hosts (same extraction, shared helper).
+    # needs the secret re-entered on any manifest change.
     token_url = _manifest_oauth2_token_url(manifest.get("client"))
     if token_url is not None:
         ok, err = _check_url(token_url, team_id)
@@ -812,13 +815,7 @@ def _endpoint_request_url(base_url: str, endpoint: Any, default_params: dict[str
 
 def _manifest_oauth2_token_url(client: Any) -> str | None:
     """The oauth2 ``token_url`` for a parsed manifest's ``client``, or ``None`` if absent /
-    non-oauth2 / non-string.
-
-    Single source for the two places that must agree on it — :func:`validate_manifest_urls`
-    (vets the host) and :func:`manifest_request_hosts` (feeds the credential re-entry gate).
-    Keeping them in lockstep matters for security: if the re-entry gate ever stopped tracking
-    ``token_url`` while the URL vetting still did, an editor could repoint it past the gate.
-    """
+    non-oauth2 / non-string."""
     auth = client.get("auth") if isinstance(client, dict) else None
     if isinstance(auth, dict) and auth.get("type") == "oauth2":
         token_url = auth.get("token_url")
@@ -827,40 +824,19 @@ def _manifest_oauth2_token_url(client: Any) -> str | None:
     return None
 
 
-def manifest_request_hosts(manifest_json: Any) -> frozenset[str]:
-    """Hostnames a stored manifest will send requests — and the credential — to.
+_AUTH_SECRET_FIELDS: dict[str, frozenset[str]] = {
+    "bearer": frozenset({"auth_token"}),
+    "api_key": frozenset({"auth_api_key"}),
+    "http_basic": frozenset({"auth_password"}),
+    "oauth2": frozenset({"auth_oauth2_client_secret", "auth_oauth2_refresh_token"}),
+}
 
-    Lets the API layer detect when an update retargets the source at a new host
-    so it can require the credential to be re-entered: an editor who can't read
-    the stored secret must not be able to redirect it to a server they control.
-    Returns an empty set for anything unparseable — the caller treats "no hosts"
-    as "nothing new", and a malformed manifest is rejected elsewhere.
 
-    Accepts both a JSON string and an already-parsed object — the same two shapes
-    `_assemble_manifest` takes — so a dict manifest can never slip past the gate as
-    "no hosts". Read-only: the object is inspected in place, never mutated.
-    """
-    manifest = _parsed_manifest(manifest_json)
-    if manifest is None:
-        return frozenset()
-
-    urls = _manifest_data_urls(manifest)
-    # The OAuth2 token endpoint receives the stored client_secret, so it's a request
-    # destination the re-entry gate must track: an editor who can't read the secret
-    # must not be able to repoint token_url at a host they control while keeping the
-    # secret.
-    token_url = _manifest_oauth2_token_url(manifest.get("client"))
-    if token_url is not None:
-        urls.append(token_url)
-
-    hosts: set[str] = set()
-    for url in urls:
-        if _has_ambiguous_authority(url):
-            # Fail closed: a URL whose host depends on the parser counts as a new destination.
-            hosts.add(f"{_AMBIGUOUS_HOST_MARKER}{url}")
-        elif host := _url_hostname(url):
-            hosts.add(host)
-    return frozenset(hosts)
+def _manifest_auth_type(manifest: dict[str, Any] | None) -> str | None:
+    client = manifest.get("client") if manifest is not None else None
+    auth = client.get("auth") if isinstance(client, dict) else None
+    auth_type = auth.get("type") if isinstance(auth, dict) else None
+    return auth_type if isinstance(auth_type, str) else None
 
 
 def _parsed_manifest(manifest_json: Any) -> dict[str, Any] | None:
@@ -882,17 +858,6 @@ def _url_origin(url: str) -> str | None:
     netloc = f"[{host}]" if ":" in host else host
     port = f":{parsed.port}" if parsed.port and parsed.port != {"http": 80, "https": 443}.get(scheme) else ""
     return f"{scheme}://{netloc}{port}"
-
-
-def _manifest_token_endpoint(manifest_json: Any) -> str | None:
-    """The OAuth2 token endpoint as the HTTP client reaches it: origin, path and query."""
-    manifest = _parsed_manifest(manifest_json)
-    token_url = _manifest_oauth2_token_url(manifest.get("client")) if manifest is not None else None
-    origin = _url_origin(token_url) if token_url is not None else None
-    if token_url is None or origin is None:
-        return None
-    parsed = parse_url(token_url.lstrip())
-    return f"{origin}{parsed.path or ''}{'?' + parsed.query if parsed.query else ''}"
 
 
 def _sync_allowed_origins(manifest: dict[str, Any]) -> list[str]:
@@ -945,11 +910,6 @@ def _manifest_data_urls(manifest: dict[str, Any]) -> list[str]:
             if resolved is not None:
                 urls.append(resolved)
     return urls
-
-
-# Prefix for a `manifest_request_hosts` entry that stands in for a URL with no single host.
-# It can't match a real hostname, so the re-entry gate always sees that URL as a new destination.
-_AMBIGUOUS_HOST_MARKER = "ambiguous-url:"
 
 
 def _transport_hostname(url: str) -> str | None:
@@ -1081,33 +1041,30 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # auth_oauth2_* secrets flow into the pinned row during credential validation.
         return ["auth_oauth2_integration_id"]
 
-    def job_inputs_add_connection_host(self, incoming_job_inputs, existing_job_inputs):
-        # The custom source's connection target lives inside the manifest, not a top-level `host`.
-        # A manifest edit that introduces a new request host would send the preserved credential
-        # somewhere it wasn't going before — the same exfiltration risk, so require re-entry.
+    def job_inputs_credentials_to_reenter(
+        self, incoming_job_inputs: dict[str, Any], existing_job_inputs: dict[str, Any]
+    ) -> frozenset[str]:
+        # Only the secrets the new auth type sends count: a secret the source no longer uses can't be re-entered.
         if "manifest_json" not in incoming_job_inputs:
-            return False
-        new_manifest = incoming_job_inputs.get("manifest_json")
-        existing_manifest = existing_job_inputs.get("manifest_json")
-        if manifest_request_hosts(new_manifest) - manifest_request_hosts(existing_manifest):
-            return True
-        # A new port or scheme on a known host is a new destination too.
-        parsed_new, parsed_existing = _parsed_manifest(new_manifest), _parsed_manifest(existing_manifest)
-        new_origins = set(_sync_allowed_origins(parsed_new)) if parsed_new is not None else set()
-        existing_origins = set(_sync_allowed_origins(parsed_existing)) if parsed_existing is not None else set()
-        # The token endpoint receives the client secret, so any change to it counts, even on a known origin.
-        new_token_endpoint = _manifest_token_endpoint(new_manifest)
-        token_moved = new_token_endpoint is not None and new_token_endpoint != _manifest_token_endpoint(
-            existing_manifest
-        )
-        return bool(new_origins - existing_origins) or token_moved
+            return frozenset()
+        new_manifest = _parsed_manifest(incoming_job_inputs.get("manifest_json"))
+        if new_manifest == _parsed_manifest(existing_job_inputs.get("manifest_json")):
+            return frozenset()
+        return _AUTH_SECRET_FIELDS.get(_manifest_auth_type(new_manifest) or "", frozenset())
 
-    def has_preserved_row_backed_credentials(self, source_model, incoming_job_inputs):
+    def has_preserved_row_backed_credentials(
+        self, source_model: "ExternalDataSource", incoming_job_inputs: dict[str, Any]
+    ) -> bool:
         # A row-backed OAuth2 custom source carries no secret in job_inputs — the client secret +
         # tokens live in the bound CustomOAuth2Integration row and are injected at sync time, so the
         # generic preserved-credentials check never sees them. A host change would still redirect the
         # row's injected token, so treat the row's secrets as preserved unless the editor re-entered
         # every one the row holds (adoption on config change replaces them with the typed values).
+        if "manifest_json" in incoming_job_inputs and (
+            _manifest_auth_type(_parsed_manifest(incoming_job_inputs["manifest_json"])) != "oauth2"
+        ):
+            # The row only feeds an oauth2 manifest, so a manifest with another auth type sends none of it.
+            return False
         bound_integration = (
             CustomOAuth2Integration.objects.for_team(source_model.team_id)
             .filter(external_data_source=source_model)

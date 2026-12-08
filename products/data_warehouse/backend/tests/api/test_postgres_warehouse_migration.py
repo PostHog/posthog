@@ -38,7 +38,7 @@ def _stub_source_security_gate(source_mock) -> None:
     returns a truthy MagicMock there, so stub it to the base class's `None`."""
     source_mock.connection_host_fields = []
     source_mock.server_managed_job_input_fields.return_value = []
-    source_mock.job_inputs_add_connection_host.return_value = False
+    source_mock.job_inputs_credentials_to_reenter.return_value = frozenset()
     source_mock.has_preserved_row_backed_credentials.return_value = False
     source_mock.serialize_config.side_effect = lambda config: config.to_dict()
     source_mock.uploaded_file_name.return_value = None

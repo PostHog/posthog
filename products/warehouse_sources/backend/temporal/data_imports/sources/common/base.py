@@ -769,14 +769,14 @@ class _BaseSource(ABC, Generic[ConfigType]):
     # sources are capped; everything else is open. The API enforces this at create.
     max_instances_per_team: int | None = None
 
-    def job_inputs_add_connection_host(
+    def job_inputs_credentials_to_reenter(
         self, incoming_job_inputs: dict[str, Any], existing_job_inputs: dict[str, Any]
-    ) -> bool:
-        """Whether an update introduces a new outbound connection host that isn't a named
-        ``connection_host_fields`` change — e.g. Custom's target lives inside its manifest. When
-        ``True`` the API requires credential re-entry (same exfiltration gate as a host change).
-        Default: no such field."""
-        return False
+    ) -> frozenset[str]:
+        """Secret ``job_inputs`` fields an update must re-supply because it changes where or how
+        they are sent, outside the named ``connection_host_fields``. Custom returns the secrets its
+        manifest sends whenever the manifest changes. The API rejects the update when one of these
+        would be kept rather than re-entered. Default: none."""
+        return frozenset()
 
     def has_preserved_row_backed_credentials(
         self, source_model: "ExternalDataSource", incoming_job_inputs: dict[str, Any]

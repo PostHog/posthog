@@ -4319,7 +4319,6 @@ facade-signature	products.warehouse_sources.backend.facade.source_management	is_
 facade-signature	products.warehouse_sources.backend.facade.source_management	is_history_table_mode	param:cdc_table_mode	builtins.object	1
 facade-signature	products.warehouse_sources.backend.facade.source_management	known_source_key	param:key	builtins.object	1
 facade-signature	products.warehouse_sources.backend.facade.source_management	list_sites	return	typing.Any	1
-facade-signature	products.warehouse_sources.backend.facade.source_management	manifest_request_hosts	param:manifest_json	typing.Any	1
 facade-signature	products.warehouse_sources.backend.facade.source_management	new_history_names_taken	param:source	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	1
 facade-signature	products.warehouse_sources.backend.facade.source_management	new_history_naming	param:source	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	1
 facade-signature	products.warehouse_sources.backend.facade.source_management	new_source_requires_ssl	param:source_config	typing.Any	1

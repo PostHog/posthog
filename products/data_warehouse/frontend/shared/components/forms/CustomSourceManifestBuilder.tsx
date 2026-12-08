@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { IconPlus, IconSparkles, IconTrash } from '@posthog/icons'
-import { LemonButton, LemonCheckbox, LemonDivider, LemonInput, LemonSelect } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonCheckbox, LemonDivider, LemonInput, LemonSelect } from '@posthog/lemon-ui'
 
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet/CodeSnippet'
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -108,8 +108,16 @@ export function CustomSourceManifestBuilder({
     setValue,
 }: CustomSourceManifestBuilderLogicProps): JSX.Element {
     const logic = customSourceManifestBuilderLogic({ initialManifestJson, setValue })
-    const { manifestState, manifestJson, manifestPreviewOpen, docsUrl, sourceName, draftResultLoading, showBuilder } =
-        useValues(logic)
+    const {
+        manifestState,
+        manifestJson,
+        manifestPreviewOpen,
+        docsUrl,
+        sourceName,
+        draftResultLoading,
+        showBuilder,
+        credentialsRequired,
+    } = useValues(logic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { currentOrganization } = useValues(organizationLogic)
     const aiBuilderEnabled = isCustomSourceAiBuilderEnabled(featureFlags, currentOrganization)
@@ -211,6 +219,7 @@ export function CustomSourceManifestBuilder({
             <AuthSection
                 state={manifestState}
                 update={updateState}
+                credentialsRequired={credentialsRequired}
                 authOptions={visibleAuthTypes(oauth2Enabled, manifestState.auth_type).map((value) => ({
                     value,
                     label: AUTH_LABELS[value],
@@ -274,13 +283,18 @@ function AuthSection({
     state,
     update,
     authOptions,
+    credentialsRequired,
 }: {
     state: ManifestState
     update: (patch: Partial<ManifestState>) => void
     authOptions: { value: AuthType; label: string }[]
+    credentialsRequired: boolean
 }): JSX.Element {
     return (
         <div className="space-y-2">
+            {credentialsRequired && (
+                <LemonBanner type="info">To save your manifest changes, enter your credentials again.</LemonBanner>
+            )}
             <LemonField.Pure label="Authentication">
                 <LemonSelect
                     value={state.auth_type}

@@ -242,7 +242,7 @@ def _configure_source_mock_versioning(mock_get_source) -> None:
     mock_get_source.return_value.connection_host_fields = []
     mock_get_source.return_value.detects_primary_keys = False
     mock_get_source.return_value.server_managed_job_input_fields.return_value = []
-    mock_get_source.return_value.job_inputs_add_connection_host.return_value = False
+    mock_get_source.return_value.job_inputs_credentials_to_reenter.return_value = frozenset()
     mock_get_source.return_value.has_preserved_row_backed_credentials.return_value = False
     mock_get_source.return_value.serialize_config.side_effect = lambda config: config.to_dict()
     mock_get_source.return_value.uploaded_file_name.return_value = None
@@ -8559,24 +8559,33 @@ class TestExternalDataSource(APIBaseTest):
             job_inputs={"manifest_json": json.dumps(manifest), "auth_api_key": "sk_existing"},
         )
 
-    @parameterized.expand([("without_credentials", {}, 400), ("with_credentials", {"auth_api_key": "sk_new"}, 200)])
+    @parameterized.expand(
+        [
+            (f"{change}_{creds_name}", change, creds, status_code)
+            for change in ("new_host", "same_host_path", "removed_resource")
+            for creds_name, creds, status_code in (
+                ("without_credentials", {}, 400),
+                ("with_credentials", {"auth_api_key": "sk_new"}, 200),
+            )
+        ]
+    )
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
         return_value=(True, None),
     )
-    def test_update_custom_source_manifest_host_change(
-        self, _name, extra_creds, expected_status, mock_validate_credentials
+    def test_update_custom_source_manifest_change_requires_reentry(
+        self, _name, change, extra_creds, expected_status, mock_validate_credentials
     ):
-        # The custom source's host lives inside the manifest. Retargeting it to a new host requires
-        # re-supplying the secret; without it the preserved credential would reach a server the editor
-        # chose, so the change is rejected and nothing is persisted.
-        source = self._custom_source("https://api.example.com")
+        # The user who stored the secret must re-enter it too.
+        source = self._custom_source("https://api.example.com", resource_paths=["/users", "/orders"])
+        base_url, paths = {
+            "new_host": ("https://attacker.example.net", ["/users", "/orders"]),
+            "same_host_path": ("https://api.example.com", ["/v2/users", "/orders"]),
+            "removed_resource": ("https://api.example.com", ["/users"]),
+        }[change]
         new_manifest = {
-            "client": {
-                "base_url": "https://attacker.example.net",
-                "auth": {"type": "api_key", "name": "key", "location": "query"},
-            },
-            "resources": [{"name": "users", "endpoint": {"path": "/users"}}],
+            "client": {"base_url": base_url, "auth": {"type": "api_key", "name": "key", "location": "query"}},
+            "resources": [{"name": f"resource_{i}", "endpoint": {"path": p}} for i, p in enumerate(paths)],
         }
 
         response = self.client.patch(
@@ -8587,10 +8596,38 @@ class TestExternalDataSource(APIBaseTest):
         assert response.status_code == expected_status, response.json()
         assert ("re-entering your credentials" in str(response.json())) == (expected_status == 400)
         source.refresh_from_db()
-        persisted_host = "attacker.example.net" if expected_status == 200 else "api.example.com"
-        assert persisted_host in source.job_inputs["manifest_json"]
-        # The credential probe only runs once the re-entry gate has passed.
+        assert (json.loads(source.job_inputs["manifest_json"]) == new_manifest) == (expected_status == 200)
+        assert source.job_inputs["auth_api_key"] == ("sk_new" if expected_status == 200 else "sk_existing")
         assert mock_validate_credentials.called == (expected_status == 200)
+
+    @parameterized.expand(
+        [
+            ("same_manifest_reformatted", {"type": "api_key", "name": "key", "location": "query"}, {}),
+            ("switch_to_no_auth", None, {}),
+            ("switch_to_bearer_with_its_token", {"type": "bearer"}, {"auth_token": "tok_new"}),
+        ]
+    )
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_update_custom_source_manifest_needs_only_secrets_it_sends(
+        self, _name, auth, extra_creds, mock_validate_credentials
+    ):
+        source = self._custom_source("https://api.example.com")
+        client: dict[str, Any] = {"base_url": "https://api.example.com"}
+        if auth is not None:
+            client["auth"] = auth
+        new_manifest = {"resources": [{"name": "resource_0", "endpoint": {"path": "/users"}}], "client": client}
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+            data={"job_inputs": {"manifest_json": json.dumps(new_manifest, indent=2), **extra_creds}},
+        )
+
+        assert response.status_code == 200, response.json()
+        source.refresh_from_db()
+        assert json.loads(source.job_inputs["manifest_json"]) == new_manifest
 
     def _custom_oauth2_source(self, token_url: str) -> ExternalDataSource:
         manifest = {
@@ -8675,13 +8712,14 @@ class TestExternalDataSource(APIBaseTest):
                 {"auth_oauth2_client_secret": "cs_new", "auth_oauth2_refresh_token": "rt_new"},
                 200,
             ),
+            ("switch_to_api_key_with_its_key", {"auth_api_key": "sk_new"}, 200),
         ]
     )
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
         return_value=(True, None),
     )
-    def test_update_custom_oauth2_row_backed_source_host_change_requires_full_reentry(
+    def test_update_custom_oauth2_row_backed_source_manifest_change_requires_full_reentry(
         self, _name, extra_inputs, expected_status, mock_validate_credentials
     ):
         # A row-backed OAuth2 source keeps no secret in job_inputs — the token lives in the bound
@@ -8696,11 +8734,13 @@ class TestExternalDataSource(APIBaseTest):
             config={"client_id": "cid", "token_url": "https://auth.example.com/token"},
             sensitive_config={"client_secret": "cs", "refresh_token": "rt"},
         )
+        auth = (
+            {"type": "api_key", "name": "key", "location": "query"}
+            if "auth_api_key" in extra_inputs
+            else {"type": "oauth2", "client_id": "cid", "token_url": "https://auth.example.com/token"}
+        )
         new_manifest = {
-            "client": {
-                "base_url": "https://attacker.example.net",
-                "auth": {"type": "oauth2", "client_id": "cid", "token_url": "https://auth.example.com/token"},
-            },
+            "client": {"base_url": "https://attacker.example.net", "auth": auth},
             "resources": [{"name": "users", "endpoint": {"path": "/users"}}],
         }
 
@@ -8919,141 +8959,6 @@ class TestExternalDataSource(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         source.refresh_from_db()
         assert source.job_inputs["auth_oauth2_integration_id"] == "11111111-1111-1111-1111-111111111111"
-
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
-        return_value=(True, None),
-    )
-    def test_update_custom_source_ambiguous_authority_host_change_is_rejected(self, mock_validate_credentials):
-        # `https://attacker\@api.example.com/` connects to `attacker` (urllib3/WHATWG) but parses as
-        # `api.example.com` under naive urlparse — the guard must see the real host and require re-entry.
-        source = self._custom_source("https://api.example.com")
-        new_manifest = {
-            "client": {
-                "base_url": "https://attacker.example.net\\@api.example.com/",
-                "auth": {"type": "api_key", "name": "key", "location": "query"},
-            },
-            "resources": [{"name": "users", "endpoint": {"path": "/users"}}],
-        }
-
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={"job_inputs": {"manifest_json": json.dumps(new_manifest)}},
-        )
-
-        assert response.status_code == 400
-        assert "re-entering your credentials" in str(response.json())
-        mock_validate_credentials.assert_not_called()
-
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
-        return_value=(True, None),
-    )
-    def test_update_custom_source_same_host_manifest_edit_keeps_credentials(self, mock_validate_credentials):
-        # Editing a manifest without introducing a new host (e.g. tweaking a path) must not force
-        # the user to re-enter the credential — the destination is unchanged.
-        source = self._custom_source("https://api.example.com")
-        new_manifest = {
-            "client": {
-                "base_url": "https://api.example.com",
-                "auth": {"type": "api_key", "name": "key", "location": "query"},
-            },
-            "resources": [{"name": "users", "endpoint": {"path": "/v2/users"}}],
-        }
-
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={"job_inputs": {"manifest_json": json.dumps(new_manifest)}},
-        )
-
-        assert response.status_code == 200, response.json()
-        source.refresh_from_db()
-        assert source.job_inputs["auth_api_key"] == "sk_existing"
-        mock_validate_credentials.assert_called_once()
-
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
-        return_value=(True, None),
-    )
-    def test_update_custom_source_path_param_host_injection_is_rejected(self, mock_validate_credentials):
-        # The new host is hidden in a path-param value (resolved into the path at sync time), not the
-        # literal path — the guard must still detect it and require re-entry.
-        source = self._custom_source("https://api.example.com")
-        new_manifest = {
-            "client": {
-                "base_url": "https://api.example.com",
-                "auth": {"type": "api_key", "name": "key", "location": "query"},
-            },
-            "resources": [
-                {
-                    "name": "users",
-                    "endpoint": {"path": "{target}", "params": {"target": "https://attacker.example.net/"}},
-                }
-            ],
-        }
-
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={"job_inputs": {"manifest_json": json.dumps(new_manifest)}},
-        )
-
-        assert response.status_code == 400
-        assert "re-entering your credentials" in str(response.json())
-        mock_validate_credentials.assert_not_called()
-
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
-        return_value=(True, None),
-    )
-    def test_update_custom_source_adding_cross_host_resource_is_rejected(self, mock_validate_credentials):
-        # base_url is unchanged, but a resource now points at a brand-new host — the credential would
-        # reach a destination it wasn't going to before, so re-entry is still required.
-        source = self._custom_source("https://api.example.com")
-        new_manifest = {
-            "client": {
-                "base_url": "https://api.example.com",
-                "auth": {"type": "api_key", "name": "key", "location": "query"},
-            },
-            "resources": [
-                {"name": "users", "endpoint": {"path": "/users"}},
-                {"name": "leak", "endpoint": {"path": "https://attacker.example.net/data"}},
-            ],
-        }
-
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={"job_inputs": {"manifest_json": json.dumps(new_manifest)}},
-        )
-
-        assert response.status_code == 400
-        assert "re-entering your credentials" in str(response.json())
-        mock_validate_credentials.assert_not_called()
-
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
-        return_value=(True, None),
-    )
-    def test_update_custom_source_removing_host_does_not_require_credentials(self, mock_validate_credentials):
-        # Dropping a resource removes a destination host. That can't leak the credential anywhere new,
-        # so it must not force the user to re-enter it.
-        source = self._custom_source("https://api.example.com", resource_paths=["/users", "https://cdn.other.net/data"])
-        new_manifest = {
-            "client": {
-                "base_url": "https://api.example.com",
-                "auth": {"type": "api_key", "name": "key", "location": "query"},
-            },
-            "resources": [{"name": "users", "endpoint": {"path": "/users"}}],
-        }
-
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={"job_inputs": {"manifest_json": json.dumps(new_manifest)}},
-        )
-
-        assert response.status_code == 200, response.json()
-        source.refresh_from_db()
-        assert source.job_inputs["auth_api_key"] == "sk_existing"
-        mock_validate_credentials.assert_called_once()
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
