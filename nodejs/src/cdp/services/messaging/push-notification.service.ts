@@ -20,6 +20,7 @@ import { EncryptedFields } from '../../utils/encryption-utils'
 import { createInvocationResult } from '../../utils/invocation-utils'
 import { hasJwtKeys } from '../../utils/jwt-utils'
 import {
+    DEVICE_SUBSCRIPTION_PREFIX,
     DeviceSubscription,
     NATIVE_PUSH_TEMPLATE_ID,
     deviceBindingKey,
@@ -82,8 +83,6 @@ const deviceBindingLookupUnavailableCounter = new Counter({
 })
 
 const SHADOW_BINDING_LOOKUP_TIMEOUT_MS = 250
-
-const CHANNEL_READ_TIMEOUT_MS = 2_000
 
 async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | 'timeout'> {
     let timer: NodeJS.Timeout | undefined
@@ -480,14 +479,6 @@ export class PushNotificationService {
                 `Could not look up the person for distinct_id: ${params.distinctId.trim()}`
             )
         }
-        const enforcing = this.workflowDeviceBinding.mode === 'enforce' && invocation.state.transactionalPush !== true
-        const channelReads = new Map<number, Promise<IntegrationType | null>>()
-        const readChannel = (id: number): Promise<IntegrationType | null> => {
-            const read =
-                channelReads.get(id) ?? (enforcing ? this.readChannelInTime(id) : this.integrationManager.get(id))
-            channelReads.set(id, read)
-            return read
-        }
         let appsRequiringBinding: ReadonlySet<string> = new Set()
         let shadowLookup: Promise<ReadonlySet<string>> | undefined
         const requiredApps = (): Promise<ReadonlySet<string>> => {
@@ -500,12 +491,7 @@ export class PushNotificationService {
         }
         let channelIds = integrationIds
         try {
-            appsRequiringBinding = await this.appsRequiringDeviceBinding(
-                invocation,
-                recipient,
-                integrationIds,
-                readChannel
-            )
+            appsRequiringBinding = await this.appsRequiringDeviceBinding(invocation, recipient)
         } catch (error) {
             if (tries < this.fetchUtils.maxRetries) {
                 return rescheduleBeforeSending(error, DEVICE_BINDING_LOOKUP_FAILED)
@@ -526,7 +512,7 @@ export class PushNotificationService {
                 continue
             }
             try {
-                const integration = await readChannel(integrationId)
+                const integration = await this.integrationManager.get(integrationId)
                 if (!integration || integration.team_id !== invocation.teamId) {
                     throw new Error('Push notification integration not found')
                 }
@@ -818,7 +804,11 @@ export class PushNotificationService {
             if (devices.length > 0) {
                 return devices
             }
-            return enforced ? 'unverified_device' : 'no_token'
+            if (!enforced) {
+                return 'no_token'
+            }
+            const registered = getDevicePushSubscriptionToken(recipient.properties, appIdentifier, this.encryptedFields)
+            return registered !== null ? 'unverified_device' : 'no_token'
         }
         const devices = getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
         if (recipient.properties && devices.length > 0 && (await requiredApps()).has(appIdentifier)) {
@@ -840,34 +830,21 @@ export class PushNotificationService {
 
     private async appsRequiringDeviceBinding(
         invocation: CyclotronJobInvocationHogFunction,
-        recipient: PushRecipient | null,
-        integrationIds: number[],
-        readChannel: (id: number) => Promise<IntegrationType | null>
+        recipient: PushRecipient | null
     ): Promise<ReadonlySet<string>> {
         const policy = this.workflowDeviceBinding
         const properties = recipient?.properties
         if (policy.mode !== 'enforce' || invocation.state.transactionalPush === true || !properties) {
             return new Set()
         }
-        const channels = await Promise.allSettled(integrationIds.map(readChannel))
-        const readableApps = new Set(
-            channels.flatMap((read) => {
-                const channel = read.status === 'fulfilled' ? read.value : null
-                const appIdentifier = channel?.team_id === invocation.teamId ? channelAppIdentifier(channel) : undefined
-                return appIdentifier &&
-                    getDevicePushSubscriptionToken(properties, appIdentifier, this.encryptedFields) !== null
-                    ? [appIdentifier]
-                    : []
-            })
+        const hasSubscription = Object.entries(properties).some(
+            ([key, value]) => key.startsWith(DEVICE_SUBSCRIPTION_PREFIX) && typeof value === 'string' && value !== ''
         )
-        if (readableApps.size === 0) {
+        if (!hasSubscription) {
             return new Set()
         }
         try {
-            const required = await policy.requirements.appsRequiringDeviceBinding(invocation.teamId, {
-                fromPrimary: true,
-            })
-            return new Set([...required].filter((app) => readableApps.has(app)))
+            return await policy.requirements.appsRequiringDeviceBinding(invocation.teamId, { fromPrimary: true })
         } catch (error) {
             deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'enforce', reason: 'error' }).inc()
             logger.warn('⚠️', 'Could not read the device binding requirement of a workflow push', {
@@ -895,14 +872,6 @@ export class PushNotificationService {
             deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'shadow', reason: 'error' }).inc()
         }
         return new Set()
-    }
-
-    private async readChannelInTime(id: number): Promise<IntegrationType | null> {
-        const channel = await withDeadline(this.integrationManager.get(id), CHANNEL_READ_TIMEOUT_MS)
-        if (channel === 'timeout') {
-            throw new Error('Push notification integration took too long to load')
-        }
-        return channel
     }
 
     private skipChannelWithoutDevices(

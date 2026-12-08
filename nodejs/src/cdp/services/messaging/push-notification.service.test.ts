@@ -2557,27 +2557,6 @@ describe('PushNotificationService', () => {
             expect(result.execResult).toEqual({ delivered: 0, skipped: 0, failed: 1 })
         })
 
-        it('in enforce mode, fails a channel whose read stalls and still sends on the ready channel', async () => {
-            const channel = await seedChannel('firebase', { mode: 'required' })
-            const stalled = await seedChannel('apns', { mode: 'required' })
-            ;(integrationManager.get as jest.Mock).mockImplementation((id: number) =>
-                Number(id) === stalled.id ? new Promise(() => {}) : Promise.resolve(channels.get(Number(id)) ?? null)
-            )
-            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
-            try {
-                const sending = serviceIn('enforce').executeSendPushNotification(
-                    sendTo([channel, stalled], everyKindOfDevice())
-                )
-                await jest.advanceTimersByTimeAsync(2_000)
-                const result = await sending
-
-                expect(sentTokens()).toEqual(['verified'])
-                expect(result.execResult).toEqual({ delivered: 1, skipped: 0, failed: 1 })
-            } finally {
-                jest.useRealTimers()
-            }
-        })
-
         it('in enforce mode, applies the requirement of an FCM channel whose project id is stored as a number', async () => {
             const projectNumber = 123456789012
             const app = String(projectNumber)
@@ -2747,20 +2726,15 @@ describe('PushNotificationService', () => {
         it.each([
             [
                 'the person has devices only for another app',
-                'enforce',
-                { [deviceSubscriptionKey('other-app', 'other')]: encryptedFields.encrypt('other') },
-            ],
-            [
-                'the person has devices only for another app',
                 'shadow',
                 { [deviceSubscriptionKey('other-app', 'other')]: encryptedFields.encrypt('other') },
             ],
+            ['the only subscription is null', 'enforce', { [deviceSubscriptionKey('test-project', 'empty')]: null }],
             [
-                'the only subscription cannot be read',
+                'the only subscription is an empty string',
                 'enforce',
-                { [deviceSubscriptionKey('test-project', 'corrupt')]: 'not-an-encrypted-token' },
+                { [deviceSubscriptionKey('test-project', 'empty')]: '' },
             ],
-            ['the only subscription is empty', 'enforce', { [deviceSubscriptionKey('test-project', 'empty')]: null }],
         ] as const)(
             'when %s, %s mode skips as having no device without the requirement lookup',
             async (_case, mode, properties) => {
@@ -2845,18 +2819,19 @@ describe('PushNotificationService', () => {
         )
 
         it.each([
-            ['shadow', 20],
-            ['enforce', 2],
+            ['shadow', 20, 'one verified device'],
+            ['enforce', 1, 'one verified device'],
+            ['enforce', 1, 'no verified device'],
         ] as const)(
-            'in %s mode, decrypts %i tokens for a person with many unbound registrations',
-            async (mode, decrypts) => {
+            'in %s mode, decrypts %i tokens for a person with many unbound registrations and %s',
+            async (mode, decrypts, verified) => {
                 const channel = await seedChannel('firebase', { mode: 'required' })
                 const fields = new CountingEncryptedFields('01234567890123456789012345678901')
                 const unbound = Array.from({ length: 40 }, (_, i) => `unbound-${i}`)
 
                 await serviceIn(mode, undefined, fields).executeSendPushNotification(
                     sendTo(channel, {
-                        ...verifiedDevice('verified', { teamId }),
+                        ...(verified === 'one verified device' ? verifiedDevice('verified', { teamId }) : {}),
                         ...Object.fromEntries(
                             unbound.map((token) => [
                                 deviceSubscriptionKey('test-project', token),
