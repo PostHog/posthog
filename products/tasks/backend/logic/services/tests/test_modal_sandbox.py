@@ -1701,22 +1701,39 @@ class TestModalSandboxAgentServerStartupHelpers:
         return sandbox
 
     @pytest.mark.parametrize(
-        "poll_result,status,expected",
+        "poll_result,status,expected_status,expected_reason",
         [
-            (None, api_pb2.GenericResult.GENERIC_STATUS_UNSPECIFIED, "running"),
-            (RuntimeError("provider unavailable"), api_pb2.GenericResult.GENERIC_STATUS_UNSPECIFIED, "unknown"),
-            (137, api_pb2.GenericResult.GENERIC_STATUS_MEMORY_MANAGER_EVICTION, "memory_manager_eviction"),
-            (0, api_pb2.GenericResult.GENERIC_STATUS_IDLE_TIMEOUT, "idle_timeout"),
+            (None, api_pb2.GenericResult.GENERIC_STATUS_UNSPECIFIED, "running", None),
+            (RuntimeError("provider unavailable"), api_pb2.GenericResult.GENERIC_STATUS_UNSPECIFIED, "unknown", None),
+            (
+                RuntimeError("provider unavailable"),
+                api_pb2.GenericResult.GENERIC_STATUS_TERMINATED,
+                "terminated",
+                "terminated unexpectedly",
+            ),
+            (
+                137,
+                api_pb2.GenericResult.GENERIC_STATUS_MEMORY_MANAGER_EVICTION,
+                "memory_manager_eviction",
+                "its host ran low on memory",
+            ),
+            (137, api_pb2.GenericResult.GENERIC_STATUS_KERNEL_OOM_KILL, "kernel_oom_kill", "ran out of memory"),
+            (137, api_pb2.GenericResult.GENERIC_STATUS_TERMINATED, "terminated", "terminated unexpectedly"),
+            (137, 999, "terminated", "exited with code 137"),
+            (0, api_pb2.GenericResult.GENERIC_STATUS_IDLE_TIMEOUT, "idle_timeout", "exited with code 0"),
         ],
     )
-    def test_exit_status_reads_modal_generic_status(
+    def test_exit_status_and_reason_read_modal_generic_status(
         self,
         poll_result: int | Exception | None,
         status: "api_pb2.GenericResult.GenericStatus.ValueType",
-        expected: str,
+        expected_status: str,
+        expected_reason: str | None,
     ) -> None:
         sandbox = self._make_sandbox()
-        response = api_pb2.SandboxWaitResponse(result=api_pb2.GenericResult(status=status))
+        response = api_pb2.SandboxWaitResponse(
+            result=api_pb2.GenericResult(status=status, exitcode=poll_result if isinstance(poll_result, int) else 0)
+        )
         with patch("modal.sandbox._sandbox.SandboxImplV2.lookup_by_id", new_callable=AsyncMock, return_value=response):
             sandbox._sandbox = ModalSandboxHandle.from_id(
                 "sb-01AAAAAAAAAAAAAAAAAAAAAAAA",
@@ -1728,7 +1745,8 @@ class TestModalSandboxAgentServerStartupHelpers:
             else:
                 poll.return_value = poll_result
 
-            assert sandbox.exit_status() == expected
+            assert sandbox.exit_status() == expected_status
+            assert sandbox.exit_reason() == expected_reason
 
     def test_free_agent_server_port_terminates_existing_process(self):
         sandbox = self._make_sandbox()
