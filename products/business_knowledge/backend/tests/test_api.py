@@ -11,8 +11,11 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
+from posthog.models import OrganizationMembership, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.business_knowledge.backend import logic
 from products.business_knowledge.backend.api.serializers import _derive_scope_globs
 from products.business_knowledge.backend.constants import CLASSIFY_MAX_ATTEMPTS
@@ -843,6 +846,31 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
         assert first["url"] == ""
         assert first["is_generated"] is False
         assert "pricing" in first["content"].lower() or "Pricing" in first["content"]
+
+    @patch("products.business_knowledge.backend.logic.search_knowledge_for_team", return_value=[])
+    def test_single_source_access_does_not_allow_project_search(self, search) -> None:
+        self.organization.available_product_features = [
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        user = User.objects.create_and_join(self.organization, "knowledge-reader@example.com", None)
+        membership = OrganizationMembership.objects.get(user=user, organization=self.organization)
+        source = self._ready_safe_source()
+        create_access_control(team_id=self.team.pk, resource="business_knowledge", access_level="none")
+        create_access_control(
+            team_id=self.team.pk,
+            resource="business_knowledge",
+            resource_id=str(source.pk),
+            access_level="viewer",
+            organization_member_id=membership.pk,
+        )
+        self.client.force_login(user)
+
+        response = self.client.get(self.url, {"query": "lorem"})
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.data
+        search.assert_not_called()
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
     def test_search_honors_limit(self, _embed) -> None:

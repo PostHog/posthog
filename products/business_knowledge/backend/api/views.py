@@ -874,7 +874,11 @@ class KnowledgeDocumentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 {"query": f"Ensure this field has no more than {BK_SEARCH_MAX_QUERY_CHARS} characters."}
             )
         limit = max(1, min(limit, BK_SEARCH_MAX_LIMIT))
-        if not _can_read_knowledge(self, request):
+        if not _can_read_knowledge(
+            self,
+            request,
+            require_resource_access=not isinstance(request.successful_authenticator, ProjectSecretAPIKeyAuthentication),
+        ):
             raise exceptions.PermissionDenied(
                 detail="You need access to business knowledge in this project to search it."
             )
