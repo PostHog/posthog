@@ -547,8 +547,7 @@ def complete_settled_requests(
                     return completed
                 wrapped, cursor = True, None
                 continue
-            with authorization.authorization_session():
-                page_completed, stopped_at = _complete_page(page, now, deadline)
+            page_completed, stopped_at = _complete_page(page, now, deadline)
             completed += page_completed
             if stopped_at is not None:
                 if stopped_at:
@@ -655,7 +654,7 @@ def _ready_to_complete(
 _STEP_ANSWER_BUDGET = RESULT_BYTE_CAP - 512
 
 
-# A page of completions shares one owner's access across that owner's requests.
+# Completions in the same project reuse an owner's rules without sharing them across projects.
 _AccessCache = dict[tuple[int | None, int], "UserAccessControl | None"]
 
 
@@ -828,11 +827,13 @@ def _wake_workflow_step(
 ) -> bool:
     """Wake the workflow step waiting on this request. False leaves the request open for the next tick."""
     try:
+        with authorization.authorization_session():
+            result = step_result(request, progress, access_cache)
         emit_workflow_step_resume(
             team_id=request.team_id,
             origin_key=request.idempotency_key or "",
             status="completed",
-            result=step_result(request, progress, access_cache),
+            result=result,
             raise_on_error=True,
             # A step the worker still holds gets the wake on the next tick, not after seconds of sleeping here.
             retry_delays=(),

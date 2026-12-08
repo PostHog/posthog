@@ -18,10 +18,11 @@ from parameterized import parameterized
 from rest_framework.test import APIClient
 
 from posthog.constants import AvailableFeature
-from posthog.models import OrganizationMembership, ProjectSecretAPIKey, Team
+from posthog.models import OrganizationMembership, ProjectSecretAPIKey, Team, User
 from posthog.models.personal_api_key import hash_key_value
 from posthog.models.utils import generate_random_token_secret
 
+from products.access_control.backend.facade.testing import add_role_member, create_access_control, create_role
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
@@ -492,10 +493,13 @@ class TestCompleteSettledRequests(APIBaseTest):
             model=ScannerModel.GEMINI_3_8_FLASH,
         )
 
-    def _request(self, outcomes: dict[str, str], **fields: Any) -> ReplayObservationRequest:
-        return ReplayObservationRequest.objects.for_team(self.team.id).create(
-            team=self.team,
-            scanner=self.scanner,
+    def _request(
+        self, outcomes: dict[str, str], *, scanner: ReplayScanner | None = None, **fields: Any
+    ) -> ReplayObservationRequest:
+        scanner = scanner or self.scanner
+        return ReplayObservationRequest.objects.for_team(scanner.team_id).create(
+            team_id=scanner.team_id,
+            scanner=scanner,
             session_ids=list(outcomes),
             start_outcomes=[{"session_id": sid, "scan_outcome": outcome} for sid, outcome in outcomes.items()],
             **{"reference": "job-7", "source": "project_secret_api_key", **fields},
@@ -521,6 +525,57 @@ class TestCompleteSettledRequests(APIBaseTest):
             query["sql"]
             for query in queries
             if 'FROM "posthog_user" WHERE' in query["sql"] or 'FROM "posthog_team" WHERE' in query["sql"]
+        ]
+
+    @patch("products.replay_vision.backend.observation_requests.emit_workflow_step_resume")
+    @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
+    def test_the_sweep_loads_each_projects_current_role_grants(self, _produce: MagicMock, resume: MagicMock) -> None:
+        self.organization.available_product_features = [
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        owner = User.objects.create_and_join(self.organization, "workflow-owner@example.com", None)
+        reader_role = create_role(organization_id=self.organization.pk, name="Scanner readers")
+        other_role = create_role(organization_id=self.organization.pk, name="Other members")
+        membership_id = add_role_member(role_id=reader_role, user_id=owner.pk)
+        other_team = Team.objects.create(organization=self.organization)
+        other_scanner = ReplayScanner.objects.create(
+            team=other_team,
+            name="other checkout",
+            scanner_type=ScannerType.MONITOR,
+            scanner_config={"prompt": "did the user check out?"},
+            model=ScannerModel.GEMINI_3_8_FLASH,
+        )
+        for index, scanner in enumerate((self.scanner, other_scanner)):
+            create_access_control(
+                team_id=scanner.team_id, resource="replay_scanner", resource_id=str(scanner.pk), access_level="none"
+            )
+            create_access_control(
+                team_id=scanner.team_id,
+                resource="replay_scanner",
+                resource_id=str(scanner.pk),
+                access_level="viewer",
+                role_id=reader_role,
+            )
+            self._request(
+                {"s1": "skipped_quota"},
+                scanner=scanner,
+                source="workflow",
+                idempotency_key=f"run:step:{index}",
+                created_by=owner,
+            )
+
+        def resume_step(**kwargs: Any) -> None:
+            if kwargs["team_id"] == self.team.pk:
+                owner.role_memberships.filter(pk=membership_id).update(role_id=other_role)
+
+        resume.side_effect = resume_step
+
+        assert complete_settled_requests() == 2
+        assert [(call.kwargs["team_id"], call.kwargs["result"]["state"]) for call in resume.call_args_list] == [
+            (self.team.pk, "skipped"),
+            (other_team.pk, "failed"),
         ]
 
     @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
