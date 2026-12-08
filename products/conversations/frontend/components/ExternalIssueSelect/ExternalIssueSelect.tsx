@@ -25,10 +25,7 @@ function resultKey(result: ExternalIssueSearchResultApi): string {
     return result.url || result.id
 }
 
-/**
- * Searches one integration for an issue to link. A GitHub search also finds pull requests.
- * Works as a LemonField child: value and onChange carry the picked result.
- */
+/** Searches one integration for an issue to link. Works as a LemonField child: value and onChange carry the picked issue. */
 export function ExternalIssueSelect({ integrationId, kind, value, onChange }: ExternalIssueSelectProps): JSX.Element {
     const requiresRepository = kind === 'github'
     const logic = externalIssueSearchLogic({ integrationId, requiresRepository })

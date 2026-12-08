@@ -133,7 +133,6 @@ def gitlab_issue_status(
 
 
 def linear_issue_status(state: LinearIssueState) -> ExternalIssueStatus:
-    # Triage, backlog and unstarted states are all work that nobody has started.
     return ExternalIssueStatus(
         category=_LINEAR_CATEGORIES.get(state.type, ExternalIssueStatusCategory.OPEN), label=state.name
     )
@@ -162,7 +161,6 @@ def _read_github(
             issues.append((reference, (repository, number)))
     # A person looks at the ticket while this runs, so the read is not background work.
     github = GitHubIntegration(integration, source="conversations", priority=Priority.NORMAL)
-    # GitHub says which numbers are pull requests, so the stored type of the link is not read here.
     states = github.issue_and_pull_request_states([issue for _, issue in issues])
     for reference, issue in issues:
         state = states.get(issue)

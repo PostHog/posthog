@@ -617,8 +617,7 @@ class GitHubIntegration(GitHubIntegrationBase):
 
     @staticmethod
     def _issue_search_result(issue: dict[str, Any], repository_name: str, number: int) -> dict[str, Any]:
-        # Matches the shape GitHubIntegration.create_issue stores. A pull request also carries the
-        # resource type, which external_issue_url reads to build a pull request link.
+        # Matches the shape GitHubIntegration.create_issue stores, plus the type that external_issue_url reads.
         external_context: dict[str, Any] = {"repository": repository_name, "number": number}
         if issue.get("pull_request"):
             external_context["resource_type"] = "pull_request"
@@ -646,7 +645,6 @@ class GitHubIntegration(GitHubIntegrationBase):
             return None
 
         issue = response.json()
-        # The issues endpoint also answers for the number of a pull request.
         if issue.get("pull_request") and not include_pull_requests:
             return None
         return self._issue_search_result(issue, repository_name, issue_number)
@@ -682,7 +680,6 @@ class GitHubIntegration(GitHubIntegrationBase):
         # is matched literally instead of rewriting the query, which would fill the result page
         # with foreign matches and hide valid ones.
         search_term = query.replace("\\", " ").replace('"', " ").strip()
-        # Without a type qualifier GitHub matches issues and pull requests.
         q = f'repo:{repo_path} "{search_term}" in:title' if search_term else f"repo:{repo_path}"
         if not include_pull_requests:
             q += " type:issue"

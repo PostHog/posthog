@@ -15,7 +15,6 @@ export function openLinkIssueDialog({
     integration: IssueTrackerIntegration
     onSubmit: (issue: ExternalIssueSearchResultApi) => Promise<void>
 }): void {
-    // Only a GitHub search finds pull requests.
     const linkable = integration.kind === 'github' ? 'issue or pull request' : 'issue'
     LemonDialog.openForm({
         title: `Link ${ISSUE_TRACKER_LABELS[integration.kind]} ${linkable}`,

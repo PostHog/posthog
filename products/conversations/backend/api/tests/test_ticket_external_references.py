@@ -318,12 +318,18 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         )
         self.client.force_login(member)
 
-        with patch.object(GitHubIntegrationBase, "api_request") as github:
+        sent_to_github: list[str] = []
+
+        def fake_github(_self: GitHubIntegrationBase, method: str, path: str, **kwargs: Any) -> MagicMock:
+            sent_to_github.append(path)
+            return MagicMock(status_code=200, json=lambda: {"data": {}})
+
+        with patch.object(GitHubIntegrationBase, "api_request", fake_github):
             response = self.client.get(f"{self._url()}statuses/")
 
         assert response.status_code == 200, response.json()
         assert response.json() == []
-        github.assert_not_called()
+        assert sent_to_github == []
 
     @patch("posthog.models.integration.gitlab.is_url_allowed", return_value=(True, None))
     def test_statuses_survive_a_failing_tracker_and_unreadable_merge_requests(self, _is_url_allowed: MagicMock) -> None:
