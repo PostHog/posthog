@@ -39,7 +39,7 @@ env:
     NPM_CONFIG_FUND: 'false'
     SAMPO_VERSION: 0.17.4
     # The version the flox environment pins for hog, as in ci-hog.yml.
-    BUN_VERSION: 1.4.2
+    BUN_VERSION: 1.4.4
     RELEASE_BRANCH: chore/release-hog
     # Everything that decides what the build job ships: hog, the MCP library and workspace packages it
     # bundles, the product files that library imports or copies in, what picks and installs the

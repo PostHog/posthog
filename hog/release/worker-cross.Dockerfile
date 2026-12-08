@@ -1,7 +1,7 @@
 # The image release/build-worker.sh runs release/build-worker.ts in. Every tool that builds a worker
 # is pinned here or in worker-cross-requirements.txt, so the release workflow and a local run build
 # with the same ones.
-FROM oven/bun:1.4.2@sha256:9114c058aeae42162ee16dd5084b95fe9473970bb6bcb5b232ab1630f0546895 AS bun
+FROM oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS bun
 
 # This image brings rustup. The Rust that builds hog-worker is the one worker/rust-toolchain.toml
 # names, which rustup installs below when the image holds another.
