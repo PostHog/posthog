@@ -27,7 +27,7 @@ from products.messaging.backend.models.message_preferences import (
     MessageRecipientPreference,
     PreferenceStatus,
 )
-from products.messaging.backend.models.message_suppression import SuppressionSource
+from products.messaging.backend.models.message_suppression import MessageSuppression, SuppressionSource
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
 from products.messaging.backend.models.transactional_email_key import lock_team_keys
@@ -113,6 +113,8 @@ MAX_SUPPRESSION_BYTES = 200 * 1024 * 1024
 SUPPRESSION_ENTRY_OVERHEAD_BYTES = 512
 # Unsubscribed contacts one opt-outs run reads, so a cursor that never ends can't page forever.
 MAX_OPT_OUT_CONTACTS = 500_000
+# Suppressed contacts the contacts step asks Mailtrap about. Mailtrap answers 10 suppression lookups a minute.
+MAX_LATE_SUPPRESSION_LOOKUPS = 20
 # Contacts the contacts step reads, invalid ones included, for the same reason.
 MAX_SCANNED_CONTACTS = 500_000
 TOO_MANY_SCANNED_CONTACTS_MESSAGE = (
@@ -716,10 +718,67 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
         )
         for list_id, name in sorted(lists.items(), key=lambda item: item[1].lower())
     ]
+    late = _late_unsubscribes(
+        client, context.team_id, [row["email"] for row in contacts.everyone if row["email"].lower() in non_members]
+    )
     yield ImportPage(
         processed=read,
-        save=partial(save_contact_lists, context, everyone, contact_lists, contacts.other_spellings),
+        save=partial(_save_contacts, context, everyone, contact_lists, contacts.other_spellings, late),
     )
+
+
+@frozen
+class _LateUnsubscribes:
+    opt_outs: dict[str, list[str]]
+    # Suppressed contacts past the lookup limit, left out of every cohort without an opt-out.
+    unchecked: int
+
+
+def _late_unsubscribes(client: MailtrapClient, team_id: int, emails: list[str]) -> _LateUnsubscribes:
+    """Opt-outs for contacts Mailtrap suppressed for an unsubscribe after the opt-out steps read its list. A contact's
+    status doesn't say why it's suppressed, so each address PostHog knows nothing about is looked up, up to a limit,
+    because Mailtrap answers 10 suppression lookups a minute."""
+    lowered = [email.lower() for email in emails]
+    known = set(
+        MessageSuppression.objects.for_team(team_id, canonical=True)
+        .filter(identifier__in=lowered)
+        .values_list("identifier", flat=True)
+    ) | set(
+        MessageRecipientPreference.objects.filter(team_id=team_id)
+        .annotate(normalized=Lower("identifier"))
+        .filter(normalized__in=lowered)
+        .filter(**{f"preferences__{ALL_MESSAGE_PREFERENCE_CATEGORY_ID}": PreferenceStatus.OPTED_OUT})
+        .values_list("normalized", flat=True)
+    )
+    unknown = [email for email in emails if email.lower() not in known]
+    opt_outs = {
+        email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
+        for email in unknown[:MAX_LATE_SUPPRESSION_LOOKUPS]
+        if any(
+            str(row.get("type") or "").strip().lower() == _UNSUBSCRIBED
+            for row in client.rows("/api/suppressions", {"email": email})
+        )
+    }
+    return _LateUnsubscribes(opt_outs=opt_outs, unchecked=max(0, len(unknown) - MAX_LATE_SUPPRESSION_LOOKUPS))
+
+
+def _save_contacts(
+    context: ImportContext,
+    everyone: ContactList,
+    lists: list[ContactList],
+    other_spellings: Sequence[str],
+    late: _LateUnsubscribes,
+) -> SavedPage:
+    saved = save_contact_lists(context, everyone, lists, other_spellings, opt_outs=late.opt_outs)
+    if not late.unchecked:
+        return saved
+    contacts = "contact" if late.unchecked == 1 else "contacts"
+    warning = (
+        f"{late.unchecked:,} {contacts} left Mailtrap after the opt-out steps ran, more than one import checks. They're "
+        "left out of every cohort. Import again with Suppressions and Unsubscribed contacts selected to bring their "
+        "opt-outs over."
+    )
+    return replace(saved, warnings=(*saved.warnings, warning))
 
 
 def _fetch_templates(

@@ -285,7 +285,10 @@ class TestMailtrapImport(_MailtrapTestCase):
             Cohort.objects.filter(team_id=self.team.id, name="Mailtrap contacts").values_list("description", flat=True)
         ) == {"Imported from Mailtrap contacts of account 3814.", "Imported from Mailtrap contacts of account 5150."}
 
-    def test_a_contact_suppressed_after_the_opt_out_steps_is_left_out_of_the_cohorts(self) -> None:
+    @parameterized.expand([("unsubscribed", "unsubscription", True), ("bounced", "hard bounce", False)])
+    def test_a_contact_suppressed_between_the_steps_leaves_the_cohorts_and_opts_out_only_if_it_unsubscribed(
+        self, _name: str, kind: str, opted_out: bool
+    ) -> None:
         people = PeopleImportRecorder(self)
         run = runs.start_run(self.team.id, "mailtrap", CONTACT_RUN, FULL_TOKEN, self.user.id)
         for step in ("suppressions", "opt_outs"):
@@ -294,6 +297,7 @@ class TestMailtrapImport(_MailtrapTestCase):
         next(row for row in self.state.account["contacts"] if row["email"] == "ana@example.com")["status"] = (
             "unsubscribed"
         )
+        self.state.account["suppressions"].append(suppression(9100, kind, "ana@example.com", "bulk"))
 
         with self.captureOnCommitCallbacks(execute=True):
             runs.run_step(self.team.id, run.id, "contacts", attempt=1)
@@ -303,8 +307,8 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert {person["distinct_id"]: person.get("member", True) for person in people.people(everyone)}[
             "ana@example.com"
         ] is False
-        # Mailtrap's status says only that the address is suppressed, not that the person withdrew consent.
-        assert "ana@example.com" not in self._preferences()
+        # Mailtrap's status says only that the address is suppressed, so the contacts step asks why.
+        assert (self._preferences().get("ana@example.com") == {"$all": "OPTED_OUT"}) is opted_out
 
     def test_a_contact_suppressed_for_a_bounce_isnt_opted_out_of_marketing(self) -> None:
         self.state.account["contacts"].append(
