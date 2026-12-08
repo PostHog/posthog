@@ -1,4 +1,4 @@
-"""Send one `health` call through the connector gateway router to a worker, for local development.
+"""Send one signed call through the connector gateway router to a worker, for local development.
 
 Usage, with both processes from the `connector_gateway` intent running:
 
@@ -6,7 +6,13 @@ Usage, with both processes from the `connector_gateway` intent running:
 
 It reads `CONNECTOR_GATEWAY_URL` and `CONNECTOR_GATEWAY_JWT_SECRETS`. When they are unset it uses the local
 development values from `bin/connector-gateway-dev-env`. The router needs a valid token for every call, so the
-script mints one for the `health` action the way Django does, then prints the worker's answer.
+script mints one the way Django does, and sends a `source.validate` request with a signed body.
+
+The router forwards only the actions of the contract, so there is no `health` call through it. To check that the
+processes are up, use the readiness endpoints that the README lists.
+
+A worker with no handler for the action answers with a decoded error. That still shows the whole path works:
+token, body hash, routing and the contract.
 """
 
 import os
@@ -18,57 +24,73 @@ import jwt
 import pyarrow.flight as flight
 
 from products.warehouse_sources.backend.facade.connector_gateway import (
-    HEADER_ACTION,
+    ACTIONS,
     HEADER_AUTHORIZATION,
-    HEADER_REQUEST_ID,
     JWT_ALGORITHM,
     JWT_AUDIENCE,
     JWT_SECRETS_NAME,
     TOKEN_TTL_SECONDS,
-    body_sha256,
+    ConnectorAction,
+    ResolvedConfig,
+    TeamContext,
+    build_request,
+    decode_response,
+    encode_request,
     parse_signing_keys,
+    request_claims,
+    routing_headers,
 )
 
-HEALTH_ACTION = "health"
 DEV_URL = "grpc://127.0.0.1:8815"
 DEV_KEY = "local-dev-connector-gateway-jwt-secret"
 CALL_TIMEOUT_SECONDS = 10
 
 
+def _token(key: str, claims: dict[str, str | int]) -> str:
+    exp = datetime.datetime.now(tz=datetime.UTC) + datetime.timedelta(seconds=TOKEN_TTL_SECONDS)
+    return jwt.encode({**claims, "exp": exp, "aud": JWT_AUDIENCE}, key, algorithm=JWT_ALGORITHM)
+
+
+def _call(client: flight.FlightClient, action: str, body: bytes, headers: dict[str, str]) -> bytes:
+    encoded = [(name.encode(), value.encode()) for name, value in headers.items()]
+    options = flight.FlightCallOptions(timeout=CALL_TIMEOUT_SECONDS, headers=encoded)  # type: ignore[arg-type]
+    results = list(client.do_action(flight.Action(action, body), options))
+    if not results:
+        raise RuntimeError(f"{action} returned no result")
+    return results[0].body.to_pybytes()
+
+
+def _validate(client: flight.FlightClient, key: str) -> str:
+    action = ConnectorAction.SOURCE_VALIDATE
+    request = build_request(
+        action=action,
+        request_id=str(uuid.uuid4()),
+        team=TeamContext(team_id=1, organization_id="local-dev", region="local"),
+        config=ResolvedConfig(source_type="Postgres", job_inputs={}),
+        args=ACTIONS[action].args_model(),
+    )
+    body = encode_request(request)
+    headers = {
+        HEADER_AUTHORIZATION: f"Bearer {_token(key, request_claims(request, body))}",
+        **routing_headers(request),
+    }
+    response = decode_response(_call(client, action.value, body, headers))
+    if response.ok:
+        return "ok"
+    error = response.error
+    return f"decoded error {error.kind}: {error.message}" if error else "decoded error"
+
+
 def main() -> int:
     url = os.environ.get("CONNECTOR_GATEWAY_URL") or DEV_URL
-    keys = parse_signing_keys(os.environ.get(JWT_SECRETS_NAME) or DEV_KEY)
-    request_id = str(uuid.uuid4())
-    token = jwt.encode(
-        {
-            "team_id": 1,
-            "action": HEALTH_ACTION,
-            "request_id": request_id,
-            "body_sha256": body_sha256(b""),
-            "exp": datetime.datetime.now(tz=datetime.UTC) + datetime.timedelta(seconds=TOKEN_TTL_SECONDS),
-            "aud": JWT_AUDIENCE,
-        },
-        keys[0],
-        algorithm=JWT_ALGORITHM,
-    )
-    options = flight.FlightCallOptions(
-        timeout=CALL_TIMEOUT_SECONDS,
-        headers=[
-            (HEADER_AUTHORIZATION.encode(), f"Bearer {token}".encode()),
-            (HEADER_ACTION.encode(), HEALTH_ACTION.encode()),
-            (HEADER_REQUEST_ID.encode(), request_id.encode()),
-        ],
-    )
+    key = parse_signing_keys(os.environ.get(JWT_SECRETS_NAME) or DEV_KEY)[0]
     client = flight.FlightClient(url)
     try:
-        results = list(client.do_action(flight.Action(HEALTH_ACTION, b""), options))
-    except flight.FlightError as error:
-        sys.stderr.write(f"health call through {url} failed: {type(error).__name__}: {error}\n")
+        outcome = _validate(client, key)
+    except (flight.FlightError, RuntimeError) as error:
+        sys.stderr.write(f"source.validate call through {url} failed: {type(error).__name__}: {error}\n")
         return 1
-    if not results:
-        sys.stderr.write(f"health call through {url} returned no result\n")
-        return 1
-    sys.stdout.write(f"health call through {url}: {results[0].body.to_pybytes().decode()}\n")
+    sys.stdout.write(f"source.validate call through {url}: {outcome}\n")
     return 0
 
 

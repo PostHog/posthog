@@ -105,10 +105,65 @@ The Flight process stays light: it does not set up Django or import sources.
 
 ## Run it locally
 
+### With `hogli start`
+
+Turn on the `connector_gateway` intent with `hogli dev:setup`, then run `hogli start`.
+The intent is off by default.
+It starts two processes, `connector-gateway-worker` and `connector-gateway-router`, and gives the `backend` process the router's address.
+The first start builds the router with cargo, so it takes a few minutes.
+The worker needs no database.
+
+| Process                    | Port   | Serves                                                             |
+| -------------------------- | ------ | ------------------------------------------------------------------ |
+| `connector-gateway-router` | `8815` | Flight. This is `CONNECTOR_GATEWAY_URL` (`grpc://127.0.0.1:8815`). |
+| `connector-gateway-router` | `9112` | `/_readiness`, `/_liveness`, `/metrics`                            |
+| `connector-gateway-worker` | `8816` | Flight. Only the router calls it.                                  |
+| `connector-gateway-worker` | `8094` | `/_liveness`, `/_readiness`, `/metrics`                            |
+
+These ports differ from the defaults because `8001` is the port of the Django metrics exporter.
+All the ports are on `127.0.0.1`, and `bin/connector-gateway-dev-env` lists them.
+
+The router, the worker and web must hold the same token key.
+In local development the key is `local-dev-connector-gateway-jwt-secret`.
+Only the dev config sets it: `bin/connector-gateway-dev-env` holds it, the two gateway processes source it, and the `backend` process sources it when the intent is on.
+No Python or Rust code has a default key, so a deployed service refuses to start without `CONNECTOR_GATEWAY_JWT_SECRETS`.
+To use another key, export `CONNECTOR_GATEWAY_JWT_SECRETS` before `hogli start`. Use at least 32 bytes.
+
+Local runs use plaintext gRPC, as the default deployment does, and keep the token check on.
+The dev config never sets `CONNECTOR_GATEWAY_INSECURE_DEV`.
+The router also gets `ROUTER_REPLICAS=1` and `TEAM_CONCURRENCY_CAP=60`, so one team may have 60 calls in flight.
+To try TLS, export the TLS variables of the worker and the router before `hogli start`, for example `CONNECTOR_GATEWAY_TLS_CERT_FILE` and `GRPC_TLS_CERT_PATH`.
+The dev config passes them through.
+
+The `backend` process also gets `CONNECTOR_GATEWAY_URL` and the key as plain environment variables.
+Nothing in web reads them yet, because the Django setting and the caller that uses them come in a later PR.
+Until then only the router and the worker use the key.
+Developers who do not turn the intent on get none of this.
+
+### Smoke test
+
+With both processes running, check that they are ready, then send a signed `source.validate` call through the router:
+
+```bash
+curl localhost:9112/_readiness
+curl localhost:8094/_readiness
+PYTHONPATH=. python services/connector-gateway/smoke.py
+```
+
+The router forwards only the actions of the contract, so `health` is not a call through the router.
+The router checks the worker with its `/_readiness` endpoint instead.
+
+The script reads `CONNECTOR_GATEWAY_URL` and `CONNECTOR_GATEWAY_JWT_SECRETS` (the dev values when they are unset).
+It mints a token for the call and prints the worker's answer.
+Until the worker has a handler for `source.validate`, the answer is a decoded error, and the script still exits 0.
+A token that fails the router's checks gets `UNAUTHENTICATED`, and a router with no worker gets `UNAVAILABLE`.
+
+### The worker alone
+
 From the repo root:
 
 ```bash
-CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt \
+CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt-secret \
 PYTHONPATH=.:services/connector-gateway \
 python -m worker.server
 ```
