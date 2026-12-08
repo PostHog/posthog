@@ -225,11 +225,13 @@ function serviceAccountMembershipActivityDescriber(
         updated: { title: 'Updated a service account', verb: 'updated', preposition: 'in' },
         disabled: { title: 'Disabled a service account', verb: 'disabled', preposition: 'in' },
         enabled: { title: 'Enabled a service account', verb: 'enabled', preposition: 'in' },
+        renamed: { title: 'Renamed a service account', verb: 'renamed', preposition: 'in' },
     }
     const action = actions[logItem.activity]
     if (!action) {
         return defaultDescriber(logItem, asNotification)
     }
+    const previousName = logItem.detail?.changes?.find((change) => change.field === 'name')?.before
     return {
         summary: activityLogSummary(
             logItem,
@@ -241,6 +243,11 @@ function serviceAccountMembershipActivityDescriber(
         description: (
             <>
                 <ActivityLogUserName logItem={logItem} /> {action.verb} service account{' '}
+                {typeof previousName === 'string' && (
+                    <>
+                        <strong className="ph-no-capture">{previousName}</strong> to{' '}
+                    </>
+                )}
                 <strong className="ph-no-capture">{accountName}</strong> {action.preposition} organization{' '}
                 {nameOrLinkToOrganization(organizationName)}
             </>

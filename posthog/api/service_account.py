@@ -29,7 +29,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.ip_restrictions import enforce_credential_ip_restrictions
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
-from posthog.models.activity_logging.activity_log import Detail, log_activity
+from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.activity_logging.signal_handlers import organization_membership_context
 from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminReadPermissions, TimeSensitiveActionPermission
@@ -325,9 +325,25 @@ class ServiceAccountViewSet(
         return Response(self.get_serializer(membership).data, status=status.HTTP_201_CREATED)
 
     @validated_request(ServiceAccountWriteSerializer, responses={200: ServiceAccountSerializer})
+    @transaction.atomic
     def partial_update(self, request: ValidatedRequest, **kwargs) -> Response:
         membership = self.get_object()
+        previous_name = membership.user.first_name
         membership = operations.rename_service_account(membership, name=request.validated_data["name"])
+        if membership.user.first_name != previous_name:
+            self._log_account_activity(
+                membership,
+                "renamed",
+                changes=[
+                    Change(
+                        type="OrganizationMembership",
+                        action="changed",
+                        field="name",
+                        before=previous_name,
+                        after=membership.user.first_name,
+                    )
+                ],
+            )
         return Response(self.get_serializer(membership).data)
 
     @validated_request(responses={200: ServiceAccountSerializer})
@@ -348,7 +364,9 @@ class ServiceAccountViewSet(
         self._log_account_activity(membership, "enabled")
         return Response(self.get_serializer(membership).data)
 
-    def _log_account_activity(self, membership: OrganizationMembership, activity: str) -> None:
+    def _log_account_activity(
+        self, membership: OrganizationMembership, activity: str, changes: list[Change] | None = None
+    ) -> None:
         # These changes live on the account's user row, which the membership activity log does not watch, so the
         # action records them under the membership with the same context.
         log_activity(
@@ -359,5 +377,9 @@ class ServiceAccountViewSet(
             item_id=membership.id,
             scope="OrganizationMembership",
             activity=activity,
-            detail=Detail(name=membership.user.first_name, context=organization_membership_context(membership)),
+            detail=Detail(
+                name=membership.user.first_name,
+                changes=changes,
+                context=organization_membership_context(membership),
+            ),
         )
