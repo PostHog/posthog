@@ -1215,30 +1215,34 @@ def get_nested_cohort_ids(cohort: Cohort) -> set[int]:
 
 
 def claim_cohort_for_calculation(cohort_id: int, pending_version: Optional[int]) -> bool:
-    """Mark a cohort as calculating. Returns False when a calculation claimed it or moved its pending_version.
+    """Mark a dynamic cohort as calculating. Returns False when a calculation claimed it, its pending_version moved,
+    or it became static.
 
     The check and the write are one conditional UPDATE, so of two concurrent callers only one gets True.
     A successful claim pins the pending_version, so the caller can later tell its own claim from a newer one.
+    The stuck static cohort sweep re-runs a population for a static cohort left calculating, so a claim must
+    never set the flag on a static cohort.
     """
     return (
-        Cohort.objects.filter(pk=cohort_id, is_calculating=False, pending_version=pending_version).update(
-            is_calculating=True
-        )
+        Cohort.objects.filter(
+            pk=cohort_id, is_calculating=False, is_static=False, pending_version=pending_version
+        ).update(is_calculating=True)
         == 1
     )
 
 
-def release_failed_cohort_claim(cohort_id: int, claimed_version: Optional[int]) -> None:
-    """Record a failed enqueue, and clear is_calculating only while pending_version still matches the claim.
+def release_cohort_claim(cohort_id: int, claimed_version: Optional[int], *, failed: bool) -> None:
+    """Clear is_calculating only while pending_version still matches the claim. A failed claim also records the error.
 
     The enqueue helpers clear is_calculating themselves after they move pending_version, so an overlapping
     run can claim the cohort again before this runs. The version check keeps that newer claim.
     """
-    Cohort.objects.filter(pk=cohort_id).update(
-        is_calculating=Case(When(pending_version=claimed_version, then=Value(False)), default=F("is_calculating")),
-        errors_calculating=F("errors_calculating") + 1,
-        last_error_at=timezone.now(),
-    )
+    updates: dict[str, Any] = {
+        "is_calculating": Case(When(pending_version=claimed_version, then=Value(False)), default=F("is_calculating"))
+    }
+    if failed:
+        updates |= {"errors_calculating": F("errors_calculating") + 1, "last_error_at": timezone.now()}
+    Cohort.objects.filter(pk=cohort_id).update(**updates)
 
 
 def get_all_cohort_dependencies(

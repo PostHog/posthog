@@ -53,6 +53,7 @@ from posthog.test.persons import create_person
 
 from products.cohorts.backend.backfill.runs import BackfillRefusalReason
 from products.cohorts.backend.backfill.sizing import PersonSeedEstimate
+from products.cohorts.backend.facade import api as cohort_facade
 from products.cohorts.backend.models.backfill import CohortBackfillKind, CohortBackfillRun
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import Cohort, CohortType
@@ -1098,6 +1099,36 @@ class TestCohortCalculationTasks(APIBaseTest):
         enqueue_cohorts_to_calculate(2)
 
         self.assertEqual([call.args[0].pk for call in mock_increment.call_args_list], [first.pk])
+
+    @parameterized.expand([("before_claim", True), ("after_claim", False)])
+    def test_cohort_made_static_during_a_run_is_not_left_calculating(
+        self, _name: str, made_static_before_claim: bool
+    ) -> None:
+        cohort = Cohort.objects.create(
+            team_id=self.team.pk,
+            last_calculation=timezone.now() - relativedelta(minutes=MAX_AGE_MINUTES + 1),
+        )
+        real_claim = cohort_facade.claim_cohort_for_calculation
+
+        def claim_while_a_patch_makes_it_static(*, cohort_id: int, pending_version: Optional[int]) -> bool:
+            if made_static_before_claim:
+                Cohort.objects.filter(pk=cohort.pk).update(is_static=True)
+            claimed = real_claim(cohort_id=cohort_id, pending_version=pending_version)
+            if not made_static_before_claim:
+                Cohort.objects.filter(pk=cohort.pk).update(is_static=True)
+            return claimed
+
+        with (
+            patch.object(
+                cohort_facade, "claim_cohort_for_calculation", side_effect=claim_while_a_patch_makes_it_static
+            ),
+            patch("posthog.tasks.calculate_cohort.increment_version_and_enqueue_calculate_cohort") as mock_increment,
+        ):
+            enqueue_cohorts_to_calculate(1)
+
+        mock_increment.assert_not_called()
+        cohort.refresh_from_db()
+        self.assertEqual((cohort.is_calculating, cohort.errors_calculating), (False, 0))
 
     @parameterized.expand(
         [

@@ -462,10 +462,7 @@ def enqueue_cohorts_to_calculate(parallel_count: int) -> None:
     )
 
     # The cohorts facade imports this module at its top level, so a top-level import here is circular.
-    from products.cohorts.backend.facade.api import (  # noqa: PLC0415
-        claim_cohort_for_calculation,
-        release_failed_cohort_claim,
-    )
+    from products.cohorts.backend.facade.api import claim_cohort_for_calculation, release_cohort_claim  # noqa: PLC0415
 
     cohort_ids = []
     for cohort in (
@@ -484,6 +481,11 @@ def enqueue_cohorts_to_calculate(parallel_count: int) -> None:
             continue
         try:
             cohort.refresh_from_db()
+            # A PATCH can make the cohort static after the claim without touching is_calculating or pending_version.
+            # The enqueue path skips a static cohort, so the claim must be released here or the cohort stays flagged.
+            if cohort.is_static:
+                release_cohort_claim(cohort_id=cohort.pk, claimed_version=claimed_version, failed=False)
+                continue
             increment_version_and_enqueue_calculate_cohort(cohort, initiating_user=None)
             cohort_ids.append(cohort.pk)
         except Exception as e:
@@ -493,7 +495,7 @@ def enqueue_cohorts_to_calculate(parallel_count: int) -> None:
                 team_id=cohort.team_id,
                 error=str(e),
             )
-            release_failed_cohort_claim(cohort_id=cohort.pk, claimed_version=claimed_version)
+            release_cohort_claim(cohort_id=cohort.pk, claimed_version=claimed_version, failed=True)
             capture_exception(
                 error=e,
                 additional_properties={
