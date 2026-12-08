@@ -316,6 +316,7 @@ def is_publicly_shared(artifact: GatedDashboard | Notebook | Insight) -> bool:
     # environment of the artifact's own team, so shares are matched across the whole project.
     project_id = _dashboard_team(artifact).project_id
     if isinstance(artifact, Insight):
+        # nosemgrep: environment-model-scoped-by-project -- a share in any environment of the project exposes the insight
         team_shares = SharingConfiguration.objects.filter(
             SharingConfiguration.tokens_active_q(), team__project_id=project_id
         )
@@ -339,6 +340,7 @@ def is_publicly_shared(artifact: GatedDashboard | Notebook | Insight) -> bool:
             )
         )
     shared_artifact = {"notebook": artifact} if isinstance(artifact, Notebook) else {"dashboard_id": artifact.id}
+    # nosemgrep: environment-model-scoped-by-project -- a share in any environment of the project exposes the artifact
     return SharingConfiguration.objects.filter(
         SharingConfiguration.tokens_active_q(), team__project_id=project_id, **shared_artifact
     ).exists()
