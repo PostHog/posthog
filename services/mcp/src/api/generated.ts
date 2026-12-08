@@ -34697,6 +34697,10 @@ export namespace Schemas {
       head_sha: string;
     }
 
+    export interface ContinueWithoutGithub {
+      disconnect_id: string;
+    }
+
     export type ConversationMessagesItem = { [key: string]: unknown };
 
     export type ConversationPendingApprovalsItem = { [key: string]: unknown };
@@ -67651,6 +67655,8 @@ export namespace Schemas {
       response?: TraceSpansQueryResponse | null;
       rootSpans?: boolean | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       statusCodes?: number[] | null;
       tags?: QueryLogTags | null;
       traceId?: string | null;
@@ -67700,6 +67706,8 @@ export namespace Schemas {
       modifiers?: HogQLQueryModifiers | null;
       response?: TraceSpansAggregationQueryResponse | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       tags?: QueryLogTags | null;
       /** version of the node, used for schema migrations */
       version?: number | null;
@@ -67762,6 +67770,8 @@ export namespace Schemas {
       /** Service name that scopes the returned tree. Applied to the spans CTE so the call-tree only contains spans from this service, even when matched traces span multiple services. */
       serviceName: string;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       /** Span name to scope the matched trace set. Required because the `(trace_id, parent_span_id)` self-join is prohibitive without bounding the matched traces — at high name cardinality the query becomes unsafe to run. */
       spanName: string;
       tags?: QueryLogTags | null;
@@ -67832,6 +67842,8 @@ export namespace Schemas {
       orderBy?: TraceSpanBreakdownOrderBy | null;
       response?: TraceSpansAttributeBreakdownQueryResponse | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       tags?: QueryLogTags | null;
       /** version of the node, used for schema migrations */
       version?: number | null;
@@ -70824,6 +70836,12 @@ export namespace Schemas {
     }
 
     export interface InboxOnboardingState {
+      can_confirm_github_disconnect?: boolean;
+      /**
+         * The disconnect awaiting a project decision, if any.
+         * @nullable
+         */
+      github_disconnect_id?: string | null;
       /** Whether this project can activate Self-driving without connecting GitHub. */
       github_optional_available?: boolean;
       /** Canonical scout skill names that quick setup enables for this project, with the general scout first. */
@@ -144612,6 +144630,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Property filters applied to spans in both windows. */
       filterGroup?: _SpanPropertyFilter[];
       /**
@@ -144691,6 +144715,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Property filters scoping the spans the breakdown runs over (e.g. only error spans). */
       filterGroup?: _SpanPropertyFilter[];
     }
@@ -144767,6 +144797,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the count. Either a flat list of filters or a nested filter group. */
@@ -144790,6 +144826,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -144922,6 +144964,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -144977,6 +145025,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Column to order by. Defaults to timestamp. Ordering by timestamp paginates via the keyset cursor ('after'); ordering by duration paginates via 'offset'.
@@ -145046,6 +145100,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -145185,6 +145245,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Additional property filters applied to spans in both windows. */
       filterGroup?: _SpanPropertyFilter[];
     }
