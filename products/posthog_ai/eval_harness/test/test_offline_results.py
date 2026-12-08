@@ -236,6 +236,20 @@ def test_prepare_omits_the_transcript_from_multi_turn_output() -> None:
     assert case.output == original_output
 
 
+def test_prepare_omits_tool_output_from_the_case_artifacts() -> None:
+    case = _case()
+    original_artifacts = {"exit_code": 0, "stdout": "tool output", "git_diff": "diff --git a/x b/x", "pr_url": None}
+    case.metadata = {"trial_id": "t-1", "artifacts": original_artifacts.copy()}
+
+    payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
+
+    assert payload["metadata"]["case"] == {"trial_id": "t-1", "artifacts": {"exit_code": 0, "pr_url": None}}
+    assert {"metadata.case.artifacts.stdout", "metadata.case.artifacts.git_diff"} <= set(
+        payload["metadata"]["omitted_fields"]
+    )
+    assert case.metadata["artifacts"] == original_artifacts
+
+
 @parameterized.expand(
     [
         ("null_output_key", {"invalid\x00key": "value"}, {}, "output"),
