@@ -1726,6 +1726,10 @@ class TestSavedQuery(APIBaseTest):
         saved_query = self._create_saved_query_for_frequency_tests()
         node = Node.objects.get(saved_query_id=saved_query["id"])
         set_declared_target(node, cadence)
+        slower_model = DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="slower_model", query={"kind": "HogQLQuery", "query": "select 1"}
+        )
+        Node.objects.create(team=self.team, dag_id=node.dag_id, saved_query=slower_model, type=NodeType.MAT_VIEW)
 
         def at(clock: str) -> datetime:
             return datetime.fromisoformat(clock if "T" in clock else f"2026-12-08T{clock}").replace(tzinfo=UTC)
@@ -1733,7 +1737,7 @@ class TestSavedQuery(APIBaseTest):
         with time_machine.travel("2026-12-08T10:00:00Z", tick=False):
             for scheduled_run, model_ended, run_ended in scheduled_runs:
                 parent_workflow_id = f"execute-dag-{node.dag_id}{scheduled_run}" if scheduled_run else None
-                for job_saved_query_id, ended in ((saved_query["id"], model_ended), (None, run_ended)):
+                for job_saved_query_id, ended in ((saved_query["id"], model_ended), (slower_model.id, run_ended)):
                     DataModelingJob.objects.create(
                         team=self.team,
                         saved_query_id=job_saved_query_id,
