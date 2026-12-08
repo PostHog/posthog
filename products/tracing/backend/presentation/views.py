@@ -1423,7 +1423,23 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         query_data = data.get("query") or {}
         if not isinstance(query_data, dict):
             raise ParseError("`query` must be an object.")
+        if query_data.get("statusCodes") is not None:
+            query_data = {**query_data, "statusCodes": SpansViewSet._parse_status_codes(query_data["statusCodes"])}
         return query_data
+
+    @staticmethod
+    def _parse_status_codes(value: object) -> list[int]:
+        """Validate `statusCodes` the way the declared ListField would.
+
+        The actions pass it straight to the pydantic query models, so a status name such as
+        `"Error"` would otherwise raise a pydantic `ValidationError` and surface as a 500.
+        """
+        try:
+            return serializers.ListField(child=serializers.IntegerField()).run_validation(value)
+        except DRFValidationError as e:
+            raise DRFValidationError(
+                {"statusCodes": ["Expected a list of OTel span status codes as integers: 0 Unset, 1 OK, 2 Error."]}
+            ) from e
 
     @staticmethod
     def _parse_positive_int(value: object, default: int, *, minimum: int) -> int:
@@ -2230,7 +2246,11 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             dateRange=date_range,
             traceId=trace_id,
             serviceNames=query_data.get("serviceNames", None),
-            statusCodes=query_data.get("statusCodes", None),
+            statusCodes=(
+                self._parse_status_codes(query_data["statusCodes"])
+                if query_data.get("statusCodes") is not None
+                else None
+            ),
             filterGroup=filter_group,
             orderBy="timestamp",
             orderDirection="ASC",

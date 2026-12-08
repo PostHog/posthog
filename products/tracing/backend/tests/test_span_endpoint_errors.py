@@ -8,7 +8,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
-from rest_framework.exceptions import ParseError
+from rest_framework.exceptions import ParseError, ValidationError
 
 from posthog.schema import CachedTraceSpansQueryResponse
 
@@ -65,6 +65,21 @@ class TestQueryBody(SimpleTestCase):
     def test_reads_the_query(self, _name, data, expected):
         self.assertEqual(SpansViewSet._query_body(data), expected)
 
+    @parameterized.expand(
+        [
+            ("status_name", ["Error"]),
+            ("boolean", [True]),
+            ("not_a_list", 2),
+        ]
+    )
+    def test_rejects_non_integer_status_codes(self, _name, status_codes):
+        with self.assertRaises(ValidationError) as ctx:
+            SpansViewSet._query_body({"query": {"statusCodes": status_codes}})
+        self.assertIn("statusCodes", ctx.exception.detail)
+
+    def test_coerces_numeric_status_codes(self):
+        self.assertEqual(SpansViewSet._query_body({"query": {"statusCodes": ["2", 1]}}), {"statusCodes": [2, 1]})
+
 
 class TestSpanCountErrorHandling(APIBaseTest):
     def test_count_over_byte_cap_returns_400_not_500(self):
@@ -91,6 +106,18 @@ class TestSpanCountErrorHandling(APIBaseTest):
             format="json",
         )
         self.assertEqual(response.status_code, 400, response.content)
+
+    @parameterized.expand([("count", "count/"), ("impact", "impact/")])
+    def test_rejects_a_status_name_in_status_codes(self, _name: str, path: str) -> None:
+        # A status name reached the pydantic TraceSpansQuery unvalidated and surfaced as a 500.
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/tracing/spans/{path}",
+            {"query": {"statusCodes": ["Error"]}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()["attr"], "statusCodes")
+        self.assertIn("2 Error", response.json()["detail"])
 
     def test_aggregate_rejects_malformed_compare_filter(self):
         # A compareFilter that fails validation must 400, not be swallowed into a 200 with
