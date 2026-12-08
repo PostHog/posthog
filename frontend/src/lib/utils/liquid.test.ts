@@ -94,17 +94,12 @@ describe('LiquidRenderer', () => {
         }
     )
 
-    it.each(['include', 'render', 'layout'])(
-        'rejects unsupported %s during parse-only editor validation before render',
-        (tag) => {
-            expect(() => LiquidRenderer.parse(`{% ${tag} 'header' %}`)).toThrow(`liquid tag ${tag} is not supported`)
-            expect(() => LiquidRenderer.parse(`{% ${tag} prefix-{{ unclosed %}`)).toThrow(
-                `liquid tag ${tag} is not supported`
-            )
-        }
-    )
+    it.each(['include', 'render', 'layout'])('rejects malformed %s syntax during parse-only validation', (tag) => {
+        expect(() => LiquidRenderer.parse(`{% ${tag} %}`)).toThrow()
+        expect(() => LiquidRenderer.parse(`{% ${tag} prefix-{{ unclosed %}`)).toThrow()
+    })
 
-    it.each(['{% layout none %}', '{%- layout  none -%}'])(
+    it.each(['{% layout none %}', '{%- layout  none -%}', '{% layout none, page: "welcome" %}'])(
         'validates and renders the file-free %s form like a template without it',
         (tag) => {
             const template = `${tag}Hello {{ name }}`
@@ -113,10 +108,25 @@ describe('LiquidRenderer', () => {
         }
     )
 
+    it('rejects layout none inside a conditional block just like the worker parser', () => {
+        const template = '{% if true %}{% layout none %}Hello {{ name }}{% endif %}'
+        expect(getTemplatingError(template, 'liquid')).toMatch(/endif/)
+        expect(() => LiquidRenderer.render(template, { name: 'Ada' })).toThrow()
+    })
+
+    it('allows unreachable partial tags inside untaken branches while rejecting reached ones', () => {
+        const untaken = '{% if false %}{% render "header" %}{% endif %}Hello {{ name }}'
+        expect(getTemplatingError(untaken, 'liquid')).toBeUndefined()
+        expect(LiquidRenderer.render(untaken, { name: 'Ada' })).toBe('Hello Ada')
+        expect(() => LiquidRenderer.render('{% if true %}{% render "header" %}{% endif %}', { name: 'Ada' })).toThrow(
+            'liquid tag render is not supported'
+        )
+    })
+
     it.each(["{% layout 'base' %}", "{% include 'x' %}", "{% render 'x' %}", "{% layout 'none' %}"])(
-        'still rejects the file-backed partial %s in editor validation',
+        'rejects reached file-backed partial %s during render',
         (tag) => {
-            expect(getTemplatingError(`${tag}Hello {{ name }}`, 'liquid')).toMatch(/is not supported/)
+            expect(() => LiquidRenderer.render(`${tag}Hello {{ name }}`, { name: 'Ada' })).toThrow(/is not supported/)
         }
     )
 })

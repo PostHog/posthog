@@ -1,5 +1,5 @@
 // Lazy load liquid library
-import { Context, Emitter, Liquid, Output, Tag, TagToken, Template, TopLevelToken } from 'liquidjs'
+import { Context, Emitter, Liquid, Output, Parser, Tag, TagToken, Template, TokenKind, TopLevelToken } from 'liquidjs'
 
 const LIQUID_TAG_CLOSERS: Record<string, string> = { '{': '}}', '%': '%}' }
 
@@ -178,22 +178,32 @@ class UnsubscribeUrlTag extends Tag {
     }
 }
 
-function isLayoutNone(token: TagToken): boolean {
-    return token.name === 'layout' && token.args.trim() === 'none'
-}
-
 class UnsupportedPartialTag extends Tag {
-    constructor(token: TagToken, remainTokens: TopLevelToken[], liquid: Liquid) {
+    private readonly isLayoutNone: boolean
+    private readonly templates: Template[]
+
+    constructor(token: TagToken, remainTokens: TopLevelToken[], liquid: Liquid, parser: Parser) {
         super(token, remainTokens, liquid)
-        if (!isLayoutNone(token)) {
-            throw new Error(`liquid tag ${token.name} is not supported`)
+        this.tokenizer.skipBlank()
+        const fileTokens = [...this.tokenizer.readFileNameTemplate(liquid.options)]
+        if (fileTokens.length === 0) {
+            throw new Error(`illegal file path for liquid tag ${token.name}`)
         }
+        const firstText = fileTokens[0].kind === TokenKind.HTML ? fileTokens[0].getText() : ''
+        this.isLayoutNone = token.name === 'layout' && fileTokens.length === 1 && firstText === 'none'
+        if (!this.isLayoutNone && fileTokens.length === 1 && firstText === ':') {
+            throw new Error(`illegal file path for liquid tag ${token.name}`)
+        }
+        parser.parseTokens([...fileTokens])
+        this.templates = token.name === 'layout' ? parser.parseTokens(remainTokens) : []
     }
 
-    *render(): Generator<unknown, void, unknown> {
-        if (!isLayoutNone(this.token)) {
-            throw new Error(`liquid tag ${this.token.name} is not supported`)
+    *render(ctx: Context, emitter: Emitter): Generator<unknown, void, unknown> {
+        if (this.isLayoutNone) {
+            yield this.liquid.renderer.renderTemplates(this.templates, ctx, emitter)
+            return
         }
+        throw new Error(`liquid tag ${this.token.name} is not supported`)
     }
 }
 
