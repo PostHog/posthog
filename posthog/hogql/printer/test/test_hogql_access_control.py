@@ -806,6 +806,20 @@ class TestDeniedTableError(BaseTest):
                     "system._account_email_thread_links",
                 },
             ),
+            # A denied view is recorded by its bare name, which must not read as the system table it shares.
+            param(
+                "system_table_viewer_beside_a_denied_view_of_the_same_name",
+                "viewer",
+                "SELECT id AS name FROM system.support_tickets",
+                resource="ticket",
+                denied_view_name="support_tickets",
+                denied=False,
+                recorded={
+                    "system.support_tickets",
+                    "system._account_email_threads",
+                    "system._account_email_thread_links",
+                },
+            ),
             param(
                 "system_table_edited_after_build",
                 "none",
@@ -864,6 +878,7 @@ class TestDeniedTableError(BaseTest):
         rebuilt_on_managed_warehouse: bool = False,
         read_name: str = "slow_spans",
         upstream: Literal["none", "plain", "soft_deleted", "stale_copy", "stale_copy_refreshed_later"] = "none",
+        denied_view_name: str | None = None,
     ) -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
         from posthog.hogql.parser import parse_select
@@ -941,7 +956,24 @@ class TestDeniedTableError(BaseTest):
                 DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
         if upstream == "soft_deleted":
             upstream_view.soft_delete()
-        context = self._materialized_views_context()
+        if denied_view_name is not None:
+            from products.access_control.backend.models.access_control import AccessControl
+
+            denied_view = DataWarehouseSavedQuery.objects.create(
+                team=self.team, name=denied_view_name, query={"query": "SELECT 1 AS name"}, columns={"name": "String"}
+            )
+            AccessControl.objects.create(
+                team=self.team,
+                resource="warehouse_view",
+                resource_id=str(denied_view.id),
+                access_level="none",
+                organization_member=OrganizationMembership.objects.get(user=self.user, organization=self.organization),
+            )
+            with patch("posthog.hogql.database.database._evaluate_warehouse_access_control_flag", return_value=True):
+                context = self._materialized_views_context()
+            assert context.database is not None and context.database.is_table_access_denied(denied_view_name)
+        else:
+            context = self._materialized_views_context()
 
         with read_posthog_table_scopes() as read_scopes:
             if denied:
@@ -975,6 +1007,28 @@ class TestDeniedTableError(BaseTest):
                 "dash-blocked",
                 "none",
             ),
+            # The guard narrowed the reader's own result to their grants, as a live read would be.
+            (
+                "system_dashboards_object_blocked_own_result",
+                "dashboard",
+                "viewer",
+                False,
+                "system.dashboards",
+                "dash-blocked",
+                "none",
+                True,
+            ),
+            (
+                "system_dashboards_object_grant_only_own_result",
+                "dashboard",
+                "none",
+                False,
+                "system.dashboards",
+                "dash-granted",
+                "viewer",
+                True,
+            ),
+            ("system_notebooks_none_own_result", "notebook", "none", True, "system.notebooks", None, "viewer", True),
         ]
     )
     def test_stored_result_follows_access_to_what_it_read(
@@ -986,6 +1040,7 @@ class TestDeniedTableError(BaseTest):
         read: str | None = None,
         granted_object_id: str | None = None,
         object_access_level: str = "viewer",
+        own_result: bool = False,
     ) -> None:
         from rest_framework.exceptions import PermissionDenied
 
@@ -1003,12 +1058,15 @@ class TestDeniedTableError(BaseTest):
                 organization_member=OrganizationMembership.objects.get(user=self.user, organization=self.organization),
             )
         read_scopes = {read or resource}
+        narrowed_for_user_id = self.user.pk if own_result else None
 
         if denied:
             with self.assertRaises(PermissionDenied):
-                assert_read_scopes_readable(read_scopes, self.team, self.user)
+                assert_read_scopes_readable(
+                    read_scopes, self.team, self.user, narrowed_for_user_id=narrowed_for_user_id
+                )
         else:
-            assert_read_scopes_readable(read_scopes, self.team, self.user)
+            assert_read_scopes_readable(read_scopes, self.team, self.user, narrowed_for_user_id=narrowed_for_user_id)
 
     def test_key_scopes_do_not_gate_a_stored_system_table_read(self) -> None:
         from types import SimpleNamespace

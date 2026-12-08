@@ -15,6 +15,7 @@ from posthog.hogql.constants import SQL_TARGET_DIALECTS, HogQLDialect
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     Database,
+    copyable_system_table_reads,
     is_collecting_read_scopes,
     materialized_view_read_scopes,
     record_posthog_table_read,
@@ -3372,8 +3373,10 @@ class Resolver(CloningVisitor):
         The copy resolves as a plain S3 table, so the schema strip that hides the gated table never reaches it.
         """
         assert table.saved_query_id is not None
+        # A copy holds only the copyable system tables, so a denial of any other can never deny it.
         denied = (
-            self.database.denied_posthog_table_scopes() | self.database.denied_system_table_reads()
+            self.database.denied_posthog_table_scopes()
+            | (self.database.denied_system_table_reads() & copyable_system_table_reads())
             if self.database is not None
             else set()
         )

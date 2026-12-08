@@ -908,6 +908,8 @@ READ_SCOPE_QUERY_STATUS_LABEL_PREFIX = "read-scope:"
 READ_SCOPES_RECORDED_QUERY_STATUS_LABEL = "read-scopes-recorded"
 # Also on those statuses once `system.*` reads are recorded, so a result stored before then is judged from its query.
 SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL = "system-reads-recorded"
+# Names the user whose access the run's guard narrowed its rows to, so that user's own result is held to the live rule.
+NARROWED_FOR_USER_QUERY_STATUS_LABEL_PREFIX = "narrowed-for-user:"
 
 _read_posthog_table_scopes: ContextVar[set[str] | None] = ContextVar("read_posthog_table_scopes", default=None)
 
@@ -1282,6 +1284,8 @@ def denied_read_scopes(
     team: Team,
     user: Optional[User | SyntheticUser | SharedLinkUser],
     user_access_control: Optional[UserAccessControl] = None,
+    *,
+    for_stored_rows: bool = True,
 ) -> set[str]:
     """`denied_posthog_table_scopes`, plus `system.<name>` for each scoped system table whose stored rows this
     principal may not see.
@@ -1289,8 +1293,11 @@ def denied_read_scopes(
     For checking a stored result against what it was read from. An object grant keeps a system table for a live
     query because the guard narrows its rows to the grant, but a stored result holds every row its submitter could
     read, so here the table needs resource-level access. Entitlement-gated tables are denied once it lapses.
+    Pass `for_stored_rows=False` for a result the guard narrowed to this principal, which a live read would return.
     """
-    warmed, denied = _compute_system_table_access_decision(team, user, user_access_control, for_stored_rows=True)
+    warmed, denied = _compute_system_table_access_decision(
+        team, user, user_access_control, for_stored_rows=for_stored_rows
+    )
     scopes = _denied_product_scopes(team, warmed, denied)
     scopes |= {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in denied & set(_scoped_system_tables())}
     return scopes
@@ -1735,7 +1742,11 @@ class Database(BaseModel):
         # A userless run reads a copy as it reads product tables, and what it stores is gated on these reads later.
         if self._userless:
             return set()
-        names = {name.removeprefix(SYSTEM_TABLE_READ_PREFIX) for name in self._denied_tables}
+        names = {
+            name.removeprefix(SYSTEM_TABLE_READ_PREFIX)
+            for name in self._denied_tables
+            if name.startswith(SYSTEM_TABLE_READ_PREFIX)
+        }
         access_control = self.user_access_control
         if access_control is not None and access_control.team is not None:
             if self._stored_rows_denied_tables is None:

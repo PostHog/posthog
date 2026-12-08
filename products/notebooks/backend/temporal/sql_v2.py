@@ -80,7 +80,7 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
         if input.node_type not in ("python", "duckdb"):
             return
         read_scopes = kernel_read_scopes(input.team_id, runtime.id)
-        assert_read_scopes_readable(read_scopes, notebook.team, user)
+        assert_read_scopes_readable(read_scopes, notebook.team, user, narrowed_for_user_id=runtime.user_id)
         if not set(read_scopes).isdisjoint(run.credential_denied_scopes or ()):
             raise PermissionDenied("This API key can't read data this notebook's kernel holds.")
 

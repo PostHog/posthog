@@ -254,6 +254,7 @@ def execute_process_query(
     manager = QueryStatusManager(query_id, team_id)
 
     from posthog.hogql.database.database import (
+        NARROWED_FOR_USER_QUERY_STATUS_LABEL_PREFIX,
         READ_SCOPE_QUERY_STATUS_LABEL_PREFIX,
         READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
         SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL,
@@ -337,6 +338,7 @@ def execute_process_query(
             READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
             SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL,
             *(f"{READ_SCOPE_QUERY_STATUS_LABEL_PREFIX}{scope}" for scope in sorted(read_scopes)),
+            *([f"{NARROWED_FOR_USER_QUERY_STATUS_LABEL_PREFIX}{user_id}"] if user_id else []),
         ]
         if isinstance(results, BaseModel):
             results = results.model_dump(by_alias=True)

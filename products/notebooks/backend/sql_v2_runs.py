@@ -22,6 +22,7 @@ from posthog.hogql.database.database import (
     access_controlled_posthog_tables,
     all_system_table_reads,
     system_table_denials,
+    system_table_reads_under,
 )
 
 from posthog.models.team import Team
@@ -162,7 +163,11 @@ def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[st
     return kernel_read_scopes(notebook.team_id, runtime.id) if runtime else []
 
 
-def system_table_reads_open_to(team_id: int, user_id: int | None) -> set[str]:
+# Read by `(team_id, user_id)` for the length of one request, since a notebook's runs mostly share a few users.
+SystemReadsMemo = dict[tuple[int, int], set[str]]
+
+
+def system_table_reads_open_to(team_id: int, user_id: int | None, memo: SystemReadsMemo | None = None) -> set[str]:
     """The `system.*` reads a run as this user could have made.
 
     A kernel queries as its user, so a table that user can't query live never fed its rows. A run with no user
@@ -171,15 +176,19 @@ def system_table_reads_open_to(team_id: int, user_id: int | None) -> set[str]:
     """
     if user_id is None:
         return set()
-    reads = all_system_table_reads()
+    if memo is not None and (team_id, user_id) in memo:
+        return memo[(team_id, user_id)]
+    # Members default to no data deletion access, so holding an admin's old output to it would deny it to every member.
+    reads = all_system_table_reads() - system_table_reads_under({"data_deletion"})
     user = User.objects.filter(id=user_id).first()
     team = Team.objects.filter(id=team_id).first()
-    if user is None or team is None:
-        # A user deleted since the run can no longer show what they could read, so the run is held to every table.
-        return reads
-    # Bare names are the `system.*` tables; qualified ones are product tables.
-    denied = {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in system_table_denials(team, user) if "." not in name}
-    return reads - denied
+    # A user deleted since the run can no longer show what they could read, so the run is held to every table.
+    if user is not None and team is not None:
+        # Bare names are the `system.*` tables; qualified ones are product tables.
+        reads -= {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in system_table_denials(team, user) if "." not in name}
+    if memo is not None:
+        memo[(team_id, user_id)] = reads
+    return reads
 
 
 def kernel_read_scopes(team_id: int, kernel_runtime_id: UUID | None) -> list[str]:

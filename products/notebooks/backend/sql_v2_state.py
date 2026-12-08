@@ -25,6 +25,7 @@ from products.notebooks.backend.models import NotebookNodeRun
 from products.notebooks.backend.python_analysis import analyze_python_globals
 from products.notebooks.backend.sql_v2_direct import stored_run_read_scopes
 from products.notebooks.backend.sql_v2_references import _TableReferenceCollector, resolve_sql_v2_references
+from products.notebooks.backend.sql_v2_runs import SystemReadsMemo
 from products.notebooks.backend.sql_v2_variables import (
     NotebookVariable,
     build_notebook_variables,
@@ -350,6 +351,7 @@ def annotate_run_state(
 
     cells_by_node = {cell.node_id: cell for cell in cells}
     variables = build_notebook_variables(notebook.variables or [])
+    system_reads_memo: SystemReadsMemo = {}
     for cell in cells:
         if cell.cell_type not in ("sql", "python", "saved_insight"):
             continue
@@ -370,7 +372,9 @@ def annotate_run_state(
                 error=latest.error or envelope.get("error") or None,
                 # Not part of the response: the view reads it to decide whether this caller may
                 # see the metadata and error, which derive from the rows the run read.
-                read_scopes=stored_run_read_scopes(latest, notebook.team),
+                read_scopes=stored_run_read_scopes(latest, notebook.team, system_reads_memo),
+                # The user the run's rows were narrowed to, who reads them by the live-read rule.
+                user_id=latest.user_id,
             )
         if latest.status == NotebookNodeRun.Status.RUNNING:
             cell.status = "running"

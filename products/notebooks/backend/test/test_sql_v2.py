@@ -1803,6 +1803,8 @@ class TestSQLV2RunResult(APIBaseTest):
             # Started before system table reads were recorded, so it may hold any system table's rows.
             ("pre_system_tracking_flags_none", "pre_system_tracking", "none", 403, "feature_flag"),
             ("system_tracking_flags_none", "system_tracking", "none", 200, "feature_flag"),
+            # An admin producer could read data deletion requests, which no member can, so they gate nothing.
+            ("pre_system_tracking_admin_producer_viewer", "pre_system_tracking", "viewer", 200, "feature_flag"),
         ]
     )
     def test_kernel_with_unknown_reads_gates_its_output(

@@ -40,7 +40,11 @@ from posthog.hogql.parser import parse_select
 from posthog.clickhouse.client.execute_async import QueryNotFoundError, enqueue_process_query_task, get_query_status
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models import Team, User
-from posthog.query_status_access import assert_read_scopes_readable, read_scopes_from_labels
+from posthog.query_status_access import (
+    assert_read_scopes_readable,
+    narrowed_for_user_from_labels,
+    read_scopes_from_labels,
+)
 
 from products.notebooks.backend import frame_store
 from products.notebooks.backend.models import Notebook
@@ -301,7 +305,12 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
     if read_scopes:
         user = User.objects.filter(id=claims.user_id).first() if claims.user_id else None
         try:
-            assert_read_scopes_readable(read_scopes, Team.objects.get(id=claims.team_id), user)
+            assert_read_scopes_readable(
+                read_scopes,
+                Team.objects.get(id=claims.team_id),
+                user,
+                narrowed_for_user_id=narrowed_for_user_from_labels(labels),
+            )
             if not read_scopes.isdisjoint(run_credential_denied_scopes(claims.team_id, claims.run_id)):
                 raise PermissionDenied("The credential that started this run can't read this data.")
         except PermissionDenied as error:
