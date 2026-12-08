@@ -1,18 +1,27 @@
 import { getCookie } from 'lib/api'
+import { uuid } from 'lib/utils/dom'
 
 import { usersRetrieve } from '~/generated/core/api'
 import type { UserApi } from '~/generated/core/api.schemas'
 
 import { ImpersonationSessionUncertainError } from './ImpersonationSessionUncertainError'
 
-async function ensureAdminOAuth2(): Promise<void> {
+// The admin OAuth2 success page posts on this channel. Keep the name in sync with posthog/admin/oauth_views.py.
+const ADMIN_OAUTH2_CHANNEL = 'posthog_admin_oauth2'
+// An abandoned attempt must not fire its login-as when a later sign-in completes.
+const ADMIN_OAUTH2_TIMEOUT_MS = 5 * 60 * 1000
+
+async function isAdminOAuth2Verified(): Promise<boolean> {
     const authCheckResponse = await fetch('/admin/auth_check', {
         method: 'GET',
         credentials: 'same-origin',
         redirect: 'manual',
     })
+    return authCheckResponse.ok
+}
 
-    if (authCheckResponse.ok) {
+async function ensureAdminOAuth2(): Promise<void> {
+    if (await isAdminOAuth2Verified()) {
         return
     }
 
@@ -21,8 +30,9 @@ async function ensureAdminOAuth2(): Promise<void> {
     const left = window.screen.width / 2 - width / 2
     const top = window.screen.height / 2 - height / 2
 
+    const attempt = uuid()
     const authWindow = window.open(
-        '/admin/oauth2/success',
+        `/admin/oauth2/success?attempt=${attempt}`,
         'admin_oauth2',
         `width=${width},height=${height},top=${top},left=${left},toolbar=no,location=no,directories=no,status=no,menubar=no,scrollbars=yes,resizable=yes`
     )
@@ -31,45 +41,93 @@ async function ensureAdminOAuth2(): Promise<void> {
         throw new Error('Popup blocked. Please allow popups for this site and try again.')
     }
 
-    // Resolve ONLY once the popup confirms success via `oauth2_complete`. A popup that closes
-    // without sending it means the admin session was never established — proceeding anyway would
-    // fire the impersonation POST against a stale session, which silently fails and forces a retry.
+    // Resolve ONLY once the admin session is confirmed. Proceeding without it would fire the
+    // impersonation POST against a stale session, which silently fails and forces a retry.
+    //
+    // The app sends `Cross-Origin-Opener-Policy: same-origin`, so the browser cuts the link to the popup
+    // when the popup goes to accounts.google.com. From then on `authWindow.closed` is true although the
+    // popup is still open, and the popup cannot reach `window.opener` when it gets back to the success page.
+    // So the success page also posts on a BroadcastChannel, which reaches this tab without the opener, and
+    // a "closed" popup only means cancelled after this tab gets focus back and /admin/auth_check still fails.
     await new Promise<void>((resolve, reject) => {
-        let checkClosed: ReturnType<typeof setInterval>
-        let gracePeriodTimeout: ReturnType<typeof setTimeout> | null = null
-        let completed = false
+        let settled = false
+        let checkClosed: ReturnType<typeof setInterval> | null = null
+        const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(ADMIN_OAUTH2_CHANNEL) : null
+        const timeout = setTimeout(() => {
+            cleanup()
+            reject(new Error('Admin authentication timed out. Please try impersonating again.'))
+        }, ADMIN_OAUTH2_TIMEOUT_MS)
 
         const cleanup = (): void => {
-            clearInterval(checkClosed)
-            if (gracePeriodTimeout) {
-                clearTimeout(gracePeriodTimeout)
+            settled = true
+            clearTimeout(timeout)
+            if (checkClosed) {
+                clearInterval(checkClosed)
             }
             window.removeEventListener('message', handleMessage)
+            window.removeEventListener('focus', confirmAfterPopupCloses)
+            channel?.close()
+        }
+
+        // Anyone can open the success page, and every tab hears the channel. Only the attempt this tab started counts.
+        const isThisAttempt = (event: MessageEvent): boolean =>
+            event.data?.type === 'oauth2_complete' && event.data.attempt === attempt
+
+        const complete = (): void => {
+            if (settled) {
+                return
+            }
+            cleanup()
+            resolve()
         }
 
         const handleMessage = (event: MessageEvent): void => {
             if (event.origin !== window.location.origin) {
                 return
             }
-            if (event.data?.type === 'oauth2_complete') {
-                completed = true
-                cleanup()
-                resolve()
+            if (isThisAttempt(event)) {
+                complete()
             }
         }
+
+        const confirmAfterPopupCloses = async (): Promise<void> => {
+            if (settled) {
+                return
+            }
+            const verified = await isAdminOAuth2Verified().catch(() => false)
+            if (settled) {
+                return
+            }
+            if (verified) {
+                complete()
+                return
+            }
+            cleanup()
+            reject(new Error('Admin authentication was cancelled. Please try impersonating again.'))
+        }
+
         window.addEventListener('message', handleMessage)
+        if (channel) {
+            channel.onmessage = (event: MessageEvent) => {
+                if (isThisAttempt(event)) {
+                    complete()
+                }
+            }
+        }
 
         checkClosed = setInterval(() => {
-            if (authWindow.closed) {
+            if (!authWindow.closed) {
+                return
+            }
+            if (checkClosed) {
                 clearInterval(checkClosed)
-                // The success message can land a tick after the popup closes — give it a brief
-                // grace period before deciding this was a cancellation.
-                gracePeriodTimeout = setTimeout(() => {
-                    if (!completed) {
-                        cleanup()
-                        reject(new Error('Admin authentication was cancelled. Please try impersonating again.'))
-                    }
-                }, 500)
+            }
+            // While the popup is still signing in, it holds the focus. This tab gets the focus back
+            // when the popup really closes, or when the user comes back to this tab.
+            if (document.hasFocus()) {
+                void confirmAfterPopupCloses()
+            } else {
+                window.addEventListener('focus', confirmAfterPopupCloses, { once: true })
             }
         }, 500)
     })

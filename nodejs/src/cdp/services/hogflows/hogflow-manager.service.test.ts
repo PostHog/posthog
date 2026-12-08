@@ -4,13 +4,14 @@ import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
+import { waitForExpect } from '~/tests/helpers/expectations'
 import { forSnapshot } from '~/tests/helpers/snapshots'
 import { createTeam, createTestTeamFixture } from '~/tests/helpers/sql'
 import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 import { Hub } from '~/types'
 
 import { hideHogFlowsFromReplica, insertHogFlow } from '../../_tests/fixtures-hogflows'
-import { HogFlowManagerService } from './hogflow-manager.service'
+import { HogFlowManagerService, assertEmailBodiesNotStrippedWhereSent } from './hogflow-manager.service'
 
 describe('HogFlowManager', () => {
     jest.setTimeout(2000)
@@ -390,6 +391,93 @@ describe('HogFlowManager', () => {
             expect(result[teamId2]).toContain(hogFlows[2].id)
         })
 
+        it('loads only the flows whose trigger type the caller asks for', async () => {
+            const internalEventFlow = await insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(teamId1)
+                    .withStatus('active')
+                    .withSimpleWorkflow({
+                        trigger: {
+                            type: 'internal-event',
+                            filters: { source: 'internal-events', events: [{ id: '$error_tracking_issue_created' }] },
+                        },
+                    })
+                    .build()
+            )
+
+            const ids = await manager.getHogFlowIdsForTeams([teamId1, teamId2], ['internal-event'])
+            expect(ids).toEqual({ [teamId1]: [internalEventFlow.id], [teamId2]: [] })
+
+            const flows = await manager.getHogFlowsForTeam(teamId1, ['internal-event'])
+            expect(flows.map((flow) => flow.id)).toEqual([internalEventFlow.id])
+
+            expect(await manager.getHogFlowIdsForTeams([teamId1])).toEqual({
+                [teamId1]: expect.arrayContaining([hogFlows[0].id, hogFlows[1].id, internalEventFlow.id]),
+            })
+        })
+
+        it('lists only the flows with a wait step or a conversion goal, and follows edits on reload', async () => {
+            const waitStep = {
+                type: 'wait_until_condition' as const,
+                config: { condition: { filters: null }, max_wait_duration: '5m' },
+            }
+            const withWait = await insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(teamId1)
+                    .withWorkflow({
+                        actions: { trigger: { type: 'trigger', config: { type: 'batch' } }, wait: waitStep },
+                        edges: [],
+                    } as any)
+                    .build()
+            )
+            const insertWithConversion = async (conversion: object): Promise<HogFlow> =>
+                await insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(teamId1)
+                        .withConversion(conversion as HogFlow['conversion'])
+                        .build()
+                )
+            const propertyGoal = await insertWithConversion({ filters: [{ key: 'plan' }], bytecode: [] })
+            const eventGoal = await insertWithConversion({ events: [{ filters: {} }], bytecode: [] })
+            await insertWithConversion({ filters: [], events: [], bytecode: [] })
+
+            expect(await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1, teamId2])).toEqual({
+                [teamId1]: expect.arrayContaining([withWait.id, propertyGoal.id, eventGoal.id]),
+                [teamId2]: [],
+            })
+            expect((await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1]))[teamId1]).toHaveLength(3)
+            const flows = await manager.getHogFlowsWithWaitOrConversionForTeams([teamId1])
+            expect(flows[teamId1].map((flow) => flow.id).sort()).toEqual(
+                [withWait.id, propertyGoal.id, eventGoal.id].sort()
+            )
+
+            const edited = {
+                ...hogFlows[0].actions[0],
+                id: 'wait',
+                type: 'wait_until_condition',
+                config: waitStep.config,
+            }
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET actions = actions || $2::jsonb WHERE id = $1`,
+                [hogFlows[0].id, JSON.stringify([edited])],
+                'testKey'
+            )
+            await hub.pubSub.publish(
+                'reload-hog-flows',
+                JSON.stringify({ teamId: teamId1, hogFlowIds: [hogFlows[0].id] })
+            )
+
+            await waitForExpect(async () =>
+                expect((await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1]))[teamId1]).toContain(
+                    hogFlows[0].id
+                )
+            )
+        })
+
         it('returns empty arrays for teams with no matching functions', async () => {
             const nonExistentTeamId = teamId2 + 1
             const result = await manager.getHogFlowIdsForTeams([nonExistentTeamId])
@@ -424,6 +512,150 @@ describe('HogFlowManager', () => {
             expect(result[teamId1]).toHaveLength(1)
             expect(result[teamId1]).not.toContain(hogFlows[0].id)
         })
+    })
+
+    describe('email design and bodies', () => {
+        const emailValue = {
+            to: { email: '{{ person.properties.email }}' },
+            subject: 'Hi',
+            html: '<p>Hi</p>',
+            text: 'Hi',
+        }
+        const design = { body: { rows: [{ cells: [1] }] } }
+        const bytecode = {
+            subject: ['_H', 1, 32, 'Hi'],
+            html: ['_H', 1, 32, '<p>Hi</p>'],
+            text: ['_H', 1, 32, 'Hi'],
+        }
+        const customerBody = { design: 'customer value', html: '<b>customer</b>', text: 'customer' }
+
+        it.each([
+            [false, false],
+            [true, false],
+            [false, true],
+            [true, true],
+        ])(
+            'with loadWithoutEmailDesign=%s and loadWithoutEmailBodies=%s, strips only those parts of email steps (the bodies take the design with them) and leaves other inputs alone',
+            async (loadWithoutEmailDesign, loadWithoutEmailBodies) => {
+                manager = new HogFlowManagerService(
+                    hub.postgres,
+                    hub.pubSub,
+                    hub.encryptedFields,
+                    loadWithoutEmailDesign,
+                    loadWithoutEmailBodies
+                )
+                const flow = await insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(teamId1)
+                        .withStatus('active')
+                        .withWorkflow({
+                            actions: {
+                                trigger: { type: 'trigger', config: { type: 'event', filters: {} } },
+                                webhook: {
+                                    type: 'function',
+                                    config: {
+                                        template_id: 'template-webhook',
+                                        inputs: { body: { value: customerBody } },
+                                    },
+                                },
+                                email: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: { email: { value: { ...emailValue, design } } },
+                                    },
+                                },
+                                text_email: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: { email: { value: ['not an object'] } },
+                                    },
+                                },
+                                sandbox: {
+                                    type: 'email_sandbox',
+                                    config: { inputs: { email: { value: { ...emailValue, design }, bytecode } } },
+                                },
+                                compiled_as_one: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: { email: { value: { ...emailValue }, bytecode: ['_H', 1, 32, 'Hi'] } },
+                                    },
+                                },
+                                exit: { type: 'exit', config: {} },
+                            },
+                            edges: [],
+                        } as any)
+                        .build()
+                )
+                const inputsOf = (loaded: HogFlow | null): unknown[] =>
+                    loaded!.actions.map((action) => (action.config as { inputs?: unknown }).inputs)
+                const { html, text, ...emailWithoutBodies } = emailValue
+                const emailInputs = {
+                    email: {
+                        value: {
+                            ...(loadWithoutEmailBodies ? emailWithoutBodies : { ...emailWithoutBodies, html, text }),
+                            ...(loadWithoutEmailDesign || loadWithoutEmailBodies ? {} : { design }),
+                        },
+                    },
+                }
+                const { html: _html, text: _text, ...bytecodeWithoutBodies } = bytecode
+                const expected = [
+                    undefined,
+                    { body: { value: customerBody } },
+                    emailInputs,
+                    { email: { value: ['not an object'] } },
+                    {
+                        email: {
+                            ...emailInputs.email,
+                            bytecode: loadWithoutEmailBodies ? bytecodeWithoutBodies : bytecode,
+                        },
+                    },
+                    {
+                        email: {
+                            value: loadWithoutEmailBodies ? emailWithoutBodies : emailValue,
+                            bytecode: ['_H', 1, 32, 'Hi'],
+                        },
+                    },
+                    undefined,
+                ]
+
+                expect(inputsOf(await manager.getHogFlow(flow.id))).toEqual(expected)
+
+                await hub.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    `UPDATE posthog_hogflow SET name = 'Renamed' WHERE id = $1`,
+                    [flow.id],
+                    'testKey'
+                )
+                await publishReload(teamId1, [flow.id])
+                const reloaded = await manager.getHogFlow(flow.id)
+                expect(reloaded?.name).toBe('Renamed')
+                expect(inputsOf(reloaded)).toEqual(expected)
+            }
+        )
+    })
+
+    it.each([
+        [true, { cdpApi: true, appManagementSingleton: true }, true],
+        [true, { cdpCyclotronWorkerHogFlow: true }, true],
+        [true, { cdpCyclotronWorkerEmail: true }, true],
+        [true, { cdpCyclotronWorkerEmailSandbox: true }, true],
+        [true, { cdpRerunWorker: true }, true],
+        [true, { cdpProcessedEvents: true, cdpCyclotronWorkerHogFlow: true }, true],
+        [true, { cdpProcessedEvents: true }, false],
+        [true, { cdpHogflowSubscriptionMatcher: true, cdpApi: false }, false],
+        [true, {}, true],
+        [false, { cdpApi: true }, false],
+    ])('with the switch %s, starting %j refuses: %s', (loadWithoutEmailBodies, capabilities, refuses) => {
+        const start = (): void => assertEmailBodiesNotStrippedWhereSent(loadWithoutEmailBodies, capabilities)
+        if (refuses) {
+            expect(start).toThrow('CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES')
+        } else {
+            expect(start).not.toThrow()
+        }
     })
 
     describe('encrypted inputs', () => {

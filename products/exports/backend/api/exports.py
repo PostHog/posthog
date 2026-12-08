@@ -38,7 +38,13 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
-from products.exports.backend.asset_access import can_user_view_exported_asset, can_view_logs, is_logs_query
+from products.exports.backend.asset_access import (
+    can_user_view_exported_asset,
+    can_view_logs,
+    can_view_object,
+    denied_source,
+    is_logs_query,
+)
 from products.exports.backend.facade.contracts import AssetRenderRequest
 from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
@@ -51,6 +57,7 @@ from products.exports.backend.source_authentication import (
     required_scopes_for_export_target,
 )
 from products.exports.backend.stuck_exports import STUCK_EXPORT_MESSAGE, is_stuck_export
+from products.exports.backend.tasks.image_size import MAX_EXPORT_VIEWPORT_PIXELS
 from products.exports.backend.url_security import is_heatmap_url_allowed
 from products.product_analytics.backend.facade.models import Insight
 
@@ -121,6 +128,25 @@ def _blocking_export_slot(team_id: int, asset_id: int) -> Iterator[bool]:
                 logger.warning("export_blocking_slot_release_failed", team_id=team_id, asset_id=asset_id, error=str(e))
 
 
+class ExportViewportSerializer(serializers.Serializer):
+    width = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+        max_value=MAX_EXPORT_VIEWPORT_PIXELS,
+        help_text=f"Browser viewport width in pixels for recording and heatmap exports, from 1 to {MAX_EXPORT_VIEWPORT_PIXELS}. "
+        "Omit or use null for the default.",
+    )
+    height = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+        max_value=MAX_EXPORT_VIEWPORT_PIXELS,
+        help_text=f"Browser viewport height in pixels for recording and heatmap exports, from 1 to {MAX_EXPORT_VIEWPORT_PIXELS}. "
+        "Omit or use null for the default.",
+    )
+
+
 class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.ModelSerializer):
     """Standard ExportedAsset serializer that doesn't return content."""
 
@@ -183,6 +209,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
 
         export_context = data.get("export_context") or {}
         self._validate_image_size(export_context, data["export_format"])
+        self._validate_viewport(export_context)
         for internal_key in ("limit_context", "execution_mode", "kind"):
             if internal_key in export_context:
                 raise ValidationError({"export_context": [f"{internal_key} is not supported for exports."]})
@@ -192,10 +219,9 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError(
                 {"export_context": ["Exports from API endpoints only support GET requests without a request body."]}
             )
-        # Truthiness, not `is not None`: an absent or empty id is a no-op everywhere downstream,
-        # and rejecting it here would 400 exports that never touch a recording.
+        # An absent, null or empty-string id is a no-op downstream, so only those skip the check.
         session_recording_id = export_context.get("session_recording_id")
-        if session_recording_id and not is_valid_session_recording_id(session_recording_id):
+        if session_recording_id not in (None, "") and not is_valid_session_recording_id(session_recording_id):
             raise ValidationError({"export_context": ["Invalid session_recording_id."]})
 
         # Check full video export limit for team (video session recording exports)
@@ -227,6 +253,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                     created_at__gte=start_of_month,
                 )
                 .exclude(is_system=True)
+                .exclude(export_context__session_recording_id="")
                 .count()
             )
 
@@ -280,6 +307,13 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError({"export_context": {"image_size": size.errors}})
         export_context["image_size"] = size.validated_data
 
+    def _validate_viewport(self, export_context: dict) -> None:
+        viewport = ExportViewportSerializer(
+            data={key: export_context[key] for key in ("width", "height") if key in export_context}
+        )
+        if not viewport.is_valid():
+            raise ValidationError({"export_context": viewport.errors})
+
     def _validate_heatmap_url(self, export_context: dict) -> None:
         get_team = self.context.get("get_team")
         team = get_team() if get_team is not None else Team.objects.get(pk=self.context["team_id"])
@@ -300,9 +334,21 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError(
                 {"export_context": ["Exports from API endpoints do not support this authentication method."]}
             )
-        self._assert_may_export_session_recording(validated_data)
+        self._assert_may_export_objects(validated_data)
+        self._assert_may_export_sources(validated_data)
         self._assert_may_export_logs(validated_data)
         return self._create_asset(validated_data, user=request.user, reason=None)
+
+    def _assert_may_export_objects(self, validated_data: dict) -> None:
+        """Exporting a dashboard or insight must need viewer access to it, as downloading the export does."""
+        user_access_control = self.user_access_control
+        if user_access_control is None:
+            return
+        # The response names the asset after the dashboard or insight, so the check has to run before the row exists.
+        for field in ("dashboard", "insight"):
+            related = validated_data.get(field)
+            if related is not None and not can_view_object(user_access_control, related):
+                raise PermissionDenied(f"You do not have access to this {field}.")
 
     def _assert_may_export_logs(self, validated_data: dict) -> None:
         """Exporting a logs query must need the access that viewing logs needs."""
@@ -312,25 +358,19 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
         if not can_view_logs(user_access_control):
             raise PermissionDenied("You do not have access to logs.")
 
-    def _assert_may_export_session_recording(self, validated_data: dict) -> None:
-        """Rendering a recording export must need the access that viewing the recording needs."""
-        session_recording_id = (validated_data.get("export_context") or {}).get("session_recording_id")
+    def _assert_may_export_sources(self, validated_data: dict) -> None:
+        """Rendering a source must need the access that viewing it needs, as the source's product decides."""
         user_access_control = self.user_access_control
-        if not session_recording_id or user_access_control is None:
+        if user_access_control is None:
             return
-
-        from posthog.session_recordings.models.session_recording import SessionRecording
-
-        recording = SessionRecording.objects.filter(
-            team_id=validated_data["team_id"], session_id=session_recording_id
-        ).first()
-        if recording is not None:
-            allowed = user_access_control.check_access_level_for_object(recording, required_level="viewer")
-        else:
-            allowed = user_access_control.check_access_level_for_resource("session_recording", required_level="viewer")
-
-        if not allowed:
-            raise PermissionDenied("You do not have access to this session recording.")
+        denied = denied_source(
+            validated_data.get("export_context") or {},
+            team_id=validated_data["team_id"],
+            user_access_control=user_access_control,
+            allow_unknown=False,
+        )
+        if denied is not None:
+            raise PermissionDenied(denied.denied_message)
 
     def _create_asset(
         self,

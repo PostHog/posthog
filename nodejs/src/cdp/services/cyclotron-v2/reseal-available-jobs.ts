@@ -124,7 +124,7 @@ export async function resealAvailableJobs(
 
     // Workers seal newer jobs with the first keys already. The bound is on `created` because keyed sends use UUIDv5
     // ids, which do not sort by age, and a busy queue would otherwise never let the scan end.
-    const { rows: start } = await pool.query(`SELECT now() AS started`)
+    const { rows: start } = await pool.query(`SELECT now()::text AS started`)
     let lastId = '00000000-0000-0000-0000-000000000000'
     for (;;) {
         const { rows } = await pool.query(

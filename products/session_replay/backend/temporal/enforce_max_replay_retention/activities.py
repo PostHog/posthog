@@ -2,15 +2,15 @@ from temporalio import activity
 
 from posthog.constants import AvailableFeature
 from posthog.models.team import Team
-from posthog.session_recordings.data_retention import (
-    parse_feature_to_entitlement,
-    retention_violates_entitlement,
-    validate_retention_period,
-)
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.logger import get_write_only_logger
 
+from products.session_replay.backend.data_retention import (
+    parse_feature_to_entitlement,
+    retention_violates_entitlement,
+    validate_retention_period,
+)
 from products.session_replay.backend.temporal.enforce_max_replay_retention.types import EnforceMaxReplayRetentionInput
 
 LOGGER = get_write_only_logger()
@@ -37,7 +37,7 @@ async def enforce_max_replay_retention(input: EnforceMaxReplayRetentionInput) ->
 
             if not validate_retention_period(highest_retention_entitlement):
                 logger.warning(
-                    f"Session Recording retention feature is misconfigured for organization",
+                    "Session Recording retention feature is misconfigured for organization",
                     team_id=team.id,
                     team_name=team.name,
                     organization_id=organization.id,
@@ -52,7 +52,7 @@ async def enforce_max_replay_retention(input: EnforceMaxReplayRetentionInput) ->
 
             if not validate_retention_period(current_retention):
                 logger.warning(
-                    f"Session Recording retention period is misconfigured for team",
+                    "Session Recording retention period is misconfigured for team",
                     team_id=team.id,
                     team_name=team.name,
                     organization_id=organization.id,

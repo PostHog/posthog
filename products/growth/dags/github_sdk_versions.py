@@ -185,11 +185,11 @@ def fetch_releases_from_repo(repo: str, skip_cache: bool = False) -> list[Any]:
 
     while page <= 10:  # Github only permits us to list the first 1000 items, so that's 100 items * 10 pages
         try:
-            url = f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}"
-            logger.info(f"[SDK Health] Fetching releases from {url}")
+            path = f"/repos/{repo}/releases?per_page=100&page={page}"
+            logger.info(f"[SDK Health] Fetching releases from {path}")
 
             # Identity-blind, unauthenticated call — records volume telemetry, no installation budget.
-            response = github_request("GET", url, source="growth", timeout=10, priority=Priority.BATCH)
+            response = github_request("GET", path, source="growth", timeout=10, priority=Priority.BATCH)
 
             if not response.ok:
                 logger.error(f"[SDK Health] Failed to fetch releases for {repo}", status_code=response.status_code)
@@ -211,7 +211,7 @@ def fetch_releases_from_repo(repo: str, skip_cache: bool = False) -> list[Any]:
             page += 1
         except Exception as e:
             logger.exception(f"[SDK Health] Failed to fetch releases for {repo}", repo=repo)
-            capture_exception(e, additional_properties={"repo": repo, "page": page, "url": url})
+            capture_exception(e, additional_properties={"repo": repo, "page": page, "path": path})
             return []
 
     # Only complete fetches are cached; a failed fetch must be retried, not served for 30 minutes

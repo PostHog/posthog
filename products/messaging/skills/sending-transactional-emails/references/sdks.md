@@ -1,6 +1,8 @@
 # PostHog SDKs for transactional email
 
-Read the section for the backend's language. Each SDK sends both of the skill's **Send forms** with one `send` call, and each section below gives the fields' names in that SDK and the minimum version that takes every field named here. Every SDK also takes an idempotency key, retries network errors, rate limits and a `503` with that key, and doesn't retry a `not_found` from a status read.
+Read the section for the backend's language. Each SDK sends both of the skill's **Send forms** with one `send` call, and every SDK sends a batch with one batch call. Each section below gives the fields' names in that SDK and the minimum version that takes every field named here. Every SDK also takes an idempotency key, retries network errors, rate limits and a `503` with that key, and doesn't retry a `not_found` from a status read.
+
+The **Scheduled send** and **Batch** lines give the version that each needs, which is later than the send's. Every SDK refuses a scheduled send with `scheduling_requires_cloud` when the app host isn't PostHog Cloud, and reports `schedule_not_confirmed` with the message ID when PostHog didn't confirm the time. A batch result holds one result per recipient, in order, each with its position, `to`, idempotency key, status (`queued`, `failed` or `unconfirmed`), message ID and error. When PostHog refuses the batch as a whole, the SDK's batch error still holds every recipient's result.
 
 ## Node.js
 
@@ -10,6 +12,8 @@ Read the section for the backend's language. Each SDK sends both of the skill's 
 - **Template send:** `posthog.emails.send({ to, templateId, templateData, distinctId, idempotencyKey })`.
 - **Result:** `{ data, error }`. It doesn't throw on an API error. `data.id` is the message ID, and `error.code` is the error code.
 - **Status:** `posthog.emails.get(messageId)` returns `{ data, error }`.
+- **Scheduled send:** `scheduledAt` on either form, a `Date` or an ISO 8601 string with an offset, in `6.6.0` or later. `data.scheduledAt` is the confirmed time, or `null` when the email goes out now.
+- **Batch:** `posthog.emails.batch({ templateId, templateData }, [{ to, distinctId, templateData, idempotencyKey }])`, in `6.7.0` or later (requires Node.js `22.22.0` or later; apps on older Node.js runtimes or older `posthog-node` versions use `POST /api/messaging/send/email_batch/` over HTTP). It returns `{ data, error }`: `data.results` holds each recipient; request failures carry per-recipient results in `error.results`, while pre-request validation errors (such as duplicate recipient keys returning `invalid_idempotency_key`) leave `error.results` undefined and must be handled from `error.code`.
 
 ## Python
 
@@ -19,6 +23,8 @@ Read the section for the backend's language. Each SDK sends both of the skill's 
 - **Template send:** `posthog.emails.send(to=..., template_id=..., template_data=..., distinct_id=..., idempotency_key=...)`.
 - **Result:** a `SendEmailResult` with `id`. It raises `EmailError`, imported from `posthog.emails`, with `code`.
 - **Status:** `posthog.emails.get(message_id)` returns an `EmailStatus`.
+- **Scheduled send:** `scheduled_at=` on either form, a timezone-aware `datetime` or an ISO 8601 string with an offset, in `8.13.0` or later. The result's `status` is `scheduled` or `queued`, and `scheduled_at` is the confirmed time.
+- **Batch:** `posthog.emails.batch(template_id=..., template_data=..., recipients=[{"to": ..., "distinct_id": ..., "template_data": ..., "idempotency_key": ...}])`, in `8.13.0` or later. It returns a `SendBatchResult` with `results`, and raises `EmailBatchError`, with `results`, when PostHog refuses the batch as a whole.
 
 ## Go
 
@@ -28,6 +34,8 @@ Read the section for the backend's language. Each SDK sends both of the skill's 
 - **Template send:** `client.Emails().Send(ctx, posthog.TemplateEmail{To, TemplateID, TemplateData, DistinctID, IdempotencyKey})`.
 - **Result:** a `*posthog.SendEmailResult` with `ID`, and an error that is a `*posthog.EmailError` with `Code`.
 - **Status:** `client.Emails().Get(ctx, messageID)` returns a `*posthog.EmailStatus`.
+- **Scheduled send:** `ScheduledAt` (a `time.Time`) on `posthog.TemplateEmail` or `posthog.CodeEmail`, in `v2.14.0` or later. posthog-go 1.x can't schedule. The result's `Status` is `scheduled` or `queued`, and `ScheduledAt` is the confirmed time.
+- **Batch:** `client.Emails().Batch(ctx, posthog.TemplateEmailBatch{TemplateID: ..., TemplateData: ..., Recipients: []posthog.BatchRecipient{{To: ..., DistinctID: ..., TemplateData: ..., IdempotencyKey: ...}}})`, in `v2.14.0` or later. It returns a `*posthog.SendBatchResult` with `Results`. When PostHog refuses the batch as a whole, it returns both a result with every recipient and the `*posthog.EmailError`.
 
 ## Ruby
 
@@ -37,6 +45,8 @@ Read the section for the backend's language. Each SDK sends both of the skill's 
 - **Template send:** `client.emails.send(to:, template_id:, template_data:, distinct_id:, idempotency_key:)`.
 - **Result:** a `SendResult` with `id`. It raises `PostHog::EmailError`, with `code`.
 - **Status:** `client.emails.get(message_id)` returns a `Status`.
+- **Scheduled send:** `scheduled_at:` on either form, a `Time` or an ISO 8601 string with an offset, in `3.44.0` or later. The result's `status` is `scheduled` or `queued`, and `scheduled_at` is the confirmed time.
+- **Batch:** `client.emails.batch(template_id:, template_data:, recipients: [{ to:, distinct_id:, template_data:, idempotency_key: }])`, in `3.44.0` or later. It returns a `BatchResult` with `results`, and raises `PostHog::EmailBatchError`, with `results`, when PostHog refuses the batch as a whole.
 
 ## PHP
 
@@ -46,6 +56,8 @@ Read the section for the backend's language. Each SDK sends both of the skill's 
 - **Template send:** `PostHog::emails()->send(['to' => ..., 'template_id' => ..., 'template_data' => [...], 'distinct_id' => ..., 'idempotency_key' => ...])`.
 - **Result:** a `SendEmailResult`, with `getId()`. It throws `PostHog\EmailError`, with `getErrorCode()`.
 - **Status:** `PostHog::emails()->get($messageId)`.
+- **Scheduled send:** `'scheduled_at'` on either form, a `DateTimeInterface` or an ISO 8601 string with an offset, in `4.33.0` or later. The result's `getStatus()` is `scheduled` or `queued`.
+- **Batch:** `PostHog::emails()->batch(['template_id' => ..., 'template_data' => [...], 'recipients' => [['to' => ..., 'distinct_id' => ..., 'template_data' => [...], 'idempotency_key' => ...]]])`, in `4.33.0` or later. It returns a `SendBatchResult`, and throws `PostHog\EmailBatchError`, with `getResults()`, when PostHog refuses the batch as a whole.
 
 ## .NET
 
@@ -55,6 +67,8 @@ Read the section for the backend's language. Each SDK sends both of the skill's 
 - **Template send:** `await emails.SendAsync(new SendTemplateEmailOptions { To, TemplateId, TemplateData, DistinctId, IdempotencyKey })`.
 - **Result:** a `SendEmailResult` with `Id`. It throws `EmailException`, with `Code`.
 - **Status:** `await emails.GetAsync(messageId)` returns an `EmailStatus`.
+- **Scheduled send:** `ScheduledAt` (a `DateTimeOffset`) on either options class, in `2.33.0` or later. The result's `ScheduledAt` is the confirmed time, or `null` when the email goes out now.
+- **Batch:** `await emails.BatchAsync(new SendTemplateBatchOptions { TemplateId = ..., TemplateData = ..., Recipients = [new BatchRecipient { To = ..., DistinctId = ..., TemplateData = ..., IdempotencyKey = ... }] })`, in `2.33.0` or later. It returns a `SendBatchResult` with `Results`, and throws `EmailBatchException`, with `Results`, when PostHog refuses the batch as a whole.
 
 ## Rust
 
@@ -64,6 +78,8 @@ Read the section for the backend's language. Each SDK sends both of the skill's 
 - **Template send:** `posthog.emails().send(TemplateEmail::new(to, template_id).template_data(...).distinct_id(...).idempotency_key(...))`.
 - **Result:** a `SendEmailResult` with `id`, or a `posthog_rs::EmailError`, with `code()`.
 - **Status:** `posthog.emails().get(message_id)` returns an `EmailStatus`.
+- **Scheduled send:** `.scheduled_at(...)` with a `chrono::DateTime` on `TemplateEmail` or `CodeEmail`, in `1.17.0` or later. The result's `status()` is `Scheduled` or `Queued`, and `scheduled_at` is the confirmed time.
+- **Batch:** `posthog.emails().batch(TemplateBatch::new(template_id, recipients).template_data(...))`, with each recipient `BatchRecipient::new(to).distinct_id(...).template_data(...).idempotency_key(...)`, in `1.17.0` or later. It returns a `SendBatchResult` with `results`, or an `EmailError` whose `batch_result()` holds every recipient.
 
 ## Elixir
 
@@ -73,3 +89,5 @@ Read the section for the backend's language. Each SDK sends both of the skill's 
 - **Template send:** `PostHog.Emails.send(to: ..., template_id: ..., template_data: %{...}, distinct_id: ..., idempotency_key: ...)`.
 - **Result:** `{:ok, result}` with `result.id`, or `{:error, %PostHog.Emails.Error{}}`, with `code`.
 - **Status:** `PostHog.Emails.get(message_id)` returns `{:ok, %PostHog.Emails.Status{}}` or `{:error, error}`.
+- **Scheduled send:** `scheduled_at:` on either form, a `DateTime` or an ISO 8601 string with an offset, in `2.28.0` or later. The result's `:status` is `"scheduled"` or `"queued"`, and `:scheduled_at` is the confirmed time.
+- **Batch:** `PostHog.Emails.batch(template_id: ..., template_data: %{...}, recipients: [%{to: ..., distinct_id: ..., template_data: %{...}, idempotency_key: ...}])`, in `2.28.0` or later. It returns `{:ok, %PostHog.Emails.BatchResult{results: results}}`, or `{:error, %PostHog.Emails.BatchError{}}`, with `:results`, when PostHog refuses the batch as a whole.

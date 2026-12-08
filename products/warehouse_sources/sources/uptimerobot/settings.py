@@ -7,6 +7,8 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 PAGE_LIMIT = 50
 # v3 list endpoints that take `limit` cap it at 200.
 V3_PAGE_LIMIT = 200
+# /incidents/{id}/comments caps `limit` at 100.
+V3_COMMENTS_PAGE_LIMIT = 100
 
 # UptimeRobot rejects response-time windows wider than 7 days, so history is walked in 7-day chunks.
 RESPONSE_TIMES_WINDOW_DAYS = 7
@@ -65,6 +67,7 @@ class UptimeRobotEndpointConfig:
     api_version: Literal["v2", "v3"] = "v2"
     # v3 only: whether the endpoint accepts a `limit` page-size param.
     v3_accepts_limit: bool = False
+    v3_page_limit: int = V3_PAGE_LIMIT
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     # Stable datetime-ish field to partition by (Unix epoch int). None disables partitioning.
     partition_key: Optional[str] = None
@@ -225,6 +228,19 @@ UPTIMEROBOT_ENDPOINTS: dict[str, UptimeRobotEndpointConfig] = {
         partition_key="date",
         supports_incremental=True,
         incremental_fields=_iso_datetime_incremental_fields("date"),
+    ),
+    # Comments can be edited, and a comment can be added long after the incident is resolved. The API
+    # has no updated-since filter, so full refresh every run.
+    "incident_comments": UptimeRobotEndpointConfig(
+        name="incident_comments",
+        method="/incidents/{id}/comments",
+        response_key="data",
+        api_version="v3",
+        v3_accepts_limit=True,
+        v3_page_limit=V3_COMMENTS_PAGE_LIMIT,
+        fan_out=UptimeRobotFanOut(parent_path="/incidents", parent_key="incident_id"),
+        primary_keys=["incident_id", "id"],
+        partition_key="created",
     ),
     # Announcements change status (pending, published, archived), and the API has no updated-since
     # filter, so full refresh every run.

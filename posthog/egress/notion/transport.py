@@ -12,9 +12,9 @@ from posthog.egress.limiter.policies import Priority
 from posthog.egress.notion.limiter import consume_notion_sync
 from posthog.egress.notion.observability import notion_egress
 from posthog.egress.observability.observability import scope_fingerprint
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
 
-NOTION_API_URL = "https://api.notion.com"
+_API_URL = "https://api.notion.com"
 
 type NotionJSON = str | int | float | bool | None | list[NotionJSON] | dict[str, NotionJSON]
 
@@ -56,7 +56,7 @@ def notion_request(
     stream: bool = False,
     token_check: bool = False,
 ) -> requests.Response:
-    """Send one gated request to ``NOTION_API_URL + path``, for example ``/v1/search``.
+    """Send one gated request to ``https://api.notion.com`` + ``path``, for example ``/v1/search``.
 
     The caller picks ``notion_version`` because the version decides the response shape that the
     caller parses. Response handling, including a 429, stays with the caller. Raises
@@ -73,7 +73,7 @@ def notion_request(
         raise ValueError(f"Notion API path must start with /v1/, got {path!r}")
     return _notion_client.request(
         method,
-        f"{NOTION_API_URL}{path}",
+        api_url(_API_URL, path),
         source=source,
         headers={"Authorization": f"Bearer {token}", "Notion-Version": notion_version},
         scope=None if token_check else scope_fingerprint(token),
@@ -85,15 +85,3 @@ def notion_request(
         stream=stream,
         allow_redirects=False,
     )
-
-
-def notion_retry_after_seconds(response: requests.Response) -> int | None:
-    """The wait that Notion asks for on a 429, from ``Retry-After``, which Notion documents as whole seconds."""
-    value = response.headers.get("Retry-After")
-    if value is None:
-        return None
-    value = value.strip()
-    # str.isdigit also accepts characters such as "²" that int() refuses.
-    if not (value.isascii() and value.isdigit()):
-        return None
-    return int(value)

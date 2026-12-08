@@ -25,7 +25,7 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
 
             - name: Check frontmatter in published docs
               continue-on-error: true

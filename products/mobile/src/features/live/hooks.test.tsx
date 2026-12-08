@@ -29,7 +29,7 @@ let mockScope: ProjectScope | null = null
 const initialAppState = AppState.currentState
 const appStateListeners = new Set<(state: AppStateStatus) => void>()
 const mockFetchProject = jest.fn<Promise<LiveProjectApi>, []>()
-const mockFetchQuery = jest.fn<Promise<unknown>, [Record<string, unknown>]>()
+const mockFetchQuery = jest.fn<Promise<unknown>, [Record<string, unknown>, AbortSignal]>()
 // A hook under `MockFocus` reads its own focus, so a test can blur Live while another screen stays focused.
 jest.mock('expo-router', () => {
     const { createContext, useContext } = jest.requireActual<typeof import('react')>('react')
@@ -50,7 +50,7 @@ jest.mock('@/auth/useProjectScope', () => ({ useProjectScope: () => mockScope })
 jest.mock('@/api/live', () => ({
     ...jest.requireActual<typeof import('@/api/live')>('@/api/live'),
     fetchLiveProject: () => mockFetchProject(),
-    fetchLiveQuery: (query: Record<string, unknown>) => mockFetchQuery(query),
+    fetchLiveQuery: (query: Record<string, unknown>, signal: AbortSignal) => mockFetchQuery(query, signal),
 }))
 jest.mock('@/lib/analytics', () => ({ track: jest.fn() }))
 

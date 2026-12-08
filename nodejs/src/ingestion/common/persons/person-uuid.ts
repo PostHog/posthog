@@ -12,13 +12,6 @@ export function uuidFromDistinctId(teamId: number, distinctId: string): string {
     return uuidv5(`${teamId}:${distinctId}`, PERSON_UUIDV5_NAMESPACE)
 }
 
-// Lifecycle op ids are deterministic per (team_id, event uuid): concurrent deliveries of
-// the same event collide on the op PK, while a client-pinned event uuid cannot address
-// another team's ops.
-export function lifecycleOpIdFromEvent(teamId: number, eventUuid: string): string {
-    return uuidv5(`${teamId}:${eventUuid}`, LIFECYCLE_OP_UUIDV5_NAMESPACE)
-}
-
 /**
  * The merge saga's idempotency key. A multi-source fold and its per-source
  * fallback merges derive different ids through the source list, while a

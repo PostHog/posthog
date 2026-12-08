@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { useEffect, useState } from 'react'
 
-import { IconChevronDown, IconGithub } from '@posthog/icons'
+import { IconGithub } from '@posthog/icons'
 import { LemonBanner, LemonButton, Link } from '@posthog/lemon-ui'
 
 import api from 'lib/api'
@@ -10,7 +10,6 @@ import { GitHubInstallRequestsBanner } from 'lib/integrations/GitHubInstallReque
 import { githubInstallRequestsLogic } from 'lib/integrations/githubInstallRequestsLogic'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import type { IntegrationConnectSurface, IntegrationLinkExistingCounts } from 'lib/integrations/utils'
-import { LemonMenu } from 'lib/lemon-ui/LemonMenu'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { cn } from 'lib/utils/css-classes'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
@@ -19,7 +18,9 @@ import { urls } from 'scenes/urls'
 
 import type { GitHubAvailableInstallationApi } from 'products/integrations/frontend/generated/api.schemas'
 
+import { githubFindInstallationLogic } from './githubFindInstallationLogic'
 import { accountLabel, sourceLabel } from './githubInstallationLabels'
+import { GitHubInstallationLink } from './GitHubInstallationLink'
 import { Integration, useIntegrations } from './Integration'
 import { QuillGithubIntegration } from './QuillGithubIntegration'
 
@@ -74,6 +75,8 @@ export function GithubIntegration({
     const { reportIntegrationConnectClicked, reportIntegrationLinkExistingOffered, reportGithubInstallationSelected } =
         useActions(eventUsageLogic)
     const { hasPendingInstallRequests } = useValues(githubInstallRequestsLogic)
+    const { findingGitHubInstallation } = useValues(githubFindInstallationLogic)
+    const { findGitHubInstallation } = useActions(githubFindInstallationLogic)
     const githubIntegrations = useIntegrations('github')
     const quillSurface = useQuillSurface()
 
@@ -168,6 +171,11 @@ export function GithubIntegration({
         onAuthorize?.(authorizationUrl)
     }
 
+    const findExisting = (): void => {
+        reportConnect(connectSurface === 'settings' ? 'settings_find_existing' : undefined)
+        findGitHubInstallation()
+    }
+
     const connectOrManage = (): void => {
         reportConnect(isConnected ? 'settings_manage' : undefined)
         onAuthorize?.(authorizationUrl)
@@ -198,6 +206,8 @@ export function GithubIntegration({
                 onPickerVisibilityChange={setPickerVisible}
                 onLinkInstallation={linkInstallation}
                 onRetryDiscovery={loadGithubAvailableInstallations}
+                onFindExisting={findExisting}
+                findingExisting={findingGitHubInstallation}
                 onConnect={connect}
                 onConnectOrManage={connectOrManage}
             />
@@ -335,9 +345,14 @@ export function GithubIntegration({
                 )}
                 {showPersonalHelp && (
                     <p className={cn('text-secondary text-xs mb-0', centered && 'text-center')}>
-                        Already installed the PostHog GitHub App but don't see it here? Connect your GitHub account
-                        under <Link to={urls.settings('user-personal-integrations')}>Personal integrations</Link> so
-                        PostHog can find it.
+                        <span>Already installed the PostHog GitHub App but don't see it here?</span>{' '}
+                        <Link
+                            onClick={findExisting}
+                            disabled={findingGitHubInstallation}
+                            data-attr="github-find-existing-installation"
+                        >
+                            Find your installation
+                        </Link>
                     </p>
                 )}
             </div>
@@ -352,70 +367,4 @@ function countInstallations(installations: GitHubAvailableInstallationApi[]): In
         orphan: installations.filter((installation) => installation.source_team_id === null).length,
         unnamed: installations.filter((installation) => !installation.account_name).length,
     }
-}
-
-export function GitHubInstallationLink({
-    installations,
-    loading,
-    onLink,
-    projectName,
-    emphasizeInstallation = false,
-    personalGithubLogin,
-    onVisibilityChange,
-}: {
-    installations: GitHubAvailableInstallationApi[]
-    personalGithubLogin?: string | null
-    onVisibilityChange?: (visible: boolean) => void
-    loading: boolean
-    onLink: (installationId?: string) => void
-    /** Named on the button, so it's clear which project the install lands in. */
-    projectName?: string
-    emphasizeInstallation?: boolean
-}): JSX.Element | null {
-    if (installations.length === 0) {
-        return null
-    }
-
-    if (installations.length === 1) {
-        // Always name the installation, even when there's only one to pick. Omitting it asks the
-        // backend to auto-resolve from a sibling project, which an orphan installation has none of.
-        return (
-            <LemonButton
-                type={emphasizeInstallation ? 'primary' : 'secondary'}
-                size="small"
-                loading={loading}
-                onClick={() => onLink(installations[0].installation_id)}
-            >
-                {emphasizeInstallation
-                    ? `Connect ${accountLabel(installations[0])}`
-                    : `Connect to ${projectName ?? 'this project'}`}
-            </LemonButton>
-        )
-    }
-
-    return (
-        <LemonMenu
-            onVisibilityChange={onVisibilityChange}
-            items={installations.map((installation) => ({
-                key: installation.installation_id,
-                label: (
-                    <span className="flex flex-col items-start">
-                        <span>{accountLabel(installation)}</span>
-                        <span className="text-xs text-secondary">{sourceLabel(installation, personalGithubLogin)}</span>
-                    </span>
-                ),
-                disabledReason: loading ? 'Connecting an account' : undefined,
-                onClick: () => onLink(installation.installation_id),
-            }))}
-        >
-            <LemonButton
-                type={emphasizeInstallation ? 'primary' : 'secondary'}
-                size="small"
-                loading={loading}
-                sideIcon={<IconChevronDown />}
-            >
-                {emphasizeInstallation ? 'Choose an existing installation' : 'Choose an account'}
-            </LemonButton>
-        </LemonMenu>
-    )
 }

@@ -18,6 +18,7 @@ from posthog.models import User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
 
 from products.cdp.backend.presentation.serializers import HogFunctionFiltersSerializer
+from products.workflows.backend.facade.ab_tests import AB_TEST_ACTION_TYPE
 from products.workflows.backend.facade.contracts import WorkflowTemplate, WorkflowTemplateNotFound
 from products.workflows.backend.facade.enums import HogFlowTemplateExitCondition, HogFlowTemplateScope
 from products.workflows.backend.facade.sandbox_email import SANDBOX_EMAIL_ACTION_TYPE
@@ -41,6 +42,11 @@ from products.workflows.backend.presentation.views.hog_flow_fields import (
 )
 
 logger = structlog.get_logger(__name__)
+
+_REFUSED_TEMPLATE_STEPS: dict[str, str] = {
+    SANDBOX_EMAIL_ACTION_TYPE: "Templates can't use the PostHog test sender. Use an email step with a verified sender.",
+    AB_TEST_ACTION_TYPE: "Templates can't hold an A/B test step.",
+}
 
 
 # NOTE: We allow unauthenticated access to global hog flow templates, never put anything secret in them
@@ -101,10 +107,8 @@ class HogFlowTemplateActionSerializer(serializers.Serializer):
         return super().to_internal_value(data)
 
     def validate(self, data):
-        if data.get("type") == SANDBOX_EMAIL_ACTION_TYPE:
-            raise serializers.ValidationError(
-                {"type": "Templates can't use the PostHog test sender. Use an email step with a verified sender."}
-            )
+        if data.get("type") in _REFUSED_TEMPLATE_STEPS:
+            raise serializers.ValidationError({"type": _REFUSED_TEMPLATE_STEPS[data["type"]]})
         trigger_is_function = False
         if data.get("type") == "trigger":
             trigger_type = data.get("config", {}).get("type")
@@ -303,7 +307,7 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
 
         # Load global templates from files
         try:
-            file_templates = list_global_templates()
+            file_templates = list_global_templates(self.team)
         except Exception as e:
             logger.warning("Failed to load global templates from files", error=str(e))
             file_templates = []
@@ -326,7 +330,7 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
         template_id: str = kwargs["pk"]
 
         # Check if it's a global template from files
-        file_template = get_global_template(template_id)
+        file_template = get_global_template(template_id, self.team)
         if file_template:
             return Response(file_template)
 

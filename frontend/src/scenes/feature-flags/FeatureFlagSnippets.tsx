@@ -683,7 +683,7 @@ export function ReactNativeSnippet({
 const MyComponent = () => {
     const result = useFeatureFlagResult('${flagKey}')
     
-    if (result.payload) {
+    if (result?.payload) {
         // Handle remote configuration payload
         console.log('Remote config:', result.payload)
     }
@@ -709,15 +709,16 @@ const MyComponent = () => {
     }
 
     const flagFunction = multivariant ? 'getFeatureFlag' : 'isFeatureEnabled'
+    const hookFunction = multivariant ? 'useFeatureFlagVariantKey' : 'useFeatureFlagEnabled'
 
     const variantSuffix = multivariant ? ` == 'example-variant'` : ''
     return (
         <CodeSnippet language={Language.JSX} wrap>
             {`// With a hook
-import { useFeatureFlag } from 'posthog-react-native'
+import { ${hookFunction} } from 'posthog-react-native'
 
 const MyComponent = () => {
-    const showFlaggedFeature = useFeatureFlag('${flagKey}')
+    const showFlaggedFeature = ${hookFunction}('${flagKey}')
 
     if (showFlaggedFeature === undefined) {
         // the response is undefined if the flags are being loaded

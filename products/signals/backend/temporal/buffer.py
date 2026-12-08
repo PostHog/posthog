@@ -23,6 +23,7 @@ from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
 from products.signals.backend.temporal import metrics
+from products.signals.backend.temporal.buffer_backlog import SignalBacklog
 from products.signals.backend.temporal.grouping import _complete_signal_batch
 from products.signals.backend.temporal.grouping_v2 import TeamSignalGroupingV2Workflow
 from products.signals.backend.temporal.safety_filter import (
@@ -31,7 +32,12 @@ from products.signals.backend.temporal.safety_filter import (
     SafetyFilterInput,
     safety_filter_activity,
 )
-from products.signals.backend.temporal.types import BufferSignalsInput, EmitSignalInputs, TeamSignalGroupingV2Input
+from products.signals.backend.temporal.types import (
+    BufferSignalsInput,
+    EmitSignalInputs,
+    FlushBufferInput,
+    TeamSignalGroupingV2Input,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -57,12 +63,6 @@ def _is_batch_expired(batch: list[EmitSignalInputs], now: datetime) -> bool:
         signal.buffered_at is not None and now - datetime.fromisoformat(signal.buffered_at) > BUFFER_MAX_SIGNAL_AGE
         for signal in batch
     )
-
-
-@dataclass
-class FlushBufferInput:
-    team_id: int
-    signals: list[EmitSignalInputs]
 
 
 @dataclass
@@ -115,7 +115,6 @@ class SignalWithStartGroupingV2Input:
 @activity.defn
 @scoped_temporal()
 async def signal_with_start_grouping_v2_activity(input: SignalWithStartGroupingV2Input) -> None:
-    """Signal-with-start the grouping v2 workflow, creating it if it doesn't exist."""
     client = await async_connect()
     await client.start_workflow(
         TeamSignalGroupingV2Workflow.run,
@@ -166,6 +165,7 @@ class BufferSignalsWorkflow:
 
     def __init__(self) -> None:
         self._signal_buffer: list[EmitSignalInputs] = []
+        self._backlog = SignalBacklog(None)
         self._signals_emitted_counters: dict[tuple[str, str], MetricCounter] = {}
 
     @staticmethod
@@ -187,6 +187,7 @@ class BufferSignalsWorkflow:
                 team_id=team_id,
                 pending_signals=list(self._signal_buffer),
                 provider_usage_limited=provider_usage_limited,
+                backlog=self._backlog.state,
             )
         )
 
@@ -220,6 +221,7 @@ class BufferSignalsWorkflow:
             await self._run_impl(input)
 
     async def _run_impl(self, input: BufferSignalsInput) -> None:
+        self._backlog = SignalBacklog(input.backlog)
         for signal in input.pending_signals:
             self._buffer_signal(signal)
         if input.provider_usage_limited:
@@ -227,11 +229,15 @@ class BufferSignalsWorkflow:
             await workflow.sleep(PROVIDER_USAGE_LIMIT_RETRY_DELAY)
 
         while True:
-            # Wait for at least one signal
-            await workflow.wait_condition(lambda: len(self._signal_buffer) > 0)
+            delay = self._backlog.next_wakeup()
+            if delay is None or delay > timedelta(0):
+                try:
+                    await workflow.wait_condition(lambda: bool(self._signal_buffer), timeout=delay)
+                except TimeoutError:
+                    pass
 
             # Wait until buffer is full or timeout expires since oldest signal arrived
-            if len(self._signal_buffer) < BUFFER_MAX_SIZE:
+            if 0 < len(self._signal_buffer) < BUFFER_MAX_SIZE:
                 try:
                     await workflow.wait_condition(
                         lambda: len(self._signal_buffer) >= BUFFER_MAX_SIZE,
@@ -243,6 +249,11 @@ class BufferSignalsWorkflow:
             # Drain buffer
             batch = list(self._signal_buffer)
             self._signal_buffer.clear()
+
+            if workflow.patched("signals-github-backlog-v1"):
+                batch = await self._backlog.admit(input.team_id, batch)
+                if not batch:
+                    self._continue_as_new(input.team_id)
 
             if workflow.patched("signals-buffer-expire-batches-v1") and _is_batch_expired(batch, workflow.now()):
                 metrics.increment_dropped(stage="buffer", reason="expired", count=len(batch))
@@ -341,7 +352,6 @@ class BufferSignalsWorkflow:
                 retry_policy=RetryPolicy(maximum_attempts=3),
             )
 
-            # Signal-with-start the grouping v2 workflow (creates it if not running)
             await workflow.execute_activity(
                 signal_with_start_grouping_v2_activity,
                 SignalWithStartGroupingV2Input(team_id=input.team_id, object_key=flush_result.object_key),

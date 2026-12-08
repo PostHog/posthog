@@ -653,6 +653,284 @@ class TestRunHistoryEndpoint:
         )
 
 
+def _queue_item_edge(item_id: str) -> dict[str, Any]:
+    return {"node": {"id": item_id, "state": "PENDING", "createdAt": "2024-01-01T00:00:00Z"}}
+
+
+def _run_queues_response(names: list[str]) -> ScriptedResponse:
+    queues = [{"id": f"queue-id-{name}", "name": name, "createdAt": "2024-01-01T00:00:00Z"} for name in names]
+    return _ok_response({"data": {"project": {"runQueues": queues}}})
+
+
+def _queue_items_response(items: list[str], has_next: bool = False, end_cursor: str | None = None) -> ScriptedResponse:
+    return _connection_response(
+        ("project", "runQueue", "runQueueItems"), [_queue_item_edge(i) for i in items], has_next, end_cursor
+    )
+
+
+class TestLaunchEndpoints:
+    @pytest.mark.parametrize(
+        "resume_state, expected_calls, expected_rows",
+        [
+            (
+                None,
+                [("q-a", None), ("q-a", "cur-1"), ("q-b", None)],
+                [("i1", "queue-id-q-a", "q-a"), ("i2", "queue-id-q-a", "q-a"), ("i3", "queue-id-q-b", "q-b")],
+            ),
+            # q-a is skipped; only the resumed-into queue uses the saved cursor.
+            (
+                WeightsAndBiasesResumeConfig(queue="q-b", cursor="cur-9"),
+                [("q-b", "cur-9"), ("q-c", None)],
+                [("i3", "queue-id-q-b", "q-b"), ("i4", "queue-id-q-c", "q-c")],
+            ),
+            # A bookmarked queue that was deleted starts over from the first queue.
+            (
+                WeightsAndBiasesResumeConfig(queue="gone", cursor="cur-9"),
+                [("q-a", None), ("q-a", "cur-1"), ("q-b", None)],
+                [("i1", "queue-id-q-a", "q-a"), ("i2", "queue-id-q-a", "q-a"), ("i3", "queue-id-q-b", "q-b")],
+            ),
+        ],
+    )
+    def test_run_queue_items_walk_every_queue(self, resume_state, expected_calls, expected_rows):
+        if resume_state is not None and resume_state.queue == "q-b":
+            script = [
+                _run_queues_response(["q-a", "q-b", "q-c"]),
+                _queue_items_response(["i3"]),
+                _queue_items_response(["i4"]),
+            ]
+        else:
+            script = [
+                _run_queues_response(["q-a", "q-b"]),
+                _queue_items_response(["i1"], has_next=True, end_cursor="cur-1"),
+                _queue_items_response(["i2"]),
+                _queue_items_response(["i3"]),
+            ]
+
+        result = _driver().run("run_queue_items", script, resume_state=resume_state)
+
+        variables = _variables(result.requests)
+        assert variables[0] == {"entity": "acme", "project": "model-registry"}
+        assert [(v["queue"], v["after"]) for v in variables[1:]] == expected_calls
+        assert [(row["id"], row["queueId"], row["queueName"]) for row in result.rows] == expected_rows
+
+    def test_run_queue_items_stage_the_next_position_before_each_page(self):
+        result = _driver().run(
+            "run_queue_items",
+            [
+                _run_queues_response(["q-a", "q-b"]),
+                _queue_items_response(["i1"], has_next=True, end_cursor="cur-1"),
+                _queue_items_response([], has_next=True, end_cursor="cur-2"),
+                _queue_items_response(["i2"]),
+                _queue_items_response(["i3"]),
+            ],
+        )
+
+        assert result.raised is None
+        # Each cursor commits with the page it follows, so a resume never reads a written page again.
+        assert result.committed_states == [
+            WeightsAndBiasesResumeConfig(queue="q-a", cursor="cur-1"),
+            WeightsAndBiasesResumeConfig(queue="q-a", cursor="cur-2"),
+            WeightsAndBiasesResumeConfig(queue="q-b"),
+        ]
+        assert "runSpec" not in result.requests[1].json()["query"]
+
+    @pytest.mark.parametrize(
+        "endpoint, field, project, expected_ids",
+        [
+            ("run_queues", "runQueues", {"runQueues": [{"id": "q1"}, None, {"id": None}]}, ["q1"]),
+            ("launch_agents", "launchAgents", {"launchAgents": [{"id": "a1"}, {"id": "a2"}]}, ["a1", "a2"]),
+            # The Launch project does not exist for an entity that never used Launch.
+            ("run_queues", "runQueues", None, []),
+            ("launch_agents", "launchAgents", None, []),
+        ],
+    )
+    def test_launch_lists(self, endpoint, field, project, expected_ids):
+        result = _driver().run(endpoint, [_ok_response({"data": {"project": project}})])
+
+        assert [row["id"] for row in result.rows] == expected_ids
+        assert result.requests[0].json()["variables"] == {"entity": "acme", "project": "model-registry"}
+        assert "agentConfig" not in result.requests[0].json()["query"]
+
+
+class TestEntityConnectionEndpoints:
+    @pytest.mark.parametrize(
+        "endpoint, connection_path, page_size",
+        [
+            ("project_usage", ("models",), 20),
+            ("automations", ("entity", "triggers"), 50),
+            ("automation_executions", ("entity", "triggerExecutions"), 50),
+        ],
+    )
+    @pytest.mark.parametrize("resume_cursor", [None, "cur-9"])
+    def test_pages_are_walked_and_cursor_committed_with_each_page(
+        self, endpoint, connection_path, page_size, resume_cursor
+    ):
+        result = _driver().run(
+            endpoint,
+            [
+                _connection_response(connection_path, [{"node": {"id": "n1"}}], has_next=True, end_cursor="cur-1"),
+                _connection_response(connection_path, [], has_next=True, end_cursor="cur-2"),
+                _connection_response(connection_path, [{"node": {"id": "n2"}}]),
+            ],
+            resume_state=WeightsAndBiasesResumeConfig(cursor=resume_cursor) if resume_cursor else None,
+        )
+
+        assert [row["id"] for row in result.rows] == ["n1", "n2"]
+        assert [(v["first"], v["after"]) for v in _variables(result.requests)] == [
+            (page_size, resume_cursor),
+            (page_size, "cur-1"),
+            (page_size, "cur-2"),
+        ]
+        assert result.committed_states == [
+            WeightsAndBiasesResumeConfig(cursor="cur-1"),
+            WeightsAndBiasesResumeConfig(cursor="cur-2"),
+        ]
+
+    @pytest.mark.parametrize(
+        "action, expected",
+        [
+            (
+                {
+                    "__typename": "NotificationTriggeredAction",
+                    "integration": {"__typename": "SlackIntegration", "id": "int-1", "channelName": "#ml-alerts"},
+                    "severity": "WARN",
+                },
+                {
+                    "actionType": "NotificationTriggeredAction",
+                    "actionQueueId": None,
+                    "actionQueueName": None,
+                    "actionIntegrationId": "int-1",
+                    "actionIntegrationName": "#ml-alerts",
+                    "actionSeverity": "WARN",
+                },
+            ),
+            (
+                {
+                    "__typename": "GenericWebhookTriggeredAction",
+                    "integration": {"__typename": "GenericWebhookIntegration", "id": "int-2", "name": "deploy-hook"},
+                },
+                {
+                    "actionType": "GenericWebhookTriggeredAction",
+                    "actionQueueId": None,
+                    "actionQueueName": None,
+                    "actionIntegrationId": "int-2",
+                    "actionIntegrationName": "deploy-hook",
+                    "actionSeverity": None,
+                },
+            ),
+            (
+                {"__typename": "QueueJobTriggeredAction", "queue": {"id": "queue-1", "name": "gpu"}},
+                {
+                    "actionType": "QueueJobTriggeredAction",
+                    "actionQueueId": "queue-1",
+                    "actionQueueName": "gpu",
+                    "actionIntegrationId": None,
+                    "actionIntegrationName": None,
+                    "actionSeverity": None,
+                },
+            ),
+            (
+                None,
+                {
+                    "actionType": None,
+                    "actionQueueId": None,
+                    "actionQueueName": None,
+                    "actionIntegrationId": None,
+                    "actionIntegrationName": None,
+                    "actionSeverity": None,
+                },
+            ),
+        ],
+    )
+    def test_automation_row_shaping(self, action, expected):
+        node = {
+            "id": "trig-1",
+            "name": "notify on new model",
+            "enabled": True,
+            "createdAt": "2024-01-01T00:00:00Z",
+            "createdBy": {"username": "ada"},
+            "scope": {"__typename": "ArtifactPortfolio", "id": "port-1", "name": "prod-models"},
+            "triggeringCondition": {
+                "__typename": "FilterEventTriggeringCondition",
+                "eventType": "LINK_MODEL",
+                "filter": '{"$and": []}',
+            },
+            "triggeredAction": action,
+        }
+        result = _driver().run("automations", [_connection_response(("entity", "triggers"), [{"node": node}])])
+
+        assert result.rows == [
+            {
+                "id": "trig-1",
+                "name": "notify on new model",
+                "description": None,
+                "enabled": True,
+                "createdAt": "2024-01-01T00:00:00Z",
+                "updatedAt": None,
+                "createdBy": "ada",
+                "scopeType": "ArtifactPortfolio",
+                "scopeId": "port-1",
+                "scopeName": "prod-models",
+                "eventType": "LINK_MODEL",
+                "eventFilter": '{"$and": []}',
+                **expected,
+            }
+        ]
+        query = result.requests[0].json()["query"]
+        assert "urlEndpoint" not in query
+        assert "requestPayload" not in query
+
+    @pytest.mark.parametrize(
+        "node, expected",
+        [
+            (
+                {
+                    "id": "exec-1",
+                    "triggerID": "trig-1",
+                    "triggerName": "notify on new model",
+                    "state": "FAILED",
+                    "createdAt": "2024-01-01T00:00:00Z",
+                    "scope": {"__typename": "Project", "id": "proj-1", "name": "vision"},
+                    "event": {"eventType": "RUN_METRIC"},
+                    "action": {"actionType": "GENERIC_WEBHOOK"},
+                },
+                {
+                    "automationId": "trig-1",
+                    "automationName": "notify on new model",
+                    "state": "FAILED",
+                    "scopeType": "Project",
+                    "scopeId": "proj-1",
+                    "scopeName": "vision",
+                    "eventType": "RUN_METRIC",
+                    "actionType": "GENERIC_WEBHOOK",
+                },
+            ),
+            (
+                {"id": "exec-2", "scope": None, "event": None, "action": None},
+                {
+                    "automationId": None,
+                    "automationName": None,
+                    "state": None,
+                    "scopeType": None,
+                    "scopeId": None,
+                    "scopeName": None,
+                    "eventType": None,
+                    "actionType": None,
+                },
+            ),
+        ],
+    )
+    def test_automation_execution_row_shaping(self, node, expected):
+        result = _driver().run(
+            "automation_executions", [_connection_response(("entity", "triggerExecutions"), [{"node": node}])]
+        )
+
+        assert len(result.rows) == 1
+        row = result.rows[0]
+        assert row["id"] == node["id"]
+        assert {key: row[key] for key in expected} == expected
+
+
 class TestErrors:
     def test_graphql_error_raises(self):
         result = _driver().run("projects", always(_ok_response({"errors": [{"message": "permission denied"}]})))

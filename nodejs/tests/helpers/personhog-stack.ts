@@ -23,7 +23,7 @@ const OUTPUT_TAIL_CHARS = 6_000
 
 export interface PersonhogTestStack {
     /** The store settings that point at this stack's router, which also proxies identity as it does in production. */
-    config: { PERSONS_STORE_MODE: 'personhog'; PERSONHOG_ADDR: string; PERSONHOG_IDENTITY_ADDR: string }
+    config: { PERSONHOG_ADDR: string; PERSONHOG_IDENTITY_ADDR: string }
     /** Throws with the harness's exit and last output when the stack has gone down. */
     assertRunning: () => void
     stop: () => Promise<void>
@@ -105,7 +105,6 @@ export async function startPersonhogTestStack(options: {
     const ready = parseJSON(readFileSync(readyFile, 'utf8')) as { router_addr: string }
     return {
         config: {
-            PERSONS_STORE_MODE: 'personhog',
             PERSONHOG_ADDR: ready.router_addr,
             PERSONHOG_IDENTITY_ADDR: ready.router_addr,
         },
