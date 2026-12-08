@@ -32,6 +32,7 @@ from products.data_modeling.backend.facade.api import (
     UnsatisfiableFrequencyError,
     UnsupportedFrequencyTargetError,
     apply_saved_query_frequency_target,
+    assert_user_can_read_locked_saved_query,
     assert_user_can_read_saved_query,
     cadence_changes,
     can_describe_node,
@@ -42,7 +43,6 @@ from products.data_modeling.backend.facade.api import (
     get_declared_target,
     is_declared_pin,
     load_node_descriptions,
-    lock_saved_query,
     node_lineage,
     node_lineage_counts,
     parse_warehouse_table_id,
@@ -517,7 +517,7 @@ def _write_cadence(
         raise serializers.ValidationError(PIN_NEEDS_A_CADENCE)
     if target is not None:
         # Scheduling a view is the same grant as materializing it directly.
-        assert_user_can_read_saved_query(lock_saved_query(saved_query), cast(User, request.user))
+        assert_user_can_read_locked_saved_query(saved_query.team_id, saved_query.id, cast(User, request.user))
     try:
         apply_saved_query_frequency_target(
             saved_query, target, visible_names=visible_names, pinned=pinned, keep_target=keep_target
@@ -1048,7 +1048,9 @@ class NodeViewSet(
             return response.Response({"resumed": False}, status=status.HTTP_200_OK)
         with transaction.atomic():
             if node.saved_query is not None:
-                assert_user_can_read_saved_query(lock_saved_query(node.saved_query), cast(User, req.user))
+                assert_user_can_read_locked_saved_query(
+                    node.saved_query.team_id, node.saved_query.id, cast(User, req.user)
+                )
             resumed = unsuspend_nodes([node], by="api")
 
         return response.Response({"resumed": bool(resumed)}, status=status.HTTP_200_OK)

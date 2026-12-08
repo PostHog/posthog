@@ -635,7 +635,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         saved_query = self.get_object()
         if not is_saved_query_suspended(saved_query.team_id, saved_query.id, engine=engine):
             return response.Response({"resumed": False}, status=status.HTTP_200_OK)
-        resumed = resume_saved_query(saved_query, cast(User, request.user), engine=engine)
+        resumed = resume_saved_query(saved_query.team_id, saved_query.id, cast(User, request.user), engine=engine)
 
         return response.Response({"resumed": bool(resumed)}, status=status.HTTP_200_OK)
 
@@ -745,7 +745,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             if not is_saved_query_suspended(saved_query.team_id, saved_query.id):
                 continue
             try:
-                resume_saved_query(saved_query, cast(User, request.user))
+                resume_saved_query(saved_query.team_id, saved_query.id, cast(User, request.user))
             except (exceptions.PermissionDenied, exceptions.ValidationError, exceptions.NotFound):
                 continue
         return response.Response(status=status.HTTP_202_ACCEPTED)

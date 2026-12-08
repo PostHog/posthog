@@ -1,6 +1,7 @@
 """The read-access check a run or a cadence change makes on a saved query's sources."""
 
 from typing import Any
+from uuid import UUID
 
 from django.db import transaction
 
@@ -58,23 +59,30 @@ def assert_user_can_read_saved_query(
     _assert_reads_nothing_hidden_from(user, sql, saved_query.team, database, _properties_denied_only_to(user, team_id))
 
 
-def lock_saved_query(saved_query: DataWarehouseSavedQuery) -> DataWarehouseSavedQuery:
-    """Re-read the saved query under a row lock, so its query can't change until the transaction ends."""
-    try:
-        return (
-            DataWarehouseSavedQuery.objects.select_for_update(no_key=True).exclude(deleted=True).get(pk=saved_query.pk)
-        )
-    except DataWarehouseSavedQuery.DoesNotExist:
-        raise exceptions.NotFound()
+def assert_user_can_read_locked_saved_query(team_id: int, saved_query_id: UUID, user: User) -> None:
+    """Lock the saved query's row, then check `user` can read the query stored under that lock."""
+    assert_user_can_read_saved_query(_lock_saved_query(team_id, saved_query_id), user)
 
 
 def resume_saved_query(
-    saved_query: DataWarehouseSavedQuery, user: User, *, engine: MaterializationEngine | None = None
+    team_id: int, saved_query_id: UUID, user: User, *, engine: MaterializationEngine | None = None
 ) -> int:
     """Clear the saved query's suspension once `user` can read the query stored when it is cleared."""
     with transaction.atomic():
-        assert_user_can_read_saved_query(lock_saved_query(saved_query), user)
+        saved_query = _lock_saved_query(team_id, saved_query_id)
+        assert_user_can_read_saved_query(saved_query, user)
         return unsuspend_saved_query(saved_query, engine=engine)
+
+
+def _lock_saved_query(team_id: int, saved_query_id: UUID) -> DataWarehouseSavedQuery:
+    try:
+        return (
+            DataWarehouseSavedQuery.objects.select_for_update(no_key=True)
+            .exclude(deleted=True)
+            .get(team_id=team_id, pk=saved_query_id)
+        )
+    except DataWarehouseSavedQuery.DoesNotExist:
+        raise exceptions.NotFound()
 
 
 def assert_user_can_read_query_properties(sql: str, team_id: int, user: User, *, database: Database) -> None:
