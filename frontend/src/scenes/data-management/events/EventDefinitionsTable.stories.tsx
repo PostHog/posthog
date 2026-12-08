@@ -1,9 +1,12 @@
 import { Meta, StoryObj } from '@storybook/react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { App } from 'scenes/App'
 import { urls } from 'scenes/urls'
 
 import { mswDecorator } from '~/mocks/browser'
+
+import type { QueryUsageApi } from 'products/event_definitions/frontend/generated/api.schemas'
 
 const MOCK_EVENT_DEFINITIONS = {
     count: 5,
@@ -66,6 +69,26 @@ const MOCK_EVENT_DEFINITIONS = {
     ],
 }
 
+// 30 days ending on the story's mock date, so the last bar is today.
+const MOCK_DAYS = Array.from({ length: 30 }, (_, index) => {
+    const day = new Date(Date.UTC(2026, 2, 2 + index))
+    return day.toISOString().slice(0, 10)
+})
+
+function mockQueryUsage(dailyCounts: (index: number) => number): QueryUsageApi {
+    const daily = MOCK_DAYS.map((date, index) => ({ date, count: dailyCounts(index) }))
+    return { total: daily.reduce((sum, day) => sum + day.count, 0), previous_total: null, daily }
+}
+
+const MOCK_QUERY_USAGE: Record<string, QueryUsageApi | null> = {
+    '1': mockQueryUsage((index) => 1200 + ((index * 37) % 400)),
+    '2': mockQueryUsage((index) => (index % 7 < 5 ? 40 + index : 4)),
+    '3': mockQueryUsage((index) => (index > 20 ? 3 : 0)),
+    '4': mockQueryUsage(() => 0),
+    // The counts timed out for this row.
+    '5': null,
+}
+
 const meta: Meta = {
     component: App,
     title: 'Scenes-App/Data Management/Event Definitions',
@@ -78,13 +101,18 @@ const meta: Meta = {
         mswDecorator({
             get: {
                 '/api/projects/:team_id/event_definitions/': ({ request }) => {
-                    const verified = new URL(request.url).searchParams.get('verified')
-                    let results = MOCK_EVENT_DEFINITIONS.results
+                    const searchParams = new URL(request.url).searchParams
+                    const verified = searchParams.get('verified')
+                    let results: Record<string, any>[] = MOCK_EVENT_DEFINITIONS.results
 
                     if (verified === 'true') {
                         results = results.filter((e) => e.verified === true)
                     } else if (verified === 'false') {
                         results = results.filter((e) => !e.verified)
+                    }
+
+                    if (searchParams.get('include') === 'query_usage') {
+                        results = results.map((e) => ({ ...e, query_usage: MOCK_QUERY_USAGE[e.id] }))
                     }
 
                     return [200, { ...MOCK_EVENT_DEFINITIONS, results, count: results.length }]
@@ -112,5 +140,13 @@ export const FilteredVerifiedOnly: Story = {
 export const FilteredUnverifiedOnly: Story = {
     parameters: {
         pageUrl: urls.eventDefinitions() + '?verified=false',
+    },
+}
+
+export const WithQueryUsage: Story = {
+    parameters: {
+        pageUrl: urls.eventDefinitions(),
+        featureFlags: [FEATURE_FLAGS.DEFINITION_USAGE_SECTION],
+        testOptions: { snapshotBrowsers: [] },
     },
 }

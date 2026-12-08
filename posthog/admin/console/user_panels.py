@@ -80,7 +80,7 @@ class UserOverviewPanel(Panel):
         if obj.current_organization is not None:
             facts.append(record_fact("Current organization", obj.current_organization))
         if obj.current_team is not None:
-            facts.append(record_fact("Current team", obj.current_team))
+            facts.append(record_fact("Current project", obj.current_team))
         if obj.is_staff:
             facts.append(Fact(label="Staff", value="Yes", tone=Tone.INFO))
         return facts

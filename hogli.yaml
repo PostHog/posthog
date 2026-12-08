@@ -126,7 +126,7 @@ metadata:
         ingestion:
             name: Ingestion
             about: Event ingestion pipeline that processes incoming events and writes to
-                Kafka (then ClickHouse). Runs as IngestionGeneralServer.
+                Kafka (then ClickHouse). Rust consumers read Kafka and feed Node processors.
         django:
             name: Django
             about: Python web framework powering PostHog's backend API, admin interface,
@@ -384,6 +384,11 @@ health_checks:
     check:video-deps:
         bin_script: check_video_deps
         description: Install and verify Playwright browsers and FFmpeg dependencies
+    refresh:required-status-checks:
+        bin_script: refresh-required-status-checks
+        description: 'Rewrite .github/required-status-checks.txt from the master branch ruleset
+            so a change to the required checks is a diff, and `hogli lint:workflows` can check
+            the names against real job names offline'
         hidden: true
     services:ready:
         bin_script: wait-for-docker
@@ -470,7 +475,7 @@ start:
         hidden: true
     start:worker:
         bin_script: start-worker
-        description: Launch all background workers (Celery worker, beat scheduler, nodejs, ingestion)
+        description: Launch the background workers (Celery worker, beat scheduler, nodejs); event ingestion runs under hogli start
         # Workers run AI / billing / ingestion code paths that touch external
         # providers — they need the runtime keys resolved.
         needs_secrets: true
@@ -506,12 +511,14 @@ deploy:
         prompt: true
     deploy:migrate-storage:
         bin_script: migrate-minio-to-seaweedfs
-        description: "Migrate or sync object storage between MinIO and SeaweedFS\n\nServices:\
-            \ session-recordings, session-recordings-lts, query-cache, \n         media-uploads,\
-            \ exports, source-maps, ai-blobs, general-storage\n\nModes:\n  --mode migrate\
-            \  One-way copy (default)\n  --mode sync     Bidirectional sync\n\nExamples:\
-            \n  hogli deploy:migrate-storage --service query-cache --mode sync --dry-run\
-            \n  hogli deploy:migrate-storage --service media-uploads --mode migrate"
+        description: |-
+            Copy object storage between a legacy MinIO server and a separate SeaweedFS server.
+
+            Set OBJECT_STORAGE_ENDPOINT to the source and SESSION_RECORDING_V2_S3_ENDPOINT
+            to the destination. For Hobby installations, use hogli deploy:migrate-storage-hobby.
+
+            Services: session-recordings, session-recordings-lts, query-cache, media-uploads,
+            exports, source-maps, ai-blobs, general-storage.
         prompt: true
     deploy:migrate-storage-hobby:
         bin_script: migrate-storage-hobby
@@ -914,8 +921,8 @@ quality:
             --no-error-on-unmatched-pattern "$@"
         description: Format JavaScript/TypeScript files (frontend)
     format:nodejs:
-        cmd: pnpm --dir nodejs exec eslint --fix "$@" && pnpm --dir nodejs exec oxlint -c .oxlintrc.nodejs.json
-            --fix --no-error-on-unmatched-pattern "$@" && pnpm --dir nodejs exec prettier --write "$@"
+        cmd: pnpm --dir nodejs exec oxlint -c .oxlintrc.nodejs.json --fix --no-error-on-unmatched-pattern "$@" &&
+            pnpm --dir nodejs exec prettier --write "$@"
         description: Format nodejs JavaScript files
     format:rust:
         cmd: rustfmt
@@ -1113,10 +1120,6 @@ tools:
     tool:granian-preload:
         bin_script: granian_preload.py
         description: Granian launcher that imports the app once so workers share its memory
-        hidden: true
-    sync:storage:
-        bin_script: sync-storage
-        description: 'TODO: add description for sync-storage'
         hidden: true
     tool:check_ducklake_up:
         bin_script: check_ducklake_up
@@ -1380,6 +1383,10 @@ environment:
         bin_script: semgrep_ratchet.py
         description: 'Compare semgrep findings per file with a checked-in baseline'
         hidden: true
+    refresh:required:status:checks:
+        bin_script: refresh-required-status-checks
+        description: 'TODO: add description for refresh-required-status-checks'
+        hidden: true
     devbox:worktree:hook:
         bin_script: devbox-worktree-hook
         description: 'Start or stop the devbox of this worktree from an app create or remove hook'
@@ -1387,4 +1394,8 @@ environment:
     migrate:clickhouse:with:prod:grants:
         bin_script: migrate-clickhouse-with-prod-grants
         description: 'Apply ClickHouse migrations, running recent ones with the prod migrations user grants'
+        hidden: true
+    merge:objectstorage:hobby:
+        bin_script: merge-objectstorage-hobby
+        description: 'Copy the old hobby objectstorage volume into the single object store'
         hidden: true

@@ -1,7 +1,19 @@
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, SortMode
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    ResponseAction,
+    SortMode,
+)
+
+# Capsule caps perPage at 100; always request the max to minimize round-trips.
+PAGE_SIZE = 100
+
+# A parent deleted between the parent listing and the child fetch 404s. Skip it rather than fail the fan-out.
+_SKIP_MISSING_PARENT: list[ResponseAction] = [{"status_code": 404, "action": "ignore"}]
 
 
 @dataclass(frozen=True)
@@ -26,6 +38,13 @@ class CapsuleCRMEndpointConfig:
     sort_mode: SortMode = "asc"
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     should_sync_default: bool = True
+    # Set for endpoints that are fetched once per row of a parent endpoint.
+    fanout: Optional[DependentEndpointConfig] = None
+    page_size: int = PAGE_SIZE
+
+    @property
+    def default_incremental_field(self) -> Optional[str]:
+        return None
 
 
 def _updated_at_incremental_fields() -> list[IncrementalField]:
@@ -190,10 +209,66 @@ CAPSULE_CRM_ENDPOINTS: dict[str, CapsuleCRMEndpointConfig] = {
         data_key="trackDefinitions",
         incremental_fields=[],
     ),
+    "goal_periods": CapsuleCRMEndpointConfig(
+        name="goal_periods",
+        path="/goals/{goal_id}/periods",
+        data_key="goalPeriods",
+        # Period ids are only documented per goal, so the goal id is part of the key.
+        primary_keys=["goal_id", "id"],
+        incremental_fields=[],
+        fanout=DependentEndpointConfig(
+            parent_name="goals",
+            resolve_param="goal_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "goal_id"},
+            child_response_actions=_SKIP_MISSING_PARENT,
+        ),
+    ),
+    "opportunity_additional_parties": CapsuleCRMEndpointConfig(
+        name="opportunity_additional_parties",
+        path="/opportunities/{opportunity_id}/parties",
+        data_key="parties",
+        partition_key="createdAt",
+        # One party can be an additional contact on many opportunities.
+        primary_keys=["opportunity_id", "id"],
+        incremental_fields=[],
+        # One request per opportunity, so an account opts in rather than paying for it by default.
+        should_sync_default=False,
+        fanout=DependentEndpointConfig(
+            parent_name="opportunities",
+            resolve_param="opportunity_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "opportunity_id"},
+            child_response_actions=_SKIP_MISSING_PARENT,
+        ),
+    ),
+    "kase_additional_parties": CapsuleCRMEndpointConfig(
+        name="kase_additional_parties",
+        path="/kases/{kase_id}/parties",
+        data_key="parties",
+        partition_key="createdAt",
+        primary_keys=["kase_id", "id"],
+        incremental_fields=[],
+        should_sync_default=False,
+        fanout=DependentEndpointConfig(
+            parent_name="kases",
+            resolve_param="kase_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "kase_id"},
+            child_response_actions=_SKIP_MISSING_PARENT,
+        ),
+    ),
 }
 
 ENDPOINTS = tuple(CAPSULE_CRM_ENDPOINTS.keys())
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in CAPSULE_CRM_ENDPOINTS.items()
+}
+
+SHOULD_SYNC_DEFAULT: dict[str, bool] = {
+    name: config.should_sync_default for name, config in CAPSULE_CRM_ENDPOINTS.items()
 }

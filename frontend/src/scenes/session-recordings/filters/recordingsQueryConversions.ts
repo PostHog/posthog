@@ -37,7 +37,7 @@ export const DURATION_KEYS = new Set(['duration', 'active_seconds', 'inactive_se
  * outer group would then silently drop the user's "match any" intent. Treat the query as OR when any
  * group in the tree is OR so that intent survives the flattening.
  *
- * Mirror: keep in sync with `_derive_operand` in posthog/session_recordings/playlist_filters.py.
+ * Mirror: keep in sync with `_derive_operand` in products/session_replay/backend/playlist_filters.py.
  */
 export function deriveOperand(group: UniversalFiltersGroup): FilterLogicalOperator {
     if (group.type === FilterLogicalOperator.Or) {

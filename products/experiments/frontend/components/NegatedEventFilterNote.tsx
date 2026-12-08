@@ -1,11 +1,12 @@
 import { useValues } from 'kea'
 
 import { capitalizeFirstLetter } from 'lib/utils/strings'
-import { hasNegatedEventFilter } from 'scenes/experiments/exposureContract'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { groupsModel } from '~/models/groupsModel'
 import type { ExperimentExposureConfig } from '~/queries/schema/schema-general'
+
+import { hasNegatedEventFilter } from 'products/experiments/frontend/exposureContract'
 
 export function NegatedEventFilterNote({
     config,

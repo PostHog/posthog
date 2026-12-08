@@ -1,6 +1,6 @@
 import { calculateOutputCost } from './output-costs'
 import { resolveModelCostForProvider } from './provider-matching'
-import { openRouterCostsByModel } from './providers'
+import { gatewayCostsByModel } from './providers'
 import { ResolvedModelCost } from './providers/types'
 import { createAIEvent } from './test-helpers'
 
@@ -455,7 +455,7 @@ describe('calculateOutputCost()', () => {
 
     describe('committed cost data - image output regression', () => {
         it('bills gemini-3-pro-image-preview image output on the default variant at the image rate, not the completion fallback', () => {
-            const row = openRouterCostsByModel['google/gemini-3-pro-image-preview']
+            const row = gatewayCostsByModel['google/gemini-3-pro-image-preview']
 
             const event = createAIEvent({
                 $ai_provider: 'unmatched-provider',

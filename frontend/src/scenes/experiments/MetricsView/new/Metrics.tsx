@@ -8,12 +8,12 @@ import { IconAreaChart } from 'lib/lemon-ui/icons'
 import type { ExperimentMetric } from '~/queries/schema/schema-general'
 import { experimentLogic } from '~/scenes/experiments/experimentLogic'
 import { experimentMetricsLogic } from '~/scenes/experiments/experimentMetricsLogic'
-import { getExperimentVariants, isSavedExperiment, metricResults } from '~/scenes/experiments/utils'
 import { Experiment } from '~/types'
 
 import { AddMetricButton } from 'products/experiments/frontend/components/AddMetricButton'
 import { SummarizeExperimentButton } from 'products/experiments/frontend/components/SummarizeExperimentButton'
 import { METRIC_CONTEXTS } from 'products/experiments/frontend/modals/ExperimentMetricModal/experimentMetricModalLogic'
+import { getExperimentVariants, isSavedExperiment, metricResults } from 'products/experiments/frontend/utils'
 
 import { HowToReadTooltip } from './HowToReadTooltip'
 import { MetricsTable } from './MetricsTable'

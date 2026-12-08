@@ -76,7 +76,8 @@ export function isHogUpValue(obj: any): obj is HogUpValue {
         obj &&
         typeof obj === 'object' &&
         '__hogUpValue__' in obj &&
-        'location' in obj &&
+        Number.isInteger(obj.location) &&
+        obj.location >= 0 &&
         'closed' in obj &&
         'value' in obj
     )

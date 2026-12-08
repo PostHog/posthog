@@ -158,6 +158,7 @@ class _QualityGatedViewSet(TeamAndOrgViewSetMixin):
 
     def initial(self, request: Request, *args, **kwargs) -> None:
         super().initial(request, *args, **kwargs)
+        authorization.reuse_current_rules(self.user_access_control)
         if getattr(self, "action", None) in self.QUERY_GATED_ACTIONS:
             self._require_query_access()
 
@@ -195,7 +196,8 @@ class _QualityGatedViewSet(TeamAndOrgViewSetMixin):
     def _authorized_subject_types(self, *, write: bool = False) -> frozenset[SubjectType]:
         if write not in self._authorized_types:
             self._authorized_types[write] = api.authorized_subject_types(
-                self.user_access_control,
+                self.team,
+                request_subject(self.request),
                 get_authenticator_scopes(self.request.successful_authenticator),
                 write=write,
             )
@@ -204,13 +206,16 @@ class _QualityGatedViewSet(TeamAndOrgViewSetMixin):
     @cached_property
     def _writable_subjects(self) -> api.ReadableSubjects:
         return api.writable_subjects(
-            self._denial_context(), self.user_access_control, allowed=self._authorized_subject_types(write=True)
+            self._denial_context(),
+            self.team,
+            request_subject(self.request),
+            allowed=self._authorized_subject_types(write=True),
         )
 
     @cached_property
     def _object_denial_applies(self) -> bool:
         # Per-check gates ask this once per check, and its organization admin check reads the membership.
-        return api.can_be_object_denied(self.user_access_control)
+        return api.can_be_object_denied(self.team, request_subject(self.request))
 
     def _can_be_object_denied(self) -> bool:
         # Shared with the information_schema loaders, so the two surfaces agree on which callers a
@@ -227,9 +232,7 @@ class _QualityGatedViewSet(TeamAndOrgViewSetMixin):
         if cached is None:
             cached = api.restrict_subject_types(
                 api.caller_denial_context(
-                    self.team,
-                    cast(User, self.request.user),
-                    user_access_control=self.user_access_control,
+                    self.team, cast(User, self.request.user), user_access_control=self.user_access_control
                 ),
                 self._authorized_subject_types(),
             )

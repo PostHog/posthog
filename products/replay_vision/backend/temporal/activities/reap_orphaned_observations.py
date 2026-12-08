@@ -13,6 +13,7 @@ from temporalio.client import Client
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.client import async_connect
 
+from products.replay_vision.backend.error_kinds import FailureKind, encode_error_reason
 from products.replay_vision.backend.models.replay_observation import (
     IN_FLIGHT_STATUSES,
     ObservationStatus,
@@ -26,14 +27,13 @@ from products.replay_vision.backend.temporal.constants import (
     REAP_ORPHANED_OBSERVATIONS_HEARTBEAT_TIMEOUT,
 )
 from products.replay_vision.backend.temporal.decorators import track_activity
-from products.replay_vision.backend.temporal.errors import FailureKind
 from products.replay_vision.backend.temporal.metrics import push_in_flight_observation_gauges, record_failure_kind
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
 
 logger = structlog.get_logger(__name__)
 
 _LIVE_STATUSES = (ObservationStatus.PENDING, ObservationStatus.RUNNING)
-_ORPHANED_ERROR_REASON = f"{FailureKind.ORPHANED.value}:The analysis stopped without recording an outcome."
+_ORPHANED_ERROR_REASON = encode_error_reason(FailureKind.ORPHANED, "The analysis stopped without recording an outcome.")
 
 
 def _measure_in_flight() -> None:
@@ -70,7 +70,7 @@ def _mark_orphaned(observation_id: UUID, scanner_type: str) -> bool:
         status=ObservationStatus.FAILED,
         error_reason=_ORPHANED_ERROR_REASON,
         scanner_type=scanner_type,
-        valid_kinds={FailureKind.ORPHANED.value},
+        valid_kinds={FailureKind.ORPHANED},
         count_kind=lambda kind: record_failure_kind(kind, scanner_type),
     )
 

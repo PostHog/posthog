@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ingestion_framework::{
+use ingestion_framework_node_port::{
     create_ok_context, new_chunk_pipeline, ok, per_element, ChunkProcessingStep, DynChunkPipeline,
     KafkaMessage,
 };

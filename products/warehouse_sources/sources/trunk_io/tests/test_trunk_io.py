@@ -72,6 +72,7 @@ class TestTrunkPageQueryPaginator:
         paginator = TrunkPageQueryPaginator(page_size=50, page_token="")
         request = Request(method="POST", url="https://api.trunk.io/v1/flaky-tests/list-quarantined-tests")
         paginator.init_request(request)
+        assert request.json is not None
         assert request.json["page_query"] == {"page_size": 50, "page_token": ""}
 
     @parameterized.expand(
@@ -212,6 +213,7 @@ class TestTrunkCursorPaginator:
         request = Request(method="POST", url="https://api.trunk.io/v1/listPullRequests")
         paginator.init_request(request)
 
+        assert request.json is not None
         assert request.json["take"] == 100
         assert ("cursor" in request.json) is expect_cursor
 

@@ -104,6 +104,13 @@ export interface analyticsSpacesLogicActions {
     folderCreated: () => {
         value: true
     } // todayAnalyticsLogic
+    folderRenamed: (
+        oldPath: string,
+        newPath: string
+    ) => {
+        newPath: string
+        oldPath: string
+    } // todayAnalyticsLogic
     loadMore: () => {
         value: true
     }
@@ -167,7 +174,12 @@ export const analyticsSpacesLogic = kea<analyticsSpacesLogicType>([
             sidebarPinsLogic,
             ['pinnedShortcutIds'],
         ],
-        actions: [todayAnalyticsLogic, ['folderCreated'], projectTreeDataLogic, ['deleteSavedItem', 'loadShortcuts']],
+        actions: [
+            todayAnalyticsLogic,
+            ['folderCreated', 'folderRenamed'],
+            projectTreeDataLogic,
+            ['deleteSavedItem', 'loadShortcuts'],
+        ],
     })),
     actions({
         setSearch: (search: string) => ({ search }),
@@ -280,8 +292,13 @@ export const analyticsSpacesLogic = kea<analyticsSpacesLogicType>([
                 actions.refreshSpaces()
             }
         },
-        // A space made from the dialog shows up without a reload.
+        // A space made or renamed from a dialog shows up without a reload.
         folderCreated: () => {
+            if (removeProjectIdIfPresent(router.values.location.pathname) === urls.analyticsSpaces()) {
+                actions.refreshSpaces()
+            }
+        },
+        folderRenamed: () => {
             if (removeProjectIdIfPresent(router.values.location.pathname) === urls.analyticsSpaces()) {
                 actions.refreshSpaces()
             }

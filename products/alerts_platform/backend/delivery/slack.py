@@ -5,6 +5,9 @@ stays here is the part that is about alerts: which destination a message goes to
 message becomes blocks.
 """
 
+import re
+import unicodedata
+from dataclasses import replace
 from http.client import HTTPException
 from typing import Any, Final
 from urllib.error import HTTPError, URLError
@@ -33,6 +36,7 @@ from products.alerts_platform.backend.delivery.message import UNTRACKED_GROUPS_L
 from products.alerts_platform.backend.delivery.transport import (
     DeliveryAmbiguous,
     DeliveryError,
+    DestinationMisconfigured,
     DestinationRefused,
     MessageHandle,
 )
@@ -65,6 +69,27 @@ SLACK_EDIT_TIMEOUT_SECONDS: Final = 3
 IMAGE_REFUSAL: Final = "invalid_blocks"
 
 
+# Slack leaves a bare URL in a verbatim section as plain text, so a URL detail is written as a
+# `<url>` link. The URL is the visible text of its link, so it shows where it goes, and a host holds no
+# `user@` prefix that could make it read as another site.
+# Only a rule detail whose label ends `_url` becomes a link, so ingested data cannot choose the site it
+# opens: a rule label takes no template, and `validate_annotations` lets none into a `_url` host.
+# A rule label takes no URL check, so the value must be `https` with a plain host, as a `_url` annotation
+# must (`_LINK_HOST` in `rule_metadata.py`), and hold no format character, which could reverse what the
+# link shows.
+_LINK_VALUE: Final = re.compile(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?(?:[/?#][^\s<>|]*)?")
+_LINK_LABEL: Final = re.compile(r"[\w .-]+")
+MAX_LINK_LINES: Final = 8
+
+
+def _is_link(detail: MessageDetail) -> bool:
+    if not detail.label.endswith("_url"):
+        return False
+    if not (_LINK_VALUE.fullmatch(detail.value) and _LINK_LABEL.fullmatch(detail.label)):
+        return False
+    return all(unicodedata.category(char) != "Cf" for char in detail.value)
+
+
 def _line(detail: MessageDetail) -> str:
     # The value carries a query error, which is user-written text. Unescaped `<...>` is live in
     # mrkdwn, so `<!channel>` would broadcast and `<url|label>` would render a disguised link.
@@ -82,18 +107,43 @@ def _body(details: tuple[MessageDetail, ...]) -> str:
     return "\n".join(clip_text(line, share) for line in lines)
 
 
-def _details_block(details: tuple[MessageDetail, ...]) -> dict[str, Any]:
-    block = section_block(_body(details))
+def _link_line(detail: MessageDetail) -> str:
+    return f"*{detail.label}:* <{escape_slack_mrkdwn(detail.value)}>"
+
+
+def _verbatim_section(text: str) -> dict[str, Any]:
+    block = section_block(text)
     # Escaping stops `<!here>`, but Slack also parses a bare `@here` into a broadcast unless the
     # text is verbatim. A rule annotation can carry query results into this text.
     block["text"]["verbatim"] = True
     return block
 
 
+def _details_blocks(
+    details: tuple[MessageDetail, ...], rule_details: tuple[MessageDetail, ...]
+) -> list[dict[str, Any]]:
+    # Escaping grows each `&` fivefold, and a link cut in half is broken, so only whole links that
+    # fit go in.
+    links: list[str] = []
+    text = list(details)
+    room = MAX_SECTION_CHARS
+    for detail in rule_details:
+        if len(links) < MAX_LINK_LINES and _is_link(detail) and len(line := _link_line(detail)) <= room:
+            links.append(line)
+            room -= len(line) + 1
+        else:
+            text.append(detail)
+    blocks: list[dict[str, Any]] = []
+    if text:
+        blocks.append(_verbatim_section(_body(tuple(text))))
+    if links:
+        blocks.append(_verbatim_section("\n".join(links)))
+    return blocks
+
+
 def blocks_for(message: AlertMessage) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = [header_block(message.title)]
-    if message.all_details:
-        blocks.append(_details_block(message.all_details))
+    blocks.extend(_details_blocks(message.details, message.rule_details))
     elements: list[str] = []
     if message.context:
         # Context names things a user chose, such as services, so it is escaped like a detail.
@@ -150,40 +200,35 @@ def content_for(*, team_id: int, message: AlertMessage) -> SlackMessageContent:
     return SlackMessageContent(text=escape_slack_mrkdwn(message.title), blocks=blocks_for(message))
 
 
-def _above_actions(blocks: list[dict[str, Any]], notice: dict[str, Any]) -> list[dict[str, Any]]:
-    """`notice` inserted above the action row, or appended when the blocks have none.
+def _above_actions(blocks: list[dict[str, Any]], notices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`notices` inserted above the action row, or appended when the blocks have none.
 
     By position rather than by index from the end, because `SourceSlackRenderer` promises nothing
     about the block order a source returns.
     """
     for index, block in enumerate(blocks):
         if block.get("type") == "actions":
-            return [*blocks[:index], notice, *blocks[index:]]
-    return [*blocks, notice]
+            return [*blocks[:index], *notices, *blocks[index:]]
+    return [*blocks, *notices]
 
 
 def _with_untracked_groups(content: SlackMessageContent, message: AlertMessage) -> SlackMessageContent:
-    notices = [
-        *(detail for detail in message.details if detail.label == UNTRACKED_GROUPS_LABEL),
-        *message.rule_details,
-    ]
-    if not notices:
+    untracked = tuple(detail for detail in message.details if detail.label == UNTRACKED_GROUPS_LABEL)
+    notice_blocks = _details_blocks(untracked, message.rule_details)
+    if not notice_blocks:
         return content
-    notice = _details_block(tuple(notices))
     # The warning says the alert is at its group limit, so a reader who misses it reads a truncated
     # alert as a complete one. It goes wherever the renderer left room, never nowhere.
     if not content.attachments:
-        return SlackMessageContent(
-            text=content.text, blocks=_above_actions(content.blocks, notice), attachments=content.attachments
-        )
+        return replace(content, blocks=_above_actions(content.blocks, notice_blocks))
     last = content.attachments[-1]
-    attachments = [*content.attachments[:-1], {**last, "blocks": _above_actions(last.get("blocks", []), notice)}]
-    return SlackMessageContent(text=content.text, blocks=content.blocks, attachments=attachments)
+    attachments = [*content.attachments[:-1], {**last, "blocks": _above_actions(last.get("blocks", []), notice_blocks)}]
+    return replace(content, attachments=attachments)
 
 
 def _without_image_content(content: SlackMessageContent) -> SlackMessageContent:
-    return SlackMessageContent(
-        text=content.text,
+    return replace(
+        content,
         blocks=_without_images(content.blocks),
         attachments=[
             {**attachment, "blocks": _without_images(attachment.get("blocks", []))}
@@ -288,6 +333,21 @@ def _root_with_image(root_content: dict[str, Any], image: MessageImage) -> dict[
     return content
 
 
+def _opening_content(content: SlackMessageContent) -> dict[str, Any]:
+    root_content: dict[str, Any] = {"blocks": content.blocks, "text": content.text}
+    if content.parse is not None:
+        # Slack resets parsing on edits, so keep the source policy with the opening content.
+        root_content["parse"] = content.parse
+    if content.attachments:
+        root_content["attachments"] = content.attachments
+        # An attachment card posts no blocks, but a reader from before attachments existed
+        # edits `blocks` and indexes its last element. During a rolling deploy or a
+        # rollback that reader handles the resolve, so it is given one block to work on.
+        # `edit_root` below ignores this and sends the posted blocks instead.
+        root_content["blocks"] = content.blocks or [section_block(content.text)]
+    return root_content
+
+
 class SlackTransport:
     provider = PROVIDER
 
@@ -326,6 +386,7 @@ class SlackTransport:
                 # posted each one as a new message.
                 reply_broadcast=in_reply_to is not None
                 and message.transition.kind.delivered_as in (AlertEventKind.RESOLVED, AlertEventKind.FIRING),
+                parse=content.parse,
                 **({"attachments": content.attachments} if content.attachments else {}),
             )
 
@@ -348,17 +409,10 @@ class SlackTransport:
         timestamp = response.get("ts")
         if not timestamp:
             raise DeliveryError("Slack accepted the message but returned no timestamp to reply to.")
-        root_content = None
-        if in_reply_to is None:
-            root_content = {"blocks": content.blocks, "text": content.text}
-            if content.attachments:
-                root_content["attachments"] = content.attachments
-                # An attachment card posts no blocks, but a reader from before attachments existed
-                # edits `blocks` and indexes its last element. During a rolling deploy or a
-                # rollback that reader handles the resolve, so it is given one block to work on.
-                # `edit_root` below ignores this and sends the posted blocks instead.
-                root_content["blocks"] = content.blocks or [section_block(content.text)]
-        return MessageHandle(external_ref={"channel": channel, "ts": timestamp}, root_content=root_content)
+        return MessageHandle(
+            external_ref={"channel": channel, "ts": timestamp},
+            root_content=_opening_content(content) if in_reply_to is None else None,
+        )
 
     def edit_root(self, *, team_id: int, target: AlertDestinationData, root: MessageHandle, state_line: str) -> None:
         # A chart URL expires, so an edit long after the opening message can lose it.
@@ -437,7 +491,9 @@ class SlackTransport:
             blocks: list[dict[str, Any]] = []
         else:
             blocks = _with_state_line(original["blocks"], state_line) if state_line else original["blocks"]
-        content = SlackMessageContent(text=text, blocks=blocks, attachments=attachments)
+        content = SlackMessageContent(
+            text=text, blocks=blocks, attachments=attachments, parse="none" if original.get("parse") == "none" else None
+        )
 
         def update(content: SlackMessageContent) -> None:
             update_message(
@@ -446,6 +502,7 @@ class SlackTransport:
                 ts,
                 content.blocks,
                 content.text,
+                parse=content.parse,
                 **({"attachments": content.attachments} if content.attachments else {}),
             )
 
@@ -465,4 +522,4 @@ class SlackTransport:
         try:
             return IntegrationManager.slack.oauth.get(team_id, workspace_id)
         except IntegrationNotFound as error:
-            raise DeliveryError("The Slack workspace for this alert is not connected.") from error
+            raise DestinationMisconfigured("The Slack workspace for this alert is not connected.") from error

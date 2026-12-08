@@ -4,6 +4,7 @@ from products.warehouse_sources.sources.sdk import DependentEndpointConfig, Incr
 
 API_ORIGIN = "https://app.wingify.com/api"
 PAGE_SIZE = 25
+FEATURE_FLAG_RULES = "feature_flag_rules"
 
 
 @frozen
@@ -51,7 +52,16 @@ ENDPOINTS: dict[str, VWOEndpoint] = {
         primary_keys=("campaign_id", "id"),
         fanout=CAMPAIGN_SECTIONS_FANOUT,
     ),
+    "custom_widgets": VWOEndpoint(name="custom_widgets", path="accounts/{account_id}/changesets"),
     "feature_flags": VWOEndpoint(name="feature_flags", path="accounts/{account_id}/features", paginated=True),
+    # Rules belong to one flag in one environment, so the source lists every environment of every
+    # project and asks for the rules of each flag in each of them.
+    FEATURE_FLAG_RULES: VWOEndpoint(
+        name=FEATURE_FLAG_RULES,
+        path="accounts/{account_id}/environments/{environment_id}/features/{feature_id}/rules",
+        primary_keys=("environment_id", "feature_id", "id"),
+        paginated=True,
+    ),
     "goals": VWOEndpoint(
         name="goals",
         path="accounts/{account_id}/campaigns/{campaign_id}/goals",
@@ -64,6 +74,7 @@ ENDPOINTS: dict[str, VWOEndpoint] = {
         paginated=True,
         partition_field="createdOn",
     ),
+    "projects": VWOEndpoint(name="projects", path="accounts/{account_id}/projects"),
     "variations": VWOEndpoint(
         name="variations",
         path="accounts/{account_id}/campaigns/{campaign_id}/variations",

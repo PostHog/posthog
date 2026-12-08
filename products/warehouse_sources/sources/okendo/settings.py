@@ -54,6 +54,12 @@ OKENDO_ENDPOINTS: dict[str, OkendoEndpointConfig] = {
         primary_keys=["redemptionRuleId"],
         paginated=False,
     ),
+    "loyalty_coupons": OkendoEndpointConfig(
+        path="/loyalty/coupons",
+        data_selector="coupons",
+        # Coupons carry no id; the redeemable code is the only identifier in the documented schema.
+        primary_keys=["code"],
+    ),
 }
 
 ENDPOINTS = tuple(OKENDO_ENDPOINTS.keys())

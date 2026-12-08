@@ -16,9 +16,7 @@ from django.utils import timezone
 from ..models import PullRequest, ReviewRun, StamphogRepoConfig
 from .github_client import StamphogGitHubClient
 
-DEFAULT_DISMISS_MESSAGE = (
-    "New commits were pushed — dismissing the stamphog approval from an earlier head; a re-review runs automatically."
-)
+DEFAULT_DISMISS_MESSAGE = "New commits were pushed, so the auto-approval from an earlier commit is dismissed. A new review runs automatically."
 
 
 def dismiss_stale_approvals_for_head(

@@ -13,6 +13,7 @@ import {
 } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import type { ChatMessage as TicketMessage } from '../../types'
 import { SupportMarkdown, SupportRichContentPreview } from '../Editor'
@@ -71,12 +72,14 @@ export function QuillTicketMessages({ messages, messagesLoading }: QuillTicketMe
                                     {/* Every message is untrusted, so remote images become click-to-open links
                                         here as in the team's view. PostHog-hosted images still render inline. */}
                                     {message.richContent ? (
-                                        <SupportRichContentPreview
-                                            content={message.richContent as JSONContent}
-                                            className="text-xs"
-                                            fallbackContent={message.content}
-                                            fallbackDisableImages={message.fromExternalImport}
-                                        />
+                                        <QuillSurfaceContext.Provider value={true}>
+                                            <SupportRichContentPreview
+                                                content={message.richContent as JSONContent}
+                                                className="text-xs"
+                                                fallbackContent={message.content}
+                                                fallbackDisableImages={message.fromExternalImport}
+                                            />
+                                        </QuillSurfaceContext.Provider>
                                     ) : (
                                         <SupportMarkdown className="text-xs" disableImages>
                                             {message.content}

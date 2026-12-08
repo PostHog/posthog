@@ -21,11 +21,14 @@
 # https://github.com/mymarilyn/clickhouse-driver/pull/291 for further context.
 
 
+import re
 from typing import Any
 
 from clickhouse_driver.connection import ServerInfo
 from clickhouse_driver.context import Context
 from clickhouse_driver.util.escape import escape_param
+
+_PLACEHOLDER_OR_ESCAPED_PERCENT = re.compile(r"%%|%\((\w+)\)s")
 
 
 def substitute_params(query: str, params: dict[str, Any]) -> str:
@@ -49,6 +52,31 @@ def substitute_params(query: str, params: dict[str, Any]) -> str:
 
     escaped = escape_params(params)
     return query % escaped
+
+
+def substituted_size(query: str, params: dict[str, Any]) -> int:
+    """The UTF-8 size in bytes of what `substitute_params` would return, without building that string. A placeholder
+    that repeats inlines its whole value at every repeat, so the result can be far larger than the query."""
+    escaped_sizes: dict[str, int] = {}
+    size = len(query.encode("utf-8"))
+    for match in _PLACEHOLDER_OR_ESCAPED_PERCENT.finditer(query):
+        key, placeholder = match.group(1), match.group(0)
+        if key is None:
+            size -= 1
+            continue
+        placeholder_size = len(placeholder.encode("utf-8"))
+        if key not in escaped_sizes:
+            escaped_sizes[key] = (
+                len(str(escape_param_for_clickhouse(params[key])).encode("utf-8"))
+                if key in params
+                else placeholder_size
+            )
+        size += escaped_sizes[key] - placeholder_size
+    return size
+
+
+def placeholder_keys(query: str) -> set[str]:
+    return {match.group(1) for match in _PLACEHOLDER_OR_ESCAPED_PERCENT.finditer(query) if match.group(1) is not None}
 
 
 def escape_params(params: dict[str, Any]) -> dict[str, str]:

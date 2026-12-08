@@ -65,7 +65,6 @@ import type {
     PatchedLogsSamplingRuleApi,
     PatchedLogsViewApi,
     PatchedTeamLogsConfigApi,
-    TasksRunsLogsRetrieveParams,
     TeamLogsConfigApi,
     _LogsAttributesResponseApi,
     _LogsCountRangesRequestApi,
@@ -264,7 +263,7 @@ export const getLogsAlertsDestinationsCreateUrl = (projectId: string, id: string
 }
 
 /**
- * Create a notification destination for this alert. One HogFunction is created per alert event kind (firing, resolved, ...) atomically. A PagerDuty destination gets the incident opened and incident closed kinds instead. They follow every start and end of a firing, cooldown included, so each incident it opens is resolved.
+ * Create a notification destination for this alert. The returned `id` identifies the destination; delete it by passing that `id` in `destination_ids`. The alerts platform sends the destination's message itself, so `hog_function_ids` is empty until someone customizes the message. A PagerDuty destination opens an incident when the alert starts firing and resolves it when the firing ends, cooldown included. Terraform providers older than 1.0.32 get a 400 with code `terraform_provider_upgrade_required` and nothing is created.
  */
 export const logsAlertsDestinationsCreate = async (
     projectId: string,
@@ -1425,43 +1424,5 @@ export const logsViewsDestroy = async (projectId: string, shortId: string, optio
     return apiMutator<void>(getLogsViewsDestroyUrl(projectId, shortId), {
         ...options,
         method: 'DELETE',
-    })
-}
-
-export const getTasksRunsLogsRetrieveUrl = (
-    projectId: string,
-    taskId: string,
-    id: string,
-    params?: TasksRunsLogsRetrieveParams
-) => {
-    const normalizedParams = new URLSearchParams()
-
-    Object.entries(params || {}).forEach(([key, value]) => {
-        if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : String(value))
-        }
-    })
-
-    const stringifiedParams = normalizedParams.toString()
-
-    return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/logs/?${stringifiedParams}`
-        : `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/logs/`
-}
-
-/**
- * Fetch the logs for a task run as JSONL. If the run resumes from another (state.resume_from_run_id), each ancestor's log is concatenated first (oldest ancestor → ... → this run) so resume consumers see a single continuous history. A resumed Pi run includes the earlier runs of its task session the same way, each preceded by a pi_run_started entry that names its run. For a live presence-gated run, the request marks the stream as watched before it reads the log, so events after the snapshot reach the live stream. Pass tail_bytes to read only the latest turns first, add before to page back through older turns, or add start to read every entry after the ones a client holds. X-Log-Origin names the first run of the chain: indexes from responses with different origins do not match. A Pi run returns its full log without the X-Log headers. Pass view=thread to drop the duplicate tool response copy that a rendered conversation does not use.
- * @summary Get task run logs
- */
-export const tasksRunsLogsRetrieve = async (
-    projectId: string,
-    taskId: string,
-    id: string,
-    params?: TasksRunsLogsRetrieveParams,
-    options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getTasksRunsLogsRetrieveUrl(projectId, taskId, id, params), {
-        ...options,
-        method: 'GET',
     })
 }

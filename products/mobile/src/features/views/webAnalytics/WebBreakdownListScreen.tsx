@@ -118,7 +118,7 @@ function ListBody({
                     onTitleLayout={scrollTitle.onTitleLayout}
                     eyebrow="Web analytics"
                     title={list.tile.title}
-                    refresh={refresh}
+                    statusText={refresh.status.text}
                     range={
                         <ViewRangeControl
                             range={list.range}

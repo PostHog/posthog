@@ -6,8 +6,11 @@ const REDACTED_BODY = '[SessionRecording] body redacted as might contain a desti
 // The path of a Slack, Teams, Discord or generic webhook URL is the credential, and a PagerDuty routing key
 // lets anyone open incidents. The SDK body scrubbing only matches words like "token" and "secret", so it misses both.
 const SECRET_FIELD = /webhook[_-]?url|routing[_-]?key/i
+// The create and roll responses of personal and service account API keys return the raw key in a field named
+// `value`, next to field names and scopes that the SDK body scrubbing does not match.
+const API_KEY_PREFIX = 'phx_'
 // Only the webhook destination templates define a `url` input, so `inputs.url` of a destination is its webhook URL.
-const MAY_HOLD_SECRET = /webhook[_-]?url|routing[_-]?key|"inputs"/i
+const MAY_HOLD_SECRET = /webhook[_-]?url|routing[_-]?key|"inputs"|"value":\s*"phx_/i
 
 function redactArray(value: unknown[]): unknown[] {
     const redacted = value.map(redactSecretFields)
@@ -24,6 +27,9 @@ function redactUrlInput(inputs: unknown): unknown {
 
 function redactField(key: string, item: unknown): unknown {
     if (SECRET_FIELD.test(key) && item !== null && item !== '') {
+        return REDACTED
+    }
+    if (key === 'value' && typeof item === 'string' && item.startsWith(API_KEY_PREFIX)) {
         return REDACTED
     }
     const redacted = redactSecretFields(item)

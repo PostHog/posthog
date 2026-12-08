@@ -1,13 +1,27 @@
 from rest_framework import exceptions
 
 from posthog.models.property import PropertyGroup
+from posthog.models.property.parse import parse_property_group_data
 from posthog.schema_enums import PropertyOperator
 
+from products.cohorts.backend.facade.readiness import uncalculated_dynamic_cohort_ids
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
 from products.cohorts.backend.realtime_state import CohortRealtimeState, resolve_realtime_readiness
 from products.cohorts.backend.realtime_teams import is_serving_team
 from products.workflows.backend.facade.contracts import RealtimeCohortStatus
+
+_COHORT_FILTER_TYPES = ("cohort", "static-cohort", "precalculated-cohort")
+
+
+def is_static_cohort(project_id: int, cohort_id: object) -> bool:
+    """Whether the cohort is static, resolved by project the way the audience query resolves it."""
+    if not isinstance(cohort_id, str | int):
+        return False
+    try:
+        return Cohort.objects.filter(pk=cohort_id, team__project_id=project_id, deleted=False, is_static=True).exists()
+    except (ValueError, TypeError):
+        return False
 
 
 def find_behavioral_cohort_name(project_id: int, cohort_ids: list[int | str]) -> str | None:
@@ -67,11 +81,7 @@ def reject_excluded_cohort_without_members(project_id: int, prop_group: Property
     """
     for prop in prop_group.flat:
         excluded = prop.negation or prop.operator == PropertyOperator.NOT_IN.value
-        if (
-            prop.type not in ("cohort", "static-cohort", "precalculated-cohort")
-            or not excluded
-            or not isinstance(prop.value, str | int)
-        ):
+        if prop.type not in _COHORT_FILTER_TYPES or not excluded or not isinstance(prop.value, str | int):
             continue
         cohort = Cohort.objects.filter(pk=prop.value, team__project_id=project_id, deleted=False).first()
         if cohort is None:
@@ -90,6 +100,38 @@ def reject_excluded_cohort_without_members(project_id: int, prop_group: Property
                     "Try again when its calculation finishes."
                 }
             )
+
+
+UNCALCULATED_COHORT_MESSAGE = (
+    "Can't send to this audience until every cohort in it has calculated who's in it. "
+    "Try again when the calculation finishes. If it keeps failing, check the cohorts' conditions."
+)
+
+
+def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
+    """Refuse an audience that lists a dynamic cohort that has never calculated.
+
+    Until then the query rebuilds the cohort from its conditions, and property filters read some of them differently
+    from the calculation: a negated condition, an empty group or value list, the cohort's test account filters.
+    Waiting for the calculation keeps the send from reaching people the cohort leaves out. The message names no
+    cohort, so a caller who can't read cohorts learns nothing about one.
+    """
+    cohort_ids = [
+        cohort_id
+        for prop in parse_property_group_data((filters or {}).get("properties")).flat
+        if prop.type in _COHORT_FILTER_TYPES and (cohort_id := _as_cohort_id(prop.value)) is not None
+    ]
+    if cohort_ids and uncalculated_dynamic_cohort_ids(project_id=project_id, cohort_ids=cohort_ids):
+        raise exceptions.ValidationError({"filters": UNCALCULATED_COHORT_MESSAGE})
+
+
+def _as_cohort_id(value: object) -> int | None:
+    """The cohort id the expansion's lookup resolves the value to, converted the same way."""
+    try:
+        cohort_id = Cohort._meta.pk.get_prep_value(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return cohort_id if isinstance(cohort_id, int) else None
 
 
 def sole_audience_cohort_id(filters: object) -> int | str | None:

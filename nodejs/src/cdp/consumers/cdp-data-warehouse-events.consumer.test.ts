@@ -178,7 +178,7 @@ describe('CdpDatawarehouseEventsConsumer', () => {
                 },
                 {
                     lookup: 'the hog flow lookup',
-                    spy: () => jest.spyOn(processor['hogFlowManager'], 'getHogFlowsForTeam'),
+                    spy: () => jest.spyOn(processor['hogFlowManager'], 'getHogFlowIdsForTeams'),
                 },
             ])(
                 'should fail the batch when $lookup throws, and queue the row when the batch is read again',

@@ -119,11 +119,13 @@ class ClarifaiSource(ResumableSource[ClarifaiSourceConfig, ClarifaiResumeConfig]
             caption=(
                 "Create a personal access token in Clarifai under Settings > Secrets. "
                 "Grant read access for the apps, models, workflows, pipelines, datasets, concepts, inputs, "
-                "annotations, evaluations, tasks, and collaborators that you want to sync. Allow the ListApps, "
+                "annotations, evaluations, tasks, collaborators, saved searches, label orders, compute clusters, "
+                "nodepools, and deployments that you want to sync. Allow the ListApps, "
                 "ListModels, ListModelVersions, ListWorkflows, ListWorkflowVersions, ListPipelines, "
                 "ListPipelineVersions, ListPipelineVersionRuns, ListDatasets, ListDatasetVersions, "
                 "ListDatasetInputs, ListConcepts, ListConceptRelations, ListInputs, ListAnnotations, "
-                "ListEvaluations, ListTasks, and ListCollaborators endpoints for those tables. "
+                "ListEvaluations, ListTasks, ListCollaborators, ListSearches, ListLabelOrders, ListComputeClusters, "
+                "ListNodepools, ListDeployments, and ListStatusCodes endpoints for those tables. "
                 "Enter the user ID and app ID of the app owner."
             ),
             fields=cast(

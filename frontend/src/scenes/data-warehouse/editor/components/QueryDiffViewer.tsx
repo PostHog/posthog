@@ -20,7 +20,6 @@ export function QueryDiffViewer({ original, modified }: QueryDiffViewerProps): J
                 language="hogQL"
                 width={width}
                 options={{
-                    renderOverviewRuler: false,
                     scrollBeyondLastLine: false,
                     renderGutterMenu: false,
                     scrollbar: {

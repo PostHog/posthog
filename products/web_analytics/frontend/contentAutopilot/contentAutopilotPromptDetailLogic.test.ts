@@ -11,6 +11,7 @@ import type { HogQLQuery } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 
 import {
+    aeoPromptsCheckRetrieve,
     aeoPromptsChecks,
     aeoPromptsList,
     aeoPromptsPartialUpdate,
@@ -22,6 +23,7 @@ import type { AEOPromptApi } from '../generated/api.schemas'
 import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
 import {
+    EXAMPLE_FULL_CHECK,
     EXAMPLE_PROMPT_CHECKS,
     EXAMPLE_PROMPT_STATS,
     EXAMPLE_PROMPT_VERSIONS,
@@ -33,6 +35,7 @@ import {
 jest.mock('../generated/api', () => {
     const mocks: Record<string, jest.Mock> = {
         aeoPromptsTopics: jest.fn().mockResolvedValue([]),
+        aeoPromptsCheckRetrieve: jest.fn(),
         aeoPromptsChecks: jest.fn(),
         aeoPromptsRetrieve: jest.fn(),
         aeoPromptsStats: jest.fn(),
@@ -48,6 +51,7 @@ jest.mock('../generated/api', () => {
 jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({ lemonToast: { error: jest.fn() } }))
 
 const mockChecks = jest.mocked(aeoPromptsChecks)
+const mockCheckRetrieve = jest.mocked(aeoPromptsCheckRetrieve)
 const mockRetrieve = jest.mocked(aeoPromptsRetrieve)
 const mockStats = jest.mocked(aeoPromptsStats)
 const mockVersions = jest.mocked(aeoPromptsVersions)
@@ -65,6 +69,7 @@ describe('contentAutopilotPromptDetailLogic', () => {
         mockRetrieve.mockResolvedValue(PROMPT)
         mockStats.mockResolvedValue(EXAMPLE_PROMPT_STATS)
         mockVersions.mockResolvedValue(EXAMPLE_PROMPT_VERSIONS)
+        mockCheckRetrieve.mockResolvedValue(EXAMPLE_FULL_CHECK)
         mockChecks.mockImplementation(async (_teamId, _promptId, params) => {
             const results = params?.engine
                 ? EXAMPLE_PROMPT_CHECKS.filter((check) => check.engine === params.engine)
@@ -115,6 +120,9 @@ describe('contentAutopilotPromptDetailLogic', () => {
         expect(logic.values.engines).toEqual(['claude-web-search', 'openai-web-search', 'exa-answer'])
         expect(logic.values.activeEngine).toBe('claude-web-search')
         expect(logic.values.shownCheck?.id).toBe(EXAMPLE_PROMPT_CHECKS[0].id)
+        // The latest check's row carries only the start of its answer, so the whole answer is read once.
+        expect(mockCheckRetrieve.mock.calls).toEqual([[TEAM_ID, PROMPT.id, EXAMPLE_PROMPT_CHECKS[0].id]])
+        expect(logic.values.shownAnswerText).toBe(EXAMPLE_FULL_CHECK.answer_text)
         expect(mockVersions).toHaveBeenCalledWith(TEAM_ID, PROMPT.id)
         expect(logic.values.versions).toEqual(EXAMPLE_PROMPT_VERSIONS)
         expect(logic.values.reportKpis?.days).toBe(30)
@@ -191,6 +199,46 @@ describe('contentAutopilotPromptDetailLogic', () => {
         logic.actions.selectEngine('openai-web-search')
         expect(logic.values.selectedCheck).toBeNull()
         expect(logic.values.shownCheck?.id).toBe(EXAMPLE_PROMPT_CHECKS[1].id)
+    })
+
+    it('keeps the shown answer whole when an answer it left behind loads late', async () => {
+        logic.actions.openPromptDetail(PROMPT.id)
+        await expectLogic(logic).toFinishAllListeners()
+        const latest = EXAMPLE_PROMPT_CHECKS[0]
+        const older = { ...latest, id: '00000000-0000-4000-8000-000000000406' }
+        let resolveOlder: () => void = () => {}
+        mockCheckRetrieve.mockImplementationOnce(
+            () => new Promise((resolve) => (resolveOlder = () => resolve({ ...EXAMPLE_FULL_CHECK, id: older.id })))
+        )
+
+        logic.actions.selectCheck(older)
+        logic.actions.selectEngine(latest.engine)
+        resolveOlder()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.shownCheck?.id).toBe(latest.id)
+        expect(logic.values.shownAnswerText).toBe(EXAMPLE_FULL_CHECK.answer_text)
+    })
+
+    it('tells a whole answer that is still loading or failed apart from one that names no brand', async () => {
+        let failLatest: () => void = () => {}
+        mockCheckRetrieve.mockImplementationOnce(
+            () => new Promise((_, reject) => (failLatest = () => reject(new ApiError('Server error', 500))))
+        )
+        logic.actions.openPromptDetail(PROMPT.id)
+        await expectLogic(logic).toDispatchActions(['loadShownAnswer'])
+        expect(logic.values).toMatchObject({ shownAnswerState: 'loading', shownAnswerMentions: null })
+
+        failLatest()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.shownAnswerState).toBe('failed')
+
+        logic.actions.loadShownAnswer(EXAMPLE_PROMPT_CHECKS[0])
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values).toMatchObject({
+            shownAnswerState: 'ready',
+            shownAnswerText: EXAMPLE_FULL_CHECK.answer_text,
+        })
     })
 
     it('ignores responses for a prompt the user already left', async () => {

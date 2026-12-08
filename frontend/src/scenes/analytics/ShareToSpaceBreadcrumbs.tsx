@@ -22,20 +22,21 @@ export function ShareToSpaceBreadcrumbs(): JSX.Element {
                 All collections
             </Button>
             {browseCrumbs.map((crumb, index) => (
-                <span key={crumb.path} className="flex items-center gap-1">
-                    <IconChevronRight className="size-3 text-muted-foreground" aria-hidden />
+                <span key={crumb.path} className="flex min-w-0 items-center gap-1">
+                    <IconChevronRight className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                     {index === browseCrumbs.length - 1 ? (
-                        <Text size="sm" className="px-2 font-semibold">
+                        <Text size="sm" className="min-w-0 truncate px-2 font-semibold">
                             {crumb.name}
                         </Text>
                     ) : (
                         <Button
                             variant="link-muted"
                             size="sm"
+                            className="min-w-0 shrink"
                             onClick={() => browseTo(crumb.path)}
                             data-attr="analytics-share-crumb"
                         >
-                            {crumb.name}
+                            <span className="truncate">{crumb.name}</span>
                         </Button>
                     )}
                 </span>

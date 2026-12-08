@@ -1,4 +1,8 @@
+import json
+from datetime import UTC, datetime
+
 import pytest
+import time_machine
 
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
 from products.warehouse_sources.sources.wrike._config import WrikeSourceConfig
@@ -85,16 +89,25 @@ class TestValidateCredentials:
 
 
 class TestPagination:
-    def test_non_paginated_endpoint_single_page(self) -> None:
-        result = _driver().run(
-            "contacts", [ScriptedResponse(json={"kind": "contacts", "data": [{"id": "a"}, {"id": "b"}]})]
-        )
+    @pytest.mark.parametrize(
+        "endpoint, path, query",
+        [
+            ("contacts", "/api/v4/contacts", {}),
+            ("custom_item_types", "/api/v4/custom_item_types", {"withDeleted": ("true",)}),
+            ("job_roles", "/api/v4/jobroles", {}),
+        ],
+    )
+    def test_non_paginated_endpoint_single_page(
+        self, endpoint: str, path: str, query: dict[str, tuple[str, ...]]
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json={"data": [{"id": "a"}, {"id": "b"}]})])
 
         assert result.rows == [{"id": "a"}, {"id": "b"}]
-        assert len(result.requests) == 1
+        assert result.paths == [path]
+        assert result.queries == [query]
         assert result.saved_states == []
 
-    @pytest.mark.parametrize("endpoint", ["tasks", "timelogs"])
+    @pytest.mark.parametrize("endpoint", ["tasks", "timelogs", "approvals"])
     def test_paginated_endpoint_follows_next_page_token(self, endpoint: str) -> None:
         result = _driver().run(
             endpoint,
@@ -148,3 +161,76 @@ class TestPagination:
         assert isinstance(result.raised, ValueError)
         assert "non-Wrike host" in str(result.raised)
         assert result.requests == []
+
+
+def _window(start: str, end: str) -> str:
+    return json.dumps({"start": start, "end": end}, separators=(",", ":"))
+
+
+def _comments(*created: str) -> list[dict[str, str]]:
+    return [{"id": f"C{index}", "createdDate": value} for index, value in enumerate(created)]
+
+
+class TestComments:
+    @time_machine.travel(datetime(2026, 1, 15, tzinfo=UTC), tick=False)
+    def test_full_refresh_walks_non_overlapping_windows_from_account_creation(self) -> None:
+        result = _driver().run(
+            "comments",
+            [
+                ScriptedResponse(json={"data": [{"id": "ACC", "createdDate": "2026-01-01T00:00:00Z"}]}),
+                ScriptedResponse(json={"data": _comments("2026-01-05T10:00:00Z", "2026-01-02T09:00:00Z")}),
+                ScriptedResponse(json={"data": []}),
+                ScriptedResponse(json={"data": _comments("2026-01-15T00:00:00Z")}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v4/account", "/api/v4/comments", "/api/v4/comments", "/api/v4/comments"]
+        assert result.params("createdDate")[1:] == [
+            _window("2026-01-01T00:00:00Z", "2026-01-07T23:59:59Z"),
+            _window("2026-01-08T00:00:00Z", "2026-01-14T23:59:59Z"),
+            _window("2026-01-15T00:00:00Z", "2026-01-15T00:00:00Z"),
+        ]
+        assert [row["createdDate"] for row in result.rows] == [
+            "2026-01-02T09:00:00Z",
+            "2026-01-05T10:00:00Z",
+            "2026-01-15T00:00:00Z",
+        ]
+
+    @time_machine.travel(datetime(2026, 1, 15, 0, 0, 10, tzinfo=UTC), tick=False)
+    def test_incremental_splits_a_full_window_and_keeps_created_order(self) -> None:
+        result = _driver().run(
+            "comments",
+            [
+                ScriptedResponse(json={"data": _comments(*["2026-01-15T00:00:03Z"] * 1000)}),
+                ScriptedResponse(json={"data": _comments("2026-01-15T00:00:04Z", "2026-01-15T00:00:01Z")}),
+                ScriptedResponse(json={"data": _comments("2026-01-15T00:00:09Z")}),
+            ],
+            incremental_field="createdDate",
+            db_incremental_field_last_value=datetime(2026, 1, 15, tzinfo=UTC),
+        )
+
+        assert result.raised is None
+        assert result.params("createdDate") == [
+            _window("2026-01-15T00:00:00Z", "2026-01-15T00:00:10Z"),
+            _window("2026-01-15T00:00:00Z", "2026-01-15T00:00:05Z"),
+            _window("2026-01-15T00:00:06Z", "2026-01-15T00:00:10Z"),
+        ]
+        assert [row["createdDate"] for row in result.rows] == [
+            "2026-01-15T00:00:01Z",
+            "2026-01-15T00:00:04Z",
+            "2026-01-15T00:00:09Z",
+        ]
+
+    @time_machine.travel(datetime(2026, 1, 15, tzinfo=UTC), tick=False)
+    def test_full_one_second_window_is_kept_without_a_split(self) -> None:
+        result = _driver().run(
+            "comments",
+            [ScriptedResponse(json={"data": _comments(*["2026-01-15T00:00:00Z"] * 1000)})],
+            incremental_field="createdDate",
+            db_incremental_field_last_value="2026-01-15T00:00:00Z",
+        )
+
+        assert result.raised is None
+        assert len(result.requests) == 1
+        assert len(result.rows) == 1000

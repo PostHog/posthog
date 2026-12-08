@@ -106,13 +106,33 @@ def _window_params(window: EntryWindow, now: datetime) -> dict[str, str]:
     }
 
 
+def _endpoint_origin(url: Any) -> Any:
+    if not isinstance(url, str):
+        return url
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.hostname}" if parts.scheme and parts.hostname else None
+
+
+def _redact_webhook_endpoints(row: dict[str, Any]) -> None:
+    for step in row.get("progress") or []:
+        delivery = step.get("webhook_delivery") if isinstance(step, dict) else None
+        if isinstance(delivery, dict) and "endpoint" in delivery:
+            delivery["endpoint"] = _endpoint_origin(delivery["endpoint"])
+
+
+def _redacts_raw_body(config: IncidentIoEndpointConfig) -> bool:
+    return bool(config.excluded_fields) or config.redact_webhook_endpoints
+
+
 def _row_map(config: IncidentIoEndpointConfig) -> Optional[Callable[[dict[str, Any]], dict[str, Any]]]:
-    if not config.excluded_fields and not config.nested_id_columns:
+    if not _redacts_raw_body(config) and not config.nested_id_columns:
         return None
 
     def _mapper(row: dict[str, Any]) -> dict[str, Any]:
         for name in config.excluded_fields:
             row.pop(name, None)
+        if config.redact_webhook_endpoints:
+            _redact_webhook_endpoints(row)
         for column, nested in config.nested_id_columns.items():
             value = row.get(nested)
             row[column] = value.get("id") if isinstance(value, dict) else None
@@ -237,7 +257,7 @@ def _source_response(config: IncidentIoEndpointConfig, items: Iterable[Any]) -> 
         # incrementally on `updated_at`, values within a run aren't
         # monotonic — the final watermark is still correct because a run fetches every row
         # matching the filter, and merge-on-id dedupes any overlap on the next run.
-        sort_mode="asc",
+        sort_mode=config.sort_mode,
         partition_count=1,
         partition_size=1,
         partition_mode="datetime" if config.partition_key else None,
@@ -349,8 +369,8 @@ def incident_io_source(
         resource_config["data_map"] = row_map
 
     rest_config: RESTAPIConfig = {
-        # Excluded fields are dropped from rows only after HTTP sample capture saw the raw body.
-        "client": _client_config(api_key, capture=not config.excluded_fields),
+        # Redacted fields are dropped from rows only after HTTP sample capture saw the raw body.
+        "client": _client_config(api_key, capture=not _redacts_raw_body(config)),
         "resources": [resource_config],
     }
 

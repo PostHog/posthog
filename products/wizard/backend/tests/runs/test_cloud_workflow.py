@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock, MagicMock
 from temporalio.exceptions import ActivityError, ApplicationError, RetryState, TimeoutError, TimeoutType
 
 from products.wizard.backend.facade.enums import WizardRunErrorCode, WizardRunStatus, WizardWorkspaceType
-from products.wizard.backend.temporal.activities.execution import WIZARD_WORKER_TIMEOUT_ERROR_TYPE, execute_wizard
+from products.wizard.backend.temporal.activities.execution import (
+    WIZARD_WORKER_TIMEOUT_ERROR_TYPE,
+    discover_apps,
+    execute_wizard,
+    settle_app_selection,
+)
 from products.wizard.backend.temporal.activities.handoff import create_run_artifacts
 from products.wizard.backend.temporal.activities.lifecycle import finalize_run
 from products.wizard.backend.temporal.activities.local_package import prepare_local_wizard
@@ -16,6 +21,7 @@ from products.wizard.backend.temporal.activities.workspace import clone_reposito
 from products.wizard.backend.temporal.contracts import (
     PreparedGitRepositoryWorkspace,
     ProvisionedWizardWorker,
+    WizardAppSelectionStep,
     WizardRunActivityInput,
     WizardRunFinalizationActivityInput,
 )
@@ -35,6 +41,21 @@ def _activity_error(cause: BaseException, activity_type: str = "wizard_execute")
     )
     error.__cause__ = cause
     return error
+
+
+@pytest.fixture(autouse=True)
+def without_app_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs a workflow as one that started before the app selection step existed."""
+    monkeypatch.setattr(execute_run_workflow_module.workflow, "patched", lambda _id: False)
+
+
+@pytest.fixture
+def app_selection_step(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Runs a workflow with the app selection step, and returns the mock of its wait for a pick."""
+    monkeypatch.setattr(execute_run_workflow_module.workflow, "patched", lambda _id: True)
+    wait_condition = AsyncMock()
+    monkeypatch.setattr(execute_run_workflow_module.workflow, "wait_condition", wait_condition)
+    return wait_condition
 
 
 @pytest.fixture
@@ -96,6 +117,71 @@ async def test_cloud_workflow_completes_after_worker_execution(
     assert execute_activity.await_args_list[3].kwargs["retry_policy"].maximum_attempts == 5
     assert execute_activity.await_args_list[0].kwargs["retry_policy"].maximum_attempts == 1
     assert execute_activity.await_args_list[4].kwargs["retry_policy"].maximum_attempts == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("picked", [True, False])
+async def test_cloud_workflow_waits_300_seconds_for_a_pick_then_reads_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+    app_selection_step: AsyncMock,
+    workflow_input: WizardRunActivityInput,
+    worker: ProvisionedWizardWorker,
+    workspace: PreparedGitRepositoryWorkspace,
+    picked: bool,
+) -> None:
+    execute_activity = AsyncMock(
+        side_effect=[
+            worker,
+            workspace,
+            WizardAppSelectionStep(waits=True),
+            WizardAppSelectionStep(),
+            None,
+            None,
+            None,
+        ]
+    )
+    monkeypatch.setattr(execute_run_workflow_module.workflow, "execute_activity", execute_activity)
+    if not picked:
+        app_selection_step.side_effect = asyncio.TimeoutError
+
+    await ExecuteWizardRunWorkflow().run(workflow_input)
+
+    assert [call.args[0] for call in execute_activity.await_args_list] == [
+        provision_worker,
+        clone_repository,
+        discover_apps,
+        settle_app_selection,
+        execute_wizard,
+        create_run_artifacts,
+        destroy_worker,
+    ]
+    assert app_selection_step.await_args is not None
+    assert app_selection_step.await_args.kwargs["timeout"].total_seconds() == 300
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("step", "runs_the_wizard"),
+    [(WizardAppSelectionStep(), True), (WizardAppSelectionStep(nothing_to_set_up=True), False)],
+)
+async def test_cloud_workflow_skips_the_wizard_when_there_is_nothing_to_set_up(
+    monkeypatch: pytest.MonkeyPatch,
+    app_selection_step: AsyncMock,
+    workflow_input: WizardRunActivityInput,
+    worker: ProvisionedWizardWorker,
+    workspace: PreparedGitRepositoryWorkspace,
+    step: WizardAppSelectionStep,
+    runs_the_wizard: bool,
+) -> None:
+    execute_activity = AsyncMock(side_effect=[worker, workspace, step, None, None, None])
+    monkeypatch.setattr(execute_run_workflow_module.workflow, "execute_activity", execute_activity)
+
+    await ExecuteWizardRunWorkflow().run(workflow_input)
+
+    activities = [call.args[0] for call in execute_activity.await_args_list]
+    assert (execute_wizard in activities) is runs_the_wizard
+    assert activities[-2:] == [create_run_artifacts, destroy_worker]
+    app_selection_step.assert_not_awaited()
 
 
 @pytest.mark.asyncio

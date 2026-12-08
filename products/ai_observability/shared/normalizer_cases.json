@@ -3485,6 +3485,112 @@
                 ],
                 "recognized": true
             }
+        },
+        {
+            "name": "Anthropic keeps embedded calls with an empty wrapper",
+            "call": "normalizeMessage",
+            "input": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Checking inventory."
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_inventory",
+                        "name": "inventory",
+                        "input": {
+                            "sku": "abc"
+                        }
+                    }
+                ],
+                "tool_calls": []
+            },
+            "default_role": "assistant",
+            "expected": {
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "content": "Checking inventory."
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "type": "function",
+                                "id": "toolu_inventory",
+                                "function": {
+                                    "name": "inventory",
+                                    "arguments": {
+                                        "sku": "abc"
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ],
+                "recognized": true
+            }
+        },
+        {
+            "name": "Anthropic uses populated wrapper calls once",
+            "call": "normalizeMessage",
+            "input": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Checking inventory."
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_inventory",
+                        "name": "inventory",
+                        "input": {
+                            "sku": "abc"
+                        }
+                    }
+                ],
+                "tool_calls": [
+                    {
+                        "id": "toolu_inventory",
+                        "name": "inventory",
+                        "args": {
+                            "sku": "abc",
+                            "site": "east"
+                        }
+                    }
+                ]
+            },
+            "default_role": "assistant",
+            "expected": {
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "content": "Checking inventory."
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "type": "function",
+                                "id": "toolu_inventory",
+                                "function": {
+                                    "name": "inventory",
+                                    "arguments": {
+                                        "sku": "abc",
+                                        "site": "east"
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ],
+                "recognized": true
+            }
         }
     ]
 }

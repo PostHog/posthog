@@ -7,6 +7,7 @@ import { dayjs } from 'lib/dayjs'
 import { urls } from 'scenes/urls'
 
 import { BulletList, parseBullets } from './ClusterDescriptionComponents'
+import { CLUSTERED_ITEM_LABELS } from './constants'
 import { formatEvalTitle } from './traceSummaryLoader'
 import { Cluster, ClusterItemInfo, ClusteringLevel, TraceSummary } from './types'
 
@@ -27,8 +28,7 @@ export function ClusterTraceList({
         .sort(([, a], [, b]) => a.rank - b.rank)
         .slice(0, 20)
 
-    const itemLabel =
-        clusteringLevel === 'generation' ? 'generations' : clusteringLevel === 'evaluation' ? 'evaluations' : 'traces'
+    const itemLabel = CLUSTERED_ITEM_LABELS[clusteringLevel]
 
     if (loading && Object.keys(traceSummaries).length === 0) {
         return (

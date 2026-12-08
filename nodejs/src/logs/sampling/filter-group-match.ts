@@ -37,25 +37,37 @@ const PROPERTY_FILTER_TYPE_SPAN_RESOURCE_ATTRIBUTE = 'span_resource_attribute'
  */
 export const MAX_FILTER_GROUP_DEPTH = 16
 
-export function matchFilterGroup(group: FilterGroupNode, record: LogRecord, depth: number = 0): boolean {
+export function matchFilterGroup(
+    group: FilterGroupNode,
+    record: LogRecord,
+    depth: number = 0,
+    missingMatchesNegated: boolean = false
+): boolean {
     if (depth >= MAX_FILTER_GROUP_DEPTH) {
         return false
     }
     if (!group.values || group.values.length === 0) {
         return false
     }
+    const match = (child: PropertyFilterLeaf | FilterGroupNode): boolean =>
+        matchOne(child, record, depth + 1, missingMatchesNegated)
     if (group.type === 'OR') {
-        return group.values.some((child) => matchOne(child, record, depth + 1))
+        return group.values.some(match)
     }
     // Default to AND for any unrecognised operator.
-    return group.values.every((child) => matchOne(child, record, depth + 1))
+    return group.values.every(match)
 }
 
-function matchOne(node: PropertyFilterLeaf | FilterGroupNode, record: LogRecord, depth: number): boolean {
+function matchOne(
+    node: PropertyFilterLeaf | FilterGroupNode,
+    record: LogRecord,
+    depth: number,
+    missingMatchesNegated: boolean
+): boolean {
     if (isGroupNode(node)) {
-        return matchFilterGroup(node, record, depth)
+        return matchFilterGroup(node, record, depth, missingMatchesNegated)
     }
-    return matchPropertyFilter(node, lookupRecordValue(node, record))
+    return matchPropertyFilter(node, lookupRecordValue(node, record), missingMatchesNegated)
 }
 
 function isGroupNode(node: PropertyFilterLeaf | FilterGroupNode): node is FilterGroupNode {

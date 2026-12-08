@@ -123,6 +123,9 @@ Create an API token from your Jenkins user page under **Configure > API Token**.
             "queue_items": "Items waiting in the build queue at sync time, with the reason each one waits. Full refresh, so the table holds the current queue only.",
             "build_changes": "SCM commits attached to each build (commit ID, author, message, changed paths). Incrementally synced on the build start time, like builds.",
             "test_reports": "JUnit test report of each finished build: pass, fail, and skip counts plus per-suite and per-case results. Needs the JUnit plugin. Incrementally synced on the build start time.",
+            "views": "Top-level views of the instance, each with the URLs of the jobs it lists. Full refresh.",
+            "build_stages": "Stages of each finished Pipeline build, with status, start time, and duration. Needs the Pipeline Stage View plugin. Incrementally synced on the build start time.",
+            "build_artifacts": "Files archived by each build (path and file name). Incrementally synced on the build start time, like builds.",
         }
 
         def _build_schema(endpoint: str) -> SourceSchema:

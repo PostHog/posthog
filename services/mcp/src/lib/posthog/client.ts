@@ -4,6 +4,8 @@ import { PostHogMCP } from '@posthog/mcp-analytics'
 
 import { env } from '@/lib/env'
 
+import { isSuppressedEvent } from './analytics'
+
 let _client: PostHogMCP | undefined
 
 export const getMCPServerBuild = (): string | undefined => {
@@ -31,12 +33,7 @@ export const getPostHogClient = (): PostHogMCP => {
             enableExceptionAutocapture: false,
             captureModel: true,
             serverBuild: getMCPServerBuild(),
-            beforeSend: (event) => {
-                if (event?.properties?.is_impersonated === true || event?.properties?.suppress_analytics === true) {
-                    return null
-                }
-                return event
-            },
+            beforeSend: (event) => (isSuppressedEvent(event?.properties) ? null : event),
         })
     }
 

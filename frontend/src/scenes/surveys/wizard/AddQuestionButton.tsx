@@ -61,6 +61,7 @@ export function AddQuestionButton({ onAdd }: AddQuestionButtonProps): JSX.Elemen
                     <motion.div
                         key="expanded"
                         initial={{ opacity: 0, y: -8 }}
+                        // oxlint-disable-next-line react-doctor/prefer-motion-transform-property
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -8 }}
                         transition={{
@@ -84,6 +85,7 @@ export function AddQuestionButton({ onAdd }: AddQuestionButtonProps): JSX.Elemen
                             <motion.div
                                 key={option.type}
                                 initial={{ opacity: 0, scale: 0.8 }}
+                                // oxlint-disable-next-line react-doctor/prefer-motion-transform-property
                                 animate={{ opacity: 1, scale: 1 }}
                                 transition={{
                                     type: 'spring',

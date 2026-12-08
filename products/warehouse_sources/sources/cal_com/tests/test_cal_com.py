@@ -340,6 +340,9 @@ class TestOrganizationEndpoints:
             ("organization_memberships", f"{US_BASE_URL}/organizations/{ORG_ID}/memberships"),
             ("organization_users", f"{US_BASE_URL}/organizations/{ORG_ID}/users"),
             ("routing_forms", f"{US_BASE_URL}/organizations/{ORG_ID}/routing-forms"),
+            ("organization_teams", f"{US_BASE_URL}/organizations/{ORG_ID}/teams"),
+            ("organization_attributes", f"{US_BASE_URL}/organizations/{ORG_ID}/attributes"),
+            ("organization_out_of_office", f"{US_BASE_URL}/organizations/{ORG_ID}/ooo"),
         ]
     )
     def test_resolved_org_id_replaces_the_path_placeholder(self, endpoint: str, expected_url: str) -> None:
@@ -354,8 +357,11 @@ class TestOrganizationEndpoints:
             ("organization_memberships",),
             ("organization_users",),
             ("routing_forms",),
+            ("organization_teams",),
+            ("organization_out_of_office",),
             # Reached through an organization-scoped parent rather than its own path.
             ("routing_form_responses",),
+            ("organization_attribute_options",),
         ]
     )
     def test_organization_tables_refuse_to_sync_without_one(self, endpoint: str) -> None:
@@ -378,6 +384,17 @@ class TestOrganizationEndpoints:
         assert result.params("skip") == [None, "0", str(page_size)]
         assert result.requests[1].param("take") == str(page_size)
 
+    @parameterized.expand(
+        [("out_of_office", "/v2/me/ooo"), ("organization_out_of_office", f"/v2/organizations/{ORG_ID}/ooo")]
+    )
+    def test_out_of_office_lists_sort_on_start(self, endpoint: str, expected_path: str) -> None:
+        # Without a sort the offset walk can skip or repeat entries as they are added mid-sync.
+        result = _run(endpoint, [ScriptedResponse(json={"data": [{"id": 1, "start": "2026-01-01T00:00:00.000Z"}]})])
+
+        assert result.raised is None
+        assert result.paths[-1] == expected_path
+        assert result.requests[-1].param("sortStart") == "asc"
+
 
 class TestFanoutEndpoints:
     def test_routing_form_responses_filter_each_form_at_the_watermark(self) -> None:
@@ -397,6 +414,63 @@ class TestFanoutEndpoints:
         assert result.requests[1].param("afterCreatedAt") is None
         assert result.requests[2].param("afterCreatedAt") == "2026-01-02T03:04:05.000Z"
         assert result.requests[2].param("sortCreatedAt") == "asc"
+
+    def test_attribute_options_fan_out_over_the_org_attributes(self) -> None:
+        result = _run(
+            "organization_attribute_options",
+            [
+                ScriptedResponse(json={"data": [{"id": "attr_1"}]}),
+                ScriptedResponse(json={"data": [{"id": "opt_1", "attributeId": "attr_1", "value": "EMEA"}]}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": "opt_1", "attributeId": "attr_1", "value": "EMEA"}]
+        assert result.paths == [
+            "/v2/me",
+            f"/v2/organizations/{ORG_ID}/attributes",
+            f"/v2/organizations/{ORG_ID}/attributes/attr_1/options",
+        ]
+
+
+class TestEventTypeHistory:
+    @staticmethod
+    def _history(audit_logs: list[dict[str, Any]], next_cursor: str | None = None) -> ScriptedResponse:
+        return ScriptedResponse(
+            json={
+                "status": "success",
+                "data": {"eventTypeId": 11, "auditLogs": audit_logs},
+                "pagination": {"nextCursor": next_cursor, "hasMore": next_cursor is not None},
+            }
+        )
+
+    def test_walks_each_event_types_history_cursor(self) -> None:
+        result = _run(
+            "event_type_history",
+            [
+                ScriptedResponse(json={"status": "success", "data": [{"id": 11}, {"id": 12}]}),
+                self._history([{"id": "log-1", "action": "EVENT_TYPE_MODIFIED"}], next_cursor="c2"),
+                self._history([{"id": "log-2", "action": "EVENT_TYPE_CREATED"}]),
+                ScriptedResponse(status=404, json={}),
+            ],
+        )
+
+        assert result.raised is None
+        # An audit log row does not carry its event type, so the fan-out adds it.
+        assert result.rows == [
+            {"id": "log-1", "action": "EVENT_TYPE_MODIFIED", "eventTypeId": 11},
+            {"id": "log-2", "action": "EVENT_TYPE_CREATED", "eventTypeId": 11},
+        ]
+        assert result.paths == [
+            "/v2/event-types",
+            "/v2/event-types/11/history",
+            "/v2/event-types/11/history",
+            "/v2/event-types/12/history",
+        ]
+        assert result.params("cursor") == [None, None, "c2", None]
+        assert result.params("limit") == [None, "50", "50", "50"]
+        # Without this version the history endpoint answers with its legacy behavior.
+        assert {request.headers.get("cal-api-version") for request in result.requests} == {"2026-06-12"}
 
 
 class TestBookingAttendees:

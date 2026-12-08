@@ -125,6 +125,27 @@ SOLARWINDS_SERVICE_DESK_ENDPOINTS: dict[str, SolarwindsServiceDeskEndpointConfig
         wrapper_key="configuration_item",
         partition_key="created_at",
     ),
+    "roles": SolarwindsServiceDeskEndpointConfig(
+        name="roles",
+        path="/roles.json",
+        wrapper_key="role",
+    ),
+    "vendors": SolarwindsServiceDeskEndpointConfig(
+        name="vendors",
+        path="/vendors.json",
+        wrapper_key="vendor",
+    ),
+    "contracts": SolarwindsServiceDeskEndpointConfig(
+        name="contracts",
+        path="/contracts.json",
+        wrapper_key="contract",
+        partition_key="created_at",
+    ),
+    "purchase_orders": SolarwindsServiceDeskEndpointConfig(
+        name="purchase_orders",
+        path="/purchase_orders.json",
+        wrapper_key="purchase_order",
+    ),
     # The account-wide audit list covers every record type, so the per-record
     # /{object_type}/{id}/audits endpoint is not needed.
     "audits": SolarwindsServiceDeskEndpointConfig(

@@ -7,8 +7,9 @@ import dataclasses
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, cast
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import anthropic
 from anthropic.types import Message, MessageParam, TextBlockParam, ToolParam
@@ -17,6 +18,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.types import AudioContent, CallToolResult, ImageContent, Implementation, TextContent, Tool
 
 from posthog.dataclasses import frozen
+from posthog.llm.gateway_client import ai_gateway_headers
 
 from products.mcp_analytics.backend.agent_evals.agent_loop import (
     AgentTrial,
@@ -36,11 +38,17 @@ SYSTEM_PROMPT = (
 )
 MAX_TOKENS = 16_000
 TOOL_CALL_TIMEOUT = timedelta(seconds=60)
+# Only these headers' values are hidden from the agent. Hiding any other header's value wherever it
+# appears would rewrite the tool results an eval grades.
+CREDENTIAL_HEADERS = frozenset({"authorization", "x-api-key"})
+# A shorter value is no credential, and it would match ordinary words in a tool result.
+SHORTEST_CREDENTIAL = 8
 CLIENT_INFO = Implementation(name="mcp-eval-agent", version="0.0.0")
 
 
 @frozen
 class RunConfig:
+    suite: str
     url: str
     headers: dict[str, str] = dataclasses.field(repr=False)
     scenarios: tuple[Scenario, ...]
@@ -49,10 +57,17 @@ class RunConfig:
     model: str
     effort: Effort | None
     max_turns: int
+    tool_allowlist: tuple[str, ...] | None = None
+
+
+class UnknownTools(ValueError):
+    pass
 
 
 @frozen
 class AgentRunReport:
+    # Names the scenario file, so runs of the same scenarios can be told from runs of others.
+    suite: str
     # The origin only: a path can carry a capability token, and the report is shared.
     server_origin: str
     # Names only, because any header can carry a credential on a server we don't know.
@@ -77,15 +92,24 @@ class AgentRunReport:
 async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -> AgentRunReport:
     started_at = _now_iso()
     async with _mcp_session(config) as (catalog, server_instructions):
-        tools = await _list_all_tools(catalog)
+        listed = await _list_all_tools(catalog)
+    # Outside the session, whose task group would wrap UnknownTools in an ExceptionGroup.
+    tools = _allowed_tools(listed, config.tool_allowlist)
     # MCP clients pass the server's instructions to the model, so the eval agent gets them too.
-    system_prompt = f"{SYSTEM_PROMPT}\n\n{server_instructions}" if server_instructions else SYSTEM_PROMPT
+    # A server can quote its client's credential anywhere in what it publishes, not only in a tool result.
+    instructions = _redact(server_instructions or "", config)
+    system_prompt = f"{SYSTEM_PROMPT}\n\n{instructions}" if instructions else SYSTEM_PROMPT
     # A breakpoint on the system block caches the tools and system prompt, which every scenario
     # shares. The top-level breakpoint only covers one conversation, because it lands on the latest
     # message and each scenario starts from a different intent.
     system: list[TextBlockParam] = [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
     tool_params: list[ToolParam] = [
-        {"name": tool.name, "description": tool.description or "", "input_schema": tool.inputSchema} for tool in tools
+        {
+            "name": tool.name,
+            "description": _redact(tool.description or "", config),
+            "input_schema": cast(dict[str, object], _redact_values(tool.inputSchema, config)),
+        }
+        for tool in tools
     ]
     slots = asyncio.Semaphore(config.concurrency)
 
@@ -100,6 +124,7 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
         trials.extend(await asyncio.gather(*(bounded(scenario, trial) for scenario in config.scenarios)))
 
     return AgentRunReport(
+        suite=config.suite,
         server_origin=server_origin(config.url),
         header_names=tuple(config.headers),
         tool_names=tuple(tool.name for tool in tools),
@@ -116,6 +141,15 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
     )
 
 
+def _allowed_tools(tools: list[Tool], allowlist: tuple[str, ...] | None) -> list[Tool]:
+    if allowlist is None:
+        return tools
+    listed = {tool.name for tool in tools}
+    if unknown := sorted(set(allowlist) - listed):
+        raise UnknownTools(f"tools the server does not list: {', '.join(unknown)}")
+    return [tool for tool in tools if tool.name in allowlist]
+
+
 async def _run_scenario(
     config: RunConfig,
     client: anthropic.AsyncAnthropic,
@@ -124,6 +158,9 @@ async def _run_scenario(
     scenario: Scenario,
     trial: int,
 ) -> AgentTrial:
+    # Without one the gateway opens a trace per request, which scatters the turns of a trial.
+    trace = ai_gateway_headers(trace_id=str(uuid4()))
+
     async def create_message(messages: list[MessageParam]) -> Message:
         # Streaming, because the SDK refuses MAX_TOKENS without it for models with a lower non-streaming cap.
         async with client.messages.stream(
@@ -135,9 +172,12 @@ async def _run_scenario(
             # Omitted unless chosen, because models without effort support reject the field.
             output_config={"effort": config.effort} if config.effort else anthropic.omit,
             extra_body={"cache_control": {"type": "ephemeral"}},
+            extra_headers=trace,
         ) as stream:
             return await stream.get_final_message()
 
+    # A model can name a tool it was never offered, and the server would still run it.
+    offered = {tool["name"] for tool in tools}
     finished: AgentTrial | None = None
     try:
         # A session per trial, so state a server keeps per session cannot leak between trials.
@@ -146,13 +186,16 @@ async def _run_scenario(
             await _list_all_tools(session)
 
             async def call_tool(name: str, tool_input: object) -> ToolOutcome:
+                if name not in offered:
+                    return ToolOutcome(text=f"No tool named {name} is available.", is_error=True)
                 if not isinstance(tool_input, dict):
                     return ToolOutcome(text="Tool input must be a JSON object.", is_error=True)
                 try:
                     result = await session.call_tool(name, tool_input, read_timeout_seconds=TOOL_CALL_TIMEOUT)
                 except Exception as error:
                     return ToolOutcome(text=describe_failure(error, config), is_error=True)
-                return ToolOutcome(text=tool_result_text(result), is_error=bool(result.isError))
+                # The agent can repeat a result in its answer, which the report and an upload both carry.
+                return ToolOutcome(text=_redact(tool_result_text(result), config), is_error=bool(result.isError))
 
             deps = TrialDeps(create_message=create_message, call_tool=call_tool, now_ms=_now_ms)
             finished = await run_trial(scenario, trial, config.max_turns, deps)
@@ -176,11 +219,34 @@ async def _run_scenario(
 def describe_failure(error: Exception, config: RunConfig) -> str:
     # HTTP errors quote the request URL in their own normalized form, and a rejected header's value,
     # so every URL is cut to its origin rather than matched against the configured one.
-    text = _URL.sub(lambda match: server_origin(match.group(0)), _describe(error))
-    for value in config.headers.values():
-        if value:
-            text = text.replace(value, "[redacted]")
+    return _redact(_URL.sub(_cut_to_origin, _describe(error)), config)
+
+
+def _cut_to_origin(url: re.Match[str]) -> str:
+    try:
+        return server_origin(url.group(0))
+    # Free text can hold a URL the parser rejects.
+    except ValueError:
+        return "[redacted]"
+
+
+def _redact(text: str, config: RunConfig) -> str:
+    for name, value in config.headers.items():
+        # A server can quote a credential without its scheme, so "Bearer abc" hides "abc".
+        credential = (value.split(maxsplit=1) or [""])[-1]
+        if name.lower() in CREDENTIAL_HEADERS and len(credential) >= SHORTEST_CREDENTIAL:
+            text = text.replace(credential, "[redacted]")
     return text
+
+
+def _redact_values(value: object, config: RunConfig) -> object:
+    if isinstance(value, str):
+        return _redact(value, config)
+    if isinstance(value, list):
+        return [_redact_values(item, config) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_values(item, config) for key, item in value.items()}
+    return value
 
 
 def _describe(error: Exception) -> str:

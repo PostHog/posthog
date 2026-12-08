@@ -12,9 +12,11 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.models import Team
+from posthog.integrations import IntegrationManager
+from posthog.models import OrganizationMembership, Team
 
 from products.cohorts.backend.models.cohort import Cohort
+from products.messaging.backend.facade.provider_imports import check_domain_setup
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_preferences import (
     ALL_MESSAGE_PREFERENCE_CATEGORY_ID,
@@ -55,7 +57,7 @@ from products.messaging.backend.tests.people_import_recorder import PeopleImport
 US = "https://api.mailgun.net"
 EU = "https://api.eu.mailgun.net"
 CONTACT_STEPS = ("contacts", "new_people")
-ALL_STEPS = [spec.key for spec in MailgunImportProvider.steps if spec.key not in CONTACT_STEPS]
+ALL_STEPS = [spec.key for spec in MailgunImportProvider.steps if spec.key not in CONTACT_STEPS and not spec.opt_in]
 CONTACT_RUN = ["bounces", "complaints", "unsubscribes", "mailing_lists", *CONTACT_STEPS]
 CLIENT = "products.messaging.backend.services.mailgun_client"
 ACCOUNT_TEMPLATES = "/v4/templates"
@@ -196,15 +198,15 @@ class TestMailgunImport(_MailgunTestCase):
             row.name: str(row.id)
             for row in MessageCategory.objects.filter(team_id=self.team.id, key__startswith="mailgun_tag_")
         }
-        assert set(categories) == {"newsletter", "promo 🎁", "digest"}
+        assert set(categories) == {"Newsletter", "Promo 🎁", "Digest"}
         assert self._preferences() == {
             "Everything@Example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
             "no-tags@example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
             "eu-unsub@example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
             "tagged@example.com": {
-                categories["newsletter"]: "OPTED_OUT",
-                categories["promo 🎁"]: "OPTED_OUT",
-                categories["digest"]: "OPTED_OUT",
+                categories["Newsletter"]: "OPTED_OUT",
+                categories["Promo 🎁"]: "OPTED_OUT",
+                categories["Digest"]: "OPTED_OUT",
             },
         }
         assert run.progress["unsubscribes"]["counts"]["tag_categories"] == 3
@@ -225,12 +227,59 @@ class TestMailgunImport(_MailgunTestCase):
         category = MessageCategory.objects.get(team_id=self.team.id, name="Developers")
         assert self._preferences()["Left@example.com"] == {str(category.id): "OPTED_OUT"}
         assert category.public_description == ""
+        assert "devs@mg.example.com" not in category.description
         assert "stays@example.com" not in self._preferences()
-        assert MessageCategory.objects.filter(team_id=self.team.id, name="empty@mg.example.com").exists()
+        assert not MessageCategory.objects.filter(team_id=self.team.id, name__startswith="empty").exists()
+        assert run.progress["mailing_lists"]["counts"]["empty_lists"] == 1
+        assert run.progress["mailing_lists"]["processed"] == 3
         member_calls = [call for call in self.mailgun.calls if call["path"].endswith("/members/pages")]
         assert member_calls and all(call["query"]["subscribed"] == "false" for call in member_calls)
         assert next(call for call in member_calls if "acme" in call["path"])["on_behalf_of"] == "sub-acme"
         assert run.progress["mailing_lists"]["counts"]["members"] == 4
+
+    def test_every_mailing_list_imports_when_asked_and_an_unnamed_one_takes_its_local_part(self) -> None:
+        run = self._run(["mailing_lists"], mailing_lists=mailgun.ALL_LISTS)
+
+        assert MessageCategory.objects.filter(team_id=self.team.id, name="empty").exists()
+        assert "empty_lists" not in run.progress["mailing_lists"]["counts"]
+
+    def test_lists_and_tags_keep_the_category_they_matched_by_name_after_it_is_renamed(self) -> None:
+        own = MessageCategory.objects.create(team_id=self.team.id, key="own_developers", name="developers ")
+        MessageCategory.objects.create(team_id=self.team.id, key="own_digest", name="Digest")
+
+        first = self._run(["unsubscribes", "mailing_lists"])
+        MessageCategory.objects.filter(id=own.id).update(name="Engineering")
+        self.mailgun.data["us"]["members"]["devs@mg.example.com"].append(
+            {"address": "new-leaver@example.com", "name": "", "vars": {}, "subscribed": False}
+        )
+        categories = set(MessageCategory.objects.filter(team_id=self.team.id).values_list("name", flat=True))
+        second = self._run(["unsubscribes", "mailing_lists"])
+
+        preferences = self._preferences()
+        for leaver in ("Left@example.com", "left-too@example.com", "new-leaver@example.com"):
+            assert preferences[leaver] == {str(own.id): "OPTED_OUT"}
+        assert categories == {"Engineering", "Digest", "Acme ñews", "Newsletter", "Promo 🎁"}
+        assert MessageCategory.objects.filter(team_id=self.team.id).count() == len(categories)
+        for run in (first, second):
+            assert run.progress["mailing_lists"]["counts"]["matched"] == 1
+        assert list(second.progress["mailing_lists"]["category_matches"].values()) == [str(own.id)]
+        assert first.progress["unsubscribes"]["counts"]["tag_categories"] == 2
+
+    def test_two_lists_with_one_name_keep_separate_categories_when_one_already_exists(self) -> None:
+        own = MessageCategory.objects.create(team_id=self.team.id, key="own_developers", name="Developers")
+        self.mailgun.data["us"]["lists"][""].append(
+            {"address": "devs2@mg.example.com", "name": "developers", "description": "", "members_count": 1}
+        )
+        self.mailgun.data["us"]["members"]["devs2@mg.example.com"] = [
+            {"address": "second-only@example.com", "name": "", "vars": {}, "subscribed": False}
+        ]
+
+        self._run(["mailing_lists"])
+
+        preferences = self._preferences()
+        first_list, second_list = preferences["Left@example.com"], preferences["second-only@example.com"]
+        assert first_list.keys().isdisjoint(second_list.keys())
+        assert str(own.id) in first_list.keys() | second_list.keys()
 
     def test_a_key_a_code_email_sends_under_is_left_to_it(self) -> None:
         TransactionalEmailKey.objects.for_team(self.team.id).create(team=self.team, key="welcome", hog_flow_id=uuid4())
@@ -554,6 +603,37 @@ class TestMailgunImport(_MailgunTestCase):
         assert any("sandbox" in note for note in items["sandbox123.mailgun.example.com"]["notes"])
         assert any("EU" in note for note in items["eu.example.com"]["notes"])
         assert run.progress["domains"]["counts"] == {"needs_setup": 4, "sandbox": 1}
+
+    def test_domain_setup_adds_active_domains_and_skips_the_rest(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        create_ses_domain = self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
+        IntegrationManager.email.credentials.create(
+            self.team.id,
+            external_id="hello@eu.example.com",
+            config={"email": "hello@eu.example.com", "domain": "eu.example.com", "verified": True},
+            sensitive_config={},
+            created_by_id=self.user.id,
+        )
+        # Its MX record sits on the label PostHog would pick for bounces.
+        next(d for d in self.mailgun.data["us"]["domains"] if d["name"] == "news.example.com")["state"] = "active"
+        next(d for d in self.mailgun.data["us"]["domains"] if d["name"] == "acme.example.com")["is_disabled"] = True
+
+        check = check_domain_setup(self.team.id, str(self.organization.id), "mailgun", FULL_KEY, {"region": "both"})
+        run = self._run(["domains", "domain_setup"])
+
+        assert list(check.fits) == ["mg.example.com", "news.example.com"]
+        assert run.steps == ["domain_setup"]
+        assert run.progress["domain_setup"]["counts"] == {"created": 2, "not_verified": 1, "sandbox": 1, "ready": 1}
+        acme = next(item for item in run.progress["domain_setup"]["items"] if item["label"] == "acme.example.com")
+        assert acme["notes"][0] == "Mailgun has disabled this domain, so it wasn't added."
+        assert sorted(
+            (call.args[0], call.kwargs["mail_from_subdomain"]) for call in create_ses_domain.call_args_list
+        ) == [("mg.example.com", "feedback"), ("news.example.com", "bounce")]
+        assert {
+            sender.config["domain"]: sender.config["verified"]
+            for sender in IntegrationManager.email.credentials.list(self.team.id)
+        } == {"eu.example.com": True, "mg.example.com": False, "news.example.com": False}
 
     def test_names_with_slashes_and_unicode_stay_inside_their_path(self) -> None:
         self.mailgun.data["us"]["account_templates"][""].append(

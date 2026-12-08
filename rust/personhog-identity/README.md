@@ -81,7 +81,7 @@ A lifecycle op parks when the leader answers a semantic refusal after the point 
 ## Ingestion warnings
 
 The service publishes in-product ingestion warnings for the merge verdicts it settles, straight to the warnings topic as finished v2 rows (`source = "personhog-identity"`), through the shared `common-ingestion-warnings` crate's direct-row transport (`src/warnings.rs`).
-A verdict warns here when it is final under retry and decided by this service alone; the ingestion consumer keeps the warnings that depend on its own retries or merge-mode policy.
+A verdict warns here when it is final under retry and decided by this service alone; the ingestion consumer keeps the warnings that depend on its own retries, and the one for a merge over its move limit.
 
 | Verdict | Warning | Emitted from |
 | --- | --- | --- |

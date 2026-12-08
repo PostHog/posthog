@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { mockTrackToolCall, mockTrackExecuteSqlGeneration } = vi.hoisted(() => ({
     mockTrackToolCall: vi.fn(),
@@ -62,12 +62,19 @@ describe('ToolExecutor token estimates', () => {
     let catalog: ToolCatalog
     let executor: ToolExecutor
 
-    beforeEach(async () => {
-        mockTrackToolCall.mockClear()
-        mockTrackExecuteSqlGeneration.mockClear()
+    beforeAll(async () => {
         catalog = new ToolCatalog()
         await catalog.warmup()
+    })
+
+    beforeEach(() => {
+        mockTrackToolCall.mockClear()
+        mockTrackExecuteSqlGeneration.mockClear()
         executor = new ToolExecutor(catalog, new InstructionsBuilder(''))
+    })
+
+    afterEach(() => {
+        vi.restoreAllMocks()
     })
 
     describe('direct tool calls', () => {

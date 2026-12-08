@@ -618,15 +618,13 @@ class TestToolDeferral(_BatchCommandTestCase):
         ]
         asks_for_search.choices[0].message.content = None
         client.chat.completions.create.side_effect = [asks_for_search, _good_response()]
-        limiter = MagicMock()
-        limiter.pace_seconds.return_value = 0.0
-        limiter.admission_interval_seconds.return_value = 0.0
         found = FirecrawlSearch(query="acme ai", results=(FirecrawlSearchResult(url="https://acme.example"),))
         out = StringIO()
 
         with (
             patch(f"{_BATCH_COMMAND_MODULE}.build_openai_client", return_value=client),
-            patch(f"{_TOOLS_MODULE}.get_outbound_rate_limiter", return_value=limiter),
+            patch(f"{_TOOLS_MODULE}.pace_seconds_firecrawl", return_value=0.0),
+            patch(f"{_TOOLS_MODULE}.admission_interval_firecrawl", return_value=0.0),
             patch(f"{_TOOLS_MODULE}.time.sleep"),
             patch(
                 f"{_TOOLS_MODULE}.search", side_effect=[FirecrawlEgressBudgetExhausted("full"), found]

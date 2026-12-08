@@ -1821,6 +1821,58 @@ describe("CodexAppServerAgent", () => {
     await done;
   });
 
+  it("declines instead of aborting the turn when the host cancels an approval with a reason", async () => {
+    const stub = makeStubRpc({
+      initialize: {},
+      "thread/start": { thread: { id: "thr_1" } },
+      "turn/start": { turn: { id: "turn_1" } },
+      "turn/steer": { turnId: "turn_2" },
+    });
+    const client = {
+      sessionUpdate: async () => {},
+      requestPermission: async () => ({
+        outcome: { outcome: "cancelled" },
+        _meta: { message: "The tool needs approval in PostHog." },
+      }),
+      extNotification: async () => {},
+    } as unknown as AgentSideConnection;
+    const agent = new CodexAppServerAgent(client, {
+      processOptions: { binaryPath: "/x/codex" },
+      model: "gpt-5.5",
+      rpcFactory: stub.factory,
+    });
+    await agent.initialize(init);
+    await agent.newSession({ cwd: "/repo" } as unknown as NewSessionRequest);
+    const done = agent.prompt({
+      sessionId: "thr_1",
+      prompt: [{ type: "text", text: "go" }],
+    } as unknown as PromptRequest);
+    stub.emit("turn/started", { turn: { id: "turn_1" } });
+
+    const decision = await stub.invokeRequest(
+      "item/commandExecution/requestApproval",
+      { itemId: "c1", command: "ls" },
+    );
+
+    expect({
+      decision,
+      steered: stub.requests.find((r) => r.method === "turn/steer")?.params,
+    }).toEqual({
+      decision: { decision: "decline" },
+      steered: expect.objectContaining({
+        input: [
+          expect.objectContaining({
+            text: "The tool needs approval in PostHog.",
+          }),
+        ],
+        expectedTurnId: "turn_1",
+      }),
+    });
+
+    stub.emit("turn/completed", { turn: { status: "completed" } });
+    await done;
+  });
+
   it("routes a non-MCP file-change approval to an edit permission (kind + diff + locations)", async () => {
     const { agent, stub, permissionToolCalls } = makeApprovalAgent();
     await agent.initialize(init);
@@ -2188,6 +2240,38 @@ describe("CodexAppServerAgent", () => {
     expect(
       (turnStart?.params as { sandboxPolicy?: unknown }).sandboxPolicy,
     ).toEqual({ type: "dangerFullAccess" });
+  });
+
+  it("keeps a tool-only cloud run read-only and unapproved whatever the mode", async () => {
+    const stub = makeStubRpc({
+      "thread/start": { thread: { id: "t" } },
+      "turn/start": { turn: { id: "turn_1" } },
+    });
+    const { client } = makeFakeClient();
+    const agent = new CodexAppServerAgent(client, {
+      processOptions: { binaryPath: "/x/codex", toolOnly: true },
+      rpcFactory: stub.factory,
+    });
+    await agent.newSession({
+      cwd: "/r",
+      _meta: { permissionMode: "bypassPermissions", environment: "cloud" },
+    } as unknown as NewSessionRequest);
+    const done = agent.prompt({
+      sessionId: "t",
+      prompt: [{ type: "text", text: "go" }],
+    } as unknown as PromptRequest);
+    stub.emit("turn/completed", { turn: { status: "completed" } });
+    await done;
+
+    const turnStart = stub.requests.find((r) => r.method === "turn/start");
+    const params = turnStart?.params as {
+      sandboxPolicy?: unknown;
+      approvalPolicy?: string;
+    };
+    expect([params.approvalPolicy, params.sandboxPolicy]).toEqual([
+      "never",
+      { type: "readOnly", networkAccess: false },
+    ]);
   });
 
   it("applies a read-only sandboxPolicy + approvalPolicy when the picker is Plan", async () => {
@@ -2693,7 +2777,10 @@ describe("CodexAppServerAgent", () => {
       turn: { id: "turn_1", status: "failed" },
     });
 
-    expect((await done).stopReason).toBe("refusal");
+    expect(await done).toMatchObject({
+      stopReason: "refusal",
+      _meta: { errorCategory: "upstream_request_rejected" },
+    });
     expect(sessionUpdates).toContainEqual({
       sessionId: "t",
       update: {
@@ -2875,28 +2962,51 @@ describe("CodexAppServerAgent", () => {
     vi.useRealTimers();
   });
 
-  it("settles a failed completion when Codex omits turn/started", async () => {
-    vi.useFakeTimers();
-    const stub = makeStubRpc({ "thread/start": { thread: { id: "t" } } });
-    const { client } = makeFakeClient();
-    const agent = new CodexAppServerAgent(client, {
-      processOptions: { binaryPath: "/x/codex" },
-      rpcFactory: stub.factory,
-    });
+  it.each([
+    [undefined, "agent_error"],
+    [
+      "Stream error: this example prompt was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
+    [
+      "Stream error: private prompt text saying rate limit exceeded was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
+  ])(
+    "settles a failed completion with cause %j as a %s refusal when Codex omits turn/started",
+    async (cause, errorCategory) => {
+      vi.useFakeTimers();
+      const stub = makeStubRpc({ "thread/start": { thread: { id: "t" } } });
+      const { client, sessionUpdates } = makeFakeClient();
+      const agent = new CodexAppServerAgent(client, {
+        processOptions: { binaryPath: "/x/codex" },
+        rpcFactory: stub.factory,
+      });
 
-    await agent.newSession({ cwd: "/r" } as unknown as NewSessionRequest);
-    const done = agent.prompt({
-      sessionId: "t",
-      prompt: [{ type: "text", text: "go" }],
-    } as unknown as PromptRequest);
-    stub.emit("turn/completed", {
-      turn: { id: "turn_1", status: "failed" },
-    });
+      await agent.newSession({ cwd: "/r" } as unknown as NewSessionRequest);
+      const done = agent.prompt({
+        sessionId: "t",
+        prompt: [{ type: "text", text: "go" }],
+      } as unknown as PromptRequest);
+      stub.emit("turn/completed", {
+        turn: {
+          id: "turn_1",
+          status: "failed",
+          ...(cause ? { error: { message: cause } } : {}),
+        },
+      });
 
-    await vi.advanceTimersByTimeAsync(250);
-    await expect(done).resolves.toMatchObject({ stopReason: "refusal" });
-    vi.useRealTimers();
-  });
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(done).resolves.toMatchObject({
+        stopReason: "refusal",
+        _meta: { errorCategory },
+      });
+      expect(JSON.stringify(sessionUpdates)).not.toContain(
+        "private prompt text",
+      );
+      vi.useRealTimers();
+    },
+  );
 
   it("keeps the retried cause when the retries run out", async () => {
     vi.useFakeTimers();

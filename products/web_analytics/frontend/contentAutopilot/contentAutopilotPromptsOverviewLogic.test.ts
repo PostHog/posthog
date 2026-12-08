@@ -9,12 +9,15 @@ import type { HogQLQuery } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 
 import {
+    aeoEnginesLastRun,
+    aeoEnginesList,
     aeoPromptsList,
     aeoPromptsOverview,
     aeoPromptsPartialUpdate,
     aeoPromptsRetrieve,
     aeoPromptsTopics,
 } from '../generated/api'
+import { aiVisibilityDataFreshnessLogic } from './aiVisibilityDataFreshnessLogic'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
 import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
@@ -23,6 +26,8 @@ import { contentAutopilotPromptsOverviewLogic } from './contentAutopilotPromptsO
 import { EXAMPLE_PROMPT_SET_OVERVIEW, EXAMPLE_PROMPT_TOPICS, EXAMPLE_PROMPTS } from './contentAutopilotStoryFixtures'
 
 jest.mock('../generated/api', () => ({
+    aeoEnginesLastRun: jest.fn(),
+    aeoEnginesList: jest.fn(),
     aeoPromptsList: jest.fn(),
     aeoPromptsTopics: jest.fn(),
     aeoPromptsPartialUpdate: jest.fn(),
@@ -74,7 +79,7 @@ describe('contentAutopilotPromptsOverviewLogic', () => {
             brand_pattern: '\\b(example)\\b',
         })
         // The legend shows the engine's display name, built into the SQL from the shared label map.
-        expect(logic.values.visibilityQuery?.source.query).toContain("engine = 'claude-web-search', 'Claude'")
+        expect(logic.values.visibilityQuery?.source.query).toContain("engine = 'claude-web-search', 'Anthropic API'")
         expect(logic.values.sourcesQuery?.source).toMatchObject({ values: { window_start: '2026-09-01 00:00:00' } })
     })
 
@@ -116,6 +121,26 @@ describe('contentAutopilotPromptsOverviewLogic', () => {
             }
         }
     )
+
+    it('reads the last run time again when a filter change reloads the overview', async () => {
+        jest.mocked(aeoEnginesList).mockResolvedValue([])
+        jest.mocked(aeoEnginesLastRun).mockResolvedValue({ ended_at: '2026-09-30T06:00:00Z' })
+        const freshness = aiVisibilityDataFreshnessLogic()
+        freshness.mount()
+        logic = contentAutopilotPromptsOverviewLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        await expectLogic(freshness).toFinishAllListeners()
+        jest.mocked(aeoEnginesLastRun).mockResolvedValue({ ended_at: '2026-09-30T12:00:00Z' })
+
+        contentAutopilotFiltersLogic.actions.setBrandedSegment('all', 'overview')
+        await expectLogic(logic).toDispatchActions(['loadPromptSetOverviewSuccess']).toFinishAllListeners()
+
+        await expectLogic(freshness)
+            .toFinishAllListeners()
+            .toMatchValues({ lastRun: { ended_at: '2026-09-30T12:00:00Z' } })
+        freshness.unmount()
+    })
 
     it('keeps the chosen segment after the logic mounts again', async () => {
         logic = contentAutopilotPromptsOverviewLogic()

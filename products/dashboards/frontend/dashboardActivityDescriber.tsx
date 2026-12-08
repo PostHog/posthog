@@ -37,9 +37,17 @@ import {
     TILE_GROUP_DISPLAY_LABELS,
 } from './dashboardCustomization'
 
+function dashboardUrl(logItem: ActivityLogItem): string {
+    // A board's URL uses its uid, logged as `short_id`, in place of the row id.
+    if (logItem.detail.type === 'dashboard_v2' && logItem.detail.short_id) {
+        return urls.dashboardV2(logItem.detail.short_id)
+    }
+    return urls.dashboard(logItem.item_id as string)
+}
+
 function nameAndLink(logItem?: ActivityLogItem): JSX.Element {
     return logItem?.item_id ? (
-        <Link to={urls.dashboard(logItem.item_id)}>{logItem?.detail?.name || 'Unknown dashboard'}</Link>
+        <Link to={dashboardUrl(logItem)}>{logItem?.detail?.name || 'Unknown dashboard'}</Link>
     ) : logItem?.detail?.name ? (
         <>{logItem.detail.name}</>
     ) : (

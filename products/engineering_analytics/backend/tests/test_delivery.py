@@ -589,7 +589,7 @@ class TestDeliveryReadsOnWarehouse(_WarehouseMixin):
                     post_merge_probe_start,
                     post_merge_probe_end,
                     pr_number=9002,
-                    head_branch="trunk-merge/pr-21/cabec75e-5181-4429-aea5-0501a52d0688-bisection",
+                    head_branch="trunk-merge/pr-21/5e0f2b7a-3c1d-4e8f-9a6b-7d2c1e0f3a4b-bisection",
                     actor="trunk-io[bot]",
                 ),
                 _run_row(

@@ -9,6 +9,7 @@ from products.warehouse_sources.sources.microsoft_clarity._config import Microso
 from products.warehouse_sources.sources.microsoft_clarity.microsoft_clarity import (
     CLARITY_UNREACHABLE_ERROR,
     INSIGHTS_PATH,
+    TOKEN_UNSUPPORTED_CHARACTER_ERROR,
     validate_credentials,
 )
 from products.warehouse_sources.sources.microsoft_clarity.settings import ENDPOINT_NAME
@@ -83,6 +84,21 @@ class TestValidateCredentials:
         assert valid is False
         assert error == CLARITY_UNREACHABLE_ERROR
         assert {request.path for request in network.requests_log} == {INSIGHTS_PATH}
+
+    @parameterized.expand(
+        [
+            ("trailing_newline", "token\n"),
+            ("carriage_return", "token\r"),
+            ("zero_width_space", "tok\u200ben"),
+        ]
+    )
+    def test_unsendable_token_is_rejected_before_request(self, _name: str, token: str) -> None:
+        with scripted_network(always(ScriptedResponse(status=200, json=[]))) as network:
+            valid, error = validate_credentials(token)
+
+        assert valid is False
+        assert error == TOKEN_UNSUPPORTED_CHARACTER_ERROR
+        assert network.requests_log == []
 
 
 SAMPLE_PAYLOAD = [

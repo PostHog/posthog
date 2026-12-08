@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
 
-from products.warehouse_sources.sources.sdk import IncrementalField, incremental_field
+from products.warehouse_sources.sources.sdk import IncrementalField, ResponseAction, incremental_field
 
 # Vendor API versions. The label is the base-URL segment (kappa/<version>): v3 serves every
 # endpoint this source reads at the same paths as v2 and only adds a giveaways collection we
@@ -20,6 +20,10 @@ def streamelements_base_url(api_version: str) -> str:
 DEFAULT_PAGE_SIZE = 100
 # Song request history rejects limits above 100 with a 400.
 SONG_REQUEST_PAGE_SIZE = 100
+# Contest history rejects limits above 50 with a 400.
+CONTEST_HISTORY_PAGE_SIZE = 50
+# Chat stats caps each top list (chatters, commands, emotes) at 100 entries.
+CHAT_STATS_LIST_SIZE = 100
 # Points leaderboards accept bigger pages: verified live that limit=1000 returns rows while
 # larger values silently return an empty list.
 LEADERBOARD_PAGE_SIZE = 1000
@@ -48,7 +52,7 @@ EndpointKind = Literal["offset", "activities", "single"]
 @dataclass(frozen=False)
 class StreamElementsEndpointConfig:
     name: str
-    # "{channel}" is replaced with the channel id resolved from GET /channels/me.
+    # "{channel}" and "{username}" are replaced with the channel id and username from GET /channels/me.
     path: str
     kind: EndpointKind
     primary_keys: list[str] = field(default_factory=lambda: ["_id"])
@@ -64,6 +68,7 @@ class StreamElementsEndpointConfig:
     # Static query params sent on every request.
     params: dict[str, Any] = field(default_factory=dict)
     incremental_fields: list[IncrementalField] = field(default_factory=list)
+    response_actions: list[ResponseAction] = field(default_factory=list)
 
     @property
     def supports_incremental(self) -> bool:
@@ -150,6 +155,27 @@ STREAMELEMENTS_ENDPOINTS: dict[str, StreamElementsEndpointConfig] = {
         partition_key="createdAt",
         # Newest first, with no sort or time filter params, so full refresh only.
         page_size=SONG_REQUEST_PAGE_SIZE,
+    ),
+    "contest_history": StreamElementsEndpointConfig(
+        name="contest_history",
+        path="/contests/{channel}/history",
+        kind="offset",
+        data_selector="docs",
+        total_path="_total",
+        partition_key="createdAt",
+        # Newest first, with no sort or time filter params, so full refresh only.
+        page_size=CONTEST_HISTORY_PAGE_SIZE,
+    ),
+    "chat_stats": StreamElementsEndpointConfig(
+        name="chat_stats",
+        path="/chatstats/{username}/stats",
+        kind="single",
+        returns_list=False,
+        primary_keys=["channel"],
+        params={"limit": CHAT_STATS_LIST_SIZE},
+        # A channel that has no chat stats answers this 404. An unknown route answers "Not found",
+        # which must still fail.
+        response_actions=[{"status_code": 404, "content": "No channel was found", "action": "ignore"}],
     ),
     "bot_commands": StreamElementsEndpointConfig(
         name="bot_commands",

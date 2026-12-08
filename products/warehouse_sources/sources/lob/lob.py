@@ -116,7 +116,7 @@ def _next_offset_url(url: str, page_item_count: int) -> str | None:
 def _next_page_url(
     config: LobEndpointConfig, url: str, data: dict[str, Any] | list[dict[str, Any]], page_item_count: int
 ) -> str | None:
-    if config.pagination == "none" or isinstance(data, list):
+    if isinstance(data, list):
         return None
     if config.pagination == "offset":
         return _next_offset_url(url, page_item_count)

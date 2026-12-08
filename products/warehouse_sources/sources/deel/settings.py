@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
 
-from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField
+from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
 
 # Several Deel endpoints cap `limit` below 100, so stay safely under every cap.
 PAGE_SIZE = 50
@@ -38,21 +38,69 @@ class DeelEndpointConfig:
     # Extra query params sent on every request to this endpoint.
     params: dict[str, Any] = field(default_factory=dict)
     fanout: Optional[DependentEndpointConfig] = None
+    # Contract types a per-contract child is documented for. Other contracts are skipped rather
+    # than sent a request the endpoint does not serve.
+    parent_contract_types: Optional[frozenset[str]] = None
     # `X-Version` sent under a dated pin. Deel versions each endpoint on its own date, and an endpoint
     # published after the 2026-01-01 baseline rejects any date it was not published under.
     x_version: str = DEEL_API_VERSION_2026_01_01
     # Endpoints published after Deel moved to dated versions are documented only under `/rest`, so
     # the legacy `v2` pin does not list them.
     on_legacy_v2: bool = True
-    # Deel exposes no updated-since filter on the endpoints synced here, so both stay empty —
-    # `FanoutEndpointLike` requires them.
+    # Only the ATS listings take a server-side `updated_after` filter. Every other endpoint leaves
+    # both empty — `FanoutEndpointLike` requires them.
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: Optional[str] = None
 
 
+UPDATED_AT_INCREMENTAL_FIELDS: list[IncrementalField] = [
+    {
+        "label": "updated_at",
+        "type": IncrementalFieldType.DateTime,
+        "field": "updated_at",
+        "field_type": IncrementalFieldType.DateTime,
+    }
+]
+
+INDEPENDENT_CONTRACTOR_CONTRACT_TYPES = frozenset(
+    {
+        "ongoing_time_based",
+        "time_based",
+        "pay_as_you_go_time_based",
+        "milestones",
+        "payg_milestones",
+        "payg_tasks",
+        "commission",
+    }
+)
+MILESTONE_CONTRACT_TYPES = frozenset({"milestones", "payg_milestones"})
+# The contract types Deel lists for adjustment categories (`GET /adjustments/categories`).
+ADJUSTMENT_CONTRACT_TYPES = INDEPENDENT_CONTRACTOR_CONTRACT_TYPES | {
+    "eor",
+    "global_payroll",
+    "peo",
+    "employee",
+    "hris_direct_employee",
+}
+
+
+def _contract_fanout(child_params: Optional[dict[str, Any]] = None) -> DependentEndpointConfig:
+    return DependentEndpointConfig(
+        parent_name="contracts",
+        resolve_param="contract_id",
+        resolve_field="id",
+        include_from_parent=["id"],
+        parent_field_renames={"id": "contract_id"},
+        parent_params={"limit": PAGE_SIZE},
+        child_params=child_params or {},
+        # A contract removed between the listing and this fetch must not fail the whole table.
+        child_response_actions=[{"status_code": 404, "action": "ignore"}],
+    )
+
+
 # Core HR objects expose no updated-since filter and invoices change status
-# after issuing, so every stream is an honest full refresh (matching Fivetran's
-# Lite connector). Date-range incremental on invoices/timesheets is a possible
+# after issuing, so every stream except the ATS listings is an honest full
+# refresh (matching Fivetran's Lite connector). Date-range incremental on invoices/timesheets is a possible
 # follow-up once the filter behavior is verified against a live account, as is
 # `updated_start_date` on time_offs.
 DEEL_ENDPOINTS: dict[str, DeelEndpointConfig] = {
@@ -66,6 +114,49 @@ DEEL_ENDPOINTS: dict[str, DeelEndpointConfig] = {
         path="/contracts",
         pagination="cursor",
         partition_key="created_at",
+    ),
+    "contract_amendments": DeelEndpointConfig(
+        name="contract_amendments",
+        path="/contracts/{contract_id}/amendments",
+        pagination="cursor",
+        cursor_path=("cursor",),
+        cursor_param="cursor",
+        has_more_path=("has_more",),
+        # Deel documents the amendment id as unique only within its contract.
+        primary_keys=["contract_id", "id"],
+        partition_key="created_at",
+        # Deel documents this listing for contractor and Global Payroll contracts. EOR contracts
+        # have their own amendments endpoint.
+        parent_contract_types=INDEPENDENT_CONTRACTOR_CONTRACT_TYPES | {"global_payroll"},
+        fanout=_contract_fanout(child_params={"limit": PAGE_SIZE}),
+    ),
+    "eor_contract_amendments": DeelEndpointConfig(
+        name="eor_contract_amendments",
+        path="/eor/contracts/{contract_id}/amendments",
+        pagination="none",
+        primary_keys=["contract_id", "id"],
+        page_size_param=None,
+        parent_contract_types=frozenset({"eor"}),
+        fanout=_contract_fanout(),
+    ),
+    "contract_adjustments": DeelEndpointConfig(
+        name="contract_adjustments",
+        path="/contracts/{contract_id}/adjustments",
+        pagination="none",
+        primary_keys=["contract_id", "id"],
+        page_size_param=None,
+        parent_contract_types=ADJUSTMENT_CONTRACT_TYPES,
+        fanout=_contract_fanout(),
+    ),
+    "contract_milestones": DeelEndpointConfig(
+        name="contract_milestones",
+        path="/contracts/{contract_id}/milestones",
+        pagination="none",
+        # Milestones are fetched through their contract (`/contracts/{id}/milestones/{id}`).
+        primary_keys=["contract_id", "id"],
+        page_size_param=None,
+        parent_contract_types=MILESTONE_CONTRACT_TYPES,
+        fanout=_contract_fanout(),
     ),
     "invoices": DeelEndpointConfig(
         name="invoices",
@@ -314,6 +405,40 @@ DEEL_ENDPOINTS: dict[str, DeelEndpointConfig] = {
         x_version="2026-09-09",
         on_legacy_v2=False,
     ),
+    "ats_applications": DeelEndpointConfig(
+        name="ats_applications",
+        path="/ats/applications",
+        pagination="cursor",
+        cursor_path=("next_cursor",),
+        cursor_param="cursor",
+        has_more_path=("has_more",),
+        partition_key="created_at",
+        incremental_fields=UPDATED_AT_INCREMENTAL_FIELDS,
+        default_incremental_field="updated_at",
+    ),
+    "ats_candidates": DeelEndpointConfig(
+        name="ats_candidates",
+        path="/ats/candidates",
+        pagination="cursor",
+        cursor_path=("next_cursor",),
+        cursor_param="cursor",
+        has_more_path=("has_more",),
+        partition_key="created_at",
+        incremental_fields=UPDATED_AT_INCREMENTAL_FIELDS,
+        default_incremental_field="updated_at",
+    ),
+    "ats_job_postings": DeelEndpointConfig(
+        name="ats_job_postings",
+        path="/ats/job-postings",
+        pagination="cursor",
+        cursor_path=("next_cursor",),
+        cursor_param="cursor",
+        has_more_path=("has_more",),
+        partition_key="created_at",
+        # Deel accepts the baseline date for this listing, but published it in April 2026, so the
+        # legacy `v2` path may not serve it.
+        on_legacy_v2=False,
+    ),
 }
 
 # `/time_offs/time-off-events` takes its worker profile as a query param, which the shared fan-out
@@ -328,6 +453,10 @@ GROSS_TO_NET_PARENT = "payroll_cycles"
 GROSS_TO_NET_ROOT = "legal_entities"
 
 ENDPOINTS = tuple(DEEL_ENDPOINTS.keys())
+
+INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
+    name: config.incremental_fields for name, config in DEEL_ENDPOINTS.items() if config.incremental_fields
+}
 
 
 def endpoints_for_version(api_version: str) -> tuple[str, ...]:

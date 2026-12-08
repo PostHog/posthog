@@ -39,6 +39,17 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             deleted_at="Time at which the account was deleted, if it has been.",
         ),
     },
+    "account_balances": {
+        "description": "An account's outstanding balance in each currency and whether it is past due.",
+        "docs_url": "https://recurly.com/developers/api/v2021-02-25/index.html#operation/get_account_balance",
+        "columns": {
+            "account_id": "ID of the account the balance belongs to.",
+            "object": "String describing the object's Recurly type ('account_balance').",
+            "account": "The account the balance belongs to.",
+            "past_due": "Whether the account has a past due invoice.",
+            "balances": "The balance per currency: amount owed, prepayment amount being processed, and available credit.",
+        },
+    },
     "acquisitions": {
         "description": "Acquisition (marketing attribution) data describing how an account was acquired.",
         "docs_url": "https://recurly.com/developers/api/v2021-02-25/index.html#tag/account_acquisition",
@@ -136,6 +147,15 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             default_campaign="Whether this is the account's default dunning campaign.",
             dunning_cycles="The dunning cycles (retry schedules) configured for the campaign.",
             deleted_at="Time at which the dunning campaign was deleted, if it has been.",
+        ),
+    },
+    "external_products": {
+        "description": "A product sold through an external platform, such as the Apple App Store or Google Play Store.",
+        "docs_url": "https://recurly.com/developers/api/v2021-02-25/index.html#tag/external_product",
+        "columns": _columns(
+            name="Name to identify the external product in Recurly.",
+            plan="The Recurly plan the external product is linked to, if any.",
+            external_product_references="The references that link the product to objects in external platforms.",
         ),
     },
     "external_subscriptions": {
@@ -319,6 +339,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             gateway_response_code="Response code returned by the payment gateway.",
             collected_at="Time at which payment was collected.",
             voided_at="Time at which the transaction was voided.",
+        ),
+    },
+    "unique_coupon_codes": {
+        "description": "A unique coupon code generated from a bulk coupon.",
+        "docs_url": "https://recurly.com/developers/api/v2021-02-25/index.html#tag/unique_coupon_code",
+        "columns": _columns(
+            coupon_id="ID of the bulk coupon the code was generated from.",
+            code="The unique code.",
+            state="State of the code (redeemable, maxed_out, expired, or inactive).",
+            bulk_coupon_id="ID of the bulk coupon the code was generated from.",
+            bulk_coupon_code="The code of the bulk coupon the code was generated from.",
+            redeemed_at="Time at which the code was redeemed.",
+            expired_at="Time at which the code expired.",
+            redeem_by_date="Date by which the code must be redeemed, for coupons with a relative redeem-by window.",
         ),
     },
     "usage": {

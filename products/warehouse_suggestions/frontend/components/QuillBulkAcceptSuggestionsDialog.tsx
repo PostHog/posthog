@@ -43,6 +43,13 @@ const ACTION_CHOICES: QuillChoice<DeprecateAction>[] = [
         'data-attr': 'warehouse-suggestions-bulk-deprecate-mark',
     },
     {
+        value: 'unmarked',
+        label: "Don't mark them deprecated",
+        description:
+            "Stops their refreshes and deletes their stored tables. If no one reads them in the next 30 days, they're suggested for deprecation again.",
+        'data-attr': 'warehouse-suggestions-bulk-deprecate-unmarked',
+    },
+    {
         value: 'delete',
         label: 'Delete them',
         description: "Deletes the views and their stored tables. You can't undo this.",
@@ -73,6 +80,7 @@ export function QuillBulkAcceptSuggestionsDialog(): JSX.Element {
         selectedViewDeprecations,
         acceptChoices,
         deleteViewsBlockedReason,
+        stopOnlyBlockedReason,
         bulkAcceptBlockedReason,
     } = useValues(warehouseSuggestionsSectionLogic)
     const { closeBulkAccept, setAcceptChoices, confirmBulkAccept } = useActions(warehouseSuggestionsSectionLogic)
@@ -80,10 +88,15 @@ export function QuillBulkAcceptSuggestionsDialog(): JSX.Element {
     const refreshesViews = selectedViewDeprecations.some(
         ({ payload }) => isDeprecatePayload(payload) && payload.materialized !== false
     )
-    const actionChoices = ACTION_CHOICES.map((choice) => ({
-        ...choice,
-        disabledReason: choice.value === 'delete' ? deleteViewsBlockedReason : catalogEditBlockedReason(),
-    }))
+    const blockedReasons: Record<DeprecateAction, string | undefined> = {
+        deprecate: catalogEditBlockedReason(),
+        unmarked: stopOnlyBlockedReason,
+        delete: deleteViewsBlockedReason,
+    }
+    const actionChoices = ACTION_CHOICES.filter((choice) => refreshesViews || choice.value !== 'unmarked').map(
+        (choice) => ({ ...choice, disabledReason: blockedReasons[choice.value] })
+    )
+    const deletesViews = acceptChoices.viewsAction === 'delete' && selectedViewDeprecations.length > 0
     const count = countOf(selectedSuggestions.length, 'suggestion', 'suggestions')
 
     return (
@@ -117,13 +130,13 @@ export function QuillBulkAcceptSuggestionsDialog(): JSX.Element {
                             <QuillChoiceGroup<DeprecateAction>
                                 legend="Unused views"
                                 idPrefix="bulk-accept-deprecate"
-                                value={acceptChoices.deleteViews ? 'delete' : 'deprecate'}
-                                onChange={(choice) => setAcceptChoices({ deleteViews: choice === 'delete' })}
+                                value={acceptChoices.viewsAction}
+                                onChange={(viewsAction) => setAcceptChoices({ viewsAction })}
                                 choices={actionChoices}
                                 disabled={false}
                             />
                         )}
-                        {refreshesViews && !acceptChoices.deleteViews && (
+                        {refreshesViews && acceptChoices.viewsAction === 'deprecate' && (
                             <QuillChoiceGroup<RefreshChoice>
                                 legend="Their materialization"
                                 idPrefix="bulk-accept-refresh"
@@ -140,11 +153,7 @@ export function QuillBulkAcceptSuggestionsDialog(): JSX.Element {
                         Cancel
                     </Button>
                     <Button
-                        variant={
-                            acceptChoices.deleteViews && selectedViewDeprecations.length > 0
-                                ? 'destructive-outline'
-                                : 'primary'
-                        }
+                        variant={deletesViews ? 'destructive-outline' : 'primary'}
                         disabledReason={bulkAcceptBlockedReason}
                         onClick={() => confirmBulkAccept()}
                         data-attr="warehouse-suggestions-bulk-accept-confirm"

@@ -194,16 +194,33 @@ class RequiredToolCall(Scorer):
         )
 
 
-# A table name inside a string literal is a catalog filter such as `WHERE table_name = '...'`, not a read.
-_STRING_LITERAL = re.compile(r"'(?:[^'\\]|\\.)*'")
+# A table name inside a string literal is a catalog filter such as `WHERE table_name = '...'`, and one inside a
+# comment never runs, so neither is a read. One pass reads literals, quoted names and comments, so a `--` inside a
+# literal or a quoted name does not start a comment. A quoted name stays as it is, because it can name the table.
+_STRING_LITERAL_QUOTED_NAME_OR_COMMENT = re.compile(
+    r"'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\"(?:[^\"\\]|\\.)*\"|--[^\n]*|/\*.*?\*/", re.DOTALL
+)
+
+
+def _sql_code_piece(match: re.Match[str]) -> str:
+    text = match.group()
+    if text.startswith("'"):
+        return "''"
+    if text.startswith(("`", '"')):
+        return text
+    return " "
+
+
+def _sql_code(query: str) -> str:
+    return _STRING_LITERAL_QUOTED_NAME_OR_COMMENT.sub(_sql_code_piece, query.lower())
 
 
 def reads_table(query: str, names: Iterable[str]) -> bool:
-    """True when the query reads one of the named tables outside a string literal.
+    """True when the query reads one of the named tables outside a string literal or a comment.
 
     The guards stop ``crm_deals`` from matching ``crm_deals_v3`` or a longer dotted name.
     """
-    code = _STRING_LITERAL.sub("''", query.lower())
+    code = _sql_code(query)
     return any(re.search(rf"(?<![\w.]){re.escape(name.lower())}(?![\w])", code) for name in names)
 
 
@@ -211,8 +228,8 @@ _TABLE_SOURCE = re.compile(r"\b(?:from|join)\s+[\w`\"]")
 
 
 def _reads_some_table(query: str) -> bool:
-    """True when the query names a table after ``FROM`` or ``JOIN`` outside a string literal."""
-    return bool(_TABLE_SOURCE.search(_STRING_LITERAL.sub("''", query.lower())))
+    """True when the query names a table after ``FROM`` or ``JOIN`` outside a string literal or a comment."""
+    return bool(_TABLE_SOURCE.search(_sql_code(query)))
 
 
 def parser_for(output: dict[str, Any] | None) -> LogParser | None:

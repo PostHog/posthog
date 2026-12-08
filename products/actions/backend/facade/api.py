@@ -20,6 +20,7 @@ from django.db import router
 
 import structlog
 
+from posthog.constants import UserType
 from posthog.exceptions_capture import capture_exception
 from posthog.paging import Page
 
@@ -83,6 +84,7 @@ def _to_creator(user: User | None) -> contracts.ActionCreator | None:
     if user is None:
         return None
     return contracts.ActionCreator(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,

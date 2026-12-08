@@ -13,7 +13,6 @@ import { dataQualityOverviewLogic } from 'products/data_quality/frontend/overvie
 import { QuillCatalogSetupBanner } from '../components/QuillCatalogSetupBanner'
 import { metricsIntroLogic } from '../metricsIntroLogic'
 import { metricsLogic } from '../metricsLogic'
-import { usageLogic } from '../usageLogic'
 import { CatalogMetricsBulkBar } from './CatalogMetricsBulkBar'
 import { CatalogMetricsEmptyState } from './CatalogMetricsEmptyState'
 import { CatalogMetricsLayers } from './CatalogMetricsLayers'
@@ -21,6 +20,7 @@ import { catalogMetricsLogic } from './catalogMetricsLogic'
 import { CatalogMetricsTable } from './CatalogMetricsTable'
 import { CatalogMetricsToolbar } from './CatalogMetricsToolbar'
 import { CatalogSuggestedMetrics } from './CatalogSuggestedMetrics'
+import { catalogSuggestedMetricsLogic } from './catalogSuggestedMetricsLogic'
 import { MetricsIntroStrip } from './MetricsIntroStrip'
 
 const SKELETON_ROWS = 5
@@ -77,8 +77,9 @@ function MetricsContent({ layered }: { layered: boolean }): JSX.Element {
 }
 
 function SuggestionsToolbar(): JSX.Element | null {
-    const { proposedRows } = useValues(usageLogic)
-    return proposedRows.length > 0 ? <CatalogMetricsToolbar /> : null
+    const { count, filters } = useValues(catalogSuggestedMetricsLogic)
+    // The toolbar stays while a search is set, so a search that matches no suggestion can be cleared.
+    return count > 0 || filters.search ? <CatalogMetricsToolbar /> : null
 }
 
 function MetricsNotice(): JSX.Element | null {

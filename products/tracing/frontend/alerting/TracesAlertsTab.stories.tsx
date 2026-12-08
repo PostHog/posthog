@@ -15,6 +15,7 @@ const BASE: PlatformAlertConfigurationApi = {
     id: '0192a5b0-0000-7000-8000-000000000501',
     name: 'Checkout error rate',
     enabled: true,
+    alert_kind: 'threshold',
     labels: {},
     annotations: {},
     created_by: {
@@ -23,6 +24,7 @@ const BASE: PlatformAlertConfigurationApi = {
         distinct_id: 'user-1',
         first_name: 'Ada',
         email: 'ada@example.com',
+        type: 'human',
         hedgehog_config: null,
     },
     last_checked_at: '2026-11-11T11:59:00Z',
@@ -32,6 +34,7 @@ const BASE: PlatformAlertConfigurationApi = {
         { start: '2026-11-11T11:42:00Z', end: '2026-11-11T12:00:00Z', state: 'firing', enabled: true },
     ],
     destination_types: ['slack', 'webhook'],
+    managed_via: {},
     source_kind: 'traces',
     source_config: {
         filters: { serviceNames: ['checkout'], filterGroup: null },
@@ -49,6 +52,7 @@ const BASE: PlatformAlertConfigurationApi = {
     evaluation_periods: 1,
     datapoints_to_alarm: 1,
     cooldown_minutes: 0,
+    send_resolved: true,
     schedule_restriction: null,
     next_check_at: '2026-11-11T12:01:00Z',
     consecutive_failures: 0,
