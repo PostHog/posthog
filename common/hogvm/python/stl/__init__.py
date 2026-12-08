@@ -13,11 +13,15 @@ import pytz
 from ..objects import is_hog_callable, is_hog_closure, is_hog_error, new_hog_error, to_hog_interval
 from ..utils import (
     COST_PER_UNIT,
+    MAX_JSON_INDENT,
     MAX_MEMORY,
+    HogVMException,
     HogVMMemoryExceededException,
     _compile_regex,
     _require_string,
     _validate_regex_pattern,
+    checked_add,
+    checked_sub,
     get_nested_value,
     like,
     regex_extract,
@@ -37,7 +41,7 @@ from .date import (
     toUnixTimestampMilli,
 )
 from .ip import isIPAddressInRange
-from .print import print_hog_string_output
+from .print import print_hog_string_output, singlequote_escape_chars_map
 
 if TYPE_CHECKING:
     from posthog.models import Team
@@ -181,9 +185,13 @@ def jsonStringify(args: list[Any], team: Optional["Team"], stdout: Optional[list
                     marked.remove(id(obj))
         return obj
 
-    if len(args) > 1 and isinstance(args[1], int) and args[1] > 0:
-        return json.dumps(json_safe(args[0]), indent=args[1])
-    return json.dumps(json_safe(args[0]))
+    indent = _normalize_json_indent(args)
+    try:
+        if indent is not None:
+            return json.dumps(json_safe(args[0]), indent=indent)
+        return json.dumps(json_safe(args[0]))
+    except ValueError as e:
+        raise HogVMException(str(e)) from e
 
 
 def JSONHas(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], timeout: float) -> bool:
@@ -344,6 +352,12 @@ def splitByString(args: list[Any], team: Optional["Team"], stdout: Optional[list
     string = args[1]
     if string is None:
         return None
+    max_parts = _normalize_split_limit(args)
+    if max_parts is not None:
+        parts = string.split(separator, max_parts)
+        if len(parts) > max_parts:
+            return parts[:max_parts]
+        return parts
     if len(args) > 2 and args[2] is not None:
         parts = string.split(separator, args[2])
         if len(parts) > args[2]:
@@ -436,7 +450,10 @@ def arrayStringConcat(args: list[Any], team: Optional["Team"], stdout: Optional[
     sep = args[1] if len(args) > 1 else ""
     if not isinstance(arr, list):
         return ""
-    return sep.join([str(s) for s in arr])
+    try:
+        return sep.join([str(s) for s in arr])
+    except ValueError as e:
+        raise HogVMException(str(e)) from e
 
 
 def has(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], timeout: float) -> bool:
@@ -707,11 +724,13 @@ def max2(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], t
 
 
 def plus(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], timeout: float) -> Any:
-    return args[0] + args[1]
+    if isinstance(args[0], str) and isinstance(args[1], str):
+        return args[0] + args[1]
+    return checked_add(args[0], args[1])
 
 
 def minus(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], timeout: float) -> Any:
-    return args[0] - args[1]
+    return checked_sub(args[0], args[1])
 
 
 def multiIf(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], timeout: float) -> Any:
@@ -893,6 +912,320 @@ def _range_memory_cost(args: list[Any]) -> int:
     return (max(0, length) + 1) * COST_PER_UNIT
 
 
+_JSON_SHORT_ESCAPES = frozenset({'"', "\\", "\b", "\f", "\n", "\r", "\t"})
+
+
+def _normalize_json_indent(args: list[Any]) -> int | None:
+    if len(args) > 1 and isinstance(args[1], int) and not isinstance(args[1], bool) and args[1] > 0:
+        return min(args[1], MAX_JSON_INDENT)
+    return None
+
+
+def _normalize_split_limit(args: list[Any]) -> int | None:
+    if len(args) > 2 and args[2] is not None and isinstance(args[2], int):
+        return int(args[2])
+    return None
+
+
+def _utf8_byte_length(text: str) -> int:
+    if text.isascii():
+        return len(text)
+    total = 0
+    for code in map(ord, text):
+        if code < 0x80:
+            total += 1
+        elif code < 0x800:
+            total += 2
+        elif code < 0x10000:
+            total += 3
+        else:
+            total += 4
+    return total
+
+
+def _int_decimal_length(value: int) -> int:
+    if value == 0:
+        return 1
+    sign = 1 if value < 0 else 0
+    return sign + (value.bit_length() * 30103) // 100000 + 1
+
+
+def _escaped_single_quote_length(text: str) -> int:
+    return 2 + sum(len(singlequote_escape_chars_map.get(ch, ch)) for ch in text)
+
+
+def _json_escaped_str_length(text: str) -> int:
+    total = 2
+    for ch in text:
+        code = ord(ch)
+        if ch in _JSON_SHORT_ESCAPES:
+            total += 2
+        elif code < 0x20 or (0x80 <= code <= 0xFFFF):
+            total += 6
+        elif code > 0xFFFF:
+            total += 12
+        else:
+            total += 1
+    return total
+
+
+def _estimate_hog_container_length(obj: Any, marked: set[int]) -> int:
+    if id(obj) in marked:
+        return 4
+    marked.add(id(obj))
+    try:
+        if isinstance(obj, list):
+            if not obj:
+                return 2
+            return 2 + sum(_estimate_hog_value_length(item, marked) for item in obj) + 2 * (len(obj) - 1)
+        if isinstance(obj, tuple):
+            prefix = 7 if len(obj) < 2 else 2
+            if not obj:
+                return prefix
+            return prefix + sum(_estimate_hog_value_length(item, marked) for item in obj) + 2 * (len(obj) - 1)
+        if not obj:
+            return 2
+        entries = sum(
+            _estimate_hog_value_length(k, marked) + 2 + _estimate_hog_value_length(v, marked) for k, v in obj.items()
+        )
+        return 2 + entries + 2 * (len(obj) - 1)
+    finally:
+        marked.remove(id(obj))
+
+
+def _estimate_hog_value_length(obj: Any, marked: set[int]) -> int:
+    if obj is None or obj is True:
+        return 4
+    if obj is False:
+        return 5
+    if isinstance(obj, str):
+        return _escaped_single_quote_length(obj)
+    if isinstance(obj, int):
+        return _int_decimal_length(obj)
+    if isinstance(obj, float):
+        return len(str(obj))
+    if isinstance(obj, dict):
+        if is_hog_datetime(obj):
+            return 16 + len(str(float(obj["dt"]))) + _escaped_single_quote_length(obj["zone"] or "UTC")
+        if is_hog_date(obj):
+            return 10 + sum(
+                _int_decimal_length(obj[k]) if isinstance(obj[k], int) else 4 for k in ("year", "month", "day")
+            )
+        if is_hog_closure(obj):
+            return _estimate_hog_value_length(obj["callable"], marked)
+        if is_hog_callable(obj):
+            name = obj.get("name", "lambda")
+            return (
+                6 + (len(name) if isinstance(name, str) else 10) + _estimate_hog_value_length(obj["argCount"], marked)
+            )
+        if is_hog_error(obj):
+            base = len(str(obj["type"])) + 2 + _estimate_hog_value_length(obj["message"], marked)
+            if obj.get("payload") is not None:
+                base += 2 + _estimate_hog_value_length(obj["payload"], marked)
+            return base
+    if isinstance(obj, list | dict | tuple):
+        return _estimate_hog_container_length(obj, marked)
+    return len(str(obj))
+
+
+def _estimate_python_str_length(obj: Any, marked: set[int]) -> int:
+    if obj is None or obj is True:
+        return 4
+    if obj is False:
+        return 5
+    if isinstance(obj, str):
+        return len(obj)
+    if isinstance(obj, int):
+        return _int_decimal_length(obj)
+    if isinstance(obj, float):
+        return len(str(obj))
+    if isinstance(obj, list | dict | tuple):
+        if id(obj) in marked:
+            return 5
+        marked.add(id(obj))
+        try:
+            if isinstance(obj, dict):
+                if not obj:
+                    return 2
+                items = sum(
+                    (_estimate_python_str_length(k, marked) + (2 if isinstance(k, str) else 0))
+                    + 2
+                    + (_estimate_python_str_length(v, marked) + (2 if isinstance(v, str) else 0))
+                    for k, v in obj.items()
+                )
+                return 2 + items + 2 * (len(obj) - 1)
+            if not obj:
+                return 2
+            items = sum(_estimate_python_str_length(v, marked) + (2 if isinstance(v, str) else 0) for v in obj)
+            return 2 + items + 2 * (len(obj) - 1) + (1 if isinstance(obj, tuple) and len(obj) == 1 else 0)
+        finally:
+            marked.remove(id(obj))
+    return len(str(obj))
+
+
+def _estimate_json_container_length(obj: Any, indent: int | None, depth: int, marked: set[int]) -> int:
+    if id(obj) in marked:
+        return 4
+    marked.add(id(obj))
+    try:
+        if isinstance(obj, dict):
+            if not obj:
+                return 2
+            body = sum(
+                _estimate_json_key_length(k) + 2 + _estimate_json_length(v, indent, depth + 1, marked)
+                for k, v in obj.items()
+            )
+            count = len(obj)
+        else:
+            if not obj:
+                return 2
+            body = sum(_estimate_json_length(v, indent, depth + 1, marked) for v in obj)
+            count = len(obj)
+        if indent is not None:
+            child_pad = 1 + (depth + 1) * indent
+            close_pad = 1 + depth * indent
+            return 2 + child_pad + body + (count - 1) * (1 + child_pad) + close_pad
+        return 2 + body + (count - 1) * 2
+    finally:
+        marked.remove(id(obj))
+
+
+def _estimate_json_key_length(key: Any) -> int:
+    if isinstance(key, str):
+        return _json_escaped_str_length(key)
+    if key is None or key is True:
+        return 6
+    if key is False:
+        return 7
+    if isinstance(key, int):
+        return 2 + _int_decimal_length(key)
+    if isinstance(key, float):
+        return 2 + _estimate_json_float_length(key)
+    return 6
+
+
+def _estimate_json_float_length(value: float) -> int:
+    if math.isnan(value):
+        return 3
+    if math.isinf(value):
+        return 9 if value < 0 else 8
+    return len(str(value))
+
+
+def _estimate_json_length(obj: Any, indent: int | None, depth: int, marked: set[int]) -> int:
+    if obj is None or obj is True:
+        return 4
+    if obj is False:
+        return 5
+    if isinstance(obj, str):
+        return _json_escaped_str_length(obj)
+    if isinstance(obj, int):
+        return _int_decimal_length(obj)
+    if isinstance(obj, float):
+        return _estimate_json_float_length(obj)
+    if isinstance(obj, dict):
+        if is_hog_callable(obj):
+            return _json_escaped_str_length(f"fn<{obj['name']}({obj['argCount']})>")
+        if is_hog_closure(obj):
+            return _json_escaped_str_length(f"fn<{obj['callable']['name']}({obj['callable']['argCount']})>")
+    if isinstance(obj, dict | list | tuple):
+        return _estimate_json_container_length(obj, indent, depth, marked)
+    return 0
+
+
+def _json_stringify_memory_cost(args: list[Any]) -> int:
+    indent = _normalize_json_indent(args)
+    return COST_PER_UNIT + _estimate_json_length(args[0], indent, 0, set())
+
+
+def _concat_fn(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], timeout: float) -> str:
+    try:
+        return "".join([print_hog_string_output(arg) if arg is not None else "" for arg in args])
+    except ValueError as e:
+        raise HogVMException(str(e)) from e
+
+
+def _concat_memory_cost(args: list[Any]) -> int:
+    total = COST_PER_UNIT
+    for arg in args:
+        if arg is None:
+            continue
+        if isinstance(arg, str):
+            total += len(arg)
+        else:
+            total += _estimate_hog_value_length(arg, set())
+    return total
+
+
+def _plus_memory_cost(args: list[Any]) -> int:
+    if isinstance(args[0], str) and isinstance(args[1], str):
+        return COST_PER_UNIT + len(args[0]) + len(args[1])
+    return 0
+
+
+def _replace_one_memory_cost(args: list[Any]) -> int:
+    subject, search, replacement = args
+    if not (isinstance(subject, str) and isinstance(search, str) and isinstance(replacement, str)):
+        return 0
+    delta = len(replacement) - len(search) if search in subject else 0
+    return COST_PER_UNIT + max(0, len(subject) + delta)
+
+
+def _replace_all_memory_cost(args: list[Any]) -> int:
+    subject, search, replacement = args
+    if not (isinstance(subject, str) and isinstance(search, str) and isinstance(replacement, str)):
+        return 0
+    return COST_PER_UNIT + max(0, len(subject) + subject.count(search) * (len(replacement) - len(search)))
+
+
+def _array_string_concat_memory_cost(args: list[Any]) -> int:
+    items = args[0]
+    separator = args[1] if len(args) > 1 else ""
+    if not (isinstance(items, list) and isinstance(separator, str)):
+        return 0
+    return (
+        COST_PER_UNIT
+        + len(separator) * max(0, len(items) - 1)
+        + sum(_estimate_python_str_length(item, set()) for item in items)
+    )
+
+
+def _whitespace_split_cost(string: str, max_parts: int | None) -> int:
+    parts = 0
+    chars = 0
+    bounded = max_parts is not None and max_parts >= 0
+    for match_obj in re.finditer(r"\S+", string):
+        if bounded and max_parts is not None and parts == max_parts:
+            parts += 1
+            chars += len(string) - match_obj.start()
+            break
+        parts += 1
+        chars += match_obj.end() - match_obj.start()
+    return COST_PER_UNIT + parts * COST_PER_UNIT + chars
+
+
+def _split_by_string_memory_cost(args: list[Any]) -> int:
+    separator = args[0]
+    string = args[1]
+    if not isinstance(string, str):
+        return 0
+    max_parts = _normalize_split_limit(args)
+    if separator is None:
+        return _whitespace_split_cost(string, max_parts)
+    if not isinstance(separator, str) or separator == "":
+        return 0
+    count = string.count(separator)
+    parts = min(count + 1, max_parts + 1) if max_parts is not None and max_parts >= 0 else count + 1
+    removed = min(count, max(0, parts - 1)) * len(separator)
+    return COST_PER_UNIT + parts * COST_PER_UNIT + max(0, len(string) - removed)
+
+
+def _base64_encode_memory_cost(args: list[Any]) -> int:
+    if not isinstance(args[0], str):
+        return 0
+    return COST_PER_UNIT + ((_utf8_byte_length(args[0]) + 2) // 3) * 4
+
+
 def range_fn(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], timeout: float) -> Any:
     # range(a,b) -> [a..b-1], range(x) -> [0..x-1]
     if len(args) == 1:
@@ -1000,11 +1333,10 @@ def match(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], 
 
 STL: dict[str, STLFunction] = {
     "concat": STLFunction(
-        fn=lambda args, team, stdout, timeout: "".join(
-            [print_hog_string_output(arg) if arg is not None else "" for arg in args]
-        ),
+        fn=_concat_fn,
         minArgs=1,
         maxArgs=None,
+        memory_cost=_concat_memory_cost,
     ),
     "match": STLFunction(fn=match, minArgs=2, maxArgs=2),
     "extractRegex": STLFunction(fn=extractRegex, minArgs=2, maxArgs=2),
@@ -1038,12 +1370,12 @@ STL: dict[str, STLFunction] = {
     ),
     "print": STLFunction(fn=print, minArgs=0, maxArgs=None),
     "jsonParse": STLFunction(fn=jsonParse, minArgs=1, maxArgs=1),
-    "jsonStringify": STLFunction(fn=jsonStringify, minArgs=1, maxArgs=2),
+    "jsonStringify": STLFunction(fn=jsonStringify, minArgs=1, maxArgs=2, memory_cost=_json_stringify_memory_cost),
     "JSONHas": STLFunction(fn=JSONHas, minArgs=1, maxArgs=None),
     "isValidJSON": STLFunction(fn=isValidJSON, minArgs=1, maxArgs=1),
     "JSONLength": STLFunction(fn=JSONLength, minArgs=1, maxArgs=None),
     "JSONExtractBool": STLFunction(fn=JSONExtractBool, minArgs=1, maxArgs=None),
-    "base64Encode": STLFunction(fn=base64Encode, minArgs=1, maxArgs=1),
+    "base64Encode": STLFunction(fn=base64Encode, minArgs=1, maxArgs=1, memory_cost=_base64_encode_memory_cost),
     "base64Decode": STLFunction(fn=base64Decode, minArgs=1, maxArgs=1),
     "encodeURLComponent": STLFunction(fn=encodeURLComponent, minArgs=1, maxArgs=1),
     "decodeURLComponent": STLFunction(fn=decodeURLComponent, minArgs=1, maxArgs=1),
@@ -1052,11 +1384,13 @@ STL: dict[str, STLFunction] = {
         fn=lambda args, team, stdout, timeout: args[0].replace(args[1], args[2], 1) if args[0] is not None else None,
         minArgs=3,
         maxArgs=3,
+        memory_cost=_replace_one_memory_cost,
     ),
     "replaceAll": STLFunction(
         fn=lambda args, team, stdout, timeout: args[0].replace(args[1], args[2]) if args[0] is not None else None,
         minArgs=3,
         maxArgs=3,
+        memory_cost=_replace_all_memory_cost,
     ),
     "position": STLFunction(
         fn=lambda args, team, stdout, timeout: (
@@ -1077,7 +1411,7 @@ STL: dict[str, STLFunction] = {
     "trim": STLFunction(fn=trim, minArgs=1, maxArgs=2),
     "trimLeft": STLFunction(fn=trimLeft, minArgs=1, maxArgs=2),
     "trimRight": STLFunction(fn=trimRight, minArgs=1, maxArgs=2),
-    "splitByString": STLFunction(fn=splitByString, minArgs=2, maxArgs=3),
+    "splitByString": STLFunction(fn=splitByString, minArgs=2, maxArgs=3, memory_cost=_split_by_string_memory_cost),
     "generateUUIDv4": STLFunction(fn=generateUUIDv4, minArgs=0, maxArgs=0),
     "randomFloat": STLFunction(fn=randomFloat, minArgs=0, maxArgs=0),
     "sha256Hex": STLFunction(fn=lambda args, team, stdout, timeout: sha256(args[0]), minArgs=1, maxArgs=1),
@@ -1149,7 +1483,9 @@ STL: dict[str, STLFunction] = {
     "arraySort": STLFunction(fn=arraySort, minArgs=1, maxArgs=None),
     "arrayReverse": STLFunction(fn=arrayReverse, minArgs=1, maxArgs=1),
     "arrayReverseSort": STLFunction(fn=arrayReverseSort, minArgs=1, maxArgs=None),
-    "arrayStringConcat": STLFunction(fn=arrayStringConcat, minArgs=1, maxArgs=2),
+    "arrayStringConcat": STLFunction(
+        fn=arrayStringConcat, minArgs=1, maxArgs=2, memory_cost=_array_string_concat_memory_cost
+    ),
     "has": STLFunction(fn=has, minArgs=2, maxArgs=2),
     "now": STLFunction(fn=lambda args, team, stdout, timeout: now(), minArgs=0, maxArgs=1),
     "toUnixTimestamp": STLFunction(
@@ -1229,7 +1565,7 @@ STL: dict[str, STLFunction] = {
     "not": STLFunction(fn=not_fn, minArgs=1, maxArgs=1),
     "notEquals": STLFunction(fn=notEquals, minArgs=2, maxArgs=2),
     "or": STLFunction(fn=or_fn, minArgs=1, maxArgs=None),
-    "plus": STLFunction(fn=plus, minArgs=2, maxArgs=2),
+    "plus": STLFunction(fn=plus, minArgs=2, maxArgs=2, memory_cost=_plus_memory_cost),
     "range": STLFunction(fn=range_fn, minArgs=1, maxArgs=2, memory_cost=_range_memory_cost),
     "round": STLFunction(fn=round_fn, minArgs=1, maxArgs=2),
     "startsWith": STLFunction(fn=startsWith, minArgs=2, maxArgs=2),

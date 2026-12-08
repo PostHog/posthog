@@ -10,6 +10,8 @@ _CASE_INSENSITIVE_OPTS.case_sensitive = False
 
 COST_PER_UNIT = 8
 MAX_MEMORY = 64 * 1024 * 1024  # 64 MB
+MAX_INTEGER_BITS = 65_536
+MAX_JSON_INDENT = 10
 MAX_REGEX_PATTERN_LENGTH = 16 * 1024
 
 
@@ -207,7 +209,79 @@ def calculate_cost(object, marked: set | None = None) -> int:
             marked.remove(id(object))
     elif isinstance(object, str):
         return COST_PER_UNIT + len(object)
+    elif isinstance(object, int):
+        return max(COST_PER_UNIT, (object.bit_length() + 7) // 8)
     return COST_PER_UNIT
+
+
+def check_integer_bits(value: int) -> None:
+    if value.bit_length() > MAX_INTEGER_BITS:
+        raise HogVMException("Integer is too large")
+
+
+def _require_numeric(value: Any, operator_name: str) -> int | float:
+    if not isinstance(value, int | float):
+        raise HogVMException(f"Operator {operator_name} requires numeric operands, got {type(value).__name__}")
+    if isinstance(value, int):
+        check_integer_bits(value)
+    return value
+
+
+def checked_add(left: Any, right: Any) -> int | float:
+    left_num = _require_numeric(left, "+")
+    right_num = _require_numeric(right, "+")
+    try:
+        result = left_num + right_num
+    except OverflowError as e:
+        raise HogVMException("Numeric result is too large") from e
+    if isinstance(result, int):
+        check_integer_bits(result)
+    return result
+
+
+def checked_sub(left: Any, right: Any) -> int | float:
+    left_num = _require_numeric(left, "-")
+    right_num = _require_numeric(right, "-")
+    try:
+        result = left_num - right_num
+    except OverflowError as e:
+        raise HogVMException("Numeric result is too large") from e
+    if isinstance(result, int):
+        check_integer_bits(result)
+    return result
+
+
+def checked_mul(left: Any, right: Any) -> int | float:
+    left_num = _require_numeric(left, "*")
+    right_num = _require_numeric(right, "*")
+    if isinstance(left_num, int) and isinstance(right_num, int):
+        if left_num != 0 and right_num != 0 and left_num.bit_length() + right_num.bit_length() > MAX_INTEGER_BITS + 1:
+            raise HogVMException("Integer is too large")
+        result = left_num * right_num
+        check_integer_bits(result)
+        return result
+    try:
+        return left_num * right_num
+    except OverflowError as e:
+        raise HogVMException("Numeric result is too large") from e
+
+
+def checked_div(left: Any, right: Any) -> float:
+    left_num = _require_numeric(left, "/")
+    right_num = _require_numeric(right, "/")
+    try:
+        return left_num / right_num
+    except OverflowError as e:
+        raise HogVMException("Numeric result is too large") from e
+
+
+def checked_mod(left: Any, right: Any) -> int | float:
+    left_num = _require_numeric(left, "%")
+    right_num = _require_numeric(right, "%")
+    try:
+        return left_num % right_num
+    except OverflowError as e:
+        raise HogVMException("Numeric result is too large") from e
 
 
 def unify_comparison_types(left, right):

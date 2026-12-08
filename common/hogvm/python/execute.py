@@ -25,6 +25,12 @@ from common.hogvm.python.utils import (
     HogVMRuntimeExceededException,
     UncaughtHogVMException,
     calculate_cost,
+    check_integer_bits,
+    checked_add,
+    checked_div,
+    checked_mod,
+    checked_mul,
+    checked_sub,
     get_nested_value,
     like,
     regex_match,
@@ -268,7 +274,10 @@ def execute_bytecode(
             case Operation.STRING:
                 push_stack(next_token())
             case Operation.INTEGER:
-                push_stack(next_token())
+                int_value = next_token()
+                if isinstance(int_value, int):
+                    check_integer_bits(int_value)
+                push_stack(int_value)
             case Operation.FLOAT:
                 push_stack(next_token())
             case Operation.TRUE:
@@ -284,15 +293,20 @@ def execute_bytecode(
             case Operation.OR:
                 push_stack(any([pop_stack() for _ in range(next_token())]))  # noqa: C419
             case Operation.PLUS:
-                push_stack(pop_stack() + pop_stack())
+                left, right = pop_stack(), pop_stack()
+                push_stack(checked_add(left, right))
             case Operation.MINUS:
-                push_stack(pop_stack() - pop_stack())
+                left, right = pop_stack(), pop_stack()
+                push_stack(checked_sub(left, right))
             case Operation.DIVIDE:
-                push_stack(pop_stack() / pop_stack())
+                left, right = pop_stack(), pop_stack()
+                push_stack(checked_div(left, right))
             case Operation.MULTIPLY:
-                push_stack(pop_stack() * pop_stack())
+                left, right = pop_stack(), pop_stack()
+                push_stack(checked_mul(left, right))
             case Operation.MOD:
-                push_stack(pop_stack() % pop_stack())
+                left, right = pop_stack(), pop_stack()
+                push_stack(checked_mod(left, right))
             case Operation.EQ:
                 var1, var2 = unify_comparison_types(pop_stack(), pop_stack())
                 push_stack(var1 == var2)
@@ -411,6 +425,8 @@ def execute_bytecode(
                 mem_stack[index] = calculate_cost(value)
                 mem_used += mem_stack[index] - last_cost
                 max_mem_used = max(mem_used, max_mem_used)
+                if mem_used > memory_limit:
+                    raise HogVMMemoryExceededException(memory_limit=memory_limit, attempted_memory=mem_used)
             case Operation.GET_PROPERTY:
                 property = pop_stack()
                 push_stack(get_nested_value(pop_stack(), [property]))
