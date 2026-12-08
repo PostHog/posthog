@@ -18,7 +18,7 @@ When anything here disagrees with the code, the code wins — the sources of tru
 | `interaction_origin`     | `str \| None = None`                                   | Surface to run the case as, such as `"slack"`. The agent server picks its system prompt from it. `None` uses the `eval` origin in exec skill delivery.    |
 | `setup`                  | `Callable[[CustomPromptSandboxContext], dict] \| None` | The seed hook. Excluded from serialization (callables don't survive Braintrust's JSON round-trip); the runner re-binds it from the original case by name. |
 
-There is no per-case `skills` attachment field. Skills are built once per run and use native bundled delivery by default. `--skill-delivery exec` enables MCP distribution and clears native skills for every case; `disable_bundled_skills` is an additional per-case override. There is no per-case timeout (`--case-timeout` is run-level, counted from sandbox acquisition). A module that sets `MULTI_TURN_CASES = True` gets three times the case timeout for its suites.
+There is no per-case `skills` attachment field. Skills are built once per run and use native bundled delivery by default. `--skill-delivery exec` enables MCP distribution and clears native skills for every case; `disable_bundled_skills` is an additional per-case override. There is no per-case timeout (`--case-timeout` is run-level, counted from sandbox acquisition). Selecting any module that sets `MULTI_TURN_CASES = True` triples `--case-timeout` for the whole run, so every selected case gets the longer timeout. Run a multi-turn suite on its own when that matters.
 
 ## Seeder contract
 

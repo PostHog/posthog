@@ -1,19 +1,20 @@
-# Evaluating a change against master
+# Evaluating a change against a baseline
 
 Use this when a change alters what an agent reads or does: a skill, a tool description, the MCP server instructions, or a tool hook.
 Unit tests show that the code works. Only an eval run shows whether agents behave differently because of it.
 
-## Start with a baseline on master
+## Pick a baseline
 
-- Run the suite on master with the same cases and scorers you will use for the change. Scores from different scorer versions don't compare.
-- Give the baseline 5 trials per case. Each run records its `git_sha` and `git_dirty`, so note the run ID next to the commit it measured.
-- When the change also edits the suite or its scorers, apply only those eval files to master for the baseline. Both sides then run the same cases with the same scorers.
+- The baseline is the ref you compare the change with. Master is the default. Any other ref works too, such as the base of a stack, the PR below the one under test, or an earlier run you kept.
+- Run the baseline with the same cases, scorers and trial count as the change. Scores from different scorer versions don't compare, and an earlier run only serves as a baseline when both of those match.
+- Each run records its `git_sha` and `git_dirty`, so note the run ID next to the commit it measured.
+- When the change also edits the suite or its scorers, run the baseline with those eval files applied on top. Both sides then run the same cases with the same scorers.
 
 ## Run the change on and off
 
 - For a change behind a feature flag, run two arms with `EVAL_MCP_FLAG_OVERRIDES`: one with the flag on, one with it off.
   The eval MCP server reads every flag it isn't given as false, so set the other flags the run needs in the same object.
-- The off arm should match the master baseline. A difference there means part of the change reaches users with the flag off.
+- The off arm should match the baseline. A difference there means part of the change reaches users with the flag off.
 - A skill behind a flag needs `--skill-delivery exec`. The default bundled delivery copies every skill in the checkout into the sandbox, whatever its flag says.
 
 ```bash
@@ -23,29 +24,36 @@ EVAL_MCP_FLAG_OVERRIDES='{"my-launch-flag": false}' hogli evals '<suite>' --skil
 
 ## Choose cases and trials
 
-- For each PR, run the cases the change can affect, at 3 trials per case.
+Pick one trial count for a comparison, and run the baseline and every arm at that count.
+
+- For a quick read on one PR, run the cases the change can affect at 3 trials per case.
 - Before a rollout, or before the last PR of a stack merges, run the whole suite at 5 trials per case, with the flag on and off.
-- 3 trials can't tell 2 of 3 from 3 of 3. Read the intervals described below before you call a change.
+- pass^N and pass@N depend on N. At 80% success per trial, pass^3 is about 51% and pass^5 about 33%, with no change in the agent. Compare them only between runs with the same N.
 
 ## Stacked PRs
 
-- One checkout can serve a whole stack. Keep each PR's diff as a patch, apply the patches up to the PR under test, run, then revert them in reverse order.
-- Before each run, check that the tree matches its clean state: `git status`, plus a byte comparison of any eval files you keep modified on purpose. Stop when it doesn't match. A patch left applied silently changes the next run.
-- Rebuild a PR's patch whenever the PR changes.
-- To run several PRs at the same time, give each run its own devbox, as [running evals](running-evals.md#running-on-a-devbox) describes. One machine runs one harness.
+Pick the layout that fits the stack.
+
+- Evals as the last PR. The suite lands on top of the stack, and you want a score for each layer below it. Check out each layer in a scratch checkout, copy in every eval file the stack adds or changes from its top branch, run, then reset. Every layer then runs the same suite with the same scorers.
+- A patch per PR. Keep each PR's diff as a patch in one eval checkout, apply the patches up to the PR under test, run, then revert them in reverse order. Rebuild a PR's patch whenever the PR changes. This suits a checkout that carries local setup you don't want to repeat.
+
+Either way, check before each run that the tree matches its clean state: `git status`, plus a byte comparison of any eval files you keep modified on purpose. Stop when it doesn't match, because a file left behind silently changes the next run.
+To run several layers at the same time, give each run its own devbox, as [running evals](running-evals.md#running-on-a-devbox) describes. One machine runs one harness.
 
 ## Read the results
 
-- Each scorer line prints a 95% confidence interval clustered by case, and with `--trials N` it adds pass^N, pass@N and the flaky case count. Compare arms with those, not with raw pass counts. Overlapping intervals mean the run can't tell the arms apart.
-- `EXPORT_EVAL_RESULTS=1` writes one JSON summary per experiment to `eval_results.jsonl`. Build PR tables from it instead of parsing summary files.
+- Each scorer line prints the mean with a 95% interval clustered by case, and with `--trials N` it adds pass^N, pass@N and the flaky case count. These describe one run.
+- To compare two runs, judge the difference between them, not whether their intervals overlap. Two intervals can overlap while the difference between them is clear, because the same cases ran on both sides.
+- The harness doesn't compute that difference, and `--compare` lists model arms side by side without it. Pair the runs by case yourself. Set `EXPORT_EVAL_RESULTS=1`, which writes `case_results.jsonl` with one row per case and trial into each run's log directory. Take each case's mean in both runs and look at the per-case differences, such as their mean and how far they spread across cases. With only a handful of cases, treat a small difference as unresolved.
+- The same setting writes one summary per experiment to `eval_results.jsonl`. Build PR tables from those files instead of parsing summary text.
 - Split the scorers into two groups before you look at the numbers:
-  - Must pass: what the agent must never get wrong, such as creating what it was asked for, or changing nothing without asking. Hold the change on any drop against master here.
+  - Must pass: what the agent must never get wrong, such as creating what it was asked for, or changing nothing without asking. Hold the change on any drop against the baseline here.
   - Guidance: what the change sets out to improve. Track these against a target, such as 80% over 5 trials per case.
 - Read the transcript of every miss and give it one label:
   - Scorer: the scorer read the wrong message, turn or tool call. Fix the scorer.
   - Skill: the same gap shows up in 2 or more runs. Fix the skill or the description.
   - Fair call: the agent made a reasonable choice the scorer doesn't allow. Say so in the PR.
-- Count the runs where the agent never loaded the skill on their own. Those runs behave like master, so their misses point at skill discovery, not at the skill's text.
+- Count the runs where the agent never loaded the skill on their own. Those runs behave like the baseline, so their misses point at skill discovery, not at the skill's text.
 
 ## Change a scorer
 
@@ -56,7 +64,7 @@ EVAL_MCP_FLAG_OVERRIDES='{"my-launch-flag": false}' hogli evals '<suite>' --skil
 
 ## Multi-turn cases
 
-A case with `followups` runs several turns in one agent session. Set `MULTI_TURN_CASES = True` in the module, which triples the case timeout. Scorers get `output["turn_logs"]`, one log slice per turn, and `output["turn_prompts"]`.
+A case with `followups` runs several turns in one agent session. Set `MULTI_TURN_CASES = True` in the module. Selecting it triples the case timeout for every case in the run, not only its own. Scorers get `output["turn_logs"]`, one log slice per turn, and `output["turn_prompts"]`.
 
 - Decide which turn each judge reads. An agent can act earlier than the case expects, for example creating something while it asks its setup questions. A judge that reads only the turn with the action then misses a closing question that came one turn later.
 - When a follow-up is an instruction, such as "turn it on tomorrow at 9:00", the reply reports what the user asked for. A judge that grades what the agent offered should not read that reply.
