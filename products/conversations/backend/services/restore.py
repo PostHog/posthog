@@ -4,14 +4,20 @@ from dataclasses import dataclass
 from typing import Literal
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from posthog.models import Team
 
 from products.conversations.backend.models import ConversationRestoreToken, Ticket
+from products.conversations.backend.models.constants import Channel
 from products.conversations.backend.models.restore_token import hash_token
 
 logger = logging.getLogger(__name__)
+
+# A session never opens a widget ticket that a signed distinct ID owns. On other channels
+# identity_verified attests the sender's address, which is what a restore link also proves.
+SIGNED_WIDGET_TICKET = Q(channel_source=Channel.WIDGET, identity_verified=True)
 
 
 @dataclass
@@ -32,7 +38,8 @@ class RestoreService:
 
         The restore link proves control of an inbox, so it only unlocks tickets that recorded that
         address themselves. Person properties are not a valid source: any client that holds the
-        project token can write them for any distinct_id.
+        project token can write them for any distinct_id. A signed widget ticket is left out,
+        because its owner reaches it with the signed identity.
         """
         email_clean = email.strip()
         # Unicode case folding maps some non-ASCII letters to ASCII ones, in Python and in the database.
@@ -41,8 +48,10 @@ class RestoreService:
         if not email_clean.isascii():
             return []
         email_lower = email_clean.lower()
-        candidates = Ticket.objects.filter(team=team, anonymous_traits__email__iexact=email_lower).only(
-            "id", "anonymous_traits"
+        candidates = (
+            Ticket.objects.filter(team=team, anonymous_traits__email__iexact=email_lower)
+            .exclude(SIGNED_WIDGET_TICKET)
+            .only("id", "anonymous_traits")
         )
         return [ticket for ticket in candidates if RestoreService._recorded_email_matches(ticket, email_lower)]
 
@@ -159,10 +168,17 @@ class RestoreService:
         # Token is already consumed — if this fails the user can request a new link.
         try:
             tickets = RestoreService.find_tickets_by_email(token.team, token.recipient_email)
-            migrated_ids = [t.id for t in tickets]
-
-            if migrated_ids:
-                Ticket.objects.filter(team=token.team, id__in=migrated_ids).update(widget_session_id=widget_session_id)
+            with transaction.atomic():
+                migrated_ids = list(
+                    Ticket.objects.select_for_update()
+                    .filter(team=token.team, id__in=[ticket.id for ticket in tickets])
+                    .exclude(SIGNED_WIDGET_TICKET)
+                    .values_list("id", flat=True)
+                )
+                if migrated_ids:
+                    Ticket.objects.filter(team=token.team, id__in=migrated_ids).update(
+                        widget_session_id=widget_session_id
+                    )
         except Exception:
             logger.exception(f"Failed to migrate tickets after consuming token {token.id}")
             return RestoreResult(status="success", code="migration_failed", widget_session_id=widget_session_id)

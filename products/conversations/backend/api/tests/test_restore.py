@@ -12,6 +12,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from products.conversations.backend.models import ConversationRestoreToken, Ticket
+from products.conversations.backend.models.constants import Channel
 from products.conversations.backend.models.restore_token import hash_token
 from products.conversations.backend.services.restore import RestoreService
 
@@ -74,7 +75,7 @@ class TestRestoreService(BaseTest):
         self.customer_email = "customer@example.com"
 
     def test_find_tickets_by_email(self):
-        Ticket.objects.create_with_number(
+        matching_ticket = Ticket.objects.create_with_number(
             team=self.team,
             widget_session_id=self.widget_session_id,
             distinct_id="user-1",
@@ -86,10 +87,25 @@ class TestRestoreService(BaseTest):
             distinct_id="user-2",
             anonymous_traits={"email": "other@example.com"},
         )
+        Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id="identity-session",
+            distinct_id="user-3",
+            channel_source=Channel.WIDGET,
+            anonymous_traits={"email": self.customer_email},
+            identity_verified=True,
+        )
+        attested_email_ticket = Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id="",
+            distinct_id=self.customer_email,
+            channel_source=Channel.EMAIL,
+            anonymous_traits={"email": self.customer_email},
+            identity_verified=True,
+        )
 
         tickets = RestoreService.find_tickets_by_email(self.team, self.customer_email)
-        self.assertEqual(len(tickets), 1)
-        self.assertEqual(tickets[0].anonymous_traits["email"], self.customer_email)
+        self.assertCountEqual([ticket.id for ticket in tickets], [matching_ticket.id, attested_email_ticket.id])
 
     def test_find_tickets_by_email_case_insensitive(self):
         Ticket.objects.create_with_number(

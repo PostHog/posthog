@@ -1049,7 +1049,7 @@ class TestWidgetIdentityVerification(BaseTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_list_tickets_missing_identity_fields_uses_session(self):
-        self._create_ticket()
+        self._create_ticket(identity_verified=False)
         response = self.client.get(
             "/api/conversations/v1/widget/tickets",
             {"widget_session_id": self.widget_session_id},
@@ -1513,6 +1513,32 @@ class TestWidgetIdentityVerification(BaseTest):
         self.assertEqual(read_response.status_code, status.HTTP_403_FORBIDDEN)
         ticket.refresh_from_db()
         self.assertEqual(ticket.identity_verified, identity_verified)
+        self.assertEqual(ticket.unread_customer_count, 2)
+
+    def test_anonymous_session_does_not_own_verified_ticket_with_its_session(self):
+        ticket = self._create_ticket()
+        ticket.unread_customer_count = 2
+        ticket.save()
+        session = {"widget_session_id": self.widget_session_id}
+
+        list_response = self.client.get("/api/conversations/v1/widget/tickets", session, **self._get_headers())
+        messages_response = self.client.get(
+            f"/api/conversations/v1/widget/messages/{ticket.id}", session, **self._get_headers()
+        )
+        send_response = self.client.post(
+            "/api/conversations/v1/widget/message",
+            {**session, "distinct_id": self.distinct_id, "message": "Reply", "ticket_id": str(ticket.id)},
+            **self._get_headers(),
+        )
+        read_response = self.client.post(
+            f"/api/conversations/v1/widget/messages/{ticket.id}/read", session, **self._get_headers()
+        )
+
+        self.assertEqual(list_response.json()["count"], 0)
+        self.assertEqual(messages_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(send_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(read_response.status_code, status.HTTP_403_FORBIDDEN)
+        ticket.refresh_from_db()
         self.assertEqual(ticket.unread_customer_count, 2)
 
     def test_verified_viewer_does_not_own_ticket_of_another_distinct_id_on_their_person(self):
