@@ -18,7 +18,7 @@ use crate::{
 // (rather than per-VM) so a pattern is compiled at most once fleet-wide instead of once per worker.
 static REGEX_CACHE: Lazy<RegexCache> = Lazy::new(|| RegexCache {
     cache: Cache::new(8192),
-    failures: Cache::new(8192),
+    too_big: Cache::new(1024),
     compiled_limit: None,
 });
 
@@ -59,9 +59,8 @@ fn repeats_more_than_re2_allows(pattern: &str) -> bool {
 
 pub struct RegexCache {
     cache: Cache<(String, bool), Arc<Regex>>,
-    // A pattern can take long to fail, for example one that compiles past the size limit of the regex
-    // crate. A host that keeps running a program after it fails must not pay for that on every run.
-    failures: Cache<(String, bool), Arc<str>>,
+    // A pattern that compiles past the size limit of the regex crate is slow to fail, so the failure is kept.
+    too_big: Cache<(String, bool), Arc<str>>,
     compiled_limit: Option<usize>,
 }
 
@@ -70,7 +69,7 @@ impl RegexCache {
     pub fn bounded(entries: usize, compiled_limit: usize) -> Self {
         Self {
             cache: Cache::new(entries),
-            failures: Cache::new(entries),
+            too_big: Cache::new(entries),
             compiled_limit: Some(compiled_limit),
         }
     }
@@ -109,18 +108,20 @@ impl RegexCache {
         if let Some(hit) = self.cache.get(&key) {
             return Ok(hit);
         }
-        if let Some(message) = self.failures.get(&key) {
+        if let Some(message) = self.too_big.get(&key) {
             return Err(VmError::InvalidRegex(
                 pattern.to_string(),
                 message.to_string(),
             ));
         }
         let remember = |error: regex::Error| {
-            self.failures.insert(key.clone(), error.to_string().into());
+            if matches!(error, regex::Error::CompiledTooBig(_)) {
+                self.too_big.insert(key.clone(), error.to_string().into());
+            }
             invalid(error)
         };
         let Some(limit) = self.compiled_limit else {
-            // `get_or_insert_with` computes at most once per key under concurrent first access.
+            // `get_or_insert_with` computes at most once per key under concurrent first access, and a failed compile isn't cached.
             return self
                 .cache
                 .get_or_insert_with(&key, || compile(None))
@@ -133,7 +134,7 @@ impl RegexCache {
         match self.cache.get_or_insert_with(&key, || compile(Some(limit))) {
             Ok(regex) => Ok(regex),
             Err(regex::Error::CompiledTooBig(_)) => compile(None).map_err(remember),
-            Err(error) => Err(remember(error)),
+            Err(error) => Err(invalid(error)),
         }
     }
 
@@ -433,16 +434,16 @@ mod tests {
     }
 
     #[test]
-    fn test_a_failed_compilation_is_remembered() {
-        let pattern = "(remembered failure";
+    fn test_a_pattern_too_big_to_compile_is_remembered() {
+        let pattern = r"\w{2000}";
         let first = compiled_regex(pattern, false).unwrap_err();
 
-        let remembered = RegexCache::global()
-            .failures
-            .get(&(pattern.to_owned(), false));
-        assert!(remembered.is_some());
+        let key = (pattern.to_owned(), false);
+        assert!(RegexCache::global().too_big.get(&key).is_some());
         let second = compiled_regex(pattern, false).unwrap_err();
         assert_eq!(first.to_string(), second.to_string());
+        assert!(compiled_regex("(unclosed", false).is_err());
+        assert_eq!(RegexCache::global().too_big.len(), 1);
     }
 
     #[test]

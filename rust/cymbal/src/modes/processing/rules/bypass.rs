@@ -42,7 +42,7 @@ impl BypassRule {
     /// Whether this rule matches the event's properties, meaning the event should
     /// bypass rate limiting entirely.
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
-        super::contain_failures("bypass", self.id, self.team_id, || self.evaluate(props))
+        super::contain_panics("bypass", self.id, self.team_id, || self.evaluate(props))
     }
 
     fn evaluate(&self, props: &Value) -> Result<bool, VmError> {

@@ -49,7 +49,7 @@ impl GroupingRule {
     }
 
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
-        super::contain_failures("grouping", self.id, self.team_id, || self.evaluate(props))
+        super::contain_panics("grouping", self.id, self.team_id, || self.evaluate(props))
     }
 
     fn evaluate(&self, props: &Value) -> Result<bool, VmError> {
@@ -208,8 +208,7 @@ mod test {
                 .unwrap();
         assert_eq!(matched.expect("rule should match").id, expected_rule_id);
 
-        // Insert a different value - simply removing the value would make the rule fail, since it
-        // tries to access an undefined global
+        // Insert a different value: removing it would make the rule fail on an undefined global.
         let props = test_props(JsonValue::from("no_match"));
 
         let matched = evaluate_grouping_rules(&db, test_team_id, &team_manager, || Ok(props))

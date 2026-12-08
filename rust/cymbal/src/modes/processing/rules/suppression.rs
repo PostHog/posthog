@@ -57,7 +57,7 @@ impl SuppressionRule {
     }
 
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
-        super::contain_failures("suppression", self.id, self.team_id, || {
+        super::contain_panics("suppression", self.id, self.team_id, || {
             self.evaluate(props)
         })
     }

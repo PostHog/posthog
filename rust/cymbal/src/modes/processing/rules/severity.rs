@@ -106,7 +106,7 @@ impl SeverityRule {
         properties: &Value,
         remaining_steps: &mut usize,
     ) -> Result<Option<RuleSeverity>, VmError> {
-        super::contain_failures("severity", self.id, self.team_id, || {
+        super::contain_panics("severity", self.id, self.team_id, || {
             self.evaluate(issue, properties, remaining_steps)
         })
     }

@@ -128,7 +128,7 @@ impl AssignmentRule {
         issue: &Value,
         props: &Value,
     ) -> Result<Option<NewAssignment>, VmError> {
-        super::contain_failures("assignment", self.id, self.team_id, || {
+        super::contain_panics("assignment", self.id, self.team_id, || {
             self.evaluate(issue, props)
         })
     }

@@ -494,10 +494,7 @@ fn add_outcome(
     }
 }
 
-/// Pure per-batch evaluation of already-loaded bypass rules, split out from rule loading so it can
-/// be unit-tested without a database or the HogVM. Returns the bypassed event indices and the
-/// "bypassed" tallies. A rule that fails is skipped for that event and tried again on the next one.
-/// `match_fn` is [`BypassRule::try_match`] in production and a fake in tests.
+/// Returns the bypassed event indices and tallies. `match_fn` is a fake in tests, which need no database.
 fn evaluate_bypass_rules(
     items: &[LinkedPipelineItem],
     rules_by_team: &HashMap<i32, Vec<BypassRule>>,
