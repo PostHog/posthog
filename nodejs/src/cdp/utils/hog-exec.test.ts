@@ -76,6 +76,7 @@ describe('hog-exec', () => {
         ['invalid_call_frame', { callStack: [{ ip: -1, chunk: 'root', stackStart: 0, argCount: 0 }] }],
         ['invalid_upvalue', { upvalues: [{ id: 0, location: 0 }] }],
         ['invalid_vm_state', { bytecodes: {} }],
+        ['invalid_vm_state', { bytecode: 'not an array' }],
         [
             'invalid_upvalue_location',
             {

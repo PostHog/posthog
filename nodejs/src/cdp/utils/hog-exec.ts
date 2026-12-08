@@ -163,7 +163,8 @@ function isResumableState(value: unknown): value is VMState {
         return false
     }
     const state = value as Partial<VMState>
-    return Array.isArray(state.bytecodes?.root?.bytecode) || Array.isArray(state.bytecode)
+    // Same pick as exec(): a truthy legacy `bytecode` wins over `bytecodes`.
+    return Array.isArray(state.bytecode ? state.bytecode : state.bytecodes?.root?.bytecode)
 }
 
 export async function execHog(
