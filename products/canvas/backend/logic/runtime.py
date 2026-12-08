@@ -29,6 +29,7 @@ from products.canvas.backend.facade.contracts import (
     CanvasStateNotFoundError,
 )
 from products.canvas.backend.logic.canvases import canvas_row
+from products.canvas.backend.logic.isolation import ISOLATED_DETAIL
 from products.canvas.backend.logic.records import state_entry_record
 from products.canvas.backend.mcp_tools import (
     CANVAS_MCP_TOOL_ALLOWLIST,
@@ -119,7 +120,9 @@ def action_required_scopes(verb: str) -> list[str] | None:
     return ["canvas:write", *entry.required_scopes] if entry is not None else None
 
 
-def validate_action(capabilities: dict[str, Any] | None, verb: str, payload: dict[str, Any]) -> dict[str, Any]:
+def validate_action(
+    capabilities: dict[str, Any] | None, verb: str, payload: dict[str, Any], *, isolated: bool
+) -> dict[str, Any]:
     """The verb's validated payload. Raises CanvasRequestRejected, or a DRF ValidationError for the payload."""
     entry = CANVAS_ACTIONS.get(verb)
     if entry is None:
@@ -132,6 +135,8 @@ def validate_action(capabilities: dict[str, Any] | None, verb: str, payload: dic
             status.HTTP_403_FORBIDDEN,
             f'The canvas does not declare action "{verb}". Add it to capabilities.posthog.actions and publish.',
         )
+    if isolated:
+        raise CanvasRequestRejected(status.HTTP_403_FORBIDDEN, ISOLATED_DETAIL)
     verb_payload = entry.payload_serializer(data=payload)
     verb_payload.is_valid(raise_exception=True)
     return verb_payload.validated_data
@@ -173,9 +178,11 @@ def tool_required_scopes(tool: str) -> list[str] | None:
     return ["canvas:read" if definition.read_only else "canvas:write", *definition.required_scopes]
 
 
-def validate_tool(capabilities: dict[str, Any] | None, tool: str) -> None:
-    """Raise CanvasRequestRejected unless canvases may run `tool` and this canvas declares it."""
-    if canvas_mcp_tool(tool) is None:
+def validate_tool(capabilities: dict[str, Any] | None, tool: str, *, isolated: bool) -> None:
+    """Raise CanvasRequestRejected unless canvases may run `tool`, this canvas declares it, and an
+    isolated viewer is only reading with it."""
+    definition = canvas_mcp_tool(tool)
+    if definition is None:
         raise CanvasRequestRejected(
             status.HTTP_400_BAD_REQUEST,
             f'Canvases cannot run the tool "{tool}". Allowed tools: {", ".join(sorted(CANVAS_MCP_TOOL_ALLOWLIST))}.',
@@ -185,6 +192,8 @@ def validate_tool(capabilities: dict[str, Any] | None, tool: str) -> None:
             status.HTTP_403_FORBIDDEN,
             f'The canvas does not declare the tool "{tool}". Add it to capabilities.posthog.tools and publish.',
         )
+    if isolated and not definition.read_only:
+        raise CanvasRequestRejected(status.HTTP_403_FORBIDDEN, ISOLATED_DETAIL)
 
 
 def call_tool(team_id: int, user_id: int, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -247,7 +256,7 @@ def _lock_state_scope(canvas_id: UUID, scope: str, owner_id: int | None) -> None
 
 
 def _readable_state(
-    team_id: int, user_id: int, canvas_id: UUID, capabilities: dict[str, Any] | None
+    team_id: int, user_id: int, canvas_id: UUID, capabilities: dict[str, Any] | None, *, isolated: bool
 ) -> QuerySet[CanvasState]:
     # Reads honor the same reviewed boundary as writes: a canvas only sees
     # the scopes its head version declares, so narrowing capabilities also
@@ -255,18 +264,28 @@ def _readable_state(
     declared = declared_state_scopes(capabilities)
     # Shared state is one value for every viewer, so a canvas that also calls
     # connectors with each viewer's own connection could pass one viewer's data to another.
-    if declared_connectors(capabilities):
+    # An isolated viewer is kept out for the same reason: what they read must not reach other viewers,
+    # and what other viewers wrote was not written for them.
+    if declared_connectors(capabilities) or isolated:
         declared = declared - {CanvasState.SCOPE_SHARED}
     readable = Q(scope=CanvasState.SCOPE_SHARED, user__isnull=True) | Q(scope=CanvasState.SCOPE_USER, user_id=user_id)
     return CanvasState.objects.for_team(team_id).filter(readable, canvas_id=canvas_id, scope__in=declared)
 
 
 def read_state(
-    team_id: int, user_id: int, canvas_id: UUID, capabilities: dict[str, Any] | None, **query: Any
+    team_id: int,
+    user_id: int,
+    canvas_id: UUID,
+    capabilities: dict[str, Any] | None,
+    *,
+    isolated: bool,
+    **query: Any,
 ) -> dict[str, Any]:
     """The shared entries plus the viewer's own entries, filtered and paged by `query`."""
     try:
-        return CanvasStateReader.entries(_readable_state(team_id, user_id, canvas_id, capabilities), **query)
+        return CanvasStateReader.entries(
+            _readable_state(team_id, user_id, canvas_id, capabilities, isolated=isolated), **query
+        )
     except ValueError as error:
         raise CanvasRequestRejected(
             status.HTTP_400_BAD_REQUEST, "Invalid cursor. Read again from the first page without a cursor."
@@ -279,13 +298,18 @@ def read_state_value(
     canvas_id: UUID,
     capabilities: dict[str, Any] | None,
     *,
+    isolated: bool,
     scope: str,
     key: str,
     offset: int,
     limit: int,
 ) -> dict[str, Any]:
     """One chunk of one readable value. Raises CanvasStateNotFoundError when the viewer cannot read it."""
-    entry = _readable_state(team_id, user_id, canvas_id, capabilities).filter(scope=scope, key=key).first()
+    entry = (
+        _readable_state(team_id, user_id, canvas_id, capabilities, isolated=isolated)
+        .filter(scope=scope, key=key)
+        .first()
+    )
     if entry is None:
         raise CanvasStateNotFoundError
     return CanvasStateReader.value(entry, offset=offset, limit=limit)
@@ -297,6 +321,7 @@ def set_state(
     canvas_id: UUID,
     capabilities: dict[str, Any] | None,
     *,
+    isolated: bool,
     scope: str,
     key: str,
     value: Any,
@@ -307,6 +332,8 @@ def set_state(
     declared = declared_state_scopes(capabilities)
     if scope == CanvasState.SCOPE_SHARED and declared_connectors(capabilities):
         raise CanvasRequestRejected(status.HTTP_403_FORBIDDEN, _SHARED_STATE_WITH_CONNECTORS)
+    if scope == CanvasState.SCOPE_SHARED and isolated:
+        raise CanvasRequestRejected(status.HTTP_403_FORBIDDEN, ISOLATED_DETAIL)
     if scope not in declared:
         raise CanvasRequestRejected(
             status.HTTP_403_FORBIDDEN,

@@ -213,6 +213,11 @@ Durable key-value storage per canvas. Declare every scope you use in `capabiliti
 at runtime. Scope `"user"` (the default when no scope is passed) is private to each viewer;
 `"shared"` is one value per canvas, visible to the whole team.
 
+In a project with access rules, a canvas runs isolated for a viewer whose data access may differ from
+that of the people who wrote it. Reads and `"user"` state still work for them. Shared state reads
+return nothing, and shared state writes, `ph.capture`, actions, tools that change data and agent
+requests are refused. Handle those errors, and render from reads and `"user"` state alone.
+
 ```tsx
 const draft = await ph.state.get('draft') // user scope by default; null when unset
 await ph.state.set('draft', { text }) // JSON value, capped at 64 KB serialized

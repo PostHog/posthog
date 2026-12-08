@@ -71,6 +71,7 @@ from .user_access_control import (
     RESOURCE_INHERITANCE_MAP,
     RESOURCES_WITHOUT_RESOURCE_LEVEL_CONTROLS,
     AccessControlLevel,
+    UserAccessControl,
     access_level_satisfied_for_resource,
     default_access_level,
     highest_access_level,
@@ -381,6 +382,41 @@ def user_organizations_use_access_controls(*, user_id: int) -> bool:
     if not entitled:
         return False
     return AccessControl.objects.filter(team__organization_id__in=entitled).exists()
+
+
+def team_has_access_rules(*, team_id: int) -> bool:
+    """Whether any access rule exists for the team, of any kind and whether or not it is enforced today.
+
+    With none, every member who can open the project reads the same data in it.
+    """
+    return (
+        AccessControl.objects.filter(team_id=team_id).exists()
+        or PropertyAccessControl.objects.filter(team_id=team_id).exists()
+    )
+
+
+def reads_the_same_data(*, user: User, other: User | None, team: Team) -> bool:
+    """Whether it is certain that `user` and `other` can read exactly the same data in `team`.
+
+    For callers that pass something one of them could read to the other. It answers True only when it
+    is certain: for the same person, for a team with no access rules, and for two organization admins,
+    whom object and resource rules do not apply to, with the same property restrictions. Any other pair
+    gets False even when their roles and rules match, because the creator of an object keeps access to it.
+    """
+    if other is not None and other.pk == user.pk:
+        return True
+    if not team_has_access_rules(team_id=team.pk):
+        return True
+    if other is None:
+        return False
+    if not (
+        UserAccessControl(user=user, team=team).is_organization_admin
+        and UserAccessControl(user=other, team=team).is_organization_admin
+    ):
+        return False
+    return _get_restricted_properties_with_group_type_index_for_team(
+        user=user, team=team
+    ) == _get_restricted_properties_with_group_type_index_for_team(user=other, team=team)
 
 
 def can_write_access_rules(*, team_id: int, user_id: int) -> bool:

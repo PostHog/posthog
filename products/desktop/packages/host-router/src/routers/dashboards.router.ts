@@ -236,6 +236,13 @@ export const dashboardsRouter = router({
     .mutation(({ ctx, input }) =>
       ctx.container.get<IDashboardsService>(DASHBOARDS_SERVICE).setState(input),
     ),
+  checkSendAccess: publicProcedure
+    .input(z.object({ id: z.string().min(1) }))
+    .mutation(({ ctx, input }) =>
+      ctx.container
+        .get<IDashboardsService>(DASHBOARDS_SERVICE)
+        .checkSendAccess(input),
+    ),
   listActions: publicProcedure
     .output(z.array(canvasActionDefinitionSchema))
     .query(({ ctx }) =>

@@ -511,6 +511,22 @@ export class DashboardsService {
     }
   }
 
+  async checkSendAccess(input: { id: string }): Promise<void> {
+    const res = await this.api.fetch(
+      `canvases/${encodeURIComponent(input.id)}/send_access/`,
+    );
+    if (!res.ok) {
+      const detail = await res
+        .json()
+        .then((body) => (body as { detail?: string }).detail ?? null)
+        .catch(() => null);
+      throw new ProjectApiError(
+        detail ?? `This canvas can't capture events (${res.status})`,
+        res.status,
+      );
+    }
+  }
+
   // The action registry: every verb a canvas may declare and invoke.
   async listActions(): Promise<CanvasActionDefinition[]> {
     const body = await this.api.json<{ actions: CanvasActionDefinition[] }>(

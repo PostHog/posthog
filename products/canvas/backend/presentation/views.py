@@ -453,6 +453,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         "validate",
         "state",
         "state_value",
+        "send_access",
         "layout",
         "connectors",
         "view",
@@ -1874,6 +1875,9 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
                 {"detail": "This canvas has not declared agent requests."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        viewer = self._request_user()
+        if viewer is None or self._isolated(canvas, viewer):
+            return Response({"detail": canvas_api.ISOLATED_DETAIL}, status=status.HTTP_403_FORBIDDEN)
         payload = CanvasAgentRequestSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         agent_request = canvas_api.prepare_agent_request(self.team_id, canvas.id, payload.validated_data["prompt"])
@@ -1913,6 +1917,10 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
             CanvasAgentRequestResultSerializer(instance={"request_outcome": outcome, "task_id": task_id}).data,
             status=status.HTTP_202_ACCEPTED,
         )
+
+    def _isolated(self, canvas: CanvasRecord, viewer: User) -> bool:
+        """Whether the canvas runs isolated for this viewer, which closes every way it passes data on."""
+        return canvas_api.canvas_is_isolated(self.team, canvas.id, viewer)
 
     def _state_actor(self, request: Request) -> User | None:
         """The user whose personal state is read or written."""
@@ -1977,7 +1985,12 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         payload.is_valid(raise_exception=True)
         verb = payload.validated_data["verb"]
         try:
-            verb_payload = canvas_api.validate_action(canvas.head_capabilities, verb, payload.validated_data["payload"])
+            verb_payload = canvas_api.validate_action(
+                canvas.head_capabilities,
+                verb,
+                payload.validated_data["payload"],
+                isolated=self._isolated(canvas, user),
+            )
             if canvas_api.action_starts_cloud_run(verb):
                 if access_response := code_access_required_response(request, self.organization):
                     return access_response
@@ -2049,7 +2062,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         payload.is_valid(raise_exception=True)
         tool = payload.validated_data["tool"]
         try:
-            canvas_api.validate_tool(canvas.head_capabilities, tool)
+            canvas_api.validate_tool(canvas.head_capabilities, tool, isolated=self._isolated(canvas, user))
             result = canvas_api.call_tool(self.team_id, user.id, tool, payload.validated_data["arguments"])
         except CanvasRequestRejected as rejection:
             self._report_canvas_action(
@@ -2196,7 +2209,12 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         query.is_valid(raise_exception=True)
         try:
             result = canvas_api.read_state(
-                self.team_id, user.id, canvas.id, canvas.head_capabilities, **query.validated_data
+                self.team_id,
+                user.id,
+                canvas.id,
+                canvas.head_capabilities,
+                isolated=self._isolated(canvas, user),
+                **query.validated_data,
             )
         except CanvasRequestRejected as rejection:
             return Response(rejection.body, status=rejection.status_code)
@@ -2228,6 +2246,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
                 user.id,
                 canvas.id,
                 canvas.head_capabilities,
+                isolated=self._isolated(canvas, user),
                 scope=params["scope"],
                 key=params["key"],
                 offset=params["offset"],
@@ -2273,6 +2292,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
                 user.id,
                 canvas.id,
                 canvas.head_capabilities,
+                isolated=self._isolated(canvas, user),
                 scope=payload.validated_data["scope"],
                 key=payload.validated_data["key"],
                 value=payload.validated_data["value"],
@@ -2282,6 +2302,32 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         if entry is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
         return Response(CanvasStateEntrySerializer(entry).data)
+
+    @extend_schema(
+        operation_id="canvases_send_access_check",
+        request=None,
+        responses={
+            204: OpenApiResponse(description="The canvas may capture events for this viewer."),
+            403: OpenApiResponse(
+                description="The canvas is isolated for this viewer, or the caller is a sandbox. "
+                "It can still read data and keep the viewer's own state."
+            ),
+        },
+    )
+    @action(methods=["GET"], detail=True)
+    def send_access(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Check, before the canvas host captures an event, that the canvas may pass data on for this viewer.
+
+        The host captures events itself, so it asks here first. State, actions, tools and agent
+        requests apply the same rule on their own endpoints.
+        """
+        canvas = self._canvas()
+        user = self._state_actor(request)
+        if user is None:
+            return _state_rejection()
+        if self._isolated(canvas, user):
+            return Response({"detail": canvas_api.ISOLATED_DETAIL}, status=status.HTTP_403_FORBIDDEN)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _log_canvas_activity(self, canvas: CanvasRecord, activity: str, detail: Detail) -> None:
         log_activity(

@@ -680,6 +680,23 @@ export const canvasesRevertCreate = async (
     })
 }
 
+export const getCanvasesSendAccessCheckUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/canvases/${id}/send_access/`
+}
+
+/**
+ * Check, before the canvas host captures an event, that the canvas may pass data on for this viewer.
+ *
+ * The host captures events itself, so it asks here first. State, actions, tools and agent
+ * requests apply the same rule on their own endpoints.
+ */
+export const canvasesSendAccessCheck = async (projectId: string, id: string, options?: RequestInit): Promise<void> => {
+    return apiMutator<void>(getCanvasesSendAccessCheckUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getCanvasesSourceRetrieveUrl = (projectId: string, id: string, params?: CanvasesSourceRetrieveParams) => {
     const normalizedParams = new URLSearchParams()
 

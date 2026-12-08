@@ -107,6 +107,8 @@ export interface IDashboardsService {
     key: string;
     value: unknown;
   }): Promise<void>;
+  // Throws unless the canvas may pass data on (captured events) for this viewer.
+  checkSendAccess(input: { id: string }): Promise<void>;
   // The action registry: every verb a canvas may declare and invoke.
   listActions(): Promise<CanvasActionDefinition[]>;
   // Invoke one registered action verb as the viewer.

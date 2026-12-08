@@ -4,6 +4,7 @@ import {
     canvasesActionsInvoke,
     canvasesActionsRetrieve,
     canvasesConnectorsCall,
+    canvasesSendAccessCheck,
     canvasesToolsInvoke,
 } from '../generated/api'
 import { CanvasDataBridge } from './canvasDataBridge'
@@ -235,5 +236,54 @@ describe('CanvasDataBridge connector consent', () => {
         expect(outcomes).toEqual(Array(4).fill(outcome))
         expect(requestConnectorPermission).toHaveBeenCalledTimes(1)
         expect(canvasesConnectorsCall).toHaveBeenCalledTimes(apiCalls)
+    })
+})
+
+describe('CanvasDataBridge capture', () => {
+    const bridge = (): CanvasDataBridge =>
+        new CanvasDataBridge(
+            () => ({
+                projectId: '1',
+                canvasId: 'canvas-1',
+                sourceVersionId: 'v1',
+                captureToken: 'phc_test',
+                distinctId: 'viewer-1',
+            }),
+            {
+                confirmAction: jest.fn(),
+                confirmAgentRequest: jest.fn(),
+                requestConnectorPermission: jest.fn(),
+                hasUserActivation: () => true,
+            }
+        )
+    const fetchMock = jest.fn()
+
+    beforeEach(() => {
+        fetchMock.mockReset().mockResolvedValue({ ok: true })
+        global.fetch = fetchMock
+        jest.mocked(canvasesSendAccessCheck).mockReset()
+    })
+
+    it('sends no event when the server refuses the canvas for this viewer, and asks again next time', async () => {
+        const canvas = bridge()
+        jest.mocked(canvasesSendAccessCheck).mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined)
+
+        await expect(canvas.handle('capture', { event: 'canvas clicked' })).rejects.toThrow('refused')
+        expect(fetchMock).not.toHaveBeenCalled()
+
+        await expect(canvas.handle('capture', { event: 'canvas clicked' })).resolves.toEqual({ ok: true })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks once for a run of events', async () => {
+        const canvas = bridge()
+        jest.mocked(canvasesSendAccessCheck).mockResolvedValue(undefined)
+
+        await canvas.handle('capture', { event: 'canvas clicked' })
+        await canvas.handle('capture', { event: 'canvas clicked' })
+
+        expect(canvasesSendAccessCheck).toHaveBeenCalledTimes(1)
+        expect(canvasesSendAccessCheck).toHaveBeenCalledWith('1', 'canvas-1')
+        expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 })

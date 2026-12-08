@@ -10,6 +10,7 @@ import {
     canvasesActionsInvoke,
     canvasesActionsRetrieve,
     canvasesConnectorsCall,
+    canvasesSendAccessCheck,
     canvasesStateRetrieve,
     canvasesStateSet,
     canvasesToolsInvoke,
@@ -33,6 +34,7 @@ const DEFAULT_READ_TTL_SECONDS = 5 * 60
 // Connector results describe live external state, so they go stale faster than an insight.
 const CONNECTOR_READ_TTL_SECONDS = 60
 const MAX_STATE_PAGES = 20
+const SEND_ACCESS_TTL_MS = 60_000
 const canvasQuerySchema = z.object({ kind: z.nativeEnum(NodeKind) }).passthrough()
 const CANVAS_QUERY_TAGS = { productKey: 'canvas', scene: 'Canvas' }
 // pinned: `$lib` value on events a canvas captures, shared with PostHog Desktop
@@ -166,6 +168,7 @@ export class CanvasDataBridge {
     private readonly connectorConsent = new Map<string, boolean>()
     private readonly pendingConnectorConsent = new Map<string, Promise<boolean>>()
     private toolRegistry: Promise<CanvasToolDefinitionApi[]> | null = null
+    private sendAccess: { canvasId: string; expiresAt: number; allowed: Promise<void> } | null = null
 
     constructor(
         private readonly context: () => CanvasDataBridgeContext,
@@ -297,6 +300,7 @@ export class CanvasDataBridge {
         if (!captureToken) {
             throw new Error('This project has no capture key')
         }
+        await this.assertSendAccess()
         const response = await fetch(`${apiHostOrigin()}/i/v0/e/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -316,6 +320,25 @@ export class CanvasDataBridge {
             throw new Error(`Capture failed (${response.status})`)
         }
         return { ok: true }
+    }
+
+    // Events go straight to ingestion, where no canvas endpoint sees them, so the server is asked first
+    // whether this canvas may pass data on for this viewer. A refusal is asked again on the next capture.
+    private assertSendAccess(): Promise<void> {
+        const { projectId, canvasId } = this.context()
+        const known = this.sendAccess
+        if (known && known.canvasId === canvasId && known.expiresAt > Date.now()) {
+            return known.allowed
+        }
+        const allowed = canvasesSendAccessCheck(projectId, canvasId)
+        const entry = { canvasId, expiresAt: Date.now() + SEND_ACCESS_TTL_MS, allowed }
+        this.sendAccess = entry
+        allowed.catch(() => {
+            if (this.sendAccess === entry) {
+                this.sendAccess = null
+            }
+        })
+        return allowed
     }
 
     private async stateGet(input: Record<string, unknown>): Promise<unknown> {

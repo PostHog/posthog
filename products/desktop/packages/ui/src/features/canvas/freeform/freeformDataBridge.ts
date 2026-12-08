@@ -229,6 +229,14 @@ export async function handleFreeformDataRequest(
       if (!input?.event || typeof input.event !== "string") {
         throw new Error("ph.capture(event) requires an event name");
       }
+      // Events go straight to ingestion, so the server is asked first whether this
+      // canvas may pass data on for this viewer. A canvas with no id is the viewer's
+      // own unsaved work.
+      if (context?.dashboardId) {
+        await hostClient().dashboards.checkSendAccess.mutate({
+          id: context.dashboardId,
+        });
+      }
       // A side-effect, never cached.
       return hostClient().canvasData.capture.mutate({
         event: input.event,

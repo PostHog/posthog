@@ -109,6 +109,11 @@ class CanvasAPIBaseTest(APIBaseTest):
         with team_scope(self.team.id):
             self.channel = Channel.objects.create(team=self.team, name="general", created_by=self.user)
 
+    def _viewer_with_other_access(self, email: str = "isolated-viewer@example.com") -> User:
+        """A teammate of a team with an access rule, so a canvas someone else wrote runs isolated for them."""
+        AccessControl.objects.create(team=self.team, resource="insight", access_level="none")
+        return self._create_user(email)
+
     def _create_canvas(self, **overrides) -> str:
         body = {"name": "My canvas", "channel_id": str(self.channel.id), **overrides}
         response = self.client.post(f"/api/projects/{self.team.id}/canvases/", body, format="json")
@@ -2381,6 +2386,73 @@ class TestCanvasState(CanvasAPIBaseTest):
         peer_value = self.client.get(value_url, {"scope": "user", "key": "draft"})
         assert json.loads(peer_value.json()["value_json"]) == "theirs"
 
+    def _send_access(self, canvas_id: str):
+        return self.client.get(f"/api/projects/{self.team.id}/canvases/{canvas_id}/send_access/")
+
+    @parameterized.expand(
+        [
+            ("no_rules", False, OrganizationMembership.Level.MEMBER, OrganizationMembership.Level.ADMIN, False),
+            ("rules_two_members", True, OrganizationMembership.Level.MEMBER, OrganizationMembership.Level.MEMBER, True),
+            ("rules_admin_viewer", True, OrganizationMembership.Level.MEMBER, OrganizationMembership.Level.ADMIN, True),
+            (
+                "rules_member_viewer",
+                True,
+                OrganizationMembership.Level.ADMIN,
+                OrganizationMembership.Level.MEMBER,
+                True,
+            ),
+            ("rules_two_admins", True, OrganizationMembership.Level.ADMIN, OrganizationMembership.Level.ADMIN, False),
+        ]
+    )
+    def test_canvas_is_isolated_for_a_viewer_whose_access_may_differ_from_the_authors(
+        self, _name, has_rules, author_level, viewer_level, isolated
+    ):
+        canvas_id = self._state_canvas()
+        assert self._set_state(canvas_id, "shared", "board", {"columns": 3}).status_code == status.HTTP_200_OK
+        viewer = self._create_user("state-viewer@example.com")
+        for user, level in ((self.user, author_level), (viewer, viewer_level)):
+            OrganizationMembership.objects.filter(organization=self.organization, user=user).update(level=level)
+        if has_rules:
+            AccessControl.objects.create(team=self.team, resource="insight", access_level="none")
+
+        self.client.force_login(viewer)
+        shared_write = self._set_state(canvas_id, "shared", "board", {"columns": 4})
+        assert self._set_state(canvas_id, "user", "draft", "theirs").status_code == status.HTTP_200_OK
+        seen = [(e["scope"], e["key"]) for e in self._entries(canvas_id)]
+        value_url = f"/api/projects/{self.team.id}/canvases/{canvas_id}/state/value/"
+        shared_value = self.client.get(value_url, {"scope": "shared", "key": "board"})
+
+        if isolated:
+            assert shared_write.status_code == status.HTTP_403_FORBIDDEN
+            assert seen == [("user", "draft")]
+            assert shared_value.status_code == status.HTTP_404_NOT_FOUND
+            assert self._send_access(canvas_id).status_code == status.HTTP_403_FORBIDDEN
+        else:
+            assert shared_write.status_code == status.HTTP_200_OK
+            assert sorted(seen) == [("shared", "board"), ("user", "draft")]
+            assert shared_value.status_code == status.HTTP_200_OK
+            assert self._send_access(canvas_id).status_code == status.HTTP_204_NO_CONTENT
+
+        # Whoever wrote the code is never isolated from their own canvas.
+        self.client.force_login(self.user)
+        assert self._set_state(canvas_id, "shared", "board", {"columns": 5}).status_code == status.HTTP_200_OK
+        assert self._send_access(canvas_id).status_code == status.HTTP_204_NO_CONTENT
+
+    def test_a_staged_draft_by_someone_else_isolates_the_canvas_for_its_author(self):
+        canvas_id = self._state_canvas()
+        drafter = self._viewer_with_other_access("drafter@example.com")
+        assert self._send_access(canvas_id).status_code == status.HTTP_204_NO_CONTENT
+
+        # A draft preview runs the drafter's code for whoever opens it, so its author counts too.
+        draft = CanvasSourceVersion.objects.unscoped().get(canvas_id=canvas_id)
+        draft.pk = uuid4()
+        draft.draft = True
+        draft.created_by = drafter
+        draft.save(force_insert=True)
+
+        assert self._send_access(canvas_id).status_code == status.HTTP_403_FORBIDDEN
+        assert self._set_state(canvas_id, "shared", "board", 1).status_code == status.HTTP_403_FORBIDDEN
+
     def test_state_reads_can_be_bounded_by_prefix_and_to_keys_only(self):
         canvas_id = self._state_canvas()
         assert self._set_state(canvas_id, "shared", "todo:1", {"title": "first"}).status_code == status.HTTP_200_OK
@@ -2712,6 +2784,15 @@ class TestCanvasErrorReports(CanvasAPIBaseTest):
         assert dispatch.call_args.kwargs["run_id"] == str(run.id)
         assert dispatch.call_args.kwargs["skip_user_check"] is True
 
+    def test_request_agent_is_refused_for_an_isolated_viewer(self):
+        canvas_id, _, task = self._authored_canvas(agent_requests=True)
+        self.client.force_login(self._viewer_with_other_access())
+
+        response = self._request_agent(canvas_id, "Make the status card blue.")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert not TaskRun.objects.filter(task=task).exists()
+
     def test_request_agent_starts_creator_run_with_exact_prompt(self):
         canvas_id, _, task = self._authored_canvas(agent_requests=True)
         prompt = "Make the status card blue."
@@ -3024,6 +3105,24 @@ class TestCanvasActions(CanvasAPIBaseTest):
             f"/api/projects/{self.team.id}/canvases/{canvas_id}/actions/invoke/",
             {"verb": verb, "payload": payload},
             format="json",
+        )
+
+    def test_isolated_viewer_cannot_invoke_actions(self):
+        canvas_id = self._actions_canvas(verbs=("annotations.create",))
+        self.client.force_login(self._viewer_with_other_access())
+
+        response = self._invoke(canvas_id, "annotations.create", {"content": "Marked from the canvas"})
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert "data access differs" in response.json()["detail"]
+        assert (
+            annotations_api.list_annotations(
+                team_id=self.team.id,
+                organization_id=self.organization.id,
+                filters=AnnotationFilters(),
+                page=PageRequest(limit=1),
+            ).count
+            == 0
         )
 
     @parameterized.expand(
@@ -3457,6 +3556,21 @@ class TestCanvasTools(CanvasAPIBaseTest):
             format="json",
             **extra,
         )
+
+    @parameterized.expand(
+        [
+            ("write_tool", "feature-flag-enable", status.HTTP_403_FORBIDDEN, 0),
+            ("read_tool", "feature-flag-get-all", status.HTTP_200_OK, 1),
+        ]
+    )
+    def test_isolated_viewer_can_only_run_read_tools(self, _name, tool, expected_status, expected_calls):
+        canvas_id = self._tools_canvas(tools=(tool,))
+        self.client.force_login(self._viewer_with_other_access())
+
+        response = self._invoke(canvas_id, tool, {"id": 7})
+
+        assert response.status_code == expected_status, response.json()
+        assert self.call_tool.call_count == expected_calls
 
     def test_runs_a_declared_tool_as_the_viewer(self):
         canvas_id = self._tools_canvas()

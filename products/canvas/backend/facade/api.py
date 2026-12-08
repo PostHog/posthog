@@ -55,6 +55,10 @@ from products.canvas.backend.logic.canvases import (
     provision_home_canvas as provision_home_canvas,
     update_canvas as update_canvas,
 )
+from products.canvas.backend.logic.isolation import (
+    ISOLATED_DETAIL as ISOLATED_DETAIL,
+    canvas_is_isolated as canvas_is_isolated,
+)
 from products.canvas.backend.logic.runtime import (
     action_required_scopes as action_required_scopes,
     action_starts_cloud_run as action_starts_cloud_run,
