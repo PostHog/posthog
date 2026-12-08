@@ -142,8 +142,9 @@ def require_broadcast_shape(
     if (
         previous is not None
         and not has_broadcast_shape(*previous)
-        and not has_ab_test_broadcast_shape(*previous)
         and _structure(actions, edges) == _structure(*previous)
+        # A saved A/B broadcast must keep its exact joins, so an edit can't break its arms under the exemption.
+        and (edges == previous[1] or not has_ab_test_broadcast_shape(*previous))
     ):
         return
     if _flag_on(BROADCAST_SHAPE_FLAG, team_id):

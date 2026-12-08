@@ -17,6 +17,7 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.workflows.backend.models import HogFlow, HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
+from products.workflows.backend.services.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.services.broadcast_shape import BROADCAST_SHAPE_REQUIRED
 from products.workflows.backend.tests.api.test_hog_flow import (
     _email_function_template,
@@ -178,6 +179,10 @@ class TestBroadcastShapeAPI(APIBaseTest):
         self._assert_refused(self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], edges))
         created = self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], AB_TEST_EDGES)
         self._assert_refused(self.client.patch(self._url(created.json()["id"]), {"edges": edges}, format="json"))
+        # With A/B tests switched off, the saved broadcast can still be renamed or stopped as it is.
+        _flag.side_effect = lambda flag, *args, **kwargs: flag != AB_TESTS_FLAG
+        renamed = self.client.patch(self._url(created.json()["id"]), {"name": "Renamed"}, format="json")
+        assert renamed.status_code == status.HTTP_200_OK, renamed.json()
 
     @patch(
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
