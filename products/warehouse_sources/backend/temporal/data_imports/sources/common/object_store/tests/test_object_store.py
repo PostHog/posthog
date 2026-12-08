@@ -1036,21 +1036,42 @@ class TestReadTable:
         assert max(table.num_rows for table in tables) == 150
 
     @pytest.mark.parametrize(
-        "_name, column",
+        "_name, columns, min_rows, max_rows",
         [
-            ("plain_column", "body"),
+            ("a_kept_wide_column", {"id": list(range(10)), "body": ["x" * 20_000] * 10}, 1, 10),
             # Parquet joins a nested field's path with dots, so a dotted top-level name looks nested.
-            ("dotted_column", "notes.body"),
+            (
+                "a_kept_wide_column_with_a_dotted_name",
+                {"id": list(range(10)), "notes.body": ["x" * 20_000] * 10},
+                1,
+                10,
+            ),
+            (
+                "an_unkept_struct_field_with_the_same_path_as_a_kept_column",
+                {"id": list(range(10)), "notes.body": ["x"] * 10, "notes": [{"body": "x" * 20_000}] * 10},
+                150,
+                150,
+            ),
         ],
     )
-    def test_the_footer_counts_every_column_the_read_keeps(self, _name: str, column: str, tmp_path: Path) -> None:
+    def test_a_file_is_sized_by_the_columns_the_read_keeps(
+        self,
+        _name: str,
+        columns: dict[str, list[Any]],
+        min_rows: int,
+        max_rows: int,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(delta, "DELTA_BATCH_BYTES", 200_000)
         path = tmp_path / "notes.parquet"
-        pq.write_table(pa.table({"id": list(range(10)), column: ["x" * 20_000] * 10}), path, use_dictionary=False)
+        pq.write_table(pa.table(columns), path, use_dictionary=False)
         fragment = next(iter(ds.dataset(str(path), format="parquet").get_fragments()))
+        kept = frozenset(name for name in columns if name != "notes")
 
-        sizes = delta._footer_sizes(fragment, frozenset({"id", column}))
+        rows = delta._file_batch_rows(fragment, kept, max_rows=150)
 
-        assert sizes.row_bytes > 20_000
+        assert min_rows <= rows <= max_rows
 
     def test_a_row_group_is_read_in_a_bounded_number_of_batches(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

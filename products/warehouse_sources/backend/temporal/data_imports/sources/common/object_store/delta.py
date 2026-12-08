@@ -81,25 +81,46 @@ def _delta_errors(table_name: str) -> Iterator[None]:
         raise
 
 
+def _leaf_count(data_type: pa.DataType) -> int:
+    if isinstance(data_type, pa.ExtensionType):
+        return _leaf_count(data_type.storage_type)
+    if pa.types.is_struct(data_type):
+        return sum(_leaf_count(data_type.field(index).type) for index in range(data_type.num_fields))
+    if pa.types.is_map(data_type):
+        return _leaf_count(data_type.key_type) + _leaf_count(data_type.item_type)
+    if pa.types.is_list(data_type) or pa.types.is_large_list(data_type) or pa.types.is_fixed_size_list(data_type):
+        return _leaf_count(data_type.value_type)
+    return 1
+
+
+def _kept_leaves(metadata: pq.FileMetaData, columns: frozenset[str]) -> list[int]:
+    """The Parquet leaf column indices of the top-level columns the read keeps.
+
+    Parquet joins a nested field's path with dots, and a top-level name can hold dots too, so a path
+    can't tell column "a.b" from field "b" of column "a". The leaves are numbered depth first, so each
+    top-level column owns the next run of them, and the Arrow schema gives the length of each run.
+    """
+    leaves: list[int] = []
+    start = 0
+    for field in metadata.schema.to_arrow_schema():
+        count = _leaf_count(field.type)
+        if field.name in columns:
+            leaves.extend(range(start, start + count))
+        start += count
+    if start != metadata.num_columns:
+        # The Arrow schema doesn't map onto the leaves one to one, so size the file by all of them.
+        return list(range(metadata.num_columns))
+    return leaves
+
+
 @frozen
 class _FooterSizes:
-    # Bytes per row of the widest row group, counting only the columns the read projects.
+    # Bytes per row of the widest row group, counting only the leaves the read keeps.
     row_bytes: float
     largest_row_group_rows: int
 
 
-def _is_kept(path_in_schema: str, columns: frozenset[str]) -> bool:
-    # Parquet joins a nested field's path with dots, and a top-level name can hold dots too, so
-    # "a.b" is either column "a.b" or field "b" of column "a". Either match counts the chunk.
-    return any(path_in_schema == column or path_in_schema.startswith(f"{column}.") for column in columns)
-
-
-def _footer_sizes(fragment: ds.FileFragment, columns: frozenset[str]) -> _FooterSizes:
-    """Sizes from the Parquet footer, which the scan reads and caches anyway."""
-    if not isinstance(fragment, ds.ParquetFileFragment):
-        return _FooterSizes(row_bytes=0.0, largest_row_group_rows=0)
-    fragment.ensure_complete_metadata()
-    metadata = fragment.metadata
+def _footer_sizes(metadata: pq.FileMetaData, leaves: list[int]) -> _FooterSizes:
     row_bytes = 0.0
     largest_row_group_rows = 0
     for index in range(metadata.num_row_groups):
@@ -107,37 +128,45 @@ def _footer_sizes(fragment: ds.FileFragment, columns: frozenset[str]) -> _Footer
         if not row_group.num_rows:
             continue
         largest_row_group_rows = max(largest_row_group_rows, row_group.num_rows)
-        projected_bytes = sum(
-            row_group.column(column).total_uncompressed_size
-            for column in range(row_group.num_columns)
-            if _is_kept(row_group.column(column).path_in_schema, columns)
-        )
-        row_bytes = max(row_bytes, projected_bytes / row_group.num_rows)
+        kept_bytes = sum(row_group.column(leaf).total_uncompressed_size for leaf in leaves)
+        row_bytes = max(row_bytes, kept_bytes / row_group.num_rows)
     return _FooterSizes(row_bytes=row_bytes, largest_row_group_rows=largest_row_group_rows)
 
 
-def _sampled_row_bytes(fragment: ds.FileFragment, columns: frozenset[str]) -> float:
-    """Decoded bytes per row of the file's first rows, over the columns the read keeps.
+def _sampled_row_bytes(fragment: ds.ParquetFileFragment, leaves: list[int]) -> float:
+    """Decoded bytes per row of the file's first rows, over the leaves the read keeps.
 
     The Parquet footer counts a dictionary-encoded value once, but each row decodes to the whole value,
     so only decoded rows show the real width. The rows are decoded one at a time, and the sample stops
     at DELTA_BATCH_BYTES, so a file of very wide rows can't take more than one batch budget here.
     """
-    if not isinstance(fragment, ds.ParquetFileFragment):
+    if not leaves:
         return 0.0
     # Unlike the dataset scanner, this reader decodes one batch at a time instead of a whole row group.
     parquet = pq.ParquetFile(fragment.open(), metadata=fragment.metadata, buffer_size=DELTA_SAMPLE_BUFFER_BYTES)
-    kept = [name for name in parquet.schema_arrow.names if name in columns]
-    if not kept:
-        return 0.0
+    # Leaf indices, because a column name with dots would also select a nested field of that path.
+    batches = parquet.reader.iter_batches(
+        1, row_groups=list(range(parquet.metadata.num_row_groups)), column_indices=leaves, use_threads=False
+    )
     rows = 0
     decoded_bytes = 0
-    for batch in parquet.iter_batches(batch_size=1, columns=kept, use_threads=False):
+    for batch in batches:
         rows += batch.num_rows
         decoded_bytes += batch.nbytes
         if rows >= DELTA_SAMPLE_ROWS or decoded_bytes >= DELTA_BATCH_BYTES:
             break
     return decoded_bytes / rows if rows else 0.0
+
+
+def _file_batch_rows(fragment: ds.FileFragment, columns: frozenset[str], max_rows: int) -> int:
+    """Rows per batch for one data file, so a batch decodes to about DELTA_BATCH_BYTES."""
+    if not isinstance(fragment, ds.ParquetFileFragment):
+        return max_rows
+    fragment.ensure_complete_metadata()
+    leaves = _kept_leaves(fragment.metadata, columns)
+    sizes = _footer_sizes(fragment.metadata, leaves)
+    row_bytes = max(sizes.row_bytes, _sampled_row_bytes(fragment, leaves))
+    return _batch_rows(row_bytes, max_rows, _min_batch_rows(sizes))
 
 
 def _min_batch_rows(sizes: _FooterSizes) -> int:
@@ -189,9 +218,7 @@ class DeltaRead:
             for fragment in fragments if fragments is not None else self.dataset.get_fragments():
                 file_name = fragment.path if with_file_names else None
                 with self._opened(fragment) as opened:
-                    sizes = _footer_sizes(opened, columns)
-                    row_bytes = max(sizes.row_bytes, _sampled_row_bytes(opened, columns))
-                    rows = _batch_rows(row_bytes, batch_rows, _min_batch_rows(sizes))
+                    rows = _file_batch_rows(opened, columns, batch_rows)
                     for batch in self._scanner([opened], rows).to_batches():
                         if batch.num_rows:
                             yielded = True
