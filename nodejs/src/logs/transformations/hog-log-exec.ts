@@ -1,4 +1,4 @@
-import { convertHogToJS } from '@posthog/hogvm'
+import { HogVMException, convertHogToJS } from '@posthog/hogvm'
 
 import type { HogFunctionType } from '~/cdp/types'
 import { sanitizeLogMessage } from '~/cdp/utils'
@@ -359,7 +359,7 @@ export function resolveLogTransformationInputs(
             // A JSON list input is kept as a list rather than compiled to one program, so it isn't refused input either.
             if (Array.isArray(input.bytecode) && input.bytecode[0] !== '_H' && input.bytecode[0] !== '_h') {
                 throw new Error(
-                    `Could not resolve input '${key}': ${new Error("Invalid HogQL bytecode, must start with '_H'")}`
+                    `Could not resolve input '${key}': ${new HogVMException("Invalid HogQL bytecode, must start with '_H'", 'contract')}`
                 )
             }
             if (!Array.isArray(input.bytecode)) {

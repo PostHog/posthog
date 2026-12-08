@@ -270,6 +270,8 @@ describe('hog-function-filtering', () => {
             ['vm_error', { bytecode: ['_H', 1, 999], filter_test_accounts: true }, 'legacy'],
             // The same unknown opcode from a filter compiled against an older runtime is our change.
             ['vm_error', { bytecode: ['_H', 1, 999], bytecode_contract: 'older', filter_test_accounts: true }, 'drift'],
+            // Refused before the VM runs, but still the VM's contract error, so it is not dead-lettered as ours.
+            ['vm_error', { bytecode: ['_X'], filter_test_accounts: true }, 'legacy'],
         ])('reports %s', async (reason, filters, errorClass) => {
             const before = await errorCount(reason)
 

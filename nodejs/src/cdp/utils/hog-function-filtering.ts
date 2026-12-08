@@ -20,7 +20,7 @@ import {
 } from '../types'
 import { currentRuntimeContractHash } from './filter-runtime'
 import { HogErrorClass, classifyHogError } from './hog-error-classification'
-import { HogInputRejectedError, execHog } from './hog-exec'
+import { HogBytecodeHeaderRejectedError, HogInputRejectedError, execHog } from './hog-exec'
 
 // Module-level constants for fixed regex patterns to avoid recompilation
 // These patterns are compiled once at module load and reused for all events
@@ -490,7 +490,10 @@ export async function filterFunctionInstrumented(options: {
         const errorClass = classifyFilterError(error, reason, filters)
         hogFunctionFilterErrors.inc({ caller, type, reason, class: errorClass })
 
-        const alreadyLogged = error instanceof HogInputRejectedError || error instanceof HogVMStateException
+        const alreadyLogged =
+            error instanceof HogInputRejectedError ||
+            error instanceof HogBytecodeHeaderRejectedError ||
+            error instanceof HogVMStateException
         const lastLoggedAt = unexpectedFilterFailureLoggedAt.get(fn.id)
         const logIntervalPassed =
             lastLoggedAt === undefined || Date.now() - lastLoggedAt >= UNEXPECTED_FILTER_FAILURE_LOG_INTERVAL_MS

@@ -1,7 +1,15 @@
 import crypto from 'crypto'
 import { Counter } from 'prom-client'
 
-import { DEFAULT_TIMEOUT_MS, ExecOptions, ExecResult, HogVMStateException, VMState, exec } from '@posthog/hogvm'
+import {
+    DEFAULT_TIMEOUT_MS,
+    ExecOptions,
+    ExecResult,
+    HogVMException,
+    HogVMStateException,
+    VMState,
+    exec,
+} from '@posthog/hogvm'
 
 import { instrumentFn } from '~/common/tracing/tracing-utils'
 import { yieldEventLoopIfNeeded } from '~/common/utils/event-loop-yield'
@@ -56,6 +64,13 @@ const hogVMRejectedInput = new Counter({
  * It keeps the default name, so the error a user sees reads the same as before it was counted.
  */
 export class HogInputRejectedError extends Error {}
+
+// The VM refuses a bad header as a contract error, so this one keeps that kind and name and is classified the same.
+export class HogBytecodeHeaderRejectedError extends HogVMException {
+    constructor() {
+        super("Invalid HogQL bytecode, must start with '_H'", 'contract')
+    }
+}
 
 function describeShape(value: unknown): { inputType: string; inputSize?: number } {
     if (Array.isArray(value)) {
@@ -132,7 +147,7 @@ export function refuseNonArrayBytecode(bytecode: unknown, context: HogExecContex
         }
         // The VM refuses this too, but some callers read its error as "no match" without logging it.
         recordRejection('bytecode_bad_header', bytecode, context)
-        return { error: new HogInputRejectedError("Invalid HogQL bytecode, must start with '_H'"), durationMs: 0 }
+        return { error: new HogBytecodeHeaderRejectedError(), durationMs: 0 }
     }
     if (bytecode !== null && bytecode !== undefined) {
         const vmState = typeof bytecode === 'object' && looksLikeVMState(bytecode)

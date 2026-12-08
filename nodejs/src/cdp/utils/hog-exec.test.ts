@@ -53,7 +53,7 @@ describe('hog-exec', () => {
             { source: 'hog_flow_filter' }
         )
 
-        expect(String(refused.error)).toBe("Error: Invalid HogQL bytecode, must start with '_H'")
+        expect(String(refused.error)).toBe("HogVMException: Invalid HogQL bytecode, must start with '_H'")
         expect(print).not.toHaveBeenCalled()
         expect(await rejectedCount('bytecode_bad_header', 'hog_flow_filter')).toBe(before + 1)
     })
