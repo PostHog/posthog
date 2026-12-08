@@ -115,6 +115,7 @@ import {
     getSelectedNotebookMarkdown,
     getSelectedTextRanges,
     getSelectionClientRect,
+    isCaretOnEdgeLine,
     getSelectionRange,
     inputEventCrossesInlineEditableBoundary,
     isFormattingToolbarFocused,
@@ -246,6 +247,7 @@ import {
     getTableCellRefKey,
     getTableColumnCount,
     getTableEdgeCellPosition,
+    getVerticalTableCellPosition,
     isTableEmpty,
     makeEmptyTableRow,
     normalizeTableRow,
@@ -5073,6 +5075,58 @@ function MarkdownNotebookEditor({
         [moveFocusToAdjacentTableCell]
     )
 
+    // The canvas is the editing host, so a native Up or Down arrow on the first or last line of a
+    // cell moves the caret to the cell that comes before or after it in the DOM, which is the cell
+    // to the left or right. Move to the start or end of the cell text first, then to the cell above
+    // or below, and out of the table from its first or last row.
+    const moveTableCellCaretVerticallyAtCurrentSelection = useCallback(
+        (direction: InsertMenuSelectionDirection): boolean => {
+            const element = getSelectedInlineEditableElementOfType(
+                notebookRef.current,
+                'MarkdownNotebook__table-cell-content'
+            )
+            const position = element ? getTableCellPositionFromElement(element) : null
+            const nodeId = element?.dataset.markdownNotebookNodeId
+            const selection = window.getSelection()
+            if (!element || !position || !nodeId || !selection?.rangeCount || !selection.isCollapsed) {
+                return false
+            }
+            if (!isCaretOnEdgeLine(element, selection.getRangeAt(0), direction === 'previous' ? 'first' : 'last')) {
+                return false
+            }
+
+            const length = getInlineText(htmlElementToInlineNodes(element)).length
+            const edgeOffset = direction === 'previous' ? 0 : length
+            if (getCollapsedSelectionRange(element, nodeId)?.start !== edgeOffset) {
+                restoreSelection(element, edgeOffset, edgeOffset)
+                return true
+            }
+
+            const nodes = documentRef.current.nodes.length ? documentRef.current.nodes : [emptyNodeRef.current]
+            const node = nodes.find(
+                (candidate): candidate is NotebookTableBlockNode =>
+                    candidate.id === nodeId && candidate.type === 'table'
+            )
+            if (!node) {
+                return false
+            }
+            const targetPosition = getVerticalTableCellPosition(node, position, direction)
+            if (!targetPosition) {
+                return moveFocusToAdjacentNode(nodeId, direction, 0)
+            }
+            const targetElement = tableCellRefs.current[getTableCellRefKey(nodeId, targetPosition)]
+            if (!targetElement) {
+                return false
+            }
+            const targetLength = getInlineText(getTableCellAtPosition(node, targetPosition)?.children ?? []).length
+            const targetOffset = direction === 'previous' ? targetLength : 0
+            targetElement.focus()
+            restoreSelection(targetElement, targetOffset, targetOffset)
+            return true
+        },
+        [moveFocusToAdjacentNode]
+    )
+
     const indentCodeBlockAtCurrentSelection = useCallback((): boolean => {
         const element = getSelectedInlineEditableElementOfType(notebookRef.current, 'MarkdownNotebook__code-block')
         const nodeId = element?.dataset.markdownNotebookNodeId
@@ -6839,6 +6893,20 @@ function MarkdownNotebookEditor({
             !event.metaKey &&
             !event.ctrlKey &&
             focusFormattingToolbar()
+        ) {
+            event.preventDefault()
+            event.stopPropagation()
+            return
+        }
+
+        if (
+            mode === 'edit' &&
+            (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+            !event.shiftKey &&
+            !event.altKey &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            moveTableCellCaretVerticallyAtCurrentSelection(event.key === 'ArrowUp' ? 'previous' : 'next')
         ) {
             event.preventDefault()
             event.stopPropagation()

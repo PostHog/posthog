@@ -17,10 +17,11 @@ import { IconMinus, IconPlus, IconTrash } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { shouldUseMarkdownPaste } from './documentModel'
-import { getInlineLinkPasteResult, getSelectionRange, restoreSelection } from './domSelection'
+import { getInlineLinkPasteResult, getSelectionRange, getTextOffset, restoreSelection } from './domSelection'
 import { RestoreSelectionRequest, TableCellPosition, TextSelectionPointerStartEvent } from './editorTypes'
 import { splitInlineNodesAt } from './inlineContent'
 import { htmlElementToInlineNodes, inlineNodesToHtml, parseMarkdownNotebook } from './markdown'
+import { caretAtPoint } from './notebookTextSelection'
 import { getTableColumnCount, makeEmptyTableRow, normalizeTableRow } from './tableModel'
 import { NotebookBlockNode, NotebookInlineNode, NotebookMode, NotebookTableBlockNode, NotebookTableCell } from './types'
 import { getInlineText, normalizeInlineNodes } from './utils'
@@ -850,7 +851,18 @@ export function EditableTableCellContent({
                 const element = event.currentTarget
                 element.focus()
                 const length = getInlineText(htmlElementToInlineNodes(element)).length
-                restoreSelection(element, event.detail >= 2 ? 0 : length, length)
+                if (event.detail >= 2) {
+                    restoreSelection(element, 0, length)
+                } else {
+                    // Put the caret where the pointer is. A click outside the cell text, for example on
+                    // the cell padding, puts the caret at the end of the cell.
+                    const caret = caretAtPoint(document, event.clientX, event.clientY)
+                    const offset =
+                        caret && element.contains(caret.startContainer)
+                            ? getTextOffset(element, caret.startContainer, caret.startOffset)
+                            : length
+                    restoreSelection(element, offset, offset)
+                }
                 handleSelectionChange()
             }}
             onDoubleClick={(event) => {

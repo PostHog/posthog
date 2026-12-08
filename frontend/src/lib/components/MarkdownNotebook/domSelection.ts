@@ -107,6 +107,18 @@ export function getSelectionClientRect(range: Range): DOMRect | null {
     return typeof range.getClientRects === 'function' ? (range.getClientRects()[0] ?? null) : null
 }
 
+export function isCaretOnEdgeLine(element: HTMLElement, caret: Range, edge: 'first' | 'last'): boolean {
+    const edgeRange = document.createRange()
+    edgeRange.selectNodeContents(element)
+    edgeRange.collapse(edge === 'first')
+    const caretRect = getSelectionClientRect(caret)
+    const edgeRect = getSelectionClientRect(edgeRange)
+    if (!caretRect || !edgeRect) {
+        return true
+    }
+    return Math.abs(caretRect.top - edgeRect.top) < getElementLineHeight(element) / 2
+}
+
 export function getCollapsedSelectionRange(element: HTMLElement, nodeId: string): NotebookTextSelectionRange | null {
     const range = getSelectionRange(element, nodeId)
     if (!range) {

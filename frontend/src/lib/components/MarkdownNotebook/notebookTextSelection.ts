@@ -4,7 +4,7 @@ function elementForNode(node: Node): Element | null {
     return node instanceof Element ? node : node.parentElement
 }
 
-function caretAtPoint(document: Document, x: number, y: number): Range | null {
+export function caretAtPoint(document: Document, x: number, y: number): Range | null {
     const caretDocument = document as Document & {
         caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
         caretRangeFromPoint?: (x: number, y: number) => Range | null
