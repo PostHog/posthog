@@ -18,6 +18,6 @@ def set_resource_access_rule(
         resource=resource,
         resource_id=None,
         organization_member_id=organization_member_id,
-        role_id=None,
+        role=None,
         defaults={"access_level": access_level},
     )

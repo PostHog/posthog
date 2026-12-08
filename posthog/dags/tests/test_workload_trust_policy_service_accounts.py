@@ -193,4 +193,5 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
 
         policy.refresh_from_db()
         assert policy.enabled == (case != "policy_disabled")
+        assert policy.service_account is not None
         assert not policy.service_account.is_active

@@ -147,18 +147,23 @@ class TerraformManagedProject(Exception):
     pass
 
 
-def _link_policy(policy_id: str) -> tuple[bool, bool]:
-    """Returns whether the policy was linked, and whether it needed explicit access rules."""
+@frozen
+class _LinkOutcome:
+    linked: bool
+    granted_access: bool
+
+
+def _link_policy(team_id: int, policy_id: str) -> _LinkOutcome:
     with transaction.atomic():
         policy = (
             WorkloadTrustPolicy.objects.unscoped()
             .select_for_update(of=("self",))
             .select_related("team__organization")
-            .get(pk=policy_id)
+            .get(pk=policy_id, team_id=team_id)
         )
         # Another run, or an admin in the settings page, may have set one since the policy was listed.
         if policy.service_account_id is not None:
-            return False, False
+            return _LinkOutcome(linked=False, granted_access=False)
 
         grants = _grants_needed(policy.team_id, policy.team.organization, policy.scopes)
         # Only the Terraform account may write rules on a project Terraform manages, so those rules go in
@@ -181,7 +186,7 @@ def _link_policy(policy_id: str) -> tuple[bool, bool]:
             membership.user.is_active = False
             membership.user.save(update_fields=["is_active"])
         policy.save(update_fields=update_fields)
-        return True, bool(grants)
+        return _LinkOutcome(linked=True, granted_access=bool(grants))
 
 
 def backfill_policy_service_accounts(
@@ -202,15 +207,15 @@ def backfill_policy_service_accounts(
             linked.append(policy_id)
             continue
         try:
-            was_linked, granted = _link_policy(policy_id)
+            outcome = _link_policy(policy.team_id, policy_id)
         except Exception as error:
             # One broken policy must not stop the rest. The caller fails the run after the loop.
             failed[policy_id] = f"{type(error).__name__}: {error}"
             log(f"Failed to link policy {policy_id}: {failed[policy_id]}")
             continue
-        if was_linked:
+        if outcome.linked:
             linked.append(policy_id)
             log(f"Created service account {name!r} for policy {policy_id} in team {policy.team_id}")
-        if granted:
+        if outcome.granted_access:
             granted_access.append(policy_id)
     return PolicyServiceAccountBackfillResult(linked=tuple(linked), granted_access=tuple(granted_access), failed=failed)
