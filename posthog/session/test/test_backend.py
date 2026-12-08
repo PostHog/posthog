@@ -1,6 +1,8 @@
 import uuid
 from datetime import timedelta
 from importlib import import_module
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import cast
 
 from posthog.test.base import BaseTest, NonAtomicBaseTest
@@ -192,6 +194,18 @@ class TestSessionStore(BaseTest):
             set(Session.objects.values_list("session_key", flat=True)), {hashed_session_key(k) for k in cookie_keys}
         )
         self.assertEqual(self.engine.SessionStore(session_key=cookie_keys[0])["marker"], "legacy")
+
+    def test_hash_session_keys_command_writes_the_public_id_of_each_row_before_and_after(self):
+        cookie_key = self._legacy_row()
+        old_id = session_public_id(cookie_key)
+
+        with TemporaryDirectory() as directory:
+            id_map = Path(directory) / "ids.csv"
+            call_command("hash_session_keys", id_map=id_map)
+            rows = id_map.read_text().splitlines()
+
+        new_id = session_public_id(Session.objects.get().session_key)
+        self.assertEqual(rows, ["user_id,old_public_id,new_public_id", f",{old_id},{new_id}"])
 
     def test_public_id_of_a_row_from_before_the_digest_is_unchanged(self):
         cookie_key = self._legacy_row()

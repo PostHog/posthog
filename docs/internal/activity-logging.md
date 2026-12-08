@@ -329,7 +329,7 @@ Unlike `client`, they are evidence of which credential made a change.
 - A partner OAuth class declares `oauth` and passes the token's application id and `impersonated_by_id` to the recorder, as the main OAuth path does, so its rows read the same.
 
 To match a row to a session, compare `credential_id` with `session_public_id(row.session_key)` from `posthog/session/activity.py`, where `row` is the session's `django_session` row.
-`manage.py hash_session_keys` changes that column value once for a row from before key digests, and the id of that session changes with it.
+`manage.py hash_session_keys` changes that column value once for a row from before key digests, and the id of that session changes with it. Run the command with `--id-map <file>` to get a CSV of each session's id before and after.
 The login sessions API (`/api/users/@me/login_sessions/`) returns the same id and revokes a session by it.
 
 ## Product models on a separate database
