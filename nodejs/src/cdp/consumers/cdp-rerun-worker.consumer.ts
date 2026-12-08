@@ -2,6 +2,7 @@ import { ClickHouseClient, createClient as createClickHouseClient } from '@click
 import https from 'https'
 import { Counter } from 'prom-client'
 
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
@@ -98,6 +99,7 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
 
         this.paginator = new RerunPaginatorService(
             this.clickhouseClient,
+            ClickHouseCredential.fromConfig(this.config, { logPrefix: '[CdpRerunWorker]' }),
             this.hogFunctionManager,
             this.hogFlowManager,
             this.invocationResultsService.invocationResultsRowsService,
