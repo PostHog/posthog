@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import importlib
 import subprocess
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from unittest import mock
 
 from django.conf import settings
 
+from posthog.settings import data_warehouse
 from posthog.settings.connector_gateway_env import STORE_DEFAULTS, is_store_variable, set_environment_defaults
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -20,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
         ("DATABASE_URL", True),
         ("POSTHOG_POSTGRES_HOST", True),
         ("PGPASSWORD", True),
+        ("PGDATABASE", True),
         ("POSTHOG_DB_PASSWORD", True),
         ("REDIS_URL", True),
         ("FLAGS_REDIS_URL", True),
@@ -76,6 +79,26 @@ def test_set_environment_defaults_generates_a_secret_key_when_none_is_set() -> N
 # The GeoIP and hog function template hooks skip their work only in the worker.
 def test_default_settings_are_not_the_worker() -> None:
     assert settings.CONNECTOR_GATEWAY_WORKER is False
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("", []),
+        ("   ", []),
+        (",", []),
+        ("new-key", ["new-key"]),
+        ("new-key, old-key", ["new-key", "old-key"]),
+        ("new-key,", ["new-key"]),
+        (" , new-key , , old-key ,", ["new-key", "old-key"]),
+    ],
+)
+def test_connector_gateway_jwt_secrets_drop_blank_keys(value: str, expected: list[str]) -> None:
+    try:
+        with mock.patch.dict(os.environ, {"CONNECTOR_GATEWAY_JWT_SECRETS": value}):
+            assert importlib.reload(data_warehouse).CONNECTOR_GATEWAY_JWT_SECRETS == expected
+    finally:
+        importlib.reload(data_warehouse)
 
 
 # Runs in a fresh interpreter, because `django.setup()` runs once per process and the test process already ran it

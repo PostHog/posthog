@@ -32,7 +32,16 @@ _STORE_NAME_PARTS = (
     "SNUFFLE",
 )
 _STORE_NAMES = frozenset(
-    {"PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "POSTHOG_DB_NAME", "POSTHOG_DB_USER", "POSTHOG_DB_PASSWORD"}
+    {
+        "PGHOST",
+        "PGPORT",
+        "PGUSER",
+        "PGPASSWORD",
+        "PGDATABASE",
+        "POSTHOG_DB_NAME",
+        "POSTHOG_DB_USER",
+        "POSTHOG_DB_PASSWORD",
+    }
 )
 
 STORE_DEFAULTS = {
