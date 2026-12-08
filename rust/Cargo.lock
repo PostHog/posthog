@@ -2270,6 +2270,7 @@ dependencies = [
  "common-continuous-profiling",
  "common-ingestion-warnings",
  "common-kafka",
+ "common-metrics",
  "common-redis",
  "common-types",
  "envconfig",
