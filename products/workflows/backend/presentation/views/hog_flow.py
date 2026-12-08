@@ -3,11 +3,11 @@ import json
 import uuid as uuid_mod
 import hashlib
 import dataclasses
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime, timedelta
 from time import monotonic
-from typing import Any, Final, NamedTuple, Optional, TypeVar, cast
+from typing import Any, Final, Literal, NamedTuple, Optional, TypeVar, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -78,6 +78,7 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_service_auth,
+    scopes_caller_lacks,
 )
 from posthog.ph_client import feature_enabled_or_false
 from posthog.plugins.plugin_server_api import (
@@ -1512,86 +1513,124 @@ def _live_run_scout_notes_by_action(instance: WorkflowEditState) -> dict[str, st
     return result
 
 
-def _task_steps_by_action(actions: Any) -> dict[str, dict[str, Any]]:
-    """The input values of each "Create AI task" step, keyed by action id. Only a `function` step runs its
-    template, so a task config parked on another step type is no task step until its type changes."""
-    result: dict[str, dict[str, Any]] = {}
+_TASK_STEP_TYPES: Final = frozenset({"function", *STEP_TYPE_TEMPLATE_IDS})
+_ACTIONS_THAT_WRITE_NO_WORKFLOW: Final = frozenset({"invocations", "proposals"})
+
+TaskStepInputs = dict[str, tuple[Any, Any]]
+
+
+def _task_steps_by_action(actions: Any) -> dict[str, TaskStepInputs]:
+    result: dict[str, TaskStepInputs] = {}
     for step in actions if isinstance(actions, list) else []:
-        config = step.get("config") if isinstance(step, dict) else None
-        if not isinstance(config, dict) or step.get("type") != "function":
+        if not isinstance(step, dict) or step.get("type") not in _TASK_STEP_TYPES:
             continue
-        if config.get("template_id") != _CREATE_TASK_TEMPLATE_ID:
+        config = step.get("config")
+        if not isinstance(config, dict) or config.get("template_id") != _CREATE_TASK_TEMPLATE_ID:
             continue
-        inputs = config.get("inputs") if isinstance(config.get("inputs"), dict) else {}
+        inputs = config.get("inputs")
         result[str(step.get("id"))] = {
-            key: entry.get("value") if isinstance(entry, dict) else entry for key, entry in inputs.items()
+            key: (entry.get("value"), entry.get("templating") or "hog") if isinstance(entry, dict) else (entry, "hog")
+            for key, entry in (inputs.items() if isinstance(inputs, dict) else ())
         }
     return result
 
 
-def _output_mappings(value: Any) -> list[Any]:
-    # Older rows store a bare key string, which validation now coerces to {"key": ...}.
-    entries = value if isinstance(value, list) else [value] if value else []
-    return [{"key": entry} if isinstance(entry, str) else entry for entry in entries]
+def _output_variable_entry(entry: Any) -> dict | None:
+    if isinstance(entry, str) and entry:
+        return {"key": entry}
+    if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
+        return entry
+    return None
+
+
+def _output_writes(value: Any) -> list[tuple[str, Any, bool]]:
+    entries = [_output_variable_entry(entry) for entry in (value if isinstance(value, list) else [value])]
+    return [(entry["key"], entry.get("result_path"), bool(entry.get("spread"))) for entry in entries if entry]
+
+
+def _reads_variable(inputs: TaskStepInputs, key: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(key)}(?!\w)", json.dumps(inputs, default=str)) is not None
 
 
 def _variable_definitions(variables: Any) -> list[Any]:
-    # Validation stores defaults as strings, and older rows can hold numbers.
     return [
-        {key: None if value is None else str(value) for key, value in variable.items()}
+        {**variable, "default": str(variable["default"]) if variable.get("default") else None}
         if isinstance(variable, dict)
         else variable
-        for variable in variables or []
+        for variable in (variables if isinstance(variables, list) else [])
     ]
 
 
-def _changed_task_step_field(actions: Any, variables: Any, live: WorkflowEditState | None) -> str | None:
-    """The field of a save that changes what a "Create AI task" step sends its agent, compared with the live
-    workflow, or None. The prompt can read workflow variables, and the step's output fields come from output
-    variables and their descriptions. `variables` is None when the save keeps the stored ones."""
+def _task_step_change(
+    actions: Any, variables: Any, live: WorkflowEditState | None
+) -> tuple[str, dict[str, TaskStepInputs]] | None:
     task_steps = _task_steps_by_action(actions)
     if not task_steps:
         return None
     live_actions = live.actions if live and isinstance(live.actions, list) else []
     live_task_steps = _task_steps_by_action(live_actions)
-    live_outputs = {step.get("id"): step.get("output_variable") for step in live_actions if isinstance(step, dict)}
-    if any(live_task_steps.get(step_id) != inputs for step_id, inputs in task_steps.items()) or any(
-        isinstance(step, dict)
-        and _output_mappings(step.get("output_variable")) != _output_mappings(live_outputs.get(step.get("id")))
-        for step in actions
-    ):
-        return "actions"
+    live_writes = {
+        str(step.get("id")): _output_writes(step.get("output_variable"))
+        for step in live_actions
+        if isinstance(step, dict)
+    }
+    affected: set[str] = set()
+    for step in actions:
+        if not isinstance(step, dict):
+            continue
+        step_id = str(step.get("id"))
+        writes = _output_writes(step.get("output_variable"))
+        stored_writes = live_writes.get(step_id, [])
+        if step_id in task_steps:
+            if task_steps[step_id] != live_task_steps.get(step_id) or writes != stored_writes:
+                affected.add(step_id)
+            continue
+        changed = [write for write in writes if write not in stored_writes] + [
+            write for write in stored_writes if write not in writes
+        ]
+        affected.update(
+            task_id
+            for task_id, inputs in task_steps.items()
+            if any(spread or _reads_variable(inputs, key) for key, _, spread in changed)
+        )
+    if affected:
+        return "actions", {step_id: task_steps[step_id] for step_id in affected}
     if variables is not None and _variable_definitions(variables) != _variable_definitions(
         live.variables if live else None
     ):
-        return "variables"
+        return "variables", task_steps
     return None
 
 
-def _task_step_authority_error(request: Request | None, owner_id: int | None, actions: Any) -> str | None:
-    """Why the caller may not change what a "Create AI task" step runs, or None. The task runs as the workflow's
-    creator with the PostHog access the step picks, so only the creator may change it, and a key they use needs
-    task:write and that access too. Outside a request (internal re-saves) nothing new is being authored."""
+def _task_step_authority_error(
+    request: Request | None, owner_id: int | None, task_steps: Iterable[TaskStepInputs]
+) -> str | None:
     if request is None:
         return None
     user = getattr(request, "user", None)
     if owner_id is None or isinstance(user, SyntheticUser) or getattr(user, "id", None) != owner_id:
         return (
-            "Only the workflow's creator can add or change a Create AI task step or the variables it reads, "
+            "Only the workflow's creator can change a Create AI task step or this workflow's variables, "
             "because the task runs as them. Ask them to make this change."
         )
-    scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
-    if scopes is None or "*" in scopes:
-        return None
-    access = (
-        "full"
-        if any(inputs.get("posthog_mcp_scopes") == "full" for inputs in _task_steps_by_action(actions).values())
-        else "read_only"
+    access: Literal["read_only", "full"] = (
+        "read_only"
+        if all(inputs.get("posthog_mcp_scopes", (None, None))[0] in (None, "", "read_only") for inputs in task_steps)
+        else "full"
     )
-    missing = scopes_not_covered(scopes, ["task:write", *resolve_scopes(access, include_internal_scopes=False)])
+    missing = scopes_caller_lacks(request, ["task:write", *resolve_scopes(access, include_internal_scopes=False)])
     if missing:
         return f"Adding or changing a Create AI task step needs a key with the {missing[0]} scope."
     return None
+
+
+def _workflow_owner_id(instance: WorkflowEditState | None, request: Request | None) -> int | None:
+    owner = instance.created_by if instance else None
+    if owner is None:
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            owner = user
+    return owner.id if owner else None
 
 
 def _event_config_has_event_or_action(event_config: dict) -> bool:
@@ -2213,10 +2252,8 @@ class HogFlowActionSerializer(serializers.Serializer):
             return value
 
         def coerce(entry: Any) -> dict:
-            if isinstance(entry, str) and entry:
-                return {"key": entry}
-            if isinstance(entry, dict) and isinstance(entry.get("key"), str) and entry["key"]:
-                return entry
+            if coerced := _output_variable_entry(entry):
+                return coerced
             raise serializers.ValidationError(
                 "output_variable must be an object with a non-empty string 'key' (or a list of those); "
                 "a bare string is accepted as the key."
@@ -4552,7 +4589,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         request = self.context.get("request")
         return bool(request is not None and getattr(request, "data", None) and request.data.get("stage_draft"))
 
-    def to_internal_value(self, data):
+    def to_internal_value(self, data: Any) -> Any:
         # When used as a nested field (the `configuration` override on test invocations) DRF never
         # binds `self.instance`, so fall back to the flow passed in via context so recovery still works.
         instance = cast(Optional[WorkflowEditState], self.instance) or self.context.get("instance")
@@ -4560,13 +4597,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         # Who a "Create AI task" step runs as: the existing creator for an update, or the
         # requesting user for a brand-new flow (matches the `created_by` a create() actually
         # writes). None outside a request (internal re-saves), where the skills check is skipped.
-        owner = instance.created_by if instance else None
-        if owner is None:
-            request = self.context.get("request")
-            user = getattr(request, "user", None)
-            if user is not None and getattr(user, "is_authenticated", False):
-                owner = user
-        self.context["workflow_owner_id"] = owner.id if owner else None
+        self.context["workflow_owner_id"] = _workflow_owner_id(instance, self.context.get("request"))
 
         # Wait conditions the live flow already carries, so per-action validation can tell a newly
         # introduced clock condition from one we have been storing all along. Seeded here because
@@ -4857,7 +4888,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError("A code send key's workflow is made by its first send.")
         return value
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         instance = cast(Optional[WorkflowEditState], self.instance)
         is_draft = self.context.get("is_draft")
 
@@ -4889,14 +4920,17 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             {"actions": submitted_actions, "conversion": data.get("conversion")},
             {"actions": stored.actions, "conversion": stored.conversion} if stored else None,
         )
-        # Disabling the workflow, removing the step, or editing other steps keeps working for every editor.
-        changed_field = _changed_task_step_field(actions, data.get("variables"), stored)
-        if changed_field and (
-            error := _task_step_authority_error(
-                self.context.get("request"), self.context.get("workflow_owner_id"), actions
+        task_change = _task_step_change(actions, data.get("variables"), stored)
+        if (
+            task_change
+            and getattr(self.context.get("view"), "action", None) not in _ACTIONS_THAT_WRITE_NO_WORKFLOW
+            and (
+                task_error := _task_step_authority_error(
+                    self.context.get("request"), self.context.get("workflow_owner_id"), task_change[1].values()
+                )
             )
         ):
-            raise serializers.ValidationError({changed_field: error})
+            raise serializers.ValidationError({task_change[0]: task_error})
         if (
             instance is not None
             and "email_sending_rate_limit" in data
@@ -8284,11 +8318,18 @@ class HogFlowViewSet(
             if hog_flow is None:
                 self._require_project_wide_editor_access_to_test_unsaved_workflows()
             self._require_replay_vision_caller_access(request, actions)
-            # A staged draft skips the save checks when a revision restore or an approved suggestion wrote it.
-            owner_id = hog_flow.created_by.id if hog_flow and hog_flow.created_by else cast(User, request.user).id
-            changed_field = _changed_task_step_field(actions, configuration.get("variables"), hog_flow)
-            if changed_field and (error := _task_step_authority_error(request, owner_id, actions)):
-                raise exceptions.ValidationError({changed_field: error})
+            task_change = _task_step_change(actions, configuration.get("variables"), hog_flow)
+            tested_task = task_change[1].get(payload.get("current_action_id") or "") if task_change else None
+            if (
+                task_change
+                and tested_task is not None
+                and (
+                    task_error := _task_step_authority_error(
+                        request, _workflow_owner_id(hog_flow, request), [tested_task]
+                    )
+                )
+            ):
+                raise exceptions.ValidationError({task_change[0]: task_error})
             step_ids = [
                 step_id for step_id in _test_sender_step_ids(actions) if step_id == payload.get("current_action_id")
             ]
