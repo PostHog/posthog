@@ -77,9 +77,10 @@ def slack_request(
 def _is_slack_web_api_path(path: str) -> bool:
     """Whether a slack.com path could reach the Web API at ``/api``, or is too ambiguous to tell.
 
-    A file download sends the bot token, so it must never reach a Web API method. requests removes dot segments before it decodes ``%2E``, and a server can read
-    ``//``, letter case, ``%2F`` or a ``;`` suffix differently than this code. So those forms are refused
-    instead of normalized.
+    A file download sends the bot token, so it must never reach a Web API method. requests removes dot
+    segments before it decodes ``%2E``, and a server can read ``//``, letter case, ``%2F``, a ``;``
+    suffix or a percent-escape in the first segment differently than this code. So those forms are
+    refused instead of normalized. Slack file paths start with a plain segment such as ``files-pri``.
     """
     lowered = path.lower()
     if "%2f" in lowered or "%5c" in lowered:
@@ -89,7 +90,8 @@ def _is_slack_web_api_path(path: str) -> bool:
         return True
     if not segments:
         return False
-    return segments[0] == "api" or segments[0].startswith("api;")
+    first = segments[0]
+    return first == "api" or first.startswith("api;") or "%" in first
 
 
 def _prepared_slack_file_url(url: str) -> str | None:

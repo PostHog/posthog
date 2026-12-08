@@ -141,6 +141,7 @@ def test_slack_file_request_follows_redirects_only_to_slack_file_hosts(
         pytest.param("https://slack.com/files/%2E%2E/api/conversations.history", id="encoded_dot_segment"),
         pytest.param("https://slack.com/files%2F..%2Fapi/conversations.history", id="encoded_slash"),
         pytest.param("https://slack.com/api;x/conversations.history", id="web_api_with_params"),
+        pytest.param("https://slack.com/api%3Bx/conversations.history", id="web_api_with_encoded_params"),
     ],
 )
 def test_slack_file_request_refuses_a_url_that_is_not_a_slack_file(url: str) -> None:
