@@ -40,7 +40,6 @@ from products.warehouse_sources.backend.connector_gateway.cdc_args import (
 from products.warehouse_sources.backend.connector_gateway.client import PLAINTEXT_SCHEME, get_client
 from products.warehouse_sources.backend.connector_gateway.contract import (
     ACTIONS,
-    CUSTOM_SOURCE_TYPE,
     AccountKind,
     ActionArgs,
     ActionResult,
@@ -126,7 +125,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.reg
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.custom.preview_result import PreviewResult
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.custom import CustomSourceConfig
-from products.warehouse_sources.backend.types import SourceKey
+from products.warehouse_sources.backend.types import ExternalDataSourceType, SourceKey
 
 logger = structlog.get_logger(__name__)
 
@@ -134,7 +133,7 @@ CONNECTOR_GATEWAY_FLAG = "connector-gateway-web"
 # The actions that are not idempotent (`ACTIONS[action].idempotent` is False) need this flag as well.
 CONNECTOR_GATEWAY_MUTATIONS_FLAG = "connector-gateway-web-mutations"
 
-# The job input fields that hold the OAuth2 secrets of a Custom source, or the id of their database row.
+# The fields of a Custom source config that hold its inline OAuth2 secrets, or the id of their database row.
 _CUSTOM_OAUTH2_INPUTS = ("auth_oauth2_integration_id", "auth_oauth2_client_secret", "auth_oauth2_refresh_token")
 
 # A worker that is full, shuts down, crashes or hits a limit did not finish the call, and neither did a call
@@ -388,6 +387,15 @@ class RemoteExecutor:
             # The in-process call raises the same `ValueError` for a call that misses its arguments.
             return self._local.list_accounts(
                 source_type, team_id, kind=kind, integration_id=integration_id, search=search, config=config
+            )
+        local_reason = _must_run_locally(action, source_type, None)
+        if local_reason is not None:
+            return self._run_locally(
+                action,
+                local_reason,
+                lambda: self._local.list_accounts(
+                    source_type, team_id, kind=kind, integration_id=integration_id, search=search
+                ),
             )
         # An OAuth listing reads only the integration, so the request carries that row and no source config.
         team = self._team(team_id)
@@ -686,11 +694,10 @@ class RemoteExecutor:
     ) -> T:
         if not ACTIONS[action].idempotent and not self._run_mutations_remotely:
             return self._run_locally(action, "mutations_off", local)
-        if _uses_aws_role(config):
-            return self._run_locally(action, "aws_role", local)
+        local_reason = _must_run_locally(action, source_type, config)
+        if local_reason is not None:
+            return self._run_locally(action, local_reason, local)
         job_inputs = SourceRegistry.get_source(source_type).serialize_config(config)
-        if str(source_type) == CUSTOM_SOURCE_TYPE and any(job_inputs.get(name) for name in _CUSTOM_OAUTH2_INPUTS):
-            return self._run_locally(action, "custom_oauth2", local)
         team = self._team(team_id)
         resolved = resolve_config(team, source_type, job_inputs, action=action, api_version=api_version)
         return decode(
@@ -792,9 +799,27 @@ def _existing_source_id(target: CDCTarget) -> str:
     return target.source_id
 
 
-def _uses_aws_role(config: Config) -> bool:
+def _must_run_locally(action: ConnectorAction, source_type: SourceKey, config: Config | None) -> str | None:
+    """Why this call must run in this process even with the gateway on, or None when the gateway can run it.
+
+    The worker has no database, no AWS role and no GitHub app, so it cannot serve these calls safely yet.
+    """
+    if action == ConnectorAction.SOURCE_LIST_ACCOUNTS and source_type == ExternalDataSourceType.GITHUB:
+        # The repository picker reads repositories that Django caches, through the GitHub app.
+        return "github_accounts"
+    if action == ConnectorAction.SOURCE_VALIDATE and source_type == ExternalDataSourceType.PARDOT:
+        # The Pardot credential check refreshes its token in another way than the worker's snapshot refresh.
+        return "pardot_validate"
     aws_auth = getattr(config, "aws_auth", None)
-    return aws_auth is not None and getattr(aws_auth, "selection", None) == "role"
+    if aws_auth is not None and getattr(aws_auth, "selection", None) == "role":
+        # Assuming the customer's role needs Django's own AWS credentials.
+        return "aws_role"
+    if source_type == ExternalDataSourceType.CUSTOM and any(
+        getattr(config, name, None) for name in _CUSTOM_OAUTH2_INPUTS
+    ):
+        # The Custom source adopts inline OAuth2 secrets and rotates them in a database row.
+        return "custom_oauth2"
+    return None
 
 
 def _refreshable_ids(ids: Collection[int | str]) -> list[int] | None:

@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -668,6 +669,67 @@ class TestRemoteExecutorParity(BaseTest):
             RemoteExecutor(run_mutations_remotely=False).discover_schemas(SOURCE_TYPE, CONFIG, self.team.pk)
 
         assert server.headers == [{"x-connector-idempotent": "true", "x-connector-deadline-ms": "90000"}]
+
+    @parameterized.expand(
+        [
+            (
+                "github_repository_picker",
+                "list_accounts",
+                lambda executor, team_id: executor.list_accounts(
+                    ExternalDataSourceType.GITHUB, team_id, kind="oauth", integration_id=1
+                ),
+            ),
+            (
+                "aws_iam_role",
+                "discover_schemas",
+                lambda executor, team_id: executor.discover_schemas(
+                    ExternalDataSourceType.AMAZONCLOUDWATCH,
+                    SimpleNamespace(aws_auth=SimpleNamespace(selection="role", aws_integration_id=5)),
+                    team_id,
+                ),
+            ),
+            (
+                "pardot_validate",
+                "validate",
+                lambda executor, team_id: executor.validate(ExternalDataSourceType.PARDOT, SimpleNamespace(), team_id),
+            ),
+            (
+                "custom_inline_client_secret",
+                "validate",
+                lambda executor, team_id: executor.validate(
+                    ExternalDataSourceType.CUSTOM, SimpleNamespace(auth_oauth2_client_secret="cs_fake"), team_id
+                ),
+            ),
+            (
+                "custom_inline_refresh_token",
+                "preview_resource",
+                lambda executor, team_id: executor.preview_resource(
+                    ExternalDataSourceType.CUSTOM,
+                    SimpleNamespace(auth_oauth2_refresh_token="rt_fake"),
+                    team_id,
+                    "orders",
+                ),
+            ),
+            (
+                "custom_oauth2_integration",
+                "discover_schemas",
+                lambda executor, team_id: executor.discover_schemas(
+                    ExternalDataSourceType.CUSTOM, SimpleNamespace(auth_oauth2_integration_id="row-1"), team_id
+                ),
+            ),
+        ]
+    )
+    def test_a_call_the_worker_cannot_serve_runs_in_process_and_never_reaches_the_gateway(
+        self, _name: str, method: str, call: Callable[[Any, int], Any]
+    ) -> None:
+        in_process = object()
+        handlers: dict[ConnectorAction, Handler] = dict.fromkeys(ConnectorAction, _reference_handler)
+
+        with _gateway(handlers) as server, patch.object(LocalExecutor, method, return_value=in_process):
+            result = call(RemoteExecutor(run_mutations_remotely=True), self.team.pk)
+
+        assert result is in_process
+        assert server.headers == []
 
     @parameterized.expand(
         [
