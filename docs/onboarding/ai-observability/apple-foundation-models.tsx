@@ -118,8 +118,10 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                         {dedent`
                             \`postHog:\` works with each of Apple's initializers: instructions as \`Instructions\` or a
                             \`String\`, instructions built in a closure (the PostHog options come before the closure), or a
-                            saved \`Transcript\`. When you continue a saved transcript, its earlier turns aren't captured
-                            again.
+                            saved \`Transcript\`. When you continue a saved transcript, its earlier turns don't produce
+                            events of their own. With privacy mode off, though, each turn's \`$ai_input\` holds the whole
+                            conversation the model sees, so the next turn sends the saved history too. Turn privacy mode
+                            on, or start a fresh session, if that history shouldn't be sent.
 
                             Each turn – from a prompt to the model's answer – is captured as an \`$ai_generation\` event
                             with its tokens (across every model call in a tool loop, including cached and reasoning
@@ -135,7 +137,8 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
 
                             If you call \`reset()\` or \`optOut()\` while a turn is running, that turn's events aren't
                             sent, so they can't be attributed to the wrong user. If an anonymous user logs in with
-                            \`identify()\` mid-turn, the turn is still sent, under their identified user.
+                            \`identify()\` mid-turn, the turn is still sent, under their identified user. Calling
+                            \`optOut()\` and then \`optIn()\` within the same turn isn't noticed, so that turn is sent.
 
                             Wait for a response to finish before sending the next prompt. Foundation Models rejects a
                             prompt sent while the session is still responding, and that rejected prompt isn't captured.
@@ -253,8 +256,8 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                             can contain the prompt: a Swift error by its type and case, such as
                             \`GenerationError.exceededContextWindowSize\`, and an \`NSError\` – for example when the model
                             fails to load – by its domain and code plus those of its innermost underlying error. Token
-                            counts, latency, and tool names and definitions are still sent – tool definitions come from
-                            your app's code, not from your users.
+                            counts, latency, and tool names and definitions (\`$ai_tools\`) are still sent. Keep user data
+                            out of tool descriptions and argument schemas, or remove \`$ai_tools\` in \`beforeSend\`.
                         `}
                     </Markdown>
                     <CodeBlock
