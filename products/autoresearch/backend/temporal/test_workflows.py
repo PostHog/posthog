@@ -278,6 +278,34 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
     @parameterized.expand([("inference",), ("validation",)])
     @patch("products.autoresearch.backend.temporal.workflows.run_online_validation_for_pipeline", return_value=[])
     @patch("products.autoresearch.backend.temporal.workflows.run_inference_for_pipeline")
+    def test_scoring_and_validation_run_with_ai_data_processing_off(
+        self, step: str, mock_inference: MagicMock, mock_validation: MagicMock
+    ) -> None:
+        self.organization.is_ai_data_processing_approved = False
+        self.organization.save()
+        pipeline = self._create_pipeline()
+
+        result: RunInferenceResult | RunValidationResult
+        env = ActivityEnvironment()
+        if step == "inference":
+            AutoresearchModel.objects.create(
+                pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION, model_recipe={"stub": True}, recipe_hash="abc"
+            )
+            mock_inference.return_value = MagicMock(pk="run-1", rows_scored=0, status="completed", error="")
+            result = env.run(
+                activity_run_inference,
+                RunInferenceInput(pipeline_id=str(pipeline.id), team_id=self.team.id, prediction_date="2026-09-11"),
+            )
+        else:
+            result = env.run(
+                activity_run_validation, RunValidationInput(pipeline_id=str(pipeline.id), team_id=self.team.id)
+            )
+
+        assert result.status == "completed"
+
+    @parameterized.expand([("inference",), ("validation",)])
+    @patch("products.autoresearch.backend.temporal.workflows.run_online_validation_for_pipeline", return_value=[])
+    @patch("products.autoresearch.backend.temporal.workflows.run_inference_for_pipeline")
     def test_activities_run_their_queries_as_batch_work(
         self, step: str, mock_inference: MagicMock, mock_validation: MagicMock
     ) -> None:
@@ -612,10 +640,11 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("pending_run", AutoresearchTrainingRun.Status.PENDING, True, True, "already_running"),
-            ("run_ended_today", AutoresearchTrainingRun.Status.COMPLETED, True, True, "already_ran_today"),
-            ("rollout_withdrawn_since_discovery", None, False, True, "access_refused"),
-            ("organization_deactivated_since_discovery", None, True, False, "access_refused"),
+            ("pending_run", AutoresearchTrainingRun.Status.PENDING, True, {}, "already_running"),
+            ("run_ended_today", AutoresearchTrainingRun.Status.COMPLETED, True, {}, "already_ran_today"),
+            ("rollout_withdrawn_since_discovery", None, False, {}, "access_refused"),
+            ("organization_deactivated_since_discovery", None, True, {"is_active": False}, "access_refused"),
+            ("ai_data_processing_off", None, True, {"is_ai_data_processing_approved": False}, "access_refused"),
         ]
     )
     @patch("products.autoresearch.backend.temporal.workflows.run_training")
@@ -624,7 +653,7 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
         _name: str,
         run_status: Optional[str],
         in_rollout: bool,
-        organization_active: bool,
+        organization_fields: dict[str, bool],
         expected_reason: str,
         mock_run_training: MagicMock,
     ) -> None:
@@ -632,7 +661,8 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
         if run_status:
             AutoresearchTrainingRun.objects.create(pipeline=pipeline, status=run_status, iteration_budget=10)
         self.mock_access.return_value = in_rollout
-        self.organization.is_active = organization_active
+        for field, value in organization_fields.items():
+            setattr(self.organization, field, value)
         self.organization.save()
 
         result = activity_kickoff_training(KickoffTrainingInput(pipeline_id=str(pipeline.id), team_id=self.team.id))

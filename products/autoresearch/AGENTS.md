@@ -37,8 +37,9 @@ The counters carry CHECK constraints too: `iteration_budget` is at least 1, `ite
 Gated by the `autoresearch` feature flag (`backend/access.py`).
 Rollout is configured on the flag, and code only asks whether it is on.
 
-Autoresearch owns the gate on a training launch: `access_refusal()` in `backend/access.py`.
-`/train` and the sweep's kickoff both call it, so a run starts only in an active organization and for a user with the `autoresearch` flag, then within the per-project limits in `backend/limits.py`.
+Autoresearch owns the gate on a training launch: `training_refusal()` in `backend/access.py`.
+`/train` and the sweep's kickoff both call it, so a run starts only in an active organization that has approved AI data processing, and for a user with the `autoresearch` flag, then within the per-project limits in `backend/limits.py`.
+Scoring and validation run a trained model's saved code and call no model provider, so the sweep gates them with `access_refusal()`, which skips the AI data processing check.
 The run is a Tasks sandbox, but the PostHog Desktop entitlement and usage rules do not apply to it: the training task profile bills no compute (`backend/task_profiles.py`).
 
 ## Training schedule

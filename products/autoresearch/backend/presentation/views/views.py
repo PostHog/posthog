@@ -36,7 +36,7 @@ from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_origin_r
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 
 from products.autoresearch.backend.facade import api
-from products.autoresearch.backend.facade.access import access_refusal, has_autoresearch_access
+from products.autoresearch.backend.facade.access import has_autoresearch_access, training_refusal
 from products.autoresearch.backend.facade.contracts import (
     ArtifactNotFound,
     ArtifactStorageUnavailable,
@@ -500,6 +500,7 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
             403: OpenApiResponse(
                 description=(
                     "The organization is deactivated or pending deletion (code 'organization_deactivated'), "
+                    "the organization has not approved AI data processing (code 'ai_data_processing_not_approved'), "
                     "autoresearch is not enabled for the caller, or the request comes from inside a sandbox."
                 )
             ),
@@ -530,7 +531,7 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
     )
     def start_training(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         # Session auth passes ActiveOrganizationPermission, so a deactivated organization is refused here.
-        if refusal := access_refusal(request.user, self.organization, team_id=self.team_id):
+        if refusal := training_refusal(request.user, self.organization, team_id=self.team_id):
             raise PermissionDenied(refusal.detail, code=refusal.code)
         try:
             training_run = api.start_training(

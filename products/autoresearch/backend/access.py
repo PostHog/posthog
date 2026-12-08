@@ -4,7 +4,9 @@ Access is controlled by the `autoresearch` feature flag. The `autoresearch-repor
 flag gates the report notebook that a training run builds. Rollout is configured on each
 flag in PostHog, so code only asks whether it's enabled for this user/team.
 
-`access_refusal()` is the one gate for a training launch, from `/train` and from the daily sweep.
+`training_refusal()` is the one gate for a training launch, from `/train` and from the daily sweep.
+It adds the organization's AI data processing approval to `access_refusal()`, which alone gates
+scoring and validation, because those run a trained model's saved code and call no model provider.
 """
 
 from django.conf import settings
@@ -34,8 +36,7 @@ def access_refusal(
 ) -> AccessRefusal | None:
     """Why autoresearch may not act for this user in this organization, or None.
 
-    `/train` and the sweep's kickoff call it before a training launch, and the sweep calls it before it
-    scores or validates. The per-project limits in `limits.py` are checked after it, under the pipeline row lock.
+    The sweep calls it before it scores or validates. A training launch calls `training_refusal()` instead.
     """
     # A null is_active counts as deactivated, as ActiveOrganizationPermission reads it.
     if not organization.is_active or organization.is_pending_deletion:
@@ -44,6 +45,29 @@ def access_refusal(
         )
     if not has_autoresearch_access(user, team_id=team_id, organization_id=str(organization.id)):
         return AccessRefusal(code="autoresearch_not_enabled", detail="Autoresearch is not enabled for this team.")
+    return None
+
+
+def training_refusal(
+    user: AbstractBaseUser | AnonymousUser | None, organization: Organization, *, team_id: int
+) -> AccessRefusal | None:
+    """Why autoresearch may not start a training run for this user in this organization, or None.
+
+    `/train` and the sweep's kickoff call it before a training launch. The training agent sends project
+    data to a model provider, so the organization must have approved AI data processing. The per-project
+    limits in `limits.py` are checked after it, under the pipeline row lock.
+    """
+    if refusal := access_refusal(user, organization, team_id=team_id):
+        return refusal
+    # A null approval counts as not approved, as the other AI features read it.
+    if organization.is_ai_data_processing_approved is not True:
+        return AccessRefusal(
+            code="ai_data_processing_not_approved",
+            detail=(
+                "Training sends project data to an AI model provider, so it needs AI data processing. "
+                "Ask an organization admin to turn it on in organization settings."
+            ),
+        )
     return None
 
 

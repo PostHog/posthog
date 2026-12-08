@@ -2,6 +2,6 @@
 
 from ..access import (
     AUTORESEARCH_FLAG as AUTORESEARCH_FLAG,
-    access_refusal as access_refusal,
     has_autoresearch_access as has_autoresearch_access,
+    training_refusal as training_refusal,
 )
