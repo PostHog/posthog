@@ -281,7 +281,7 @@ class TestHookContract:
             ),
             (
                 ["--hook", "warm-post-checkout", "--could-not-run", "timeout"],
-                {"could_not_run_reason": "timeout", "git_hook": "warm-post-checkout"},
+                {"could_not_run_reason": "timeout", "staged_file_count": None},
             ),
         ],
         ids=["no_hoglint", "stale_hoglint", "push_without_merge_base", "warm_that_timed_out"],
