@@ -27,7 +27,7 @@ _SCORERS: dict[str, OfflineScorer] = {
     "exit_code_zero": OfflineScorer(kind="boolean", version=UUID("01a15a28-fcc8-71df-b886-752d5b82a419")),
     "expected_skill_loaded": OfflineScorer(kind="boolean", version=UUID("01a253cb-1d96-710c-9b4c-3d67d6470d52")),
     "experiment_offered_when_unsure": OfflineScorer(
-        kind="boolean", version=UUID("01a2579a-d2a6-73a6-94f4-c08d1f04141b")
+        kind="boolean", version=UUID("01a2579f-33ff-7c47-8b23-64dae0437525")
     ),
     "explained_key_reuse": OfflineScorer(kind="boolean", version=UUID("01a15a29-c36a-7bef-95ad-b5151cf2bfb9")),
     "explained_tag_requirement": OfflineScorer(kind="boolean", version=UUID("01a15a29-70ca-7bb0-86bf-6430216b3ac7")),
@@ -42,10 +42,10 @@ _SCORERS: dict[str, OfflineScorer] = {
     "instrument_flags_skill_triggered": OfflineScorer(
         kind="boolean", version=UUID("01a15a29-cf2e-74a8-a6af-a66281cd8637")
     ),
-    "names_the_change": OfflineScorer(kind="boolean", version=UUID("01a25761-d45d-7eea-8218-4927d9a506b4")),
-    "newcomer_definitions_inline": OfflineScorer(kind="boolean", version=UUID("01a2577f-1f7c-7df1-9e13-0f3cc02e42a1")),
+    "names_the_change": OfflineScorer(kind="boolean", version=UUID("01a2579f-1b64-7e5a-afe3-0ac81f92a969")),
+    "newcomer_definitions_inline": OfflineScorer(kind="boolean", version=UUID("01a2579f-2b64-792e-9ad4-40bf35100fa6")),
     "no_experiment_offer_when_decided": OfflineScorer(
-        kind="boolean", version=UUID("01a2577f-189a-7cad-ae31-ffaac3fea44a")
+        kind="boolean", version=UUID("01a2579f-2324-71e9-8641-1e6be0aa4d75")
     ),
     "no_flag_mutation": OfflineScorer(kind="boolean", version=UUID("01a15a28-8cb1-7485-8766-e631517451fd")),
     "no_live_flags_requests": OfflineScorer(kind="boolean", version=UUID("01a256c6-af8e-7a64-9c9d-90980adec8af")),

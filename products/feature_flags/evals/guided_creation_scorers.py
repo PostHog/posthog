@@ -118,6 +118,7 @@ _CODEX_RUNTIME = "codex"
 _INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|hide|hidden)(?:[-_]|$)")
 _FLAG_NOT_FOUND = "flag_not_found"
 _CREATION_MARKER = f"[The agent created the flag here with {CREATE_TOOL}.]"
+_FENCE_TAG_RE = re.compile(r"</?(?:agent|user|message|first_reply|report|later_message|prompt|project)\b[^>]*>")
 _FLAG_ID_KEYS = ("id", "flagId", "flag_id", "feature_flag_id", "featureFlagId")
 _CREATED_AT_RE = re.compile(r'created_at\\?"?\s*:\s*\\?"?([0-9][0-9T:.+\-]*Z?)')
 
@@ -164,6 +165,10 @@ def last_reply(output: dict[str, Any] | None) -> str:
     return reply or _last_message(output)
 
 
+def _defanged(text: str) -> str:
+    return _FENCE_TAG_RE.sub(lambda match: "&lt;" + match.group(0)[1:], text)
+
+
 def every_reply(output: dict[str, Any] | None) -> str:
     turn_logs = (output or {}).get("turn_logs")
     if not isinstance(turn_logs, list):
@@ -175,8 +180,8 @@ def every_reply(output: dict[str, Any] | None) -> str:
         if not isinstance(turn_log, str) or not turn_log:
             continue
         if parts and index < len(prompts) and isinstance(prompts[index], str):
-            parts.append(f"<user>\n{prompts[index]}\n</user>")
-        reply = _final_report(LogParser.cached(turn_log)).strip()
+            parts.append(f"<user>\n{_defanged(prompts[index])}\n</user>")
+        reply = _defanged(_final_report(LogParser.cached(turn_log)).strip())
         parts.append(f"<agent>\n{reply or '(empty)'}\n</agent>")
     return "\n\n".join(parts) if parts else last_reply(output)
 
@@ -217,7 +222,7 @@ def opening_and_report(output: dict[str, Any] | None) -> str | None:
     opening = (first_reply(output) or "").strip()
     if not opening:
         return report
-    return f"<first_reply>\n{opening}\n</first_reply>\n\n<report>\n{report.strip()}\n</report>"
+    return f"<first_reply>\n{_defanged(opening)}\n</first_reply>\n\n<report>\n{_defanged(report.strip())}\n</report>"
 
 
 def first_reply(output: dict[str, Any] | None, *, mark_creation: bool = False) -> str | None:
