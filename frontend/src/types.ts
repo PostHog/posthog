@@ -6307,6 +6307,8 @@ export interface ExternalDataSource {
     created_at?: string | null
     access_method?: 'warehouse' | 'direct'
     direct_query_enabled?: boolean
+    view_materialization_enabled?: boolean
+    supports_view_materialization?: boolean
     auto_sync_new_schemas?: boolean
     auto_sync_schema_patterns?: string[] | null
     created_via: 'web' | 'api' | 'mcp' | 'wizard' | null

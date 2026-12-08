@@ -1137,6 +1137,10 @@ export interface ExternalDataSourceSerializersApi {
     readonly access_method: ExternalDataSourceAccessMethodEnumApi
     /** Whether this synced source is also live-queryable via direct connection. Defaults to false for new sources; ignored for pure direct-query sources. */
     direct_query_enabled?: boolean
+    /** Whether PostHog may materialize views as tables in this connection's database, in the posthog_models schema, using the connection's credentials. Only a direct Postgres connection accepts true. Defaults to false. */
+    view_materialization_enabled?: boolean
+    /** Whether this connection can let PostHog materialize views in its database. */
+    readonly supports_view_materialization: boolean
     /** Automatically enable syncing for schemas discovered on this source after creation, on both the scheduled discovery pass and manual schema refreshes. Defaults to false. Not supported for direct-query sources. */
     auto_sync_new_schemas?: boolean
     /**
@@ -1386,6 +1390,10 @@ export interface PatchedExternalDataSourceSerializersApi {
     readonly access_method?: ExternalDataSourceAccessMethodEnumApi
     /** Whether this synced source is also live-queryable via direct connection. Defaults to false for new sources; ignored for pure direct-query sources. */
     direct_query_enabled?: boolean
+    /** Whether PostHog may materialize views as tables in this connection's database, in the posthog_models schema, using the connection's credentials. Only a direct Postgres connection accepts true. Defaults to false. */
+    view_materialization_enabled?: boolean
+    /** Whether this connection can let PostHog materialize views in its database. */
+    readonly supports_view_materialization?: boolean
     /** Automatically enable syncing for schemas discovered on this source after creation, on both the scheduled discovery pass and manual schema refreshes. Defaults to false. Not supported for direct-query sources. */
     auto_sync_new_schemas?: boolean
     /**

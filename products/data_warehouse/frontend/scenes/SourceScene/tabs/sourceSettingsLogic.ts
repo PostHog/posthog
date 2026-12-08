@@ -1142,6 +1142,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                 prefix,
                 access_method,
                 direct_query_enabled,
+                view_materialization_enabled,
                 auto_sync_new_schemas,
                 auto_sync_schema_patterns,
             }) => {
@@ -1194,6 +1195,10 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                             direct_query_enabled !== undefined
                                 ? direct_query_enabled
                                 : values.source?.direct_query_enabled,
+                        view_materialization_enabled:
+                            view_materialization_enabled !== undefined
+                                ? view_materialization_enabled
+                                : values.source?.view_materialization_enabled,
                         auto_sync_new_schemas:
                             auto_sync_new_schemas !== undefined
                                 ? auto_sync_new_schemas

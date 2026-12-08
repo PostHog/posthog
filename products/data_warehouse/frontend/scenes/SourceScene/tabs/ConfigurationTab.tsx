@@ -5,7 +5,9 @@ import { useEffect, useState } from 'react'
 import { LemonButton, LemonDivider, LemonInputSelect, LemonSkeleton, LemonSwitch } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonField } from 'lib/lemon-ui/LemonField'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
@@ -38,6 +40,7 @@ export const ConfigurationTab = ({ id }: ConfigurationTabProps): JSX.Element => 
 function UpdateSourceConnectionFormContainer(): JSX.Element {
     const { sourceFieldConfig, source, sourceConfig, sourceConfigLoading } = useValues(sourceSettingsLogic)
     const { setSourceConfigValue } = useActions(sourceSettingsLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
 
     const [jobInputs, setJobInputs] = useState<Record<string, any>>({})
 
@@ -48,6 +51,7 @@ function UpdateSourceConnectionFormContainer(): JSX.Element {
 
         setSourceConfigValue(['access_method'], source.access_method ?? 'warehouse')
         setSourceConfigValue(['direct_query_enabled'], source.direct_query_enabled ?? false)
+        setSourceConfigValue(['view_materialization_enabled'], source.view_materialization_enabled ?? false)
         setSourceConfigValue(['prefix'], source.prefix ?? '')
         setSourceConfigValue(['description'], source.description ?? '')
         setSourceConfigValue(['auto_sync_new_schemas'], source.auto_sync_new_schemas ?? false)
@@ -61,6 +65,7 @@ function UpdateSourceConnectionFormContainer(): JSX.Element {
     }, [
         source?.access_method,
         source?.direct_query_enabled,
+        source?.view_materialization_enabled,
         source?.prefix,
         source?.description,
         source?.auto_sync_new_schemas,
@@ -76,6 +81,9 @@ function UpdateSourceConnectionFormContainer(): JSX.Element {
     if (!sourceFieldConfig || !source) {
         return <LemonSkeleton />
     }
+
+    const showViewMaterialization =
+        !!featureFlags[FEATURE_FLAGS.DATA_MODELING_CONNECTION_MATERIALIZATION] && !!source.supports_view_materialization
 
     return (
         <>
@@ -131,6 +139,25 @@ function UpdateSourceConnectionFormContainer(): JSX.Element {
                                 </LemonField>
                             ) : null}
                         </div>
+                    </>
+                )}
+                {showViewMaterialization && (
+                    <>
+                        <LemonDivider className="my-4" />
+                        <LemonField
+                            name="view_materialization_enabled"
+                            help="PostHog creates and replaces tables in the posthog_models schema as this connection's user. That user needs permission to create tables there."
+                        >
+                            {({ value, onChange }) => (
+                                <LemonSwitch
+                                    bordered
+                                    checked={value ?? false}
+                                    onChange={onChange}
+                                    label="Let PostHog materialize views in this database"
+                                    data-attr="source-view-materialization-enabled"
+                                />
+                            )}
+                        </LemonField>
                     </>
                 )}
                 <div className="my-4 flex flex-row justify-end gap-2">

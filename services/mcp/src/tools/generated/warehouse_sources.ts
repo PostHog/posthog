@@ -966,6 +966,9 @@ const externalDataSourcesPartialUpdate = (): ToolBase<
         if (params.direct_query_enabled !== undefined) {
             body['direct_query_enabled'] = params.direct_query_enabled
         }
+        if (params.view_materialization_enabled !== undefined) {
+            body['view_materialization_enabled'] = params.view_materialization_enabled
+        }
         if (params.auto_sync_new_schemas !== undefined) {
             body['auto_sync_new_schemas'] = params.auto_sync_new_schemas
         }
@@ -1013,6 +1016,9 @@ const externalDataSourcesRefreshSchemas = (): ToolBase<
         if (params.direct_query_enabled !== undefined) {
             body['direct_query_enabled'] = params.direct_query_enabled
         }
+        if (params.view_materialization_enabled !== undefined) {
+            body['view_materialization_enabled'] = params.view_materialization_enabled
+        }
         if (params.auto_sync_new_schemas !== undefined) {
             body['auto_sync_new_schemas'] = params.auto_sync_new_schemas
         }
@@ -1050,6 +1056,9 @@ const externalDataSourcesReload = (): ToolBase<ReturnType<typeof ExternalDataSou
         }
         if (params.direct_query_enabled !== undefined) {
             body['direct_query_enabled'] = params.direct_query_enabled
+        }
+        if (params.view_materialization_enabled !== undefined) {
+            body['view_materialization_enabled'] = params.view_materialization_enabled
         }
         if (params.auto_sync_new_schemas !== undefined) {
             body['auto_sync_new_schemas'] = params.auto_sync_new_schemas

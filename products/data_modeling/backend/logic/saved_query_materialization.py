@@ -27,6 +27,7 @@ from products.data_modeling.backend.facade.contracts import (
     UnsatisfiableFrequencyError,
     UnsupportedFrequencyTargetError,
 )
+from products.data_modeling.backend.logic.connection_models import assert_user_can_build_on_connection
 from products.data_modeling.backend.logic.incremental_eligibility import (
     check_incremental_eligibility,
     definition_database,
@@ -174,6 +175,7 @@ def _enable_materialization(
 
     _require_edit_access(saved_query, user)
     assert_user_can_read_saved_query(saved_query, user)
+    assert_user_can_build_on_connection(saved_query, user)
 
     if frequency_target is not None:
         # Ask before writing, so the ordinary refusal never has to be undone below. Names only

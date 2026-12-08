@@ -81,6 +81,7 @@ async def _connection_view(
     *,
     query: str = REVENUE_QUERY,
     incremental_config: dict | None = None,
+    view_materialization_enabled: bool = True,
 ) -> tuple[Node, ExternalDataSource]:
     def create() -> tuple[Node, ExternalDataSource]:
         dsn = _warehouse_dsn()
@@ -91,6 +92,7 @@ async def _connection_view(
             status=ExternalDataSource.Status.COMPLETED,
             source_type="Postgres",
             access_method=ExternalDataSource.AccessMethod.DIRECT,
+            view_materialization_enabled=view_materialization_enabled,
             job_inputs={
                 "host": dsn["host"],
                 "port": int(dsn["port"]),
@@ -390,3 +392,22 @@ async def test_a_connection_that_cannot_create_tables_fails_without_retrying(
         await _materialize(activity_environment, ateam, adag, ajob, node)
 
     assert ConnectionModelError.__name__ in NON_RETRYABLE_ERRORS
+
+
+async def test_a_connection_that_does_not_allow_builds_fails_without_retrying(
+    activity_environment, ateam, adag, ajob, shop_schema
+):
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(
+        ateam,
+        adag,
+        shop_schema,
+        settings_dict["USER"],
+        settings_dict["PASSWORD"],
+        view_materialization_enabled=False,
+    )
+
+    with pytest.raises(ConnectionModelError, match="does not let PostHog materialize views"):
+        await _materialize(activity_environment, ateam, adag, ajob, node)
+
+    assert not _built_table_exists(node)

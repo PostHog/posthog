@@ -4416,6 +4416,8 @@ class TestExternalDataSource(APIBaseTest):
                 "description",
                 "access_method",
                 "direct_query_enabled",
+                "view_materialization_enabled",
+                "supports_view_materialization",
                 "auto_sync_new_schemas",
                 "auto_sync_schema_patterns",
                 "engine",
@@ -9326,6 +9328,44 @@ class TestExternalDataSource(APIBaseTest):
 
         source.refresh_from_db()
         assert source.job_inputs["host"] == "db.example.com"
+
+    @parameterized.expand(
+        [
+            ("direct", ExternalDataSource.AccessMethod.DIRECT, 200, True),
+            ("synced", ExternalDataSource.AccessMethod.WAREHOUSE, 400, False),
+        ]
+    )
+    def test_update_source_lets_only_a_direct_postgres_connection_materialize_views(
+        self, _name: str, access_method: str, expected_status: int, expected_enabled: bool
+    ) -> None:
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Postgres",
+            access_method=access_method,
+            direct_query_enabled=True,
+            created_by=self.user,
+            prefix="shop",
+            job_inputs={
+                "host": "172.16.0.0",
+                "port": "123",
+                "database": "database",
+                "user": "user",
+                "password": "password",
+                "schema": "public",
+            },
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+            data={"view_materialization_enabled": True},
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        source.refresh_from_db()
+        self.assertEqual(source.view_materialization_enabled, expected_enabled)
 
     def test_update_direct_postgres_prefix(self):
         source = ExternalDataSource.objects.create(

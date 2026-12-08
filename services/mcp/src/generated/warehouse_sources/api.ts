@@ -421,6 +421,12 @@ export const ExternalDataSourcesPartialUpdateBody = () => zod
             .describe(
                 'Whether this synced source is also live-queryable via direct connection. Defaults to false for new sources; ignored for pure direct-query sources.'
             ),
+        view_materialization_enabled: zod
+            .boolean()
+            .optional()
+            .describe(
+                "Whether PostHog may materialize views as tables in this connection's database, in the posthog_models schema, using the connection's credentials. Only a direct Postgres connection accepts true. Defaults to false."
+            ),
         auto_sync_new_schemas: zod
             .boolean()
             .optional()
@@ -827,6 +833,12 @@ export const ExternalDataSourcesRefreshSchemasCreateBody = () => zod
             .describe(
                 'Whether this synced source is also live-queryable via direct connection. Defaults to false for new sources; ignored for pure direct-query sources.'
             ),
+        view_materialization_enabled: zod
+            .boolean()
+            .optional()
+            .describe(
+                "Whether PostHog may materialize views as tables in this connection's database, in the posthog_models schema, using the connection's credentials. Only a direct Postgres connection accepts true. Defaults to false."
+            ),
         auto_sync_new_schemas: zod
             .boolean()
             .optional()
@@ -884,6 +896,12 @@ export const ExternalDataSourcesReloadCreateBody = () => zod
             .optional()
             .describe(
                 'Whether this synced source is also live-queryable via direct connection. Defaults to false for new sources; ignored for pure direct-query sources.'
+            ),
+        view_materialization_enabled: zod
+            .boolean()
+            .optional()
+            .describe(
+                "Whether PostHog may materialize views as tables in this connection's database, in the posthog_models schema, using the connection's credentials. Only a direct Postgres connection accepts true. Defaults to false."
             ),
         auto_sync_new_schemas: zod
             .boolean()

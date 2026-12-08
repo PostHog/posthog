@@ -43,6 +43,7 @@ FIELD_EXCLUSIONS = {
 FIELD_NAME_OVERRIDES = {
     "ExternalDataSource": {
         "job_inputs": "configuration",
+        "view_materialization_enabled": "view materialization",
     },
     "ExternalDataSchema": {
         "should_sync": "enabled",

@@ -311,6 +311,18 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             "Defaults to false for new sources; ignored for pure direct-query sources."
         ),
     )
+    view_materialization_enabled = serializers.BooleanField(
+        required=False,
+        help_text=(
+            "Whether PostHog may materialize views as tables in this connection's database, "
+            "in the posthog_models schema, using the connection's credentials. "
+            "Only a direct Postgres connection accepts true. Defaults to false."
+        ),
+    )
+    supports_view_materialization = serializers.SerializerMethodField(
+        read_only=True,
+        help_text="Whether this connection can let PostHog materialize views in its database.",
+    )
     auto_sync_new_schemas = serializers.BooleanField(
         required=False,
         help_text=(
@@ -384,6 +396,8 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             "description",
             "access_method",
             "direct_query_enabled",
+            "view_materialization_enabled",
+            "supports_view_materialization",
             "auto_sync_new_schemas",
             "auto_sync_schema_patterns",
             "engine",
@@ -564,6 +578,10 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
     def get_supports_column_selection(self, instance: ExternalDataSource) -> bool:
         return source_supports_column_selection(instance.source_type)
 
+    @extend_schema_field(serializers.BooleanField())
+    def get_supports_view_materialization(self, instance: ExternalDataSource) -> bool:
+        return instance.supports_view_materialization
+
     @extend_schema_field(ExternalDataSourceApiVersionDeprecationSerializer(allow_null=True))
     def get_api_version_deprecation(self, instance: ExternalDataSource) -> dict[str, Any] | None:
         return api_version_deprecation_payload(instance.source_type, instance.api_version)
@@ -698,6 +716,9 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         validated_data.pop("access_method", None)
         # created_via is set at creation time and cannot be mutated afterwards
         validated_data.pop("created_via", None)
+
+        if validated_data.get("view_materialization_enabled") and not instance.supports_view_materialization:
+            raise ValidationError("Only a direct Postgres connection can let PostHog materialize views.")
 
         if validated_data.get("auto_sync_new_schemas") and instance.is_direct_query:
             raise ValidationError(

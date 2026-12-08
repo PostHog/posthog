@@ -396,21 +396,43 @@ class TestSavedQuery(APIBaseTest):
             format="json",
         )
 
+    def _log_in_with_access_to_source(self, source: ExternalDataSource, access_level: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        member = self._create_user("member@example.com")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="external_data_source",
+            resource_id=str(source.pk),
+            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+            access_level=access_level,
+        )
+        self.client.force_login(member)
+
     @parameterized.expand(
         [
-            ("canonical", str),
-            ("uppercase", lambda source_id: str(source_id).upper()),
-            ("unhyphenated", lambda source_id: source_id.hex),
-            ("raw_flag_sent_as_a_string", str, {"sendRawQuery": "true"}),
+            ("allowed", True, None, 200, str),
+            ("allowed_with_an_uppercase_connection_id", True, None, 200, lambda source_id: str(source_id).upper()),
+            ("allowed_with_an_unhyphenated_connection_id", True, None, 200, lambda source_id: source_id.hex),
+            ("allowed_with_the_raw_flag_sent_as_a_string", True, None, 200, str, {"sendRawQuery": "true"}),
+            ("connection_does_not_allow_builds", False, None, 400, str),
+            ("viewer_of_the_connection", True, "viewer", 403, str),
         ]
     )
     def test_a_hogql_view_on_a_direct_connection_saves_and_materializes_with_the_connection_models_flag(
         self,
         _name: str,
+        view_materialization_enabled: bool,
+        source_access_level: str | None,
+        expected_status: int,
         spell_connection_id: Callable[[uuid.UUID], str],
         query_fields: dict[str, Any] | None = None,
     ) -> None:
-        source = self._direct_postgres_source_with_orders()
+        source = self._direct_postgres_source_with_orders(view_materialization_enabled=view_materialization_enabled)
+        if source_access_level is not None:
+            self._log_in_with_access_to_source(source, source_access_level)
 
         with (
             patch(
@@ -434,8 +456,8 @@ class TestSavedQuery(APIBaseTest):
         self.assertIs(saved.json()["query"]["sendRawQuery"], False)
         self.assertTrue(saved.json()["engine"]["capabilities"]["materialize"]["available"])
         self.assertTrue(Node.objects.filter(team=self.team, saved_query__name="paid_orders").exists())
-        self.assertEqual(materialized.status_code, 200, materialized.content)
-        schedule_materialization.assert_called_once()
+        self.assertEqual(materialized.status_code, expected_status, materialized.content)
+        self.assertEqual(schedule_materialization.called, expected_status == 200)
 
     def test_a_catalog_build_checks_the_connection_models_flag_at_most_once(self) -> None:
         source = self._direct_postgres_source_with_orders()

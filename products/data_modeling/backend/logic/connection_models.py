@@ -20,7 +20,13 @@ from posthog.hogql.parser import parse_select
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
-from products.data_modeling.backend.facade.contracts import IncrementalConfig, WritePlan
+from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.data_modeling.backend.facade.contracts import (
+    IncrementalConfig,
+    MaterializationForbiddenError,
+    MaterializationRefusedError,
+    WritePlan,
+)
 from products.data_modeling.backend.facade.enums import DataModelingJobRunMode
 from products.data_modeling.backend.logic.incremental import (
     clear_incremental_state,
@@ -62,6 +68,11 @@ NOT_BUILDABLE_ERROR = "This view cannot be built on its connection."
 DUPLICATE_UNIQUE_KEY_ERROR = "The new rows hold more than one row per unique key ({keys})."
 NULL_UNIQUE_KEY_ERROR = "The new rows hold a null value in the unique key ({keys})."
 BUILD_CANCELLED_ERROR = "The build was cancelled."
+SOURCE_EDIT_ACCESS_REFUSAL = "You need edit access to the source this view runs on to materialize it."
+VIEW_MATERIALIZATION_DISABLED_ERROR = (
+    "This connection does not let PostHog materialize views. "
+    'Turn on "Let PostHog materialize views in this database" in the source\'s configuration.'
+)
 WRITE_GRANT_ERROR = (
     f"PostHog could not create tables in the {MODELS_SCHEMA} schema of this connection. "
     f"Grant CREATE and USAGE on schema {MODELS_SCHEMA} to the connection's user. "
@@ -115,6 +126,17 @@ def compile_connection_view(
     )
 
 
+def assert_user_can_build_on_connection(saved_query: "DataWarehouseSavedQuery", user: "User") -> None:
+    engine = saved_query.engine
+    if not engine.is_connection_model or engine.connection_id is None:
+        return
+    source = _postgres_connection(saved_query.team, engine.connection_id)
+    if not UserAccessControl(user=user, team=saved_query.team).check_access_level_for_object(source, "editor"):
+        raise MaterializationForbiddenError(SOURCE_EDIT_ACCESS_REFUSAL)
+    if not source.view_materialization_enabled:
+        raise MaterializationRefusedError(VIEW_MATERIALIZATION_DISABLED_ERROR)
+
+
 def materialize_on_connection(
     saved_query: "DataWarehouseSavedQuery", job: "DataModelingJob", control: ConnectionBuildControl | None = None
 ) -> ConnectionMaterialization:
@@ -130,6 +152,8 @@ def materialize_on_connection(
 
     try:
         source = _postgres_connection(team, engine.connection_id)
+        if not source.view_materialization_enabled:
+            raise ExposedHogQLError(VIEW_MATERIALIZATION_DISABLED_ERROR)
         with PostgresAdapter().open_connection(
             source, team, read_only=False, statement_timeout_ms=BUILD_STATEMENT_TIMEOUT_MS
         ) as connection:
