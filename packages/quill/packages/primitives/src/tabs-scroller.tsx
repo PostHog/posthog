@@ -26,10 +26,20 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
         setEdges((current) => (current.start === next.start && current.end === next.end ? current : next))
     }, [])
 
+    // `scrollIntoView` would also scroll the page to bring the tab on screen, so this scrolls only the list.
     const revealSelected = React.useCallback((): void => {
-        viewportRef.current
-            ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-            ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        const viewport = viewportRef.current
+        const tab = viewport?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        if (!viewport || !tab) {
+            return
+        }
+        const area = viewport.getBoundingClientRect()
+        const box = tab.getBoundingClientRect()
+        if (box.left < area.left) {
+            viewport.scrollLeft -= area.left - box.left
+        } else if (box.right > area.right) {
+            viewport.scrollLeft += box.right - area.right
+        }
     }, [])
 
     const release = (): void => {
@@ -76,10 +86,12 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
         viewport.scrollBy({ left: distance, behavior: reduceMotion ? 'auto' : 'smooth' })
     }
 
+    // The arrows are for a pointer. The keyboard moves through the tabs with the arrow keys, which scroll the list
+    // too, so the arrows stay out of the tab order and focus is never lost when one disappears at an edge.
     return (
         <div ref={ref} data-slot="tabs-scroller" className={cn('flex min-w-0 items-center', className)} {...props}>
             {edges.start && (
-                <Button size="icon-sm" aria-label="Scroll tabs back" onClick={() => scrollBy(false)}>
+                <Button size="icon-sm" tabIndex={-1} aria-label="Scroll tabs back" onClick={() => scrollBy(false)}>
                     <ChevronLeftIcon className="rtl:rotate-180" />
                 </Button>
             )}
@@ -95,7 +107,7 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
                 {children}
             </div>
             {edges.end && (
-                <Button size="icon-sm" aria-label="Scroll tabs forward" onClick={() => scrollBy(true)}>
+                <Button size="icon-sm" tabIndex={-1} aria-label="Scroll tabs forward" onClick={() => scrollBy(true)}>
                     <ChevronRightIcon className="rtl:rotate-180" />
                 </Button>
             )}
