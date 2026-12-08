@@ -144,7 +144,7 @@ def hogql_referenceable_saved_query_ids(team_id: int) -> frozenset[UUID]:
         DataWarehouseSavedQuery.objects.filter(team_id=team_id, managed_viewset__isnull=True)
         .exclude(deleted=True)
         .annotate(**{name: KeyTransform(key, "query") for key, name in VIEW_ENGINE_ANNOTATIONS.items()})
-        .only("id")
+        .only("id", "team_id")
     )
     return frozenset(
         saved_query.id for saved_query in saved_queries if saved_query.engine.referenceable_from_clickhouse.available
