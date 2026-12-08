@@ -23,6 +23,7 @@ import { createFrequencyCapValkeyPool } from './frequency-cap-valkey-pool'
 import {
     FrequencyCapCheck,
     FrequencyCapHoldOptions,
+    OptOutLookupError,
     RecipientPreferencesService,
 } from './recipient-preferences.service'
 import { RecipientTokensService } from './recipient-tokens.service'
@@ -259,9 +260,8 @@ describe('RecipientPreferencesService', () => {
 
                 mockRecipientsManagerGet.mockRejectedValue(new Error('Database error'))
 
-                await expect(service.shouldSkipAction(invocation, action)).rejects.toThrow(
-                    'Could not read the recipient opt-out preferences'
-                )
+                // The workflow step retries only this error type, so a plain Error would fail the send right away.
+                await expect(service.shouldSkipAction(invocation, action)).rejects.toThrow(OptOutLookupError)
                 expect(loggerSpy).toHaveBeenCalledWith(
                     'Failed to fetch recipient preferences for test@example.com:',
                     expect.any(Error)

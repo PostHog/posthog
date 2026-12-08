@@ -21,6 +21,12 @@ type MessageAction = Extract<HogFlowAction, { type: MessageFunctionActionType }>
 // reason instead of collapsing suppression and opt-out into a single "opted out" message.
 export type RecipientSkipReason = 'suppressed' | 'opted_out'
 
+export class OptOutLookupError extends Error {
+    constructor(cause: unknown) {
+        super('Could not read the recipient opt-out preferences, so the message was not sent.', { cause })
+    }
+}
+
 // One Lua script, so two concurrent sends to one person cannot both pass with one slot left.
 // KEYS[1] holds one entry per sent message, keyed on the step visit and scored by send time. A rerun of a visit
 // that holds a slot passes and moves its score to now, because the email queue can delay the send by hours.
@@ -394,9 +400,7 @@ export class RecipientPreferencesService {
         } catch (error) {
             logger.error(`Failed to fetch recipient preferences for ${identifier}:`, error)
             // Only marketing sends reach this check. A send must not go out when the recipient may have opted out.
-            throw new Error('Could not read the recipient opt-out preferences, so the message was not sent.', {
-                cause: error,
-            })
+            throw new OptOutLookupError(error)
         }
     }
 }
