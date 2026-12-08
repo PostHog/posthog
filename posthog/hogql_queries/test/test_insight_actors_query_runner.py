@@ -11,6 +11,8 @@ from posthog.test.base import (
     snapshot_clickhouse_queries,
 )
 
+from parameterized import parameterized
+
 from posthog.schema import (
     ActorsQuery,
     BaseMathType,
@@ -103,13 +105,24 @@ class TestInsightActorsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             modifiers=HogQLQueryModifiers(**modifiers) if modifiers else None,
         )
 
-    def test_insight_persons_trends_query_with_argmaxV1_calculate_adds_event_distinct_ids(self):
+    @parameterized.expand(
+        [
+            ("implicit", ["properties.name"], None, ["properties.name", "event_distinct_ids"]),
+            ("default", None, None, ["person", "id", "person.$delete", "event_distinct_ids"]),
+            ("default_opt_out", None, False, ["person", "id", "person.$delete"]),
+            ("explicit_opt_out", ["event_distinct_ids"], False, ["event_distinct_ids"]),
+        ]
+    )
+    def test_insight_persons_trends_query_event_distinct_id_projection(
+        self, _name: str, select: list[str] | None, include_event_distinct_ids: bool | None, expected_columns: list[str]
+    ) -> None:
         self._create_test_events()
         self.team.timezone = "US/Pacific"
         self.team.save()
 
         actors_query = ActorsQuery(
-            select=["properties.name"],
+            select=select,
+            includeEventDistinctIds=include_event_distinct_ids,
             source=InsightActorsQuery(
                 day="2020-01-09",
                 source=TrendsQuery(
@@ -123,7 +136,7 @@ class TestInsightActorsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         )
         actor_query_response = ActorsQueryRunner(query=actors_query, team=self.team).calculate()
 
-        self.assertTrue("event_distinct_ids" in actor_query_response.columns)
+        self.assertEqual(actor_query_response.columns, expected_columns)
 
     @time_machine.travel("2020-02-01T12:00:00Z", tick=False)
     def test_power_users_can_omit_event_distinct_ids(self) -> None:

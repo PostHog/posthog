@@ -367,7 +367,7 @@ class ActorsQueryRunner(AnalyticsQueryRunner[ActorsQueryResponse]):
 
             return selected_columns
 
-        return self.strategy.input_columns()
+        return strategy_input_cols
 
     # TODO: Figure out a more sure way of getting the actor id than using the alias or chain name
     def source_id_column(self, source_query: ast.SelectQuery | ast.SelectSetQuery) -> list[int | str] | None:
