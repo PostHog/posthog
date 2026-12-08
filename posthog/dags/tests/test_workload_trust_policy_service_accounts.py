@@ -10,12 +10,14 @@ from posthog.models import OrganizationMembership
 from posthog.models.user import UserType
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy
 from posthog.service_accounts.operations import create_service_account
+from posthog.workload_identity.service_account_backfill import backfill_policy_service_accounts
 from posthog.workload_identity.test.fixtures import FAKE_WORKLOAD_PROVIDER, with_fake_workload_provider
 
 from products.access_control.backend.facade.api import (
     access_rules,
     replace_object_access_rules,
     set_resource_access_rule,
+    set_terraform_lock,
 )
 from products.access_control.backend.facade.contracts import ObjectAccessRuleInput
 
@@ -124,3 +126,30 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
             ("dashboard", "7", "viewer"),
             ("feature_flag", None, "editor"),
         ]
+
+    def test_waits_for_terraform_on_a_project_it_manages(self) -> None:
+        replace_object_access_rules(
+            team_id=self.team.id,
+            resource="project",
+            resource_id=str(self.team.id),
+            rules=[ObjectAccessRuleInput(access_level="none")],
+        )
+        set_terraform_lock(team_id=self.team.id, enabled=True)
+        policy = self._policy()
+
+        result = backfill_policy_service_accounts(dry_run=False, log=lambda _: None)
+
+        policy.refresh_from_db()
+        assert policy.service_account is None
+        assert list(result.failed) == [str(policy.id)]
+
+    def test_keeps_a_policy_without_an_active_owner_off(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        policy = self._policy()
+
+        self._run(dry_run=False)
+
+        policy.refresh_from_db()
+        assert policy.service_account is not None
+        assert not policy.enabled

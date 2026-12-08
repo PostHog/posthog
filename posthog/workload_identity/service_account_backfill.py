@@ -15,6 +15,7 @@ from products.access_control.backend.facade.api import (
     access_rules,
     bulk_set_object_access_controls,
     every_member_has_resource_access,
+    get_terraform_lock,
     object_ids_restricted_from_any_member,
     set_resource_access_rule,
 )
@@ -60,29 +61,57 @@ def _scoped_resource_levels(scopes: Sequence[str]) -> dict[APIScopeObject, Acces
     return levels
 
 
-def _grant_scoped_resource_access(team_id: int, membership: OrganizationMembership, scopes: Sequence[str]) -> bool:
-    """Gives the account a member rule wherever a rule restricts a scoped resource, or one of its objects, below
-    what the scope needs. The owner the policy acted as bypassed those rules, so without these the policy's
-    tokens would lose access they had."""
-    granted = False
+@frozen
+class _AccessGrant:
+    resource: str
+    resource_id: str | None
+    access_level: str
+
+
+def _grants_needed(team_id: int, scopes: Sequence[str]) -> list[_AccessGrant]:
+    """The member rules the account needs to keep what the owner the policy acted as could reach. The owner
+    bypassed the access rules of the project, so the account needs a rule wherever a rule restricts the
+    project, a scoped resource, or one of its objects below what the policy uses."""
+    grants: list[_AccessGrant] = []
+    if _project_is_private(team_id):
+        grants.append(_AccessGrant(resource="project", resource_id=str(team_id), access_level="member"))
     for resource, level in _scoped_resource_levels(scopes).items():
         if not every_member_has_resource_access(team_id=team_id, resource=resource, required_level=level):
-            set_resource_access_rule(
-                team_id=team_id, resource=resource, access_level=level, organization_member_id=membership.id
-            )
-            granted = True
+            grants.append(_AccessGrant(resource=resource, resource_id=None, access_level=level))
         restricted = object_ids_restricted_from_any_member(team_id=team_id, resource=resource, required_level=level)
-        bulk_set_object_access_controls(
-            team_id=team_id,
-            inputs=[
-                SetObjectAccessControlInput(
-                    resource=resource, resource_id=resource_id, access_level=level, organization_member_id=membership.id
-                )
-                for resource_id in sorted(restricted)
-            ],
+        grants.extend(
+            _AccessGrant(resource=resource, resource_id=resource_id, access_level=level)
+            for resource_id in sorted(restricted)
         )
-        granted = granted or bool(restricted)
-    return granted
+    return grants
+
+
+def _apply_grants(team_id: int, membership: OrganizationMembership, grants: Sequence[_AccessGrant]) -> None:
+    for grant in grants:
+        if grant.resource_id is None:
+            set_resource_access_rule(
+                team_id=team_id,
+                resource=grant.resource,
+                access_level=grant.access_level,
+                organization_member_id=membership.id,
+            )
+    bulk_set_object_access_controls(
+        team_id=team_id,
+        inputs=[
+            SetObjectAccessControlInput(
+                resource=grant.resource,
+                resource_id=grant.resource_id,
+                access_level=grant.access_level,
+                organization_member_id=membership.id,
+            )
+            for grant in grants
+            if grant.resource_id is not None
+        ],
+    )
+
+
+class TerraformManagedProject(Exception):
+    pass
 
 
 def _link_policy(policy_id: str) -> tuple[bool, bool]:
@@ -98,28 +127,29 @@ def _link_policy(policy_id: str) -> tuple[bool, bool]:
         if policy.service_account_id is not None:
             return False, False
 
-        membership = create_service_account(policy.team.organization, name=service_account_name_for_policy(policy))
-        # The organization owner a token acted as before could read a private project. A service account
-        # is a plain member, so without this rule the policy's tokens would lose that project.
-        granted = _project_is_private(policy.team_id)
-        if granted:
-            bulk_set_object_access_controls(
-                team_id=policy.team_id,
-                inputs=[
-                    SetObjectAccessControlInput(
-                        resource="project",
-                        resource_id=str(policy.team_id),
-                        access_level="member",
-                        organization_member_id=membership.id,
-                    )
-                ],
+        grants = _grants_needed(policy.team_id, policy.scopes)
+        # Only the Terraform account may write rules on a project Terraform manages, so those rules go in
+        # through Terraform and the policy waits for them.
+        if grants and get_terraform_lock(team_id=policy.team_id).managed:
+            raise TerraformManagedProject(
+                "Terraform manages the project's access rules. Add the account's rules there, then rerun."
             )
 
-        granted = _grant_scoped_resource_access(policy.team_id, membership, policy.scopes) or granted
+        membership = create_service_account(policy.team.organization, name=service_account_name_for_policy(policy))
+        _apply_grants(policy.team_id, membership, grants)
 
         policy.service_account = membership.user
-        policy.save(update_fields=["service_account", "updated_at"])
-        return True, granted
+        update_fields = ["service_account", "updated_at"]
+        # A policy with no active owner to act as minted no tokens. Linking an account must not start it.
+        if not OrganizationMembership.objects.filter(
+            organization_id=policy.team.organization_id,
+            level=OrganizationMembership.Level.OWNER,
+            user__is_active=True,
+        ).exists():
+            policy.enabled = False
+            update_fields.append("enabled")
+        policy.save(update_fields=update_fields)
+        return True, bool(grants)
 
 
 def backfill_policy_service_accounts(
