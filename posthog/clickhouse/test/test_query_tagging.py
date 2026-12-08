@@ -673,6 +673,33 @@ class TestAddFallbackQueryTags(SimpleTestCase):
         add_fallback_query_tags(tags)
         assert tags.product == Product.CUSTOMER_ANALYTICS
 
+    @parameterized.expand(
+        [
+            ("TraceSpansQuery",),
+            ("TraceSpansAggregationQuery",),
+            ("TraceSpansTreeQuery",),
+            ("TraceSpansAttributeBreakdownQuery",),
+            ("TraceSpansSymbolStatsQuery",),
+        ]
+    )
+    def test_trace_spans_kind_attributes_to_tracing(self, query_type: str) -> None:
+        # APM tracing span queries, not LLM analytics traces.
+        tags = QueryTags(query_type=query_type)
+        add_fallback_query_tags(tags)
+        assert tags.product == Product.TRACING
+
+    @parameterized.expand([("TraceQuery",), ("TracesQuery",), ("SessionQuery",)])
+    def test_llm_trace_kind_attributes_to_llm_analytics(self, query_type: str) -> None:
+        tags = QueryTags(query_type=query_type)
+        add_fallback_query_tags(tags)
+        assert tags.product == Product.LLM_ANALYTICS
+
+    def test_trace_spans_query_structure_attributes_to_tracing(self) -> None:
+        # Runners that pass a non-NodeKind query_type label still resolve via the query's kind.
+        tags = QueryTags(query_type="TraceSpansDurationHistogramQuery", query={"kind": "TraceSpansQuery"})
+        add_fallback_query_tags(tags)
+        assert tags.product == Product.TRACING
+
     def test_mcp_source_fills_product_only(self):
         tags = QueryTags(source="mcp")
         add_fallback_query_tags(tags)
@@ -741,6 +768,8 @@ class TestAddFallbackQueryTags(SimpleTestCase):
         [
             ("session_replay", ["session_replay_events"], Product.REPLAY),
             ("logs_table", ["logs"], Product.LOGS),
+            ("trace_spans_table", ["trace_spans"], Product.TRACING),
+            ("trace_attributes_table", ["trace_attributes"], Product.TRACING),
             ("events_table", ["events"], Product.PRODUCT_ANALYTICS),
         ]
     )

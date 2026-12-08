@@ -276,17 +276,18 @@ def kind_fallback_tags(kind: NodeKind) -> FallbackTags | None:
             | NodeKind.EXPERIMENT_EXPOSURE_NODE
         ):
             return {"product": Product.EXPERIMENTS}
+        case NodeKind.TRACE_QUERY | NodeKind.TRACES_QUERY | NodeKind.SESSION_QUERY:
+            return {"product": Product.LLM_ANALYTICS}
+        # TraceSpans* kinds are APM tracing (products/tracing, trace_spans on the logs cluster),
+        # not LLM analytics traces, which are the TraceQuery/TracesQuery kinds above over $ai_* events.
         case (
-            NodeKind.TRACE_QUERY
-            | NodeKind.TRACES_QUERY
-            | NodeKind.SESSION_QUERY
-            | NodeKind.TRACE_SPANS_QUERY
+            NodeKind.TRACE_SPANS_QUERY
             | NodeKind.TRACE_SPANS_AGGREGATION_QUERY
             | NodeKind.TRACE_SPANS_TREE_QUERY
             | NodeKind.TRACE_SPANS_ATTRIBUTE_BREAKDOWN_QUERY
             | NodeKind.TRACE_SPANS_SYMBOL_STATS_QUERY
         ):
-            return {"product": Product.LLM_ANALYTICS}
+            return {"product": Product.TRACING}
         case (
             NodeKind.VECTOR_SEARCH_QUERY
             | NodeKind.DOCUMENT_SIMILARITY_QUERY
@@ -864,6 +865,7 @@ _TABLE_TO_TAGS: tuple[tuple[frozenset[str], FallbackTags], ...] = (
     (frozenset({"session_replay_events", "raw_session_replay_events"}), {"product": Product.REPLAY}),
     (frozenset({"logs", "log_attributes"}), {"product": Product.LOGS}),
     (frozenset({"metrics", "metric_attributes"}), {"product": Product.METRICS}),
+    (frozenset({"trace_spans", "trace_attributes"}), {"product": Product.TRACING}),
     (frozenset({"events"}), {"product": Product.PRODUCT_ANALYTICS}),
 )
 
