@@ -1,4 +1,5 @@
 from datetime import timedelta
+from typing import Any
 
 from posthog.test.base import BaseTest
 from unittest.mock import AsyncMock, patch
@@ -19,6 +20,7 @@ from products.data_modeling.backend.facade.contracts import (
     SchedulingUnavailableError,
     UnsatisfiableFrequencyError,
 )
+from products.data_modeling.backend.logic import saved_query_materialization
 from products.data_modeling.backend.logic.node_frequency import get_declared_target, set_declared_target
 from products.data_modeling.backend.logic.read_access import assert_user_can_read_saved_query
 from products.data_modeling.backend.logic.saved_query_materialization import VIEW_CHANGED_REFUSAL
@@ -252,6 +254,29 @@ class TestEnableSavedQueryMaterialization(BaseTest):
         self.saved_query.refresh_from_db()
         schedule_materialization.assert_not_called()
         assert not self.saved_query.is_materialized
+
+    def test_a_query_edited_after_the_incremental_config_is_stored_restores_the_previous_config(self) -> None:
+        self.saved_query.query = {"kind": "HogQLQuery", "query": DAILY_COUNTS}
+        self.saved_query.save(update_fields=["query"])
+        previous_config = self.saved_query.incremental_config
+        store_incremental_config = saved_query_materialization._store_incremental_config
+
+        def store_then_edit_query(*args: Any, **kwargs: Any) -> None:
+            store_incremental_config(*args, **kwargs)
+            DataWarehouseSavedQuery.objects.filter(id=self.saved_query.id).update(
+                query={"kind": "HogQLQuery", "query": "SELECT 1 AS day"}
+            )
+
+        with (
+            patch.object(saved_query_materialization, "_store_incremental_config", side_effect=store_then_edit_query),
+            patch.object(DataWarehouseSavedQuery, "schedule_materialization") as schedule_materialization,
+            self.assertRaises(api.MaterializationRefusedError),
+        ):
+            self._enable(timedelta(hours=1), incremental_config=DAY_KEY)
+
+        self.saved_query.refresh_from_db()
+        schedule_materialization.assert_not_called()
+        assert self.saved_query.incremental_config == previous_config
 
     @parameterized.expand(
         [

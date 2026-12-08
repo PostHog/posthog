@@ -22,6 +22,7 @@ from posthog.hogql_queries.query_runner import get_query_runner
 from posthog.hogql_queries.utils.breakdowns import BREAKDOWN_NULL_STRING_LABEL, BREAKDOWN_OTHER_STRING_LABEL
 from posthog.models import User
 from posthog.models.team import Team
+from posthog.rbac.query_access import assert_reads_no_hidden_cohort
 from posthog.schema_migrations.upgrade import upgrade
 
 ENDPOINT_BREAKDOWN_LIMIT = 10_000
@@ -79,21 +80,25 @@ def _print_materialized_hogql(
     *,
     user: User | None = None,
     bypass_warehouse_access_control: bool = False,
+    check_hidden_cohort_reads: bool = False,
 ) -> str:
-    """Like to_printed_hogql, but without the implicit top-level row cap — a materialized table must hold every row."""
-    return prepare_and_print_ast(
-        clone_expr(query),
-        dialect="hogql",
-        context=HogQLContext(
-            team_id=team.pk,
-            user=user,
-            enable_select_queries=True,
-            limit_top_select=False,
-            modifiers=create_default_modifiers_for_team(team, modifiers),
-            bypass_warehouse_access_control=bypass_warehouse_access_control,
-        ),
-        pretty=True,
-    )[0]
+    """Like to_printed_hogql, but without the implicit top-level row cap, because a materialized table must hold every row.
+
+    With `check_hidden_cohort_reads`, raise PermissionDenied when the query reads the members of a cohort that `user`
+    can't read. The check runs on this compile because the printed text drops the marks on generated membership
+    reads, so a check of the text counts a readable cohort as a hidden one."""
+    context = HogQLContext(
+        team_id=team.pk,
+        user=user,
+        enable_select_queries=True,
+        limit_top_select=False,
+        modifiers=create_default_modifiers_for_team(team, modifiers),
+        bypass_warehouse_access_control=bypass_warehouse_access_control,
+    )
+    printed = prepare_and_print_ast(clone_expr(query), dialect="hogql", context=context, pretty=True)[0]
+    if check_hidden_cohort_reads:
+        assert_reads_no_hidden_cohort(context)
+    return printed
 
 
 def convert_insight_query_to_hogql(
@@ -102,6 +107,7 @@ def convert_insight_query_to_hogql(
     *,
     user: User | None = None,
     bypass_warehouse_access_control: bool = False,
+    check_hidden_cohort_reads: bool = False,
 ) -> dict[str, Any]:
     query_kind = query.get("kind")
 
@@ -132,6 +138,7 @@ def convert_insight_query_to_hogql(
         query_runner.modifiers,
         user=user,
         bypass_warehouse_access_control=bypass_warehouse_access_control,
+        check_hidden_cohort_reads=check_hidden_cohort_reads,
     )
 
     result = HogQLQuery(query=hogql_string, modifiers=query_runner.modifiers).model_dump()

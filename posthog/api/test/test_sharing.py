@@ -18,6 +18,7 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIClient
 
+from posthog.api.property_filter_access_gate import table_blocking_property_filters
 from posthog.api.query_access_check import denied_query_resources
 from posthog.api.sharing import (
     SHARING_RESOURCE_ACCESS_CHECKS,
@@ -3439,8 +3440,18 @@ class TestCohortPublishGate(APIBaseTest):
                 ["cohort"],
             ),
             (
+                "too_slow_to_inline_with_hidden_exclusion_in_an_event_filter",
+                lambda t: t._slow_cohort_with_event_filter(f"person_id NOT IN COHORT {t.hidden.pk}"),
+                ["cohort"],
+            ),
+            (
                 "too_slow_to_inline_with_a_subquery_in_an_event_filter",
                 lambda t: t._slow_cohort_with_event_filter("person_id IN (SELECT person_id FROM cohort_people)"),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_an_unparseable_event_filter_fails_closed",
+                lambda t: t._slow_cohort_with_event_filter("person_id IN ("),
                 ["cohort"],
             ),
             (
@@ -3513,6 +3524,10 @@ class TestCohortPublishGate(APIBaseTest):
                 "restore",
                 "share_stale_variable_id",
                 "filters_save_naming_a_variable",
+                "tile_overrides_save_naming_a_variable",
+                "tile_undelete_with_overrides_naming_a_variable",
+                "tile_copy_with_overrides_naming_a_variable",
+                "tile_move_with_overrides_naming_a_variable",
             )
             for reference in ("hidden", "visible")
         ]
@@ -3525,9 +3540,10 @@ class TestCohortPublishGate(APIBaseTest):
         saved_id = "00000000-0000-0000-0000-000000000000" if path == "share_stale_variable_id" else variable_id
         sql = (
             "SELECT event FROM events WHERE {filters}"
-            if path == "filters_save_naming_a_variable"
+            if path == "filters_save_naming_a_variable" or path.startswith("tile_")
             else "SELECT id FROM persons WHERE id IN COHORT {variables.target}"
         )
+        filters_naming_a_variable = {"properties": [{"type": "hogql", "key": "person_id IN COHORT {variables.target}"}]}
         query = {
             "kind": "DataVisualizationNode",
             "source": {
@@ -3548,8 +3564,17 @@ class TestCohortPublishGate(APIBaseTest):
             variables={} if path.startswith("variables_save") else overrides,
             deleted=path == "restore",
         )
-        if path != "add_insight":
-            DashboardTile.objects.create(dashboard=dashboard, insight=insight, deleted=path == "restore")
+        if path in ("tile_copy_with_overrides_naming_a_variable", "tile_move_with_overrides_naming_a_variable"):
+            source = Dashboard.objects.create(team=self.team, created_by=self.user)
+            tile = DashboardTile.objects.create(
+                dashboard=source, insight=insight, filters_overrides=filters_naming_a_variable
+            )
+        elif path != "add_insight":
+            tile = DashboardTile.objects.create(
+                dashboard=dashboard,
+                insight=insight,
+                deleted=path in ("restore", "tile_undelete_with_overrides_naming_a_variable"),
+            )
         if path == "insight_edit_unshared_dashboard":
             SharingConfiguration.objects.create(team=self.team, insight=insight, enabled=True)
         elif path == "variables_save_partial_subscription":
@@ -3578,7 +3603,31 @@ class TestCohortPublishGate(APIBaseTest):
         elif path == "filters_save_naming_a_variable":
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
-                {"filters": {"properties": [{"type": "hogql", "key": "person_id IN COHORT {variables.target}"}]}},
+                {"filters": filters_naming_a_variable},
+                format="json",
+            )
+        elif path == "tile_overrides_save_naming_a_variable":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {"tiles": [{"id": tile.id, "filters_overrides": filters_naming_a_variable}]},
+                format="json",
+            )
+        elif path == "tile_undelete_with_overrides_naming_a_variable":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {"tiles": [{"id": tile.id, "deleted": False, "filters_overrides": filters_naming_a_variable}]},
+                format="json",
+            )
+        elif path == "tile_copy_with_overrides_naming_a_variable":
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/copy_tile",
+                {"fromDashboardId": source.id, "tileId": tile.id},
+                format="json",
+            )
+        elif path == "tile_move_with_overrides_naming_a_variable":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{source.id}/move_tile",
+                {"to_dashboard": dashboard.id, "tile": {"id": tile.id}},
                 format="json",
             )
         else:
@@ -3591,6 +3640,47 @@ class TestCohortPublishGate(APIBaseTest):
         else:
             assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_403_FORBIDDEN), response.content
             assert "`cohort`" in str(response.json())
+
+    def test_a_tile_id_that_is_not_an_int_is_refused(self):
+        variable = InsightVariable.objects.create(team=self.team, name="Target", code_name="target", type="Number")
+        insight = Insight.objects.create(
+            team=self.team,
+            query={"kind": "DataVisualizationNode", "source": _hogql("SELECT event FROM events WHERE {filters}")},
+            created_by=self.user,
+        )
+        dashboard = Dashboard.objects.create(
+            team=self.team,
+            created_by=self.user,
+            variables={
+                str(variable.id): {"variableId": str(variable.id), "code_name": "target", "value": self.hidden.pk}
+            },
+        )
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+            {
+                "tiles": [
+                    {
+                        "id": float(tile.id),
+                        "filters_overrides": {
+                            "properties": [{"type": "hogql", "key": "person_id IN COHORT {variables.target}"}]
+                        },
+                    }
+                ]
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        tile.refresh_from_db()
+        assert tile.filters_overrides == {}
+
+    def test_a_cohort_filter_value_that_is_not_an_id_fails_closed(self):
+        leaf = {"type": "cohort", "key": "id", "value": float(self.visible.pk)}
+
+        assert table_blocking_property_filters(self.user, self.team, [leaf], check_cohorts=True) == "cohort"
 
     def test_sharing_an_insight_on_a_hidden_cohort_is_refused(self):
         insight = Insight.objects.create(

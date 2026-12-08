@@ -52,6 +52,7 @@ from products.endpoints.backend.materialization_transforms import (
     build_endpoint_hogql,
     convert_insight_query_to_hogql,
     get_reaggregation,
+    prepare_insight_query_for_endpoint,
     transform_query_for_materialization,
 )
 from products.endpoints.backend.metrics import ENDPOINT_MATERIALIZATION_EVENT_TOTAL
@@ -307,7 +308,17 @@ class EndpointMaterializationService:
             # Materialization runs with no user. Raising here unwinds the saved query written above.
             # A retained enable that leaves the query unchanged materializes nothing new, so it isn't checked.
             if newly_materialized or saved_query.query != query_before:
-                assert_user_can_read_saved_query(saved_query, self.user)
+                if version.query.get("kind") == "HogQLQuery":
+                    assert_user_can_read_saved_query(saved_query, self.user)
+                else:
+                    # The text printed from an insight reads cohort membership tables without the marks that tell
+                    # a generated read from a direct one. The compile as the user keeps them and checks tables too.
+                    convert_insight_query_to_hogql(
+                        prepare_insight_query_for_endpoint(version.query),
+                        self.team,
+                        user=self.user,
+                        check_hidden_cohort_reads=True,
+                    )
             version.enable_materialization(saved_query, bucket_overrides)
 
             # The DAG node must exist before scheduling: the v2 detection and the freshness-target

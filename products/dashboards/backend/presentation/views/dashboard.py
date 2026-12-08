@@ -65,7 +65,6 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.monitoring import Feature, monitor
 from posthog.api.openapi_parameters import make_filters_override_param, make_variables_override_param
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
-from posthog.api.query_access_check import denied_query_resources
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.services.query import PlannedQuery
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
@@ -73,18 +72,18 @@ from posthog.api.sharing_publish_gate import (
     check_can_add_insight_to_dashboard,
     check_can_save_dashboard_filters,
     check_can_save_dashboard_variables,
+    check_dashboard_renders,
     dashboard_filter_leaves,
+    dashboard_shared_or_delivered,
     dashboard_shared_or_subscribed,
     dashboard_tile_queries,
-    dashboard_tile_renders,
-    is_publicly_shared,
 )
 from posthog.api.streaming import sse_streaming_response
 from posthog.api.tagged_item import TaggedItemSerializerMixin, TaggedItemViewSetMixin
 from posthog.api.utils import action
 from posthog.caching.insight_result import InsightResult
 from posthog.clickhouse.client.async_task_chain import task_chain_context
-from posthog.constants import GENERATED_DASHBOARD_PREFIX, AvailableFeature
+from posthog.constants import GENERATED_DASHBOARD_PREFIX
 from posthog.dataclasses import frozen
 from posthog.event_usage import EventSource, get_event_source, report_user_action
 from posthog.exceptions_capture import capture_exception
@@ -268,7 +267,6 @@ from products.product_analytics.backend.presentation.insight import (
     viewable_insight_or_404,
 )
 from products.session_replay.backend.facade import api as session_replay_api
-from products.subscriptions.backend.facade.api import dashboard_ids_with_subscriptions
 
 from ee.hogai.utils.aio import async_to_sync
 
@@ -2436,7 +2434,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
     def update(self, instance: Dashboard, validated_data: dict, *args: Any, **kwargs: Any) -> Dashboard:
         previous_layout_compaction = _effective_layout_compaction(instance.customization)
         previous_group_display = instance.group_display
-        self._check_delivered_dashboard_filters_access(
+        self._validate_tile_ids(self.initial_data.get("tiles"))
+        tiles_checked_with_request_values = self._check_delivered_dashboard_filters_access(
             cast(User, self.context["request"].user), instance, self.initial_data
         )
 
@@ -2497,7 +2496,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if request_variables is not None:
             if not isinstance(request_variables, dict):
                 raise serializers.ValidationError("Variables must be a dictionary")
-            if request_variables != (instance.variables or {}):
+            if request_variables != (instance.variables or {}) and not tiles_checked_with_request_values:
                 check_can_save_dashboard_variables(
                     cast(User, self.context["request"].user), instance, request_variables
                 )
@@ -2635,11 +2634,25 @@ class DashboardSerializer(DashboardMetadataSerializer):
     }
 
     @staticmethod
-    def _check_delivered_dashboard_filters_access(user: User, dashboard: Dashboard, request_data: Any) -> None:
+    def _validate_tile_ids(tiles: Any) -> None:
+        # The ORM matches 92.0 to tile 92, but the access checks key tiles by int id. A non-int id would
+        # write to a tile that the checks never render.
+        if not isinstance(tiles, list):
+            return
+        for tile in tiles:
+            tile_id = tile.get("id") if isinstance(tile, dict) else None
+            if tile_id is not None and (not isinstance(tile_id, int) or isinstance(tile_id, bool)):
+                raise serializers.ValidationError({"tiles": "Tile IDs must be integers."})
+
+    @staticmethod
+    def _check_delivered_dashboard_filters_access(user: User, dashboard: Dashboard, request_data: Any) -> bool:
         """Dashboard filters and tile overrides apply to every tile at render time, on the public
         link and in a subscription delivery, so a filter the editor cannot run must not reach a
         dashboard delivered either way. The check reads the whole request once, before any write,
-        so a rejected request changes nothing."""
+        so a rejected request changes nothing.
+
+        Returns True when the check compiled every live tile with the request's filters, tile overrides and
+        variable values."""
         filter_sets = [request_data.get("filters")]
         tiles = request_data.get("tiles")
         if isinstance(tiles, list):
@@ -2655,13 +2668,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
             )
         ]
         if not properties:
-            return
-        if is_publicly_shared(dashboard):
-            exposure = "publicly shared"
-        elif dashboard_ids_with_subscriptions([dashboard.id]):
-            exposure = "delivered by a subscription"
-        else:
-            return
+            return False
+        exposure = dashboard_shared_or_delivered(dashboard)
+        if exposure is None:
+            return False
         if table := table_blocking_property_filters(user, dashboard.team, properties, check_cohorts=True):
             raise serializers.ValidationError(
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
@@ -2683,6 +2693,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             },
             request_variables if isinstance(request_variables, dict) else dashboard.variables,
         )
+        return True
 
     @staticmethod
     def _extract_display_defaults(tile_data: dict, existing_layouts: dict | None = None) -> dict:
@@ -2856,7 +2867,12 @@ class DashboardSerializer(DashboardMetadataSerializer):
         # Un-deleting a tile re-exposes its insight on the dashboard's public link.
         insight = existing.insight
         if became_live and insight is not None:
-            check_can_add_insight_to_dashboard(user, instance, insight.query)
+            check_can_add_insight_to_dashboard(
+                user,
+                instance,
+                insight.query,
+                filters_overrides=tile_defaults.get("filters_overrides", existing.filters_overrides),
+            )
 
         marking_changed = any(
             getattr(existing, field) != tile_defaults[field]
@@ -3089,26 +3105,18 @@ class DashboardSerializer(DashboardMetadataSerializer):
         An insight can be edited while its dashboard is deleted, so its query may have changed
         since. The exposure is decided once and the queries compile against one schema, so a
         restore costs one check rather than one per tile."""
-        if not instance.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
-            return
-        if user_access_control.is_organization_admin:
-            return
-        exposure = dashboard_shared_or_subscribed(instance)
-        if exposure is None:
-            return
         # The restored tiles render with the dashboard's current filters and variable values, which can change while
         # the tiles are deleted and no tile query is checked.
-        queries = dashboard_tile_renders(
-            instance.team,
-            dashboard_tile_queries(instance.id, deleted_tiles=True),
+        check_dashboard_renders(
+            "restore this dashboard",
+            user,
+            instance,
+            lambda: dashboard_tile_queries(instance.id, deleted_tiles=True),
             filters=instance.filters,
             variables=instance.variables,
+            exposure_of=dashboard_shared_or_subscribed,
+            user_access_control=user_access_control,
         )
-        if denied_resources := denied_query_resources(user, instance.team, queries):
-            denied_names = ", ".join(f"`{name}`" for name in denied_resources)
-            raise serializers.ValidationError(
-                f"Can't restore this dashboard: you don't have access to {denied_names}, and this dashboard is {exposure}."
-            )
 
     @staticmethod
     def _undo_delete_related_tiles(instance: Dashboard) -> None:
@@ -3921,7 +3929,11 @@ class DashboardsViewSet(
         if tile.insight is not None:
             # The destination's public link must not expose a query the editor can't run.
             check_can_add_insight_to_dashboard(
-                cast(User, request.user), to_dashboard_obj, tile.insight.query, self.user_access_control
+                cast(User, request.user),
+                to_dashboard_obj,
+                tile.insight.query,
+                self.user_access_control,
+                filters_overrides=tile.filters_overrides,
             )
         try:
             with transaction.atomic():
@@ -4001,7 +4013,11 @@ class DashboardsViewSet(
 
             # The destination's public link must not expose a query the editor can't run.
             check_can_add_insight_to_dashboard(
-                cast(User, request.user), destination, tile.insight.query, user_access_control
+                cast(User, request.user),
+                destination,
+                tile.insight.query,
+                user_access_control,
+                filters_overrides=tile.filters_overrides,
             )
         elif tile.text is not None:
             if DashboardTile.objects.filter(dashboard=destination, text=tile.text).exists():
@@ -4057,7 +4073,13 @@ class DashboardsViewSet(
                     raise exceptions.ValidationError(
                         "An insight in this group is already on the destination dashboard."
                     )
-                check_can_add_insight_to_dashboard(cast(User, request.user), destination, insight.query, access)
+                check_can_add_insight_to_dashboard(
+                    cast(User, request.user),
+                    destination,
+                    insight.query,
+                    access,
+                    filters_overrides=tile.filters_overrides,
+                )
             elif tile.text_id:
                 if DashboardTile.objects.filter(dashboard=destination, text_id=tile.text_id).exists():
                     raise exceptions.ValidationError(

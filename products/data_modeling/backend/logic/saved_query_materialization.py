@@ -269,14 +269,19 @@ def _store_incremental_config(
 
 
 def _restore_incremental_config(saved_query: DataWarehouseSavedQuery, previous: dict[str, Any] | None) -> None:
-    _unchanged_since_read(saved_query).update(incremental_config=previous)
+    # A query edit after the store still restores, because the stored config was checked only against the old query.
+    _with_stored_incremental_config(saved_query).update(incremental_config=previous)
     saved_query.incremental_config = previous
 
 
-def _unchanged_since_read(saved_query: DataWarehouseSavedQuery) -> "QuerySet[DataWarehouseSavedQuery]":
+def _with_stored_incremental_config(saved_query: DataWarehouseSavedQuery) -> "QuerySet[DataWarehouseSavedQuery]":
     config = saved_query.incremental_config
     same_config = Q(incremental_config__isnull=True) if config is None else Q(incremental_config=config)
-    return DataWarehouseSavedQuery.objects.filter(same_config, pk=saved_query.pk, query=saved_query.query)
+    return DataWarehouseSavedQuery.objects.filter(same_config, pk=saved_query.pk)
+
+
+def _unchanged_since_read(saved_query: DataWarehouseSavedQuery) -> "QuerySet[DataWarehouseSavedQuery]":
+    return _with_stored_incremental_config(saved_query).filter(query=saved_query.query)
 
 
 def _refuse_an_incremental_config_the_query_forbids(

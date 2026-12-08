@@ -160,26 +160,27 @@ def check_can_add_insight_to_dashboard(
     dashboard: GatedDashboard,
     query: Any,
     user_access_control: UserAccessControl | None = None,
+    *,
+    filters_overrides: Any = None,
 ) -> None:
     """Raise if binding an insight with this query to the dashboard would expose, through the
     dashboard's public link or a subscription that delivers it in full, a query the editor can't
     run themselves. No-op when the dashboard reaches no such reader, the org lacks the access
-    control entitlement, or the editor is an org admin."""
+    control entitlement, or the editor is an org admin.
+
+    Pass `filters_overrides` when the placed tile keeps overrides, as a restored, moved or copied tile does."""
     if not isinstance(query, dict):
         return
-    denial = _dashboard_render_denial(
+    check_dashboard_renders(
+        "add this insight",
         user,
         dashboard,
-        lambda: [DashboardTileQuery(query=query)],
-        dashboard.filters,
-        dashboard.variables,
-        user_access_control,
-        dashboard_shared_or_subscribed,
+        lambda: [DashboardTileQuery(query=query, filters_overrides=filters_overrides)],
+        filters=dashboard.filters,
+        variables=dashboard.variables,
+        exposure_of=dashboard_shared_or_subscribed,
+        user_access_control=user_access_control,
     )
-    if denial is not None:
-        raise serializers.ValidationError(
-            f"Can't add this insight: you don't have access to {denial.denied_names}, and this dashboard is {denial.exposure}."
-        )
 
 
 def check_can_save_dashboard_variables(
@@ -188,19 +189,16 @@ def check_can_save_dashboard_variables(
     """Raise if the dashboard's tiles, rendered with these variable values, read what the editor can't, while the
     dashboard is shared or delivered by any subscription. No-op when the org lacks the access control entitlement
     or the editor is an org admin."""
-    denial = _dashboard_render_denial(
+    check_dashboard_renders(
+        "save these variables",
         user,
         dashboard,
         lambda: dashboard_tile_queries(dashboard.id),
-        dashboard.filters,
-        variables,
-        user_access_control,
-        dashboard_shared_or_delivered,
+        filters=dashboard.filters,
+        variables=variables,
+        exposure_of=dashboard_shared_or_delivered,
+        user_access_control=user_access_control,
     )
-    if denial is not None:
-        raise serializers.ValidationError(
-            f"Can't save these variables: you don't have access to {denial.denied_names}, and this dashboard is {denial.exposure}."
-        )
 
 
 def check_can_save_dashboard_filters(
@@ -228,48 +226,48 @@ def check_can_save_dashboard_filters(
             for tile in dashboard_tile_queries(dashboard.id)
         ]
 
-    denial = _dashboard_render_denial(
-        user, dashboard, tiles, filters, variables, user_access_control, dashboard_shared_or_delivered
+    check_dashboard_renders(
+        "save these filters",
+        user,
+        dashboard,
+        tiles,
+        filters=filters,
+        variables=variables,
+        exposure_of=dashboard_shared_or_delivered,
+        user_access_control=user_access_control,
     )
-    if denial is not None:
-        raise serializers.ValidationError(
-            f"Can't save these filters: you don't have access to {denial.denied_names}, and this dashboard is {denial.exposure}."
-        )
 
 
-@dataclass(frozen=True)
-class _DashboardDenial:
-    denied_names: str
-    exposure: str
-
-
-def _dashboard_render_denial(
+def check_dashboard_renders(
+    action: str,
     user: User,
     dashboard: GatedDashboard,
     tiles: Callable[[], list["DashboardTileQuery"]],
+    *,
     filters: Any,
     variables: Any,
-    user_access_control: UserAccessControl | None,
     exposure_of: Callable[[GatedDashboard], str | None],
-) -> "_DashboardDenial | None":
-    """Why the dashboard may not show the tiles rendered with these filters and variable values: the editor can't
-    read what they read, and `exposure_of` names how the dashboard reaches readers. None when the check doesn't
-    apply or passes."""
+    user_access_control: UserAccessControl | None = None,
+) -> None:
+    """Raise when the tiles, rendered with these filters and variable values, read what the editor can't, while
+    `exposure_of` names how the dashboard reaches readers. `action` completes the message "Can't <action>". No-op
+    when the org lacks the access control entitlement or the editor is an org admin."""
     team = _dashboard_team(dashboard)
     if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
-        return None
+        return
     uac = user_access_control or UserAccessControl(user=user, team=team)
     # org admins have full access, so skip the gate for a faster write
     if uac.is_organization_admin:
-        return None
+        return
     exposure = exposure_of(dashboard)
     if exposure is None:
-        return None
+        return
     renders = dashboard_tile_renders(team, tiles(), filters=filters, variables=variables)
-    denied_resources = denied_query_resources(user, team, renders)
-    if not denied_resources:
-        return None
-    return _DashboardDenial(denied_names=", ".join(f"`{name}`" for name in denied_resources), exposure=exposure)
+    if denied_resources := denied_query_resources(user, team, renders):
+        denied_names = ", ".join(f"`{name}`" for name in denied_resources)
+        raise serializers.ValidationError(
+            f"Can't {action}: you don't have access to {denied_names}, and this dashboard is {exposure}."
+        )
 
 
 @dataclass(frozen=True)

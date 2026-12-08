@@ -886,7 +886,15 @@ def _place_insight_tile(
     # The dashboard's public link or subscription must not expose a query the editor can't run.
     from posthog.api.sharing_publish_gate import check_can_add_insight_to_dashboard
 
-    check_can_add_insight_to_dashboard(user, _to_summary(dashboard), query, user_access_control)
+    # A removed tile is restored with the overrides it stored.
+    removed_tile_overrides = (
+        DashboardTile.objects_including_soft_deleted.filter(dashboard=dashboard, insight_id=insight_id, deleted=True)
+        .values_list("filters_overrides", flat=True)
+        .first()
+    )
+    check_can_add_insight_to_dashboard(
+        user, _to_summary(dashboard), query, user_access_control, filters_overrides=removed_tile_overrides
+    )
 
     return insight_membership_logic.restore_or_create_insight_tile(dashboard=dashboard, insight_id=insight_id)
 
