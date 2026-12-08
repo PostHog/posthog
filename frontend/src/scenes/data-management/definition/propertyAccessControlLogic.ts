@@ -136,7 +136,7 @@ export const propertyAccessControlLogic = kea<propertyAccessControlLogicType>([
     path(['scenes', 'data-management', 'definition', 'propertyAccessControlLogic']),
     props({} as PropertyAccessControlLogicProps),
     connect(() => ({
-        actions: [membersLogic({ includeServiceAccounts: true }), ['ensureAllMembersLoaded']],
+        actions: [membersLogic, ['ensureAllMembersLoaded']],
     })),
     key((props) => props.propertyDefinitionId),
 
@@ -218,7 +218,7 @@ export const propertyAccessControlLogic = kea<propertyAccessControlLogicType>([
                 localState?.roleOverrides ?? {},
         ],
         allMembers: [
-            () => [membersLogic({ includeServiceAccounts: true }).selectors.members],
+            () => [membersLogic.selectors.members],
             (
                 members: import('../../../types').OrganizationMemberType[] | null
             ): { id: string; first_name: string; last_name: string; email: string }[] =>

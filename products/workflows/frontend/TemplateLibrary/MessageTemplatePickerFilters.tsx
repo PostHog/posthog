@@ -23,7 +23,6 @@ export function MessageTemplatePickerFilters(): JSX.Element {
                 data-attr="template-picker-search"
             />
             <MemberSelect
-                includeServiceAccounts
                 defaultLabel="Any creator"
                 value={createdByFilter}
                 onChange={(user) => setCreatedByFilter(user?.id ?? null)}

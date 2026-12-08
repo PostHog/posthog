@@ -65,11 +65,11 @@ describe('playerFrameCommentOverlayLogic', () => {
     // this, deep-linking straight to the player and commenting showed an empty
     // "No member matching @" list because nothing else had loaded members yet.
     it('loads org members when the comment overlay opens', async () => {
-        await expectLogic(membersLogic, () => {
+        await expectLogic(membersLogic({ excludeServiceAccounts: true }), () => {
             logic.actions.setIsCommenting(true)
         }).toDispatchActions(['ensureAllMembersLoaded', 'loadAllMembers', 'loadAllMembersSuccess'])
 
-        expect(membersLogic.values.meFirstMembers).toHaveLength(mockMembers.length)
+        expect(membersLogic({ excludeServiceAccounts: true }).values.meFirstMembers).toHaveLength(mockMembers.length)
     })
 
     // Regression test: currentTimestamp is unset until the player seeks, so a comment made before
@@ -103,11 +103,11 @@ describe('playerFrameCommentOverlayLogic', () => {
 
     it('does not load all members again when the overlay closes', async () => {
         // Prime the loaded state first so the close path is exercised in isolation.
-        await expectLogic(membersLogic, () => {
+        await expectLogic(membersLogic({ excludeServiceAccounts: true }), () => {
             logic.actions.setIsCommenting(true)
         }).toDispatchActions(['loadAllMembersSuccess'])
 
-        await expectLogic(membersLogic, () => {
+        await expectLogic(membersLogic({ excludeServiceAccounts: true }), () => {
             logic.actions.setIsCommenting(false)
         }).toNotHaveDispatchedActions(['loadAllMembers'])
     })

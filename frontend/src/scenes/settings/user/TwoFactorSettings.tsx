@@ -32,7 +32,7 @@ export function TwoFactorSettings(): JSX.Element {
     } = useValues(twoFactorLogic)
 
     const { updateUser } = useActions(userLogic)
-    const { loadMemberUpdates } = useActions(membersLogic)
+    const { loadMemberUpdates } = useActions(membersLogic({ excludeServiceAccounts: true }))
     const {
         generateBackupCodes,
         disable2FA,

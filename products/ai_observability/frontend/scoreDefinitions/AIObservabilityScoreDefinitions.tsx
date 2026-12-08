@@ -223,7 +223,6 @@ export function AIObservabilityScoreDefinitions(): JSX.Element {
                     />
                     <div data-attr="llma-scorers-created-by-filter">
                         <MemberSelect
-                            includeServiceAccounts
                             value={filters.created_by}
                             size="small"
                             defaultLabel="Any creator"

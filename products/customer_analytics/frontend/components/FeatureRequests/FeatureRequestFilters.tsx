@@ -154,11 +154,7 @@ export function FeatureRequestFilters(): JSX.Element {
                         {accountFilter.length ? `Account · ${accountFilter.length}` : 'Account'}
                     </LemonButton>
                 </LemonDropdown>
-                <MemberSelectMultiplePopover
-                    includeServiceAccounts
-                    value={createdByFilter}
-                    onChange={setCreatedByFilter}
-                />
+                <MemberSelectMultiplePopover value={createdByFilter} onChange={setCreatedByFilter} />
                 <LemonMenu items={archiveItems} closeOnClickInside>
                     <LemonButton
                         type="secondary"

@@ -28,7 +28,7 @@ import { membersList } from 'products/platform_features/frontend/generated/api'
 import { MembersListParams, OrganizationMemberApi } from 'products/platform_features/frontend/generated/api.schemas'
 
 export interface MembersLogicProps {
-    includeServiceAccounts?: boolean
+    excludeServiceAccounts?: boolean
 }
 
 const PAGINATION_LIMIT = 200
@@ -97,6 +97,9 @@ export interface membersLogicActions {
     ) => {
         currentOrganization: OrganizationType | null
         payload?: any
+    } // organizationLogic
+    postRemoveMember: (userUuid: string) => {
+        userUuid: string
     } // organizationLogic
     changeMemberAccessLevel: (
         member: OrganizationMemberType,
@@ -191,9 +194,6 @@ export interface membersLogicActions {
             value: true
         }
     }
-    postRemoveMember: (userUuid: string) => {
-        userUuid: string
-    }
     setSearch: (search: any) => {
         search: any
     }
@@ -233,11 +233,11 @@ export type membersLogicType = MakeLogicType<
 
 export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType>([
     props({} as MembersLogicProps),
-    key(({ includeServiceAccounts }) => (includeServiceAccounts ? 'including-service-accounts' : 'humans')),
+    key(({ excludeServiceAccounts }) => (excludeServiceAccounts ? 'humans' : 'including-service-accounts')),
     path((key) => ['scenes', 'organization', 'membersLogic', key]),
     connect(() => ({
         values: [userLogic, ['user']],
-        actions: [organizationLogic, ['loadCurrentOrganizationSuccess']],
+        actions: [organizationLogic, ['loadCurrentOrganizationSuccess', 'postRemoveMember']],
     })),
     actions({
         ensureAllMembersLoaded: true,
@@ -249,7 +249,6 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
             member,
             level,
         }),
-        postRemoveMember: (userUuid: string) => ({ userUuid }),
     }),
     loaders(({ values, cache, props }) => ({
         members: {
@@ -260,7 +259,7 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
                     cache.allMembersLoadSkipped = true
                     return values.members
                 }
-                return await loadMembers({ include_service_accounts: props.includeServiceAccounts })
+                return await loadMembers({ exclude_service_accounts: props.excludeServiceAccounts })
             },
             loadMemberUpdates: async () => {
                 const newestMemberUpdate = values.members?.sort((a, b) => (a.updated_at > b.updated_at ? -1 : 1))?.[0]
@@ -271,7 +270,7 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
 
                 const updatedMembers = await loadMembers({
                     updated_after: newestMemberUpdate.updated_at,
-                    include_service_accounts: props.includeServiceAccounts,
+                    exclude_service_accounts: props.excludeServiceAccounts,
                 })
 
                 const members = [...values.members]
@@ -322,12 +321,19 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
                 if (!search) {
                     return null
                 }
-                return await loadMembers({ search, include_service_accounts: props.includeServiceAccounts })
+                return await loadMembers({ search, exclude_service_accounts: props.excludeServiceAccounts })
             },
         },
     })),
     reducers({
         members: [
+            null as OrganizationMemberType[] | null,
+            {
+                postRemoveMember: (state, { userUuid }) =>
+                    state?.filter((member) => member.user.uuid !== userUuid) ?? null,
+            },
+        ],
+        searchedMembers: [
             null as OrganizationMemberType[] | null,
             {
                 postRemoveMember: (state, { userUuid }) =>
@@ -399,7 +405,10 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
             (user: UserType | null, members: OrganizationMemberType[] | null): number => {
                 // Typically we can rely on the app context but just in case we use the loaded members if present
                 const count = user?.organization?.member_count
-                return Math.max(count ?? 0, members?.length ?? 0)
+                return Math.max(
+                    count ?? 0,
+                    members?.filter((member) => member.user.type !== 'service_account').length ?? 0
+                )
             },
         ],
     }),
@@ -411,16 +420,6 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
                 actions.loadAllMembers()
             }
         },
-        postRemoveMember: async ({ userUuid }) => {
-            if (userUuid === userLogic.values.user?.uuid) {
-                location.reload()
-                return
-            }
-            // Refresh member_count so it matches the shortened members list
-            organizationLogic.actions.loadCurrentOrganization()
-            userLogic.actions.loadUser(false)
-        },
-
         ensureAllMembersLoaded: async () => {
             if (values.membersLoading) {
                 return

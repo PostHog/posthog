@@ -10,7 +10,7 @@ import { MemberSelectMultipleOptions } from './MemberSelectMultipleOptions'
 import { useMemberFilterClearAction } from './useMemberFilterClearAction'
 
 export type MemberSelectMultiplePopoverProps = {
-    includeServiceAccounts?: boolean
+    excludeServiceAccounts?: boolean
     /** Currently selected member user ids. */
     value: number[]
     onChange: (value: number[]) => void
@@ -28,14 +28,14 @@ export type MemberSelectMultiplePopoverProps = {
  * use `MemberSelectMultiple`.
  */
 export function MemberSelectMultiplePopover({
-    includeServiceAccounts = false,
+    excludeServiceAccounts = false,
     value,
     onChange,
     label = 'Created by',
     borderless = false,
 }: MemberSelectMultiplePopoverProps): JSX.Element {
-    const { me } = useValues(membersLogic({ includeServiceAccounts }))
-    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic({ includeServiceAccounts }))
+    const { me } = useValues(membersLogic({ excludeServiceAccounts }))
+    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic({ excludeServiceAccounts }))
 
     const hasSelection = value.length > 0
     const isFilteredToCurrentUser = hasSelection && value.length === 1 && value[0] === me?.user.id
@@ -56,7 +56,7 @@ export function MemberSelectMultiplePopover({
             }}
             overlay={
                 <MemberSelectMultipleOptions
-                    includeServiceAccounts={includeServiceAccounts}
+                    excludeServiceAccounts={excludeServiceAccounts}
                     value={value}
                     onChange={onChange}
                 />

@@ -369,7 +369,6 @@ export function HogFunctionList({
                 <div className="flex flex-col xl:flex-row items-center gap-0.5 xl:gap-2 shrink-0">
                     <span className="text-xs xl:text-sm">Created by:</span>
                     <MemberSelect
-                        includeServiceAccounts
                         value={filters.createdBy || null}
                         onChange={(user) => setFilters({ createdBy: user?.uuid || null })}
                     />

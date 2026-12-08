@@ -1,4 +1,4 @@
-import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+import { MOCK_DEFAULT_TEAM, MOCK_DEFAULT_ORGANIZATION_MEMBER } from 'lib/api.mock'
 
 import { waitFor } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
@@ -129,6 +129,29 @@ describe('accountSidebarPropertiesLogic', () => {
         logic?.unmount()
         resumeKeaLoadersErrors()
         jest.clearAllMocks()
+    })
+
+    it('retains existing relationship identities but offers only humans as new candidates', async () => {
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/': {
+                    next: null,
+                    results: [
+                        {
+                            ...MOCK_DEFAULT_ORGANIZATION_MEMBER,
+                            user: { ...MOCK_DEFAULT_ORGANIZATION_MEMBER.user, id: 4, type: 'human' },
+                        },
+                        {
+                            ...MOCK_DEFAULT_ORGANIZATION_MEMBER,
+                            user: { ...MOCK_DEFAULT_ORGANIZATION_MEMBER.user, id: 5, type: 'service_account' },
+                        },
+                    ],
+                },
+            },
+        })
+        await mount()
+        await expectLogic(logic, () => logic.actions.ensureAllMembersLoaded()).toFinishAllListeners()
+        expect(logic.values.availableMembers.map((member) => member.id)).toEqual([1, 2, 3, 4])
     })
 
     it('shows pinned account fields from the account and keeps them read-only', async () => {

@@ -12,7 +12,6 @@ import {
     Text,
 } from '@posthog/quill'
 
-import { CountedPaginatedResponse } from 'lib/api'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
@@ -22,12 +21,15 @@ import { membershipLevelToName } from 'lib/utils/permissioning'
 import { fullName } from 'lib/utils/strings'
 import { userLogic } from 'scenes/userLogic'
 
-import { OrganizationMemberType } from '~/types'
+import type {
+    OrganizationMemberApi,
+    PaginatedOrganizationMemberListApi,
+} from 'products/platform_features/frontend/generated/api.schemas'
 
 import { QuillImpactedMembersTable } from './QuillImpactedMembersTable'
 import { verifiedDomainImpactLogic } from './verifiedDomainImpactLogic'
 
-function impactedMemberColumns(currentUserUuid?: string): LemonTableColumns<OrganizationMemberType> {
+function impactedMemberColumns(currentUserUuid?: string): LemonTableColumns<OrganizationMemberApi> {
     return [
         {
             key: 'user_profile_picture',
@@ -56,7 +58,10 @@ function impactedMemberColumns(currentUserUuid?: string): LemonTableColumns<Orga
             key: 'level',
             title: 'Level',
             render: function LevelRender(_, member) {
-                return membershipLevelToName.get(member.level) ?? `unknown (${member.level})`
+                return (
+                    (member.level === undefined ? undefined : membershipLevelToName.get(member.level)) ??
+                    `unknown (${member.level})`
+                )
             },
         },
     ]
@@ -66,7 +71,7 @@ function ImpactedMembersTable({
     impact,
     loading,
 }: {
-    impact: CountedPaginatedResponse<OrganizationMemberType> | null
+    impact: PaginatedOrganizationMemberListApi | null
     loading: boolean
 }): JSX.Element {
     const { user } = useValues(userLogic)

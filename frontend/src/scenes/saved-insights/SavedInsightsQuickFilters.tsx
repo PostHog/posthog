@@ -43,7 +43,6 @@ export function SavedInsightsQuickFilters({
             )}
             {quickFilterSet.has('createdBy') && (
                 <MemberSelectMultiplePopover
-                    includeServiceAccounts
                     value={createdBy !== 'All users' ? (createdBy as number[]) : []}
                     onChange={(ids) => {
                         const createdByValue = ids.length > 0 ? ids : 'All users'

@@ -84,12 +84,15 @@ export const assigneeSelectLogic = kea<assigneeSelectLogicType>([
 
     connect(() => ({
         values: [
-            membersLogic,
+            membersLogic({ excludeServiceAccounts: true }),
             ['me', 'meFirstMembers', 'filteredMembers', 'membersLoading'],
             rolesLogic,
             ['roles', 'rolesLoading'],
         ],
-        actions: [membersLogic, ['setSearch as setMembersSearch', 'ensureAllMembersLoaded']],
+        actions: [
+            membersLogic({ excludeServiceAccounts: true }),
+            ['setSearch as setMembersSearch', 'ensureAllMembersLoaded'],
+        ],
     })),
 
     actions({

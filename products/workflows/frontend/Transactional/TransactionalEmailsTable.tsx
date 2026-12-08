@@ -111,7 +111,6 @@ export function TransactionalEmailsTable(): JSX.Element {
                     <span className="flex items-center gap-2">
                         <b className="ml-1">Created by</b>
                         <MemberSelect
-                            includeServiceAccounts
                             value={filters.createdBy}
                             onChange={(user) => setFilters({ createdBy: user?.id ?? null })}
                         />

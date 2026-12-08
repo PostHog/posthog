@@ -223,7 +223,6 @@ export function HeatmapsScene(): JSX.Element {
                 <div className="flex flex-wrap items-center gap-2">
                     <span>Created by:</span>
                     <MemberSelect
-                        includeServiceAccounts
                         value={filters.createdBy === 'All users' ? null : (filters.createdBy as string | number | null)}
                         onChange={(user) => setHeatmapsFilters({ ...filters, createdBy: user?.id || 'All users' })}
                     />

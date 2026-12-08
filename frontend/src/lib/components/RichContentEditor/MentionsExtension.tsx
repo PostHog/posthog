@@ -45,7 +45,7 @@ export const Mentions = forwardRef<MentionsRef, MentionsProps>(function SlashCom
     { range, onClose, query, editor, roles }: MentionsProps,
     ref
 ): JSX.Element | null {
-    const { meFirstMembers } = useValues(membersLogic)
+    const { meFirstMembers } = useValues(membersLogic({ excludeServiceAccounts: true }))
 
     // We start with 1 because the first item is the text controls
     const [selectedIndex, setSelectedIndex] = useState(0)

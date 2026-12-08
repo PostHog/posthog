@@ -60,7 +60,6 @@ export function ExperimentsListWidgetTileFilters({
                 }}
             />
             <MemberSelect
-                includeServiceAccounts
                 type="secondary"
                 size="small"
                 value={createdBy}

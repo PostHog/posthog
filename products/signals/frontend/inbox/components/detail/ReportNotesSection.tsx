@@ -22,7 +22,7 @@ export function ReportNotesSection({ report }: { report: SignalReport }): JSX.El
     const quillUi = useSelfDrivingQuillUi()
     const notes = reportNotesFromArtefacts(reportArtefacts ?? [])
     const mentionsEnabled = useFeatureFlag('SIGNALS_REPORT_NOTE_MENTIONS')
-    const { ensureAllMembersLoaded } = useActions(membersLogic)
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
 
     // Member chips in the notes and the mention picker both read the organization's members.
     useEffect(() => {

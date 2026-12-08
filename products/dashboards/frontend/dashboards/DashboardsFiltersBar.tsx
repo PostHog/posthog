@@ -165,7 +165,6 @@ export function DashboardsFiltersBar({ extraActions }: DashboardsFiltersBarProps
                 </div>
                 {currentTab !== DashboardsTab.Yours && (
                     <MemberSelectMultiplePopover
-                        includeServiceAccounts
                         value={createdByIds}
                         onChange={(ids) =>
                             setFilters({

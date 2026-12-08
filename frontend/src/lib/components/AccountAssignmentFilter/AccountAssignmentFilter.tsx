@@ -63,6 +63,7 @@ export function AccountAssignmentFilter({
                     />
                     <LemonDivider className="my-0" />
                     <MemberSelectMultiple
+                        excludeServiceAccounts
                         idKey="id"
                         value={assignedToUserIds}
                         onChange={(users) => onAssignedToUserIdsChange(users.map((user) => user.id))}

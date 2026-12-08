@@ -217,6 +217,7 @@ export function DefinitionEdit(rawProps: DefinitionLogicProps): JSX.Element {
                                 <LemonField name="owner" label="Owner" className="w-60" data-attr="definition-owner">
                                     {({ value, onChange }) => (
                                         <MemberSelect
+                                            excludeServiceAccounts
                                             value={value?.id ?? null}
                                             onChange={onChange}
                                             defaultLabel="No owner"

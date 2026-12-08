@@ -197,9 +197,9 @@ export function ApprovalPolicies(): JSX.Element {
 
 function ApprovalPolicyModal({ policy, onClose }: { policy?: ApprovalPolicy; onClose: () => void }): JSX.Element {
     const { createPolicy, updatePolicy } = useActions(approvalPoliciesLogic)
-    const { members } = useValues(membersLogic)
+    const { members } = useValues(membersLogic({ excludeServiceAccounts: true }))
     const { roles } = useValues(rolesLogic)
-    const { loadAllMembers } = useActions(membersLogic)
+    const { loadAllMembers } = useActions(membersLogic({ excludeServiceAccounts: true }))
     const { loadRoles } = useActions(rolesLogic)
 
     const scopedByFlagOwner = useFeatureFlag('APPROVALS_SCOPE_BY_FLAG_OWNER')

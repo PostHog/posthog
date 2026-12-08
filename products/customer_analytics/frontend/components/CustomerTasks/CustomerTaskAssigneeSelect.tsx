@@ -19,6 +19,7 @@ export function CustomerTaskAssigneeSelect({ task, logic }: CustomerTaskAssignee
     const saving = Boolean(mutationKeys[task.id])
     return (
         <MemberSelect
+            excludeServiceAccounts
             value={task.assigned_to?.id ?? null}
             defaultLabel="Unassigned"
             allowNone

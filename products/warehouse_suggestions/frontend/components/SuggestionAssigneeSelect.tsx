@@ -25,6 +25,7 @@ export function SuggestionAssigneeSelect({
 
     return (
         <MemberSelect
+            excludeServiceAccounts
             value={assignee?.id ?? null}
             defaultLabel="Unassigned"
             onChange={(user) => assignSuggestion(suggestionId, user?.id ?? null)}

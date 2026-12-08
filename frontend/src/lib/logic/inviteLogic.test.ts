@@ -17,7 +17,7 @@ describe('inviteLogic', () => {
         logic = inviteLogic()
         logic.mount()
         logic.actions.ensureAllMembersLoaded()
-        await expectLogic(membersLogic).toDispatchActions(['loadAllMembersSuccess'])
+        await expectLogic(membersLogic({ excludeServiceAccounts: true })).toDispatchActions(['loadAllMembersSuccess'])
     })
 
     afterEach(() => {

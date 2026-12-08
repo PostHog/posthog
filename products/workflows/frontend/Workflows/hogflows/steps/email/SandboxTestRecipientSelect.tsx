@@ -18,7 +18,7 @@ export function SandboxTestRecipientSelect({
     value: string | null
     onChange: (email: string) => void
 }): JSX.Element {
-    const { ensureAllMembersLoaded } = useActions(membersLogic)
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
 
     useOnMountEffect(ensureAllMembersLoaded)
 

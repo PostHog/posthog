@@ -581,6 +581,9 @@ export const accountSidebarPropertiesLogic: LogicWrapper<accountSidebarPropertie
                         }
                     }
                     for (const member of members ?? []) {
+                        if (member.user.type === 'service_account') {
+                            continue
+                        }
                         byId.set(member.user.id, {
                             id: member.user.id,
                             email: member.user.email,

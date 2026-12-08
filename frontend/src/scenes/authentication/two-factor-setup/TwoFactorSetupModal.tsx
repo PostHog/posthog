@@ -46,7 +46,7 @@ export function TwoFactorSetupModal(): JSX.Element {
                     onSuccess={() => {
                         closeTwoFactorSetupModal()
                         userLogic.actions.loadUser()
-                        membersLogic.actions.loadAllMembers()
+                        membersLogic({ excludeServiceAccounts: true }).actions.loadAllMembers()
                     }}
                 />
 

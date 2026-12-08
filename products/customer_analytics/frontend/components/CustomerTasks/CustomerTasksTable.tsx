@@ -294,6 +294,7 @@ export function CustomerTasksTable({
                                     </LemonButton>
                                 </LemonMenu>
                                 <MemberSelect
+                                    excludeServiceAccounts
                                     value={null}
                                     defaultLabel="Unassigned"
                                     allowNone

@@ -48,13 +48,15 @@ import { QuillMemberProjectAccessDialog } from './QuillMemberProjectAccessDialog
 const MEMBERS_PER_PAGE = 50
 
 export function QuillMembers(): JSX.Element | null {
-    const { filteredMembers, members, membersLoading, search } = useValues(membersLogic)
+    const { filteredMembers, members, membersLoading, search } = useValues(
+        membersLogic({ excludeServiceAccounts: true })
+    )
     const { projectAccess } = useValues(memberProjectAccessLogic)
     const { downloadMembersListDisabledReason } = useValues(membersExportLogic)
     const { currentOrganization } = useValues(organizationLogic)
     const { preflight } = useValues(preflightLogic)
     const { user } = useValues(userLogic)
-    const { setSearch } = useActions(membersLogic)
+    const { setSearch } = useActions(membersLogic({ excludeServiceAccounts: true }))
     const { downloadMembersList } = useActions(membersExportLogic)
     const { updateOrganization } = useActions(organizationLogic)
     const { openTwoFactorSetupModal } = useActions(twoFactorLogic)

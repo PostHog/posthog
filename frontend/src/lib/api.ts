@@ -152,7 +152,6 @@ import {
     LinearTeamType,
     LinkedInAdsAccountType,
     LinkedInAdsConversionRuleType,
-    ListOrganizationMembersParams,
     LogEntry,
     LogEntryRequestParams,
     MediaUploadResponse,
@@ -3582,23 +3581,6 @@ const api = {
     },
 
     organizationMembers: {
-        async list(
-            params: ListOrganizationMembersParams = {}
-        ): Promise<CountedPaginatedResponse<OrganizationMemberType>> {
-            return await new ApiRequest()
-                .organizationMembers()
-                .withQueryString({ user_type: 'human', ...params })
-                .get()
-        },
-
-        async listAll(params: ListOrganizationMembersParams = {}): Promise<OrganizationMemberType[]> {
-            const url = new ApiRequest()
-                .organizationMembers()
-                .withQueryString({ user_type: 'human', ...params })
-                .assembleFullUrl()
-            return api.loadPaginatedResults<OrganizationMemberType>(url)
-        },
-
         async listForOrg(
             organizationId: OrganizationType['id'],
             params: { limit?: number; offset?: number; search?: string; levels?: string; ordering?: string } = {}

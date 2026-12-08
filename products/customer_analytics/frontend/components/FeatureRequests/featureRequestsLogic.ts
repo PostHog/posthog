@@ -831,13 +831,8 @@ export type featureRequestsLogicType = MakeLogicType<
 export const featureRequestsLogic = kea<featureRequestsLogicType>([
     path(['products', 'customer_analytics', 'frontend', 'components', 'FeatureRequests', 'featureRequestsLogic']),
     connect(() => ({
-        values: [
-            teamLogic,
-            ['currentTeam'],
-            membersLogic({ includeServiceAccounts: true }),
-            ['meFirstMembers', 'members'],
-        ],
-        actions: [membersLogic({ includeServiceAccounts: true }), ['ensureAllMembersLoaded']],
+        values: [teamLogic, ['currentTeam'], membersLogic, ['meFirstMembers', 'members']],
+        actions: [membersLogic, ['ensureAllMembersLoaded']],
     })),
     actions({
         setActiveRequestId: (requestId: string | null) => ({ requestId }),

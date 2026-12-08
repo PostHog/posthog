@@ -39,7 +39,7 @@ export function QuillSavedInsightsFilterMenu({
     active: boolean
     onClear: () => void
 }): JSX.Element {
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ includeServiceAccounts: true }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic)
     const createdBy = filters.createdBy !== 'All users' ? filters.createdBy : []
 
     return (

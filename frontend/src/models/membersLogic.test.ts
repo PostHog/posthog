@@ -120,18 +120,26 @@ describe('membersLogic', () => {
         ])
     })
 
-    it('keeps service accounts out of the default member list', async () => {
+    it('includes service accounts by default and isolates human-only lists and searches', async () => {
         const serviceAccount = {
             ...MOCK_SECOND_ORGANIZATION_MEMBER,
-            user: { ...MOCK_SECOND_ORGANIZATION_MEMBER.user, first_name: 'Automation' },
+            user: {
+                ...MOCK_SECOND_ORGANIZATION_MEMBER.user,
+                first_name: 'Automation',
+                type: 'service_account' as const,
+            },
         }
+        userLogic.actions.loadUserSuccess({
+            ...MOCK_DEFAULT_USER,
+            organization: { ...MOCK_DEFAULT_ORGANIZATION, member_count: 1 },
+        })
         let serviceAccountName = 'Automation'
         useMocks({
             get: {
                 '/api/organizations/:organization/members/': ({ request }) => {
                     const params = new URL(request.url).searchParams
                     const members =
-                        params.get('include_service_accounts') === 'true'
+                        params.get('exclude_service_accounts') !== 'true'
                             ? [
                                   MOCK_DEFAULT_ORGANIZATION_MEMBER,
                                   {
@@ -154,31 +162,33 @@ describe('membersLogic', () => {
                 },
             },
         })
-        const includingServiceAccounts = membersLogic({ includeServiceAccounts: true })
-        includingServiceAccounts.mount()
+        const humans = membersLogic({ excludeServiceAccounts: true })
+        humans.mount()
 
+        await expectLogic(humans, () => humans.actions.loadAllMembers()).toFinishAllListeners()
         await expectLogic(logic, () => logic.actions.loadAllMembers()).toFinishAllListeners()
-        await expectLogic(includingServiceAccounts, () =>
-            includingServiceAccounts.actions.loadAllMembers()
-        ).toFinishAllListeners()
-        expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
-        expect(includingServiceAccounts.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER, serviceAccount])
+        expect(humans.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+        expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER, serviceAccount])
+        expect(logic.values.memberCount).toBe(1)
+        await expectLogic(humans, () => humans.actions.setSearch('Automation')).toDispatchActions([
+            'loadSearchedMembersSuccess',
+        ])
+        expect(humans.values.filteredMembers).toEqual([])
+        humans.actions.setSearch('')
 
-        await expectLogic(includingServiceAccounts, () =>
-            includingServiceAccounts.actions.setSearch('Automation')
-        ).toDispatchActions(['loadSearchedMembersSuccess'])
-        expect(includingServiceAccounts.values.filteredMembers).toEqual([serviceAccount])
-        expect(logic.values.search).toBe('')
-        expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+        await expectLogic(logic, () => logic.actions.setSearch('Automation')).toDispatchActions([
+            'loadSearchedMembersSuccess',
+        ])
+        expect(logic.values.filteredMembers).toEqual([serviceAccount])
+        expect(humans.values.search).toBe('')
+        expect(humans.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
 
         serviceAccountName = 'Renamed automation'
-        await expectLogic(includingServiceAccounts, () =>
-            includingServiceAccounts.actions.ensureAllMembersLoaded()
-        ).toFinishAllListeners()
-        expect(
-            includingServiceAccounts.values.members?.find((member) => member.id === serviceAccount.id)?.user.first_name
-        ).toBe(serviceAccountName)
-        expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+        await expectLogic(logic, () => logic.actions.ensureAllMembersLoaded()).toFinishAllListeners()
+        expect(logic.values.members?.find((member) => member.id === serviceAccount.id)?.user.first_name).toBe(
+            serviceAccountName
+        )
+        expect(humans.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
     })
 
     describe('postRemoveMember', () => {
@@ -197,6 +207,15 @@ describe('membersLogic', () => {
                 logic.actions.loadAllMembers()
             }).toFinishAllListeners()
 
+            const humans = membersLogic({ excludeServiceAccounts: true })
+            humans.mount()
+            await expectLogic(humans, () => humans.actions.loadAllMembers()).toFinishAllListeners()
+            await expectLogic(logic, () => logic.actions.setSearch('Rose')).toDispatchActions([
+                'loadSearchedMembersSuccess',
+            ])
+            await expectLogic(humans, () => humans.actions.setSearch('Rose')).toDispatchActions([
+                'loadSearchedMembersSuccess',
+            ])
             expect(logic.values.memberCount).toBe(2)
             const updatedOrganization = { ...MOCK_DEFAULT_ORGANIZATION, member_count: 1 }
             useMocks({
@@ -214,6 +233,12 @@ describe('membersLogic', () => {
             }).toFinishAllListeners()
 
             expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+            expect(humans.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+            for (const cache of [logic, humans]) {
+                expect(cache.values.filteredMembers.map((member) => member.user.uuid)).not.toContain(
+                    MOCK_SECOND_ORGANIZATION_MEMBER.user.uuid
+                )
+            }
             expect(organizationLogic.values.currentOrganization?.member_count).toBe(1)
             expect(userLogic.values.user?.uuid).toBe(MOCK_USER_UUID)
             expect(userLogic.values.user?.organization?.member_count).toBe(status === 200 ? 1 : 2)

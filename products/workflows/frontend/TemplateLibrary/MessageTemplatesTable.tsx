@@ -96,11 +96,7 @@ export function MessageTemplatesTable(): JSX.Element {
                 />
                 <div className="flex items-center gap-2">
                     <span className="text-secondary whitespace-nowrap">Created by:</span>
-                    <MemberSelect
-                        includeServiceAccounts
-                        value={createdByFilter}
-                        onChange={(user) => setCreatedByFilter(user?.id ?? null)}
-                    />
+                    <MemberSelect value={createdByFilter} onChange={(user) => setCreatedByFilter(user?.id ?? null)} />
                 </div>
                 <div className="flex items-center gap-2">
                     <span className="text-secondary whitespace-nowrap">Tags:</span>

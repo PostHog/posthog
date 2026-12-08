@@ -330,11 +330,7 @@ export function QuillLogsAlertList(): JSX.Element {
                     <Text size="xs" render={<span />}>
                         Created by:
                     </Text>
-                    <MemberSelect
-                        includeServiceAccounts
-                        value={createdByFilter}
-                        onChange={(user) => setCreatedByFilter(user?.uuid ?? null)}
-                    />
+                    <MemberSelect value={createdByFilter} onChange={(user) => setCreatedByFilter(user?.uuid ?? null)} />
                 </div>
                 <Button variant="primary" onClick={openCreateAlertModal} data-attr="logs-alerts-new">
                     <IconPlus />

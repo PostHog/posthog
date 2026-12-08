@@ -251,7 +251,7 @@ export const accessControlLogic = kea<accessControlLogicType>([
     path((key) => ['scenes', 'accessControl', 'accessControlLogic', key]),
     connect(() => ({
         values: [
-            membersLogic({ includeServiceAccounts: true }),
+            membersLogic,
             ['sortedMembers'],
             teamLogic,
             ['currentProjectId'],
@@ -260,7 +260,7 @@ export const accessControlLogic = kea<accessControlLogicType>([
             upgradeModalLogic,
             ['guardAvailableFeature'],
         ],
-        actions: [membersLogic({ includeServiceAccounts: true }), ['ensureAllMembersLoaded']],
+        actions: [membersLogic, ['ensureAllMembersLoaded']],
     })),
     actions({
         updateAccessControl: (

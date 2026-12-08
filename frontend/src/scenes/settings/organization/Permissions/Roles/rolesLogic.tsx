@@ -159,13 +159,8 @@ export type rolesLogicType = MakeLogicType<rolesLogicValues, rolesLogicActions, 
 export const rolesLogic = kea<rolesLogicType>([
     path(['scenes', 'organization', 'rolesLogic']),
     connect(() => ({
-        values: [membersLogic({ includeServiceAccounts: true }), ['members']],
-        actions: [
-            organizationLogic,
-            ['loadCurrentOrganizationSuccess'],
-            membersLogic({ includeServiceAccounts: true }),
-            ['ensureAllMembersLoaded'],
-        ],
+        values: [membersLogic, ['members']],
+        actions: [organizationLogic, ['loadCurrentOrganizationSuccess'], membersLogic, ['ensureAllMembersLoaded']],
     })),
     actions({
         setCreateRoleModalShown: (shown: boolean) => ({ shown }),
@@ -259,6 +254,11 @@ export const rolesLogic = kea<rolesLogicType>([
         ],
     })),
     listeners(({ actions, cache }) => ({
+        setCreateRoleModalShown: ({ shown }) => {
+            if (shown) {
+                actions.ensureAllMembersLoaded()
+            }
+        },
         loadCurrentOrganizationSuccess: () => {
             if (cache.rolesLoadSkipped) {
                 cache.rolesLoadSkipped = false
@@ -302,6 +302,5 @@ export const rolesLogic = kea<rolesLogicType>([
     }),
     afterMount(({ actions }) => {
         actions.loadRoles()
-        actions.ensureAllMembersLoaded()
     }),
 ])

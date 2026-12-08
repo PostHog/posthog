@@ -358,8 +358,8 @@ function SubscriptionDeliveryStep({
     subscription: SubscriptionType
     logicProps: SubscriptionLogicProps
 }): JSX.Element {
-    const { members, meFirstMembers, membersLoading } = useValues(membersLogic)
-    const { ensureAllMembersLoaded } = useActions(membersLogic)
+    const { members, meFirstMembers, membersLoading } = useValues(membersLogic({ excludeServiceAccounts: true }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
     const { integrations, slackIntegrations } = useValues(integrationsLogic)
     const { preflight } = useValues(preflightLogic)
     const { setSubscriptionValue } = useActions(subscriptionLogic(logicProps))

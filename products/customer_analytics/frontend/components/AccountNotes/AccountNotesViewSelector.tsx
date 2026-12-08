@@ -44,7 +44,7 @@ export function AccountNotesViewSelector({ logicProps = {} }: AccountNotesViewSe
         resetViewForm,
         deleteView,
     } = useActions(logic)
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ includeServiceAccounts: true }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic)
 
     const closeForm = (): void => {
         setIsCreating(false)

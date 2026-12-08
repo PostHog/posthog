@@ -725,19 +725,6 @@ export interface FusedTeamMemberType extends BaseMemberType {
     level: OrganizationMembershipLevel
 }
 
-export interface ListOrganizationMembersParams {
-    offset?: number
-    limit?: number
-    updated_after?: string
-    search?: string
-    /** Only members whose email is on this domain. */
-    email_domain?: string
-    /** Only members whose email is outside the organization's verified domains. */
-    outside_verified_domains?: boolean
-    /** Comma-separated membership levels to return, e.g. `1,8`. */
-    levels?: string
-}
-
 export interface APIErrorType {
     type: 'authentication_error' | 'invalid_request' | 'server_error' | 'throttled_error' | 'validation_error'
     code: string

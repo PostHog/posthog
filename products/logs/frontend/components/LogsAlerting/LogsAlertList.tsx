@@ -233,11 +233,7 @@ export function LogsAlertList(): JSX.Element {
             <div className="flex justify-end gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
                     <span>Created by:</span>
-                    <MemberSelect
-                        includeServiceAccounts
-                        value={createdByFilter}
-                        onChange={(user) => setCreatedByFilter(user?.uuid ?? null)}
-                    />
+                    <MemberSelect value={createdByFilter} onChange={(user) => setCreatedByFilter(user?.uuid ?? null)} />
                 </div>
                 <LemonButton type="primary" size="small" onClick={openCreateAlertModal} data-attr="logs-alerts-new">
                     New alert

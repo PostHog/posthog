@@ -13,7 +13,7 @@ import { UserBasicType } from '~/types'
 type UserIdType = string | number
 
 export type MemberSelectMultipleProps = {
-    includeServiceAccounts?: boolean
+    excludeServiceAccounts?: boolean
     idKey: 'email' | 'uuid' | 'id'
     value: UserIdType[]
     onChange: (values: UserBasicType[]) => void
@@ -23,11 +23,11 @@ export function MemberSelectMultiple({
     idKey,
     value,
     onChange,
-    includeServiceAccounts = false,
+    excludeServiceAccounts = false,
 }: MemberSelectMultipleProps): JSX.Element {
-    const { meFirstMembers, membersLoading } = useValues(membersLogic({ includeServiceAccounts }))
+    const { meFirstMembers, membersLoading } = useValues(membersLogic({ excludeServiceAccounts }))
 
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ includeServiceAccounts }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts }))
     useOnMountEffect(ensureAllMembersLoaded)
     const quillSurface = useQuillSurface()
 

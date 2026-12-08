@@ -543,8 +543,8 @@ describe('hogFlowEditorNotificationTestLogic', () => {
             logic.actions.setTestInvocationValue('mock_async_functions', mocked)
             logic.actions.setEmailAddressOverride('ana@example.com')
             logic.actions.setSelectedNodeId('email')
-            membersLogic.actions.ensureAllMembersLoaded()
-            await expectLogic(membersLogic).toFinishAllListeners()
+            membersLogic({ excludeServiceAccounts: true }).actions.ensureAllMembersLoaded()
+            await expectLogic(membersLogic({ excludeServiceAccounts: true })).toFinishAllListeners()
 
             await expectLogic(logic, () => logic.actions.submitTestInvocation()).toFinishAllListeners()
 
@@ -587,8 +587,8 @@ describe('hogFlowEditorNotificationTestLogic', () => {
             logic.actions.setTestInvocationValue('mock_async_functions', true)
             logic.actions.setEmailAddressOverride(chosen)
             logic.actions.setSelectedNodeId('email')
-            membersLogic.actions.ensureAllMembersLoaded()
-            await expectLogic(membersLogic).toFinishAllListeners()
+            membersLogic({ excludeServiceAccounts: true }).actions.ensureAllMembersLoaded()
+            await expectLogic(membersLogic({ excludeServiceAccounts: true })).toFinishAllListeners()
         }
 
         it.each([

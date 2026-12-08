@@ -3,19 +3,21 @@ import { useValues } from 'kea'
 
 import { DataTable, Skeleton, Text } from '@posthog/quill'
 
-import { CountedPaginatedResponse } from 'lib/api'
 import { QuillPersonAvatar } from 'lib/components/QuillPersonAvatar/QuillPersonAvatar'
 import { membershipLevelToName } from 'lib/utils/permissioning'
 import { fullName } from 'lib/utils/strings'
 import { userLogic } from 'scenes/userLogic'
 
-import { OrganizationMemberType } from '~/types'
+import type {
+    OrganizationMemberApi,
+    PaginatedOrganizationMemberListApi,
+} from 'products/platform_features/frontend/generated/api.schemas'
 
 export function QuillImpactedMembersTable({
     impact,
     loading,
 }: {
-    impact: CountedPaginatedResponse<OrganizationMemberType> | null
+    impact: PaginatedOrganizationMemberListApi | null
     loading: boolean
 }): JSX.Element {
     const { user } = useValues(userLogic)
@@ -23,7 +25,7 @@ export function QuillImpactedMembersTable({
     const members = impact?.results ?? []
     const count = impact?.count ?? members.length
 
-    const columns: ColumnDef<OrganizationMemberType>[] = [
+    const columns: ColumnDef<OrganizationMemberApi>[] = [
         {
             id: 'user',
             header: 'Name',
@@ -50,7 +52,9 @@ export function QuillImpactedMembersTable({
         {
             id: 'level',
             header: 'Level',
-            cell: ({ row }) => membershipLevelToName.get(row.original.level) ?? `unknown (${row.original.level})`,
+            cell: ({ row }) =>
+                (row.original.level === undefined ? undefined : membershipLevelToName.get(row.original.level)) ??
+                `unknown (${row.original.level})`,
         },
     ]
 

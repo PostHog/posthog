@@ -66,8 +66,13 @@ export const customerTasksAssigneeDropdownLogic: LogicWrapper<customerTasksAssig
             'customerTasksAssigneeDropdownLogic',
         ]),
         connect(() => ({
-            values: [rolesLogic, ['roles', 'rolesLoading'], membersLogic, ['me', 'meFirstMembers', 'membersLoading']],
-            actions: [membersLogic, ['ensureAllMembersLoaded']],
+            values: [
+                rolesLogic,
+                ['roles', 'rolesLoading'],
+                membersLogic({ excludeServiceAccounts: true }),
+                ['me', 'meFirstMembers', 'membersLoading'],
+            ],
+            actions: [membersLogic({ excludeServiceAccounts: true }), ['ensureAllMembersLoaded']],
         })),
         actions({
             setSearch: (search: string) => ({ search }),

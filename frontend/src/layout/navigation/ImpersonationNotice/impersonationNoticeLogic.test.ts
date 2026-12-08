@@ -111,7 +111,7 @@ describe('impersonationNoticeLogic', () => {
         })
         initKeaTests()
         userLogic.mount()
-        membersLogic.mount()
+        membersLogic({ excludeServiceAccounts: true }).mount()
         logic = impersonationNoticeLogic()
         logic.mount()
     })
@@ -836,7 +836,7 @@ describe('impersonationNoticeLogic', () => {
                 organization: { ...MOCK_DEFAULT_ORGANIZATION, membership_level: OrganizationMembershipLevel.Admin },
             })
 
-            membersLogic.actions.loadAllMembersSuccess([
+            membersLogic({ excludeServiceAccounts: true }).actions.loadAllMembersSuccess([
                 mockMember('Zed', OrganizationMembershipLevel.Owner, 10, 'uuid-zed'),
                 mockMember('Ash', OrganizationMembershipLevel.Admin, 11, 'uuid-ash'),
                 mockMember('Bea', OrganizationMembershipLevel.Member, 12, 'uuid-bea'),
@@ -857,7 +857,7 @@ describe('impersonationNoticeLogic', () => {
             userLogic.actions.loadUserSuccess({ ...MOCK_IMPERSONATED_USER, first_name: 'Casey', last_name: '' })
 
             if (loadSelfOnly) {
-                membersLogic.actions.loadAllMembersSuccess([
+                membersLogic({ excludeServiceAccounts: true }).actions.loadAllMembersSuccess([
                     mockMember('Casey', OrganizationMembershipLevel.Member, 1, MOCK_DEFAULT_USER.uuid),
                 ])
             }

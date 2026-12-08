@@ -65,6 +65,7 @@ export function InsightAlertNotificationSection({
                 <div>E-mail</div>
                 <div className="flex-auto" data-prevent-wizard-submit>
                     <MemberSelectMultiple
+                        excludeServiceAccounts
                         value={alertForm.subscribed_users?.map((user) => user.id) ?? []}
                         idKey="id"
                         onChange={(value) => onSetAlertFormValue('subscribed_users', value)}

@@ -48,6 +48,7 @@ export function NotificationsSection(): JSX.Element {
                         </p>
                     </div>
                     <MemberSelectMultiple
+                        excludeServiceAccounts
                         idKey="id"
                         value={notificationRecipients}
                         onChange={setNotificationRecipients}

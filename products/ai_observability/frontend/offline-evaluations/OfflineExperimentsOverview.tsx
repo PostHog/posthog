@@ -234,7 +234,6 @@ export function OfflineExperimentsOverview({
                 <ResourceTagFilter size="small" filters={cleanTagFilters(filters)} onChange={setFilters} />
                 <div data-attr="offline-experiments-author-filter">
                     <MemberSelect
-                        includeServiceAccounts
                         value={filters.created_by ?? null}
                         size="small"
                         defaultLabel="Any author"

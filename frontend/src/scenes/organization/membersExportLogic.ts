@@ -102,7 +102,12 @@ export type membersExportLogicType = MakeLogicType<
 export const membersExportLogic = kea<membersExportLogicType>([
     path(['scenes', 'organization', 'membersExportLogic']),
     connect(() => ({
-        values: [membersLogic, ['sortedMembers', 'membersLoading'], organizationLogic, ['currentOrganization']],
+        values: [
+            membersLogic({ excludeServiceAccounts: true }),
+            ['sortedMembers', 'membersLoading'],
+            organizationLogic,
+            ['currentOrganization'],
+        ],
     })),
     actions({
         downloadMembersList: true,

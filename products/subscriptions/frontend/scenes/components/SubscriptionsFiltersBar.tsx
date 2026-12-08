@@ -44,7 +44,6 @@ export function SubscriptionsFiltersBar(): JSX.Element {
                     <div className="flex items-center gap-2">
                         <span>Created by:</span>
                         <MemberSelect
-                            includeServiceAccounts
                             value={createdByUuid}
                             onChange={(user) => setCreatedByFilter(user?.uuid ?? null)}
                         />

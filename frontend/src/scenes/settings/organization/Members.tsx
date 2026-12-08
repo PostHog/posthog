@@ -40,7 +40,7 @@ import { QuillMembers } from './QuillMembers'
 function ActionsComponent(_: any, member: OrganizationMemberType): JSX.Element | null {
     const { user } = useValues(userLogic)
     const { currentOrganization } = useValues(organizationLogic)
-    const { changeMemberAccessLevel } = useActions(membersLogic)
+    const { changeMemberAccessLevel } = useActions(membersLogic({ excludeServiceAccounts: true }))
     const { open: openOffboarding } = useActions(memberOffboardingLogic)
     const { openProjectAccessModal } = useActions(memberProjectAccessLogic)
 
@@ -145,13 +145,15 @@ function ProjectAccessCell({ member }: { member: OrganizationMemberType }): JSX.
 }
 
 export function Members(): JSX.Element | null {
-    const { filteredMembers, members, membersLoading, search } = useValues(membersLogic)
+    const { filteredMembers, members, membersLoading, search } = useValues(
+        membersLogic({ excludeServiceAccounts: true })
+    )
     const { projectAccess } = useValues(memberProjectAccessLogic)
     const { downloadMembersListDisabledReason } = useValues(membersExportLogic)
     const { currentOrganization } = useValues(organizationLogic)
     const { preflight } = useValues(preflightLogic)
     const { user } = useValues(userLogic)
-    const { setSearch, ensureAllMembersLoaded } = useActions(membersLogic)
+    const { setSearch, ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
     const { downloadMembersList } = useActions(membersExportLogic)
     const { updateOrganization } = useActions(organizationLogic)
     const { openTwoFactorSetupModal } = useActions(twoFactorLogic)

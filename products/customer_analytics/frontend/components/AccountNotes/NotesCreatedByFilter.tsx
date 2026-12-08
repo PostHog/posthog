@@ -23,7 +23,6 @@ export function NotesCreatedByFilter({ value, onChange }: NotesCreatedByFilterPr
                 overlay={
                     <div className="p-2 min-w-64">
                         <MemberSelectMultiple
-                            includeServiceAccounts
                             idKey="id"
                             value={value}
                             onChange={(users) => onChange(users.map((user) => user.id))}

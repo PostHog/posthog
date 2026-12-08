@@ -190,13 +190,13 @@ export const impersonationNoticeLogic = kea<impersonationNoticeLogicType>([
         values: [
             userLogic,
             ['user', 'isImpersonationUpgradeInProgress'],
-            membersLogic,
+            membersLogic({ excludeServiceAccounts: true }),
             ['members', 'membersLoading', 'me'],
         ],
         actions: [
             userLogic,
             ['upgradeImpersonation', 'upgradeImpersonationSuccess', 'loadUser', 'loadUserSuccess'],
-            membersLogic,
+            membersLogic({ excludeServiceAccounts: true }),
             ['ensureAllMembersLoaded'],
         ],
     })),

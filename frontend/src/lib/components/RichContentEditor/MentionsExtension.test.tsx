@@ -94,9 +94,9 @@ describe('Mentions', () => {
     })
 
     it('inserts the selected member and closes on Enter when a match exists', async () => {
-        await expectLogic(membersLogic, () => {
-            membersLogic.mount()
-            membersLogic.actions.loadAllMembers()
+        await expectLogic(membersLogic({ excludeServiceAccounts: true }), () => {
+            membersLogic({ excludeServiceAccounts: true }).mount()
+            membersLogic({ excludeServiceAccounts: true }).actions.loadAllMembers()
         }).toDispatchActions(['loadAllMembersSuccess'])
 
         const { editor, run, insertContentAt } = createMockEditor()
@@ -109,18 +109,20 @@ describe('Mentions', () => {
         expect(editor.chain).toHaveBeenCalledTimes(1)
         expect(run).toHaveBeenCalledTimes(1)
         expect(insertContentAt).toHaveBeenCalledWith(0, [
-            expect.objectContaining({ attrs: { id: membersLogic.values.meFirstMembers[0].user.id } }),
+            expect.objectContaining({
+                attrs: { id: membersLogic({ excludeServiceAccounts: true }).values.meFirstMembers[0].user.id },
+            }),
         ])
         expect(onClose).toHaveBeenCalledTimes(1)
     })
 
     it('wraps selection around with ArrowUp/ArrowDown', async () => {
-        await expectLogic(membersLogic, () => {
-            membersLogic.mount()
-            membersLogic.actions.loadAllMembers()
+        await expectLogic(membersLogic({ excludeServiceAccounts: true }), () => {
+            membersLogic({ excludeServiceAccounts: true }).mount()
+            membersLogic({ excludeServiceAccounts: true }).actions.loadAllMembers()
         }).toDispatchActions(['loadAllMembersSuccess'])
 
-        const members = membersLogic.values.meFirstMembers
+        const members = membersLogic({ excludeServiceAccounts: true }).values.meFirstMembers
         expect(members.length).toBe(mockMembers.length)
 
         const { editor, insertContentAt } = createMockEditor()

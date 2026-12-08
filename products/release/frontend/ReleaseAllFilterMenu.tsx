@@ -41,8 +41,8 @@ const TYPE_OPTIONS: FilterOption<ReleaseAllType>[] = RELEASE_ALL_TYPES.map((type
 export function ReleaseAllFilterMenu(): JSX.Element {
     const { filters, narrowingFiltersActive, availableTypes } = useValues(releaseAllLogic)
     const { setFilters, clearNarrowingFilters } = useActions(releaseAllLogic)
-    const { meFirstMembers, membersLoading } = useValues(membersLogic({ includeServiceAccounts: true }))
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ includeServiceAccounts: true }))
+    const { meFirstMembers, membersLoading } = useValues(membersLogic)
+    const { ensureAllMembersLoaded } = useActions(membersLogic)
     const { user } = useValues(userLogic)
 
     return (

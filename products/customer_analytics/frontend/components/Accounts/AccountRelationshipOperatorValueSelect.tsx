@@ -38,6 +38,7 @@ export function AccountRelationshipOperatorValueSelect({
             {!isOperatorFlag(operator) && (
                 <div className="shrink grow-[1000] min-w-[10rem] overflow-hidden" data-attr="taxonomic-value-select">
                     <MemberSelectMultiple
+                        excludeServiceAccounts
                         idKey="id"
                         value={userIds}
                         onChange={(users) =>

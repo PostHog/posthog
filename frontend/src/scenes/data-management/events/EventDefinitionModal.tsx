@@ -79,6 +79,7 @@ export function EventDefinitionModal({ isOpen, onClose }: EventDefinitionModalPr
                 <div className="flex items-center gap-4">
                     <LemonField name="owner" label="Owner" showOptional className="w-60">
                         <MemberSelect
+                            excludeServiceAccounts
                             value={eventDefinitionForm.owner ?? null}
                             onChange={(user: UserBasicType | null) => setFormValue('owner', user?.id ?? null)}
                             data-attr="event-definition-owner-select"

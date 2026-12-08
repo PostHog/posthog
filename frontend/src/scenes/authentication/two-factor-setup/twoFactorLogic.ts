@@ -277,7 +277,12 @@ export const twoFactorLogic = kea<twoFactorLogicType>([
     props({} as TwoFactorLogicProps),
     connect(() => ({
         values: [preflightLogic, ['preflight'], featureFlagLogic, ['featureFlags'], userLogic, ['user']],
-        actions: [userLogic, ['loadUser', 'addFullStageUserFieldsSuccess'], membersLogic, ['loadAllMembers']],
+        actions: [
+            userLogic,
+            ['loadUser', 'addFullStageUserFieldsSuccess'],
+            membersLogic({ excludeServiceAccounts: true }),
+            ['loadAllMembers'],
+        ],
     })),
     actions({
         setGeneralError: (code: string, detail: string) => ({ code, detail }),

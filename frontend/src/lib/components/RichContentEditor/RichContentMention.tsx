@@ -8,7 +8,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { membersLogic } from '~/models/membersLogic'
 
 export const RichContentMention = ({ id }: { id?: number }): JSX.Element => {
-    const { meFirstMembers } = useValues(membersLogic)
+    const { meFirstMembers } = useValues(membersLogic({ excludeServiceAccounts: true }))
 
     const member = meFirstMembers.find((member) => member.user.id === id)
     const isQuill = useFeatureFlag('TODAY_RAIL_NAV')

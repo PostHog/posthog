@@ -75,8 +75,8 @@ function captureFilterMenuOpened(
 export function AnalyticsFilterMenu(): JSX.Element {
     const { filters, scope, insightsHidden, defaultSort, narrowingFiltersActive } = useValues(analyticsListLogic)
     const { setFilters, setInsightsHidden, setDefaultSort, clearNarrowingFilters } = useActions(analyticsListLogic)
-    const { meFirstMembers, membersLoading } = useValues(membersLogic({ includeServiceAccounts: true }))
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ includeServiceAccounts: true }))
+    const { meFirstMembers, membersLoading } = useValues(membersLogic)
+    const { ensureAllMembersLoaded } = useActions(membersLogic)
     const { user } = useValues(userLogic)
     const sort = filters.orderBy ?? defaultSort
     const oldestFirstOption = OLDEST_FIRST_OPTIONS[sort]

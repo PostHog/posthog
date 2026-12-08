@@ -24,7 +24,7 @@ import { memberProjectAccessLogic } from './memberProjectAccessLogic'
 export function QuillMemberActionsMenu({ member }: { member: OrganizationMemberType }): JSX.Element | null {
     const { user } = useValues(userLogic)
     const { currentOrganization } = useValues(organizationLogic)
-    const { changeMemberAccessLevel } = useActions(membersLogic)
+    const { changeMemberAccessLevel } = useActions(membersLogic({ excludeServiceAccounts: true }))
     const { open: openOffboarding } = useActions(memberOffboardingLogic)
     const { openProjectAccessModal } = useActions(memberProjectAccessLogic)
 

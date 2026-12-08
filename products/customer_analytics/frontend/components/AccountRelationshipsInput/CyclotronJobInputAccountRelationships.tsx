@@ -64,6 +64,7 @@ export default function CyclotronJobInputAccountRelationships({
                             {definition?.name ?? <span className="text-secondary italic">Unknown relationship</span>}
                         </div>
                         <MemberSelect
+                            excludeServiceAccounts
                             value={assignment?.id ?? null}
                             allowNone
                             defaultLabel="Clear assignment"

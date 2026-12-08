@@ -180,6 +180,9 @@ export interface organizationLogicActions {
         currentOrganization: OrganizationType | null
         payload?: any
     }
+    postRemoveMember: (userUuid: string) => {
+        userUuid: string
+    }
     updateOrganization: (payload: OrganizationUpdatePayload) => OrganizationUpdatePayload
     updateOrganizationFailure: (
         error: string,
@@ -232,6 +235,7 @@ export type organizationLogicType = MakeLogicType<
 export const organizationLogic = kea<organizationLogicType>([
     path(['scenes', 'organizationLogic']),
     actions({
+        postRemoveMember: (userUuid: string) => ({ userUuid }),
         deleteOrganization: ({ organizationId, redirectPath }: { organizationId: string; redirectPath?: string }) => ({
             organizationId,
             redirectPath,
@@ -427,6 +431,14 @@ export const organizationLogic = kea<organizationLogicType>([
         ],
     }),
     listeners(({ actions }) => ({
+        postRemoveMember: ({ userUuid }) => {
+            if (userUuid === userLogic.values.user?.uuid) {
+                location.reload()
+                return
+            }
+            actions.loadCurrentOrganization()
+            actions.loadUser(false)
+        },
         loadCurrentOrganizationSuccess: ({ currentOrganization }) => {
             if (currentOrganization) {
                 ApiConfig.setCurrentOrganizationId(currentOrganization.id)

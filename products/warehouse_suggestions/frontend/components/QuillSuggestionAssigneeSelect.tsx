@@ -63,8 +63,8 @@ export function QuillSuggestionAssigneeSelect({
 }: SuggestionAssigneeSelectProps & { column?: boolean }): JSX.Element {
     const { actionsInFlight } = useValues(warehouseSuggestionsLogic)
     const { assignSuggestion } = useActions(warehouseSuggestionsLogic)
-    const { meFirstMembers, membersLoading } = useValues(membersLogic)
-    const { ensureAllMembersLoaded } = useActions(membersLogic)
+    const { meFirstMembers, membersLoading } = useValues(membersLogic({ excludeServiceAccounts: true }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
     const [open, setOpen] = useState(false)
     const triggerRef = useRef<HTMLButtonElement>(null)
     const inlineLabel = assignee ? `Assigned to ${assignee.first_name || assignee.email}` : 'Assign'
