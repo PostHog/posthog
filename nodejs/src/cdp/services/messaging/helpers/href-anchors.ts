@@ -3,7 +3,7 @@ import { OpeningTag, asciiLowerCase, readOpeningTag } from './opening-tag'
 
 export type HrefAnchor = {
     html: string
-    /** Null for a link the send path blocked. It still counts toward link positions. */
+    /** Null for a link blocked when the email is sent. It still counts toward link positions. */
     href: string | null
 }
 
@@ -13,8 +13,24 @@ const TAG_NAME = /<(\/?)([A-Za-z][^\t\n\f\r />]*)/y
 const JAVASCRIPT_SCHEME = /^javascript:/i
 const RAW_TEXT_ELEMENTS = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes']
 const FOREIGN_ELEMENTS = ['svg', 'math']
-// SVG and MathML elements whose content HTML parses as HTML again, so raw text and CDATA rules switch back with them.
+// SVG and MathML elements whose child tags HTML parses as HTML again. The element itself stays SVG or MathML, so
+// CDATA directly inside it is still CDATA.
 const HTML_INTEGRATION_POINTS = ['foreignobject', 'desc', 'title', 'mi', 'mo', 'mn', 'ms', 'mtext', 'annotation-xml']
+const VOID_ELEMENTS = [
+    'area',
+    'base',
+    'br',
+    'col',
+    'embed',
+    'hr',
+    'img',
+    'input',
+    'link',
+    'meta',
+    'source',
+    'track',
+    'wbr',
+]
 const CDATA_START = /<!\[CDATA\[/y
 const DECLARATION_START = /<(?:[!?]|\/(?![A-Za-z]))/y
 
@@ -55,9 +71,28 @@ export function* scanTags(html: string, collect: (name: string) => boolean): Gen
     let quotesCanClose = true
     let cdataCanClose = true
     let declarationsCanClose = true
-    // Each entry switches the namespace: true opens SVG or MathML, false returns to HTML inside one of them.
-    const namespaces: { name: string; foreign: boolean }[] = []
-    const inForeign = (): boolean => namespaces[namespaces.length - 1]?.foreign ?? false
+    // The open elements that decide how the next tag is read. An SVG or MathML element is `foreign`, an integration
+    // point is `integration`, and an HTML element opened inside one is `html`. Outside SVG and MathML nothing is kept.
+    const open: { name: string; kind: 'foreign' | 'integration' | 'html' }[] = []
+    const openCount = new Map<string, number>()
+    const push = (name: string, kind: 'foreign' | 'integration' | 'html'): void => {
+        open.push({ name, kind })
+        openCount.set(name, (openCount.get(name) ?? 0) + 1)
+    }
+    const closeTo = (name: string): void => {
+        if (!openCount.get(name)) {
+            return
+        }
+        let entry = open.pop()
+        while (entry) {
+            openCount.set(entry.name, openCount.get(entry.name)! - 1)
+            if (entry.name === name) {
+                return
+            }
+            entry = open.pop()
+        }
+    }
+    const current = (): 'foreign' | 'integration' | 'html' | undefined => open[open.length - 1]?.kind
     const rawTextEnd = rawTextEndFinder(html)
 
     for (let position = html.indexOf('<'); position !== -1; position = html.indexOf('<', position)) {
@@ -69,7 +104,7 @@ export function* scanTags(html: string, collect: (name: string) => boolean): Gen
             continue
         }
         CDATA_START.lastIndex = position
-        if (inForeign() && CDATA_START.test(html)) {
+        if (current() !== undefined && current() !== 'html' && CDATA_START.test(html)) {
             const end: number = cdataCanClose ? html.indexOf(']]>', CDATA_START.lastIndex) : -1
             cdataCanClose = end !== -1
             position = cdataCanClose ? end + ']]>'.length : position + 1
@@ -116,18 +151,19 @@ export function* scanTags(html: string, collect: (name: string) => boolean): Gen
                 end: cut,
             }
         }
-        const inForeignContent = inForeign()
+        const inForeignContent = current() === 'foreign'
         if (isEndTag) {
-            const open = namespaces.findLastIndex((namespace) => namespace.name === name)
-            if (open !== -1) {
-                namespaces.length = open
+            closeTo(name)
+        } else if (FOREIGN_ELEMENTS.includes(name)) {
+            if (!tag.selfClosing) {
+                push(name, 'foreign')
             }
-        } else if (!tag.selfClosing) {
-            if (!inForeignContent && FOREIGN_ELEMENTS.includes(name)) {
-                namespaces.push({ name, foreign: true })
-            } else if (inForeignContent && HTML_INTEGRATION_POINTS.includes(name)) {
-                namespaces.push({ name, foreign: false })
+        } else if (inForeignContent) {
+            if (!tag.selfClosing && HTML_INTEGRATION_POINTS.includes(name)) {
+                push(name, 'integration')
             }
+        } else if (open.length > 0 && !VOID_ELEMENTS.includes(name)) {
+            push(name, 'html')
         }
         yield { name, isEndTag, position, attributesStart, tag, inForeignContent }
         if (!isEndTag && !inForeignContent && RAW_TEXT_ELEMENTS.includes(name)) {

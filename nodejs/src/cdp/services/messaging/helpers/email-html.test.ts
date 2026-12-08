@@ -74,6 +74,11 @@ describe('removeScriptLinks', () => {
                 '<svg><foreignObject><div><style>p{content:"<![CDATA["}</style></div></foreignObject></svg><a data-ph-blocked-link>x</a><p>]]></p>',
         },
         {
+            case: 'blocks a link after CDATA directly inside an SVG description, which stays SVG',
+            html: '<svg><desc><![CDATA[><style>]]></desc></svg><a href="javascript:alert(1)">x</a><style>p{}</style>',
+            expected: '<svg><desc><![CDATA[><style>]]></desc></svg><a data-ph-blocked-link>x</a><style>p{}</style>',
+        },
+        {
             case: 'leaves a stylesheet link alone, since it opens nothing',
             html: '<link rel="stylesheet" href="data:text/css,p{}" />',
             expected: '<link rel="stylesheet" href="data:text/css,p{}" />',
