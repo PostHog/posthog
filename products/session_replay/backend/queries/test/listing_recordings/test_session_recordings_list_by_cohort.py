@@ -17,7 +17,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.log_entries import TRUNCATE_LOG_ENTRIES_TABLE_SQL
 from posthog.test.persons import create_person
 
-from products.cohorts.backend.models.cohort import Cohort
+from products.cohorts.backend.facade.testing import add_static_cohort_members, calculate_cohort_people, create_cohort
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.queries.test.listing_recordings.test_utils import (
     assert_query_matches_session_ids,
@@ -61,8 +61,8 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                     distinct_ids=[user_two],
                     properties={"email": "bla2", "$some_prop": "some_val"},
                 )
-                cohort = Cohort.objects.create(
-                    team=self.team,
+                cohort = create_cohort(
+                    team_id=self.team.id,
                     name="cohort1",
                     groups=[
                         {
@@ -76,7 +76,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=cohort)
 
                 produce_replay_summary(
                     distinct_id=user_one,
@@ -110,7 +110,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": cohort.pk,
+                                "value": cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             }
@@ -124,7 +124,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": cohort.pk,
+                                "value": cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             }
@@ -175,8 +175,8 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                     uuid=UUID("00000000-0000-0000-0000-000000000003"),
                 )
 
-                dynamic_cohort = Cohort.objects.create(
-                    team=self.team,
+                dynamic_cohort = create_cohort(
+                    team_id=self.team.id,
                     name="cohort1",
                     groups=[
                         {
@@ -191,11 +191,11 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                     ],
                 )
 
-                static_cohort = Cohort.objects.create(team=self.team, name="a static cohort", groups=[], is_static=True)
-                static_cohort.insert_users_by_list([user_one, user_three])
+                static_cohort = create_cohort(team_id=self.team.id, name="a static cohort", groups=[], is_static=True)
+                add_static_cohort_members(cohort_id=static_cohort, distinct_ids=[user_one, user_three])
 
-                dynamic_cohort.calculate_people_ch(pending_version=0)
-                static_cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=dynamic_cohort)
+                calculate_cohort_people(cohort_id=static_cohort)
 
                 replay_summaries = [
                     (user_one, session_id_one),
@@ -221,7 +221,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": static_cohort.pk,
+                                "value": static_cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             },
@@ -235,7 +235,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": static_cohort.pk,
+                                "value": static_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
@@ -249,7 +249,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": dynamic_cohort.pk,
+                                "value": dynamic_cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             },
@@ -263,7 +263,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": dynamic_cohort.pk,
+                                "value": dynamic_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
@@ -277,13 +277,13 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": dynamic_cohort.pk,
+                                "value": dynamic_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
                             {
                                 "key": "id",
-                                "value": static_cohort.pk,
+                                "value": static_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
@@ -306,13 +306,13 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": dynamic_cohort.pk,
+                                "value": dynamic_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
                             {
                                 "key": "id",
-                                "value": static_cohort.pk,
+                                "value": static_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
@@ -337,8 +337,8 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                     distinct_ids=[user_two],
                     properties={"email": "bla2", "$some_prop": "some_val"},
                 )
-                cohort = Cohort.objects.create(
-                    team=self.team,
+                cohort = create_cohort(
+                    team_id=self.team.id,
                     name="cohort1",
                     groups=[
                         {
@@ -352,7 +352,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=cohort)
 
                 produce_replay_summary(
                     distinct_id=user_one,
@@ -400,7 +400,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": cohort.pk,
+                                "value": cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             }
@@ -422,7 +422,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": cohort.pk,
+                                "value": cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             }
@@ -455,8 +455,8 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                     distinct_ids=[user_two],
                     properties={"email": "bla2", "$some_prop": "some_val"},
                 )
-                cohort = Cohort.objects.create(
-                    team=self.team,
+                cohort = create_cohort(
+                    team_id=self.team.id,
                     name="cohort1",
                     groups=[
                         {
@@ -470,12 +470,12 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=cohort)
 
                 self.team.test_account_filters = [
                     {
                         "key": "id",
-                        "value": cohort.pk,
+                        "value": cohort,
                         "operator": "not_in",
                         "type": "cohort",
                     }
@@ -541,8 +541,8 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                 )
 
                 # Create cohort that person A is in
-                cohort = Cohort.objects.create(
-                    team=self.team,
+                cohort = create_cohort(
+                    team_id=self.team.id,
                     name="test_cohort",
                     groups=[
                         {
@@ -556,7 +556,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=cohort)
 
                 # Create person B (not in cohort)
                 person_b = create_person(
@@ -603,7 +603,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": cohort.pk,
+                                "value": cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             }
@@ -619,7 +619,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": cohort.pk,
+                                "value": cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             }
@@ -665,8 +665,8 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                     )
 
                 # Create cohort for internal users
-                internal_cohort = Cohort.objects.create(
-                    team=self.team,
+                internal_cohort = create_cohort(
+                    team_id=self.team.id,
                     name="internal_users",
                     groups=[
                         {
@@ -680,7 +680,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                internal_cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=internal_cohort)
 
                 # Create session for internal user
                 produce_replay_summary(
@@ -705,7 +705,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": internal_cohort.pk,
+                                "value": internal_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             }
@@ -720,7 +720,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": internal_cohort.pk,
+                                "value": internal_cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             }
@@ -747,8 +747,8 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                 )
 
                 # Create an empty cohort (no one matches)
-                empty_cohort = Cohort.objects.create(
-                    team=self.team,
+                empty_cohort = create_cohort(
+                    team_id=self.team.id,
                     name="empty_cohort",
                     groups=[
                         {
@@ -762,7 +762,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                empty_cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=empty_cohort)
 
                 produce_replay_summary(
                     distinct_id=user,
@@ -777,7 +777,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": empty_cohort.pk,
+                                "value": empty_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             }
@@ -792,7 +792,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": empty_cohort.pk,
+                                "value": empty_cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             }
@@ -835,8 +835,8 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                 )
 
                 # Create internal users cohort
-                internal_cohort = Cohort.objects.create(
-                    team=self.team,
+                internal_cohort = create_cohort(
+                    team_id=self.team.id,
                     name="internal_users",
                     groups=[
                         {
@@ -850,7 +850,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                internal_cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=internal_cohort)
 
                 # Create sessions
                 for user, session_id in [
@@ -872,7 +872,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": internal_cohort.pk,
+                                "value": internal_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
@@ -921,19 +921,19 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                 )
 
                 # Create cohorts
-                internal_cohort = Cohort.objects.create(
-                    team=self.team,
+                internal_cohort = create_cohort(
+                    team_id=self.team.id,
                     name="internal_users",
                     groups=[{"properties": [{"key": "is_internal", "value": True, "type": "person"}]}],
                 )
-                internal_cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=internal_cohort)
 
-                beta_cohort = Cohort.objects.create(
-                    team=self.team,
+                beta_cohort = create_cohort(
+                    team_id=self.team.id,
                     name="beta_users",
                     groups=[{"properties": [{"key": "is_beta", "value": True, "type": "person"}]}],
                 )
-                beta_cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=beta_cohort)
 
                 # Create sessions
                 for user, session_id in [
@@ -954,13 +954,13 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": internal_cohort.pk,
+                                "value": internal_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
                             {
                                 "key": "id",
-                                "value": beta_cohort.pk,
+                                "value": beta_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
@@ -1001,19 +1001,19 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                     properties={"is_internal": False, "is_beta": False},
                 )
 
-                internal_cohort = Cohort.objects.create(
-                    team=self.team,
+                internal_cohort = create_cohort(
+                    team_id=self.team.id,
                     name="internal_users",
                     groups=[{"properties": [{"key": "is_internal", "value": True, "type": "person"}]}],
                 )
-                internal_cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=internal_cohort)
 
-                beta_cohort = Cohort.objects.create(
-                    team=self.team,
+                beta_cohort = create_cohort(
+                    team_id=self.team.id,
                     name="beta_users",
                     groups=[{"properties": [{"key": "is_beta", "value": True, "type": "person"}]}],
                 )
-                beta_cohort.calculate_people_ch(pending_version=0)
+                calculate_cohort_people(cohort_id=beta_cohort)
 
                 for user, session_id in [
                     (internal_user, session_internal),
@@ -1034,13 +1034,13 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": internal_cohort.pk,
+                                "value": internal_cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             },
                             {
                                 "key": "id",
-                                "value": beta_cohort.pk,
+                                "value": beta_cohort,
                                 "operator": "in",
                                 "type": "cohort",
                             },
@@ -1056,13 +1056,13 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         "properties": [
                             {
                                 "key": "id",
-                                "value": internal_cohort.pk,
+                                "value": internal_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
                             {
                                 "key": "id",
-                                "value": beta_cohort.pk,
+                                "value": beta_cohort,
                                 "operator": "not_in",
                                 "type": "cohort",
                             },
@@ -1133,19 +1133,19 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                 team_id=self.team.id,
             )
 
-            internal_cohort = Cohort.objects.create(
-                team=self.team,
+            internal_cohort = create_cohort(
+                team_id=self.team.id,
                 name="internal_users",
                 groups=[{"properties": [{"key": "user_group", "value": "internal", "type": "person"}]}],
             )
-            internal_cohort.calculate_people_ch(pending_version=0)
+            calculate_cohort_people(cohort_id=internal_cohort)
 
             self._assert_query_matches_session_ids(
                 {
                     "properties": [
                         {
                             "key": "id",
-                            "value": internal_cohort.pk,
+                            "value": internal_cohort,
                             "operator": "not_in",
                             "type": "cohort",
                         }

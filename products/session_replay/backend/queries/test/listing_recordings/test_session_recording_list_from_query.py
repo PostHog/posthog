@@ -47,7 +47,7 @@ from posthog.test.persons import create_person
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
 from products.actions.backend.facade.testing import create_action
-from products.cohorts.backend.models.cohort import Cohort
+from products.cohorts.backend.facade.testing import calculate_cohort_people, create_cohort
 from products.session_replay.backend.facade.contracts import SessionRecordingQueryResult
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
@@ -2061,7 +2061,7 @@ class TestSessionRecordingsListFromQuery(ClickhouseTestMixin, APIBaseTest):
     def test_action_filter(self):
         user = "test_action_filter-user"
         create_person(team=self.team, distinct_ids=[user], properties={"email": "bla"})
-        session_id_one = f"test_action_filter-session-one"
+        session_id_one = "test_action_filter-session-one"
         window_id = "test_action_filter-window-id"
         action_with_properties = self.create_action(
             "custom-event",
@@ -5053,9 +5053,9 @@ class TestSessionRecordingsListFromQuery(ClickhouseTestMixin, APIBaseTest):
     @time_machine.travel("2021-01-21T20:00:00.000Z", tick=False)
     @snapshot_clickhouse_queries
     def test_ordering(self):
-        session_id_one = f"test_ordering-one"
-        session_id_two = f"test_ordering-two"
-        session_id_three = f"test_ordering-three"
+        session_id_one = "test_ordering-one"
+        session_id_two = "test_ordering-two"
+        session_id_three = "test_ordering-three"
 
         produce_replay_summary(
             session_id=session_id_one,
@@ -5377,15 +5377,15 @@ class TestSessionRecordingsListFromQuery(ClickhouseTestMixin, APIBaseTest):
             properties={"$is_internal": "no"},
         )
         # Include internal user in the cohort
-        internal_users_cohort = Cohort.objects.create(
-            team=self.team,
+        internal_users_cohort = create_cohort(
+            team_id=self.team.id,
             groups=[{"properties": [{"key": "$is_internal", "value": "yes", "type": "person"}]}],
             name="internal_users_cohort",
         )
         flush_persons_and_events()
-        internal_users_cohort.calculate_people_ch(pending_version=0)
+        calculate_cohort_people(cohort_id=internal_users_cohort)
         # Check that only internal user is in the cohort
-        results = get_person_ids_by_cohort_id(self.team.pk, internal_users_cohort.id)
+        results = get_person_ids_by_cohort_id(self.team.pk, internal_users_cohort)
         assert len(results) == 1
         assert results[0] == str(internal_user.uuid)
         assert results[0] != str(actual_user.uuid)
@@ -5393,7 +5393,7 @@ class TestSessionRecordingsListFromQuery(ClickhouseTestMixin, APIBaseTest):
         self.team.test_account_filters = [
             {
                 "key": "id",
-                "value": internal_users_cohort.pk,
+                "value": internal_users_cohort,
                 "operator": "not_in",
                 "type": "cohort",
             }
@@ -5477,15 +5477,15 @@ class TestSessionRecordingsListFromQuery(ClickhouseTestMixin, APIBaseTest):
             properties={"$is_internal": "no"},
         )
         # Include internal user in the cohort
-        internal_users_cohort = Cohort.objects.create(
-            team=self.team,
+        internal_users_cohort = create_cohort(
+            team_id=self.team.id,
             groups=[{"properties": [{"key": "$is_internal", "value": "yes", "type": "person"}]}],
             name="internal_users_cohort",
         )
         flush_persons_and_events()
-        internal_users_cohort.calculate_people_ch(pending_version=0)
+        calculate_cohort_people(cohort_id=internal_users_cohort)
         # Check that only internal user is in the cohort
-        results = get_person_ids_by_cohort_id(self.team.pk, internal_users_cohort.id)
+        results = get_person_ids_by_cohort_id(self.team.pk, internal_users_cohort)
         assert len(results) == 1
         assert results[0] == str(internal_user.uuid)
         assert results[0] != str(actual_user.uuid)
@@ -5493,7 +5493,7 @@ class TestSessionRecordingsListFromQuery(ClickhouseTestMixin, APIBaseTest):
         self.team.test_account_filters = [
             {
                 "key": "id",
-                "value": internal_users_cohort.pk,
+                "value": internal_users_cohort,
                 "operator": "not_in",
                 "type": "cohort",
             }
@@ -5849,9 +5849,9 @@ class TestClickhouseSessionRecordingsListFromQuery(ClickhouseTestMixin, APIBaseT
             ),
         ):
             three_user_ids = ["person-1-distinct-1", "person-1-distinct-2", "person-2"]
-            session_id_one = f"test_person_id_filter-session-one"
-            session_id_two = f"test_person_id_filter-session-two"
-            session_id_three = f"test_person_id_filter-session-three"
+            session_id_one = "test_person_id_filter-session-one"
+            session_id_two = "test_person_id_filter-session-two"
+            session_id_three = "test_person_id_filter-session-three"
 
             p = create_person(
                 team=self.team,
