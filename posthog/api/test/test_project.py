@@ -660,14 +660,14 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("retention_days must be one of", response.json()["detail"])
 
-    def _grant_replay_retention(self, years: int) -> None:
+    def _grant_replay_retention(self, plan: int | dict) -> None:
+        limit_and_unit = plan if isinstance(plan, dict) else {"limit": plan, "unit": "year"}
         self.organization.available_product_features = [
             *(self.organization.available_product_features or []),
             {
                 "key": AvailableFeature.SESSION_REPLAY_DATA_RETENTION,
                 "name": "Session replay retention",
-                "limit": years,
-                "unit": "year",
+                **limit_and_unit,
             },
         ]
         self.organization.save()
@@ -688,6 +688,25 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
             ("create_without_plan_shortest", True, None, "post", "/api/projects/", "30d", status.HTTP_201_CREATED),
             ("create_without_plan_longer", True, None, "post", "/api/projects/", "90d", status.HTTP_403_FORBIDDEN),
             ("create_self_hosted", False, None, "post", "/api/projects/", "5y", status.HTTP_201_CREATED),
+            ("create_above_plan_outside_cloud", False, 1, "post", "/api/projects/", "5y", status.HTTP_403_FORBIDDEN),
+            (
+                "create_unreadable_plan_shortest",
+                True,
+                {"limit": 1, "unit": 12},
+                "post",
+                "/api/projects/",
+                "30d",
+                status.HTTP_201_CREATED,
+            ),
+            (
+                "create_unreadable_plan_longer",
+                True,
+                {"limit": "1", "unit": "year"},
+                "post",
+                "/api/projects/",
+                "90d",
+                status.HTTP_403_FORBIDDEN,
+            ),
             ("update_above_plan", True, 1, "patch", "/api/projects/@current/", "5y", status.HTTP_403_FORBIDDEN),
             ("update_self_hosted", False, None, "patch", "/api/projects/@current/", "5y", status.HTTP_200_OK),
         ]
@@ -696,15 +715,15 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         self,
         _name: str,
         cloud: bool,
-        plan_years: int | None,
+        plan: int | dict | None,
         method: str,
         url: str,
         retention_period: str,
         expected_status: int,
     ) -> None:
         self._set_unlimited_projects()
-        if plan_years is not None:
-            self._grant_replay_retention(plan_years)
+        if plan is not None:
+            self._grant_replay_retention(plan)
         self.team.session_recording_retention_period = "30d"
         self.team.save()
 

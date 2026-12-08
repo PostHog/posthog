@@ -23,6 +23,8 @@ from products.session_replay.backend.facade.contracts import VALID_RETENTION_PER
 from . import settings_validation
 
 if TYPE_CHECKING:
+    from posthog.models.team import Team
+
     from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 
@@ -268,16 +270,25 @@ def validate_session_recording_retention_period(value: Any) -> Literal["30d", "9
     return value
 
 
+def retention_entitlement(organization: Organization) -> str | None:
+    """The longest replay retention the organization's plan allows, or None when the plan sets no readable limit."""
+    return parse_feature_to_entitlement(
+        organization.get_available_feature(AvailableFeature.SESSION_REPLAY_DATA_RETENTION)
+    )
+
+
 def verify_session_recording_retention_entitlement(organization: Organization, validated_data: dict[str, Any]) -> None:
     """Refuse a requested retention period longer than the organization's plan allows."""
     retention_period = validated_data.get("session_recording_retention_period")
-    # Only Cloud billing sets a retention limit; self-hosted projects default to the longest period.
-    if retention_period is None or not is_cloud():
+    if retention_period is None:
         return
 
-    retention_feature = organization.get_available_feature(AvailableFeature.SESSION_REPLAY_DATA_RETENTION)
-    # No entitlement yet, for example before billing first syncs, means the shortest period, not a 500.
-    highest_retention_entitlement = parse_feature_to_entitlement(retention_feature) or VALID_RETENTION_PERIODS[0]
+    highest_retention_entitlement = retention_entitlement(organization)
+    if highest_retention_entitlement is None:
+        # Self-hosted plans set no limit; on Cloud, a missing limit (say, before billing syncs) means the shortest.
+        if not is_cloud():
+            return
+        highest_retention_entitlement = VALID_RETENTION_PERIODS[0]
 
     if not validate_retention_period(retention_period):
         raise exceptions.ValidationError(  # HTTP 400
@@ -288,6 +299,24 @@ def verify_session_recording_retention_entitlement(organization: Organization, v
         raise exceptions.PermissionDenied(  # HTTP 403
             f"This organization does not have permission to set retention period of length '{retention_period}' - longest allowable retention period is '{highest_retention_entitlement}'."
         )
+
+
+def lower_retention_to_entitlement(team: "Team", organization: Organization) -> bool:
+    """Lower the team's stored retention to the organization's readable limit, as the nightly reconciliation does.
+
+    Ingestion reads the stored period for every new recording, so a move to another organization applies its limit
+    at once. Returns whether the value changed; the caller saves the team.
+    """
+    highest_retention_entitlement = retention_entitlement(organization)
+    current_retention = team.session_recording_retention_period
+    if (
+        highest_retention_entitlement is None
+        or not validate_retention_period(current_retention)
+        or not retention_violates_entitlement(current_retention, highest_retention_entitlement)
+    ):
+        return False
+    team.session_recording_retention_period = highest_retention_entitlement
+    return True
 
 
 def validate_session_recording_network_payload_capture_config(value) -> dict | None:

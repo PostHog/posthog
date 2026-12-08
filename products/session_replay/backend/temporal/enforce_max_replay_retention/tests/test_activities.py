@@ -98,8 +98,14 @@ async def test_skips_team_within_entitlement():
 
 
 @pytest.mark.asyncio
-async def test_skips_team_when_org_has_no_feature():
+@pytest.mark.parametrize(
+    "feature",
+    [None, {"key": AvailableFeature.SESSION_REPLAY_DATA_RETENTION, "limit": 1, "unit": 12}],
+    ids=["no_feature", "unreadable_feature"],
+)
+async def test_skips_team_when_org_has_no_readable_feature(feature):
     team = _team(retention="5y", feature_unit=None, feature_limit=None)
+    team.organization.get_available_feature.return_value = feature
     bulk_update = MagicMock()
 
     with _patch_team_objects([team], bulk_update):

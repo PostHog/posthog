@@ -1761,6 +1761,33 @@ def team_api_test_factory():
             assert source_org["teams"] == []
             assert source_org["projects"] == []
 
+        @parameterized.expand(
+            [
+                ("destination_plan_is_shorter", {"limit": 3, "unit": "month"}, "90d"),
+                ("destination_plan_is_unreadable", {"limit": 3, "unit": 3}, "5y"),
+            ]
+        )
+        def test_change_organization_applies_the_destination_replay_retention_limit(
+            self, _name: str, destination_plan: dict, expected_retention: str
+        ) -> None:
+            other_org, _ = self._create_other_org_and_team(OrganizationMembership.Level.ADMIN)
+            other_org.available_product_features = [
+                {"key": AvailableFeature.SESSION_REPLAY_DATA_RETENTION, "name": "Replay retention", **destination_plan}
+            ]
+            other_org.save()
+            self.organization_membership.level = OrganizationMembership.Level.ADMIN
+            self.organization_membership.save()
+            self.team.session_recording_retention_period = "5y"
+            self.team.save()
+
+            res = self.client.post(
+                f"/api/projects/{self.team.project.id}/change_organization/", {"organization_id": other_org.id}
+            )
+
+            assert res.status_code == status.HTTP_200_OK, res.json()
+            self.team.refresh_from_db()
+            assert self.team.session_recording_retention_period == expected_retention
+
         def test_change_organization_reconciles_current_project_of_affected_users(self):
             other_org, _ = self._create_other_org_and_team(OrganizationMembership.Level.ADMIN)
             self.organization_membership.level = OrganizationMembership.Level.ADMIN

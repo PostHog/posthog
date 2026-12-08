@@ -18,10 +18,11 @@ def parse_feature_to_entitlement(retention_feature: ProductFeature | None) -> st
     if retention_feature is None:
         return None
 
-    retention_limit: int | None = retention_feature.get("limit")
-    retention_unit: str | None = retention_feature.get("unit")
+    retention_limit = retention_feature.get("limit")
+    retention_unit = retention_feature.get("unit")
 
-    if retention_limit is None or retention_unit is None:
+    # The billing sync stores features without checking their shape, so an unreadable entitlement means none.
+    if isinstance(retention_limit, bool) or not isinstance(retention_limit, int) or not isinstance(retention_unit, str):
         return None
 
     match retention_unit.lower():
