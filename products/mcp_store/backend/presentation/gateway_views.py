@@ -45,7 +45,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.permissions import DenyMCPBuiltInAgentOAuth, request_subject
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action
 
 from ..agents import (
@@ -1768,19 +1768,12 @@ class MCPGatewayMemberViewSet(GatewayAdminMixin, TeamAndOrgViewSetMixin, viewset
         ):
             revoked.setdefault(user_id, []).append(str(server_id))
 
-        resource = Resource.organization(self.team.organization_id)
-        admin_checks = authorization.check(
-            [
-                CheckRequest(resource=resource, action=Action.EDIT, subject=Subject(user_id=user_id))
-                for user_id in user_ids
-            ]
-        )
         rows: list[dict[str, Any]] = []
-        for membership, is_org_admin in zip(memberships, admin_checks, strict=True):
+        for membership in memberships:
             rows.append(
                 {
                     "user": UserBasicSerializer(membership.user).data,
-                    "is_org_admin": is_org_admin,
+                    "is_org_admin": membership.effective_level >= OrganizationMembership.Level.ADMIN,
                     "connected_server_ids": connected.get(membership.user_id, []),
                     "revoked_server_ids": revoked.get(membership.user_id, []),
                 }
