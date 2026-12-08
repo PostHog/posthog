@@ -3371,7 +3371,11 @@ class Resolver(CloningVisitor):
         The copy resolves as a plain S3 table, so the schema strip that hides the gated table never reaches it.
         """
         assert table.saved_query_id is not None
-        denied = self.database.denied_posthog_table_scopes() if self.database is not None else set()
+        denied = (
+            self.database.denied_posthog_table_scopes() | self.database.denied_system_table_reads()
+            if self.database is not None
+            else set()
+        )
         # The walk costs several Postgres queries per view, so skip it when nothing would use its result.
         if not denied and not is_collecting_read_scopes():
             return

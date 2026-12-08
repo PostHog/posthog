@@ -87,6 +87,15 @@ The totals cover measured runs only; missing measurements and days without measu
 The current UTC day is excluded because usage is updated daily.
 These measurements describe query work and are not billing amounts.
 
+## Materialized view access
+
+Materialized views retain the access requirements of the `posthog.*` and copyable `system.*` tables their builds read.
+Each ClickHouse build records these scopes before writing rows, including writes from failed or canceled attempts.
+Incremental runs keep earlier scopes until a completed full refresh replaces the retained rows.
+A resumed first build carries the scopes of the partial rows it keeps into that completed refresh.
+Editing, renaming, removing, or unmaterializing an upstream view does not clear the downstream build's recorded scopes.
+Builds from before scope recording rely on the current definition checks and their conservative fallback.
+
 ## Table definitions in SQL
 
 Hover over a table name in a SQL `FROM` or `JOIN` clause to see whether it is a table or a saved view.

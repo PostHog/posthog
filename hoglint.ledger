@@ -4034,7 +4034,6 @@ facade-signature	products.notebooks.backend.facade.contracts	AccountNotebook.__i
 facade-signature	products.notebooks.backend.facade.contracts	NotebookData.__init__	field:content	typing.Any	1
 facade-signature	products.notebooks.backend.facade.contracts	NotebookUserInfo.__init__	field:hedgehog_config	typing.Any	1
 facade-signature	products.notebooks.backend.facade.notebook_run	read_notebook_run	return	typing.Any	1
-facade-signature	products.notebooks.backend.facade.sql_v2	notebook_sql_v2_callback	param:request	?	1
 facade-signature	products.notebooks.backend.facade.widgets	cancel_widget_generation	param:notebook	products.notebooks.backend.models.Notebook	1
 facade-signature	products.notebooks.backend.facade.widgets	get_widget_status	param:notebook	products.notebooks.backend.models.Notebook	1
 facade-signature	products.notebooks.backend.facade.widgets	infer_widget_inputs	param:notebook	products.notebooks.backend.models.Notebook	1

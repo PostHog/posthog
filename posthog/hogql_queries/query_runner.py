@@ -142,10 +142,12 @@ from posthog.hogql.database.database import (
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
     PRODUCT_RESOURCE_TABLES,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
+    SYSTEM_TABLE_READ_PREFIX,
     Database,
     access_controlled_posthog_tables,
+    all_system_table_reads,
     current_credential_denied_scopes,
-    denied_posthog_table_scopes,
+    denied_read_scopes,
     denied_table_name,
     read_posthog_table_scopes,
     readable_product_resources,
@@ -346,8 +348,12 @@ def _contains_user_hogql_label() -> str:
 
 EXTENDED_CACHE_AGE = timedelta(days=1)
 CACHE_ENTRY_FRESHNESS_KEY = "_freshness"
-# Resources gating the `posthog.*` tables a cached result read. Stored beside the result, never in its key.
-CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes"
+# Resources gating the `posthog.*` tables and the `system.*` tables a cached result read. Stored beside the result,
+# never in its key. Versioned: an entry under the old `_read_scopes` key recorded no system reads, so it is judged
+# from its query like one that recorded nothing.
+CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes_v2"
+# The pre-system-read key. Its product scopes still bind an entry stored under it.
+LEGACY_CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes"
 CACHE_ENTRY_COMPUTED_RUN_KEY = "_computed_run"
 
 FOLLOWER_RAN_ALONE_ACTIONS: dict[FlightOutcome, str] = {
@@ -2505,8 +2511,13 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             computed_run = cached_response_candidate.pop(CACHE_ENTRY_COMPUTED_RUN_KEY, None)
             self._cached_computed_run = computed_run if isinstance(computed_run, dict) else None
             stored_scopes = cached_response_candidate.pop(CACHE_ENTRY_READ_SCOPES_KEY, None)
+            legacy_scopes = cached_response_candidate.pop(LEGACY_CACHE_ENTRY_READ_SCOPES_KEY, None)
             legacy_entry = stored_scopes is None
-            read_scopes = self._legacy_cache_entry_read_scopes() if legacy_entry else stored_scopes
+            read_scopes = (
+                self._legacy_cache_entry_read_scopes(legacy_scopes if isinstance(legacy_scopes, list) else ())
+                if legacy_entry
+                else stored_scopes
+            )
             if read_scopes and self._denies_cached_read_scopes(read_scopes):
                 # Recomputing raises the access error a fresh run of this query gets.
                 self._cached_read_denied_scopes = self._denied_cached_read_scopes(read_scopes)
@@ -3840,15 +3851,27 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
     @staticmethod
     def _with_read_scopes(response: dict[str, Any], read_scopes: Collection[str]) -> dict[str, Any]:
-        return {**response, CACHE_ENTRY_READ_SCOPES_KEY: sorted(read_scopes)}
+        # The old key keeps the product scopes, so a worker from before the rename still enforces them
+        # during a rolling deploy or a rollback.
+        product_scopes = sorted(scope for scope in read_scopes if not scope.startswith(SYSTEM_TABLE_READ_PREFIX))
+        return {
+            **response,
+            CACHE_ENTRY_READ_SCOPES_KEY: sorted(read_scopes),
+            LEGACY_CACHE_ENTRY_READ_SCOPES_KEY: product_scopes,
+        }
 
-    def _legacy_cache_entry_read_scopes(self) -> list[str]:
-        """What an entry stored before read scopes were recorded was computed from, judged from this query.
+    def _legacy_cache_entry_read_scopes(self, recorded: Collection[str] = ()) -> list[str]:
+        """What an entry stored before system reads were recorded was computed from, judged from this query.
 
         Labelling it as reading nothing would let whoever publishes it, such as a notebook run, stamp
         it ungated for good. An unparseable query could read anything, so it is held to every gated resource.
+        `recorded` holds the product scopes an entry under the old key stored. They cover reads the query
+        text can't show, such as a warehouse lazy join to span data, so they stay on the entry.
+        An unanalysable query may also have read any system table. Holding it to all of them only turns a
+        hit into the recompute a fresh run would do, for a principal denied one.
         """
-        return legacy_result_read_scopes(self.query, self.team)
+        inferred = legacy_result_read_scopes(self.query, self.team, inconclusive_system_reads=all_system_table_reads)
+        return sorted(set(inferred) | set(recorded))
 
     def _denies_cached_read_scopes(self, read_scopes: Collection[str]) -> bool:
         """True when this run's principal may not read a `posthog.*` table the cached result was computed from."""
@@ -3857,7 +3880,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def _denied_cached_read_scopes(self, read_scopes: Collection[str]) -> frozenset[str]:
         # `user` is typed Optional[User] but shared renders and service tokens pass other principals at runtime.
         user = cast("Optional[User | SyntheticUser | SharedLinkUser]", self.user)
-        return frozenset(denied_posthog_table_scopes(self.team, user, self.user_access_control) & set(read_scopes))
+        return frozenset(denied_read_scopes(self.team, user, self.user_access_control) & set(read_scopes))
 
     def _read_cache_entry_freshness(self, record: Any) -> None:
         """Restores the decision that `_cache_entry_with_freshness` stored, before the response is parsed."""

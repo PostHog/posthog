@@ -83,7 +83,7 @@ from products.notebooks.backend.sql_v2_direct import (
     sync_direct_run,
 )
 from products.notebooks.backend.sql_v2_dispatch import NodeRunRequest, dispatch_node_run
-from products.notebooks.backend.sql_v2_runs import finish_node_run, touch_run_progress
+from products.notebooks.backend.sql_v2_runs import KERNEL_SYSTEM_READS_MARKER, finish_node_run, touch_run_progress
 from products.notebooks.backend.temporal.notebook_run import NotebookRunCellInput, dispatch_notebook_cell_activity
 from products.notebooks.backend.temporal.sql_v2 import (
     SQLV2RunInput,
@@ -106,7 +106,7 @@ _TRACE_STATUS = SimpleNamespace(
     complete=True,
     error=False,
     error_message=None,
-    labels=["read-scopes-recorded", "read-scope:tracing"],
+    labels=["read-scopes-recorded", "system-reads-recorded", "read-scope:tracing"],
     results={"columns": ["name"], "types": [["name", "String"]], "results": [["GET /api"]]},
 )
 
@@ -1700,6 +1700,72 @@ class TestSQLV2RunResult(APIBaseTest):
         mock_status.side_effect = QueryNotFoundError()
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
+    @parameterized.expand(
+        [
+            ("before_system_reads_none", False, "none", 403),
+            ("before_system_reads_viewer", False, "viewer", 200),
+            ("after_system_reads_none", True, "none", 200),
+            ("before_system_reads_through_a_view_none", False, "none", 403, "select key from flags_view"),
+            # The walk can't follow a query tag, so the run is held to what its producer could read.
+            (
+                "before_system_reads_inside_a_query_tag_none",
+                False,
+                "none",
+                403,
+                "select key from <HogQLQuery query='select key from system.feature_flags' />",
+            ),
+            # A deleted producer can't show what it could read, so the run is held to every system table.
+            (
+                "before_system_reads_inside_a_query_tag_deleted_producer_none",
+                False,
+                "none",
+                403,
+                "select key from <HogQLQuery query='select key from system.feature_flags' />",
+                "deleted",
+            ),
+            (
+                "before_system_reads_inside_a_query_tag_removed_producer_none",
+                False,
+                "none",
+                403,
+                "select key from <HogQLQuery query='select key from system.feature_flags' />",
+                "removed",
+            ),
+        ]
+    )
+    def test_a_run_recorded_before_system_reads_is_gated_on_its_query(
+        self,
+        _name,
+        system_reads_recorded,
+        access_level,
+        expected,
+        code="select key from system.feature_flags",
+        producer_gone=None,
+    ):
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+
+        _set_tracing_access(self, "viewer")
+        AccessControl.objects.create(team=self.team, resource="feature_flag", access_level=access_level)
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="flags_view",
+            query={"query": "select key from system.feature_flags"},
+            columns={"key": "String"},
+        )
+        envelope: dict[str, Any] = {"first_page": [["flag"]], "read_scopes": []}
+        if system_reads_recorded:
+            envelope["system_reads_recorded"] = True
+        run = self._create_run(NotebookNodeRun.Status.DONE, envelope=envelope)
+        producer = User.objects.create_and_join(
+            self.organization, "producer@posthog.com", None, level=OrganizationMembership.Level.ADMIN
+        )
+        NotebookNodeRun.objects.for_team(self.team.id).filter(id=run.id).update(code=code, user=producer)
+        if producer_gone == "deleted":
+            producer.delete()
+        elif producer_gone == "removed":
+            OrganizationMembership.objects.filter(organization=self.organization, user=producer).delete()
+        self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
+
     @parameterized.expand([("none", 403), ("viewer", 200)])
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
     def test_kernel_run_output_follows_what_its_kernel_read(self, access_level, expected, _mock_status):
@@ -1712,7 +1778,7 @@ class TestSQLV2RunResult(APIBaseTest):
             notebook=self.notebook,
             notebook_short_id=self.notebook.short_id,
             user=producer,
-            read_scopes=[],
+            read_scopes=[KERNEL_SYSTEM_READS_MARKER],
         )
         # The second run fetches nothing: it reads a frame the first one left in the kernel.
         fetching, reusing = (
@@ -1740,17 +1806,79 @@ class TestSQLV2RunResult(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("old_worker_status", ["read-scopes-recorded"], 403),
+            ("system_reads_recorded_status", ["read-scopes-recorded", "system-reads-recorded"], 200),
+        ]
+    )
+    @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status")
+    def test_kernel_output_from_an_old_workers_status_holds_its_users_system_reads(
+        self, _name, labels, expected, mock_status
+    ):
+        _set_tracing_access(self, "viewer")
+        AccessControl.objects.create(team=self.team, resource="feature_flag", access_level="none")
+        producer = User.objects.create_and_join(
+            self.organization, "producer@posthog.com", None, level=OrganizationMembership.Level.ADMIN
+        )
+        runtime = KernelRuntime.objects.create(
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=producer,
+            read_scopes=[KERNEL_SYSTEM_READS_MARKER],
+        )
+        run = self._create_run(NotebookNodeRun.Status.RUNNING, node_type=NotebookNodeRun.NodeType.PYTHON)
+        with team_scope(self.team.id):
+            run.kernel_runtime_id = runtime.id
+            run.save(update_fields=["kernel_runtime_id"])
+        # A status labelled only with product reads may still hold `system.feature_flags` rows.
+        mock_status.return_value = SimpleNamespace(
+            complete=True, error=False, error_message=None, labels=labels, results=_TRACE_STATUS.results
+        )
+        token = mint_data_plane_token(self.notebook.short_id, self.team.id, producer.id, str(run.id))
+        response = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assertEqual(response.status_code, 200)
+
+        callback = self.client.post(
+            f"/internal/notebooks/runs/{run.id}/result/",
+            data=json.dumps({"envelope": {"status": "ok", "first_page": [["on"]]}}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id)}",
+        )
+        self.assertEqual(callback.status_code, 200)
+        self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
+
+    @parameterized.expand(
+        [
             ("pre_tracking_none", "pre_tracking", "none", 403),
             ("pre_tracking_viewer", "pre_tracking", "viewer", 200),
             ("missing_kernel_none", "missing", "none", 403),
             ("unnamed_kernel_none", "unnamed", "none", 403),
+            # Started before system table reads were recorded, so it may hold any system table's rows.
+            ("pre_system_tracking_flags_none", "pre_system_tracking", "none", 403, "feature_flag"),
+            ("system_tracking_flags_none", "system_tracking", "none", 200, "feature_flag"),
         ]
     )
-    def test_kernel_with_unknown_reads_gates_its_output(self, _name, kernel, access_level, expected):
-        _set_tracing_access(self, access_level)
+    def test_kernel_with_unknown_reads_gates_its_output(
+        self, _name, kernel, access_level, expected, resource="tracing"
+    ):
+        producer = self.user
+        if resource == "tracing":
+            _set_tracing_access(self, access_level)
+        else:
+            _set_tracing_access(self, "viewer")
+            AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
+            # A kernel holds only what its user could read, so the producer must be able to read the flags.
+            producer = User.objects.create_and_join(
+                self.organization, "producer@posthog.com", None, level=OrganizationMembership.Level.ADMIN
+            )
+        read_scopes = {"pre_system_tracking": ["tracing"], "system_tracking": [KERNEL_SYSTEM_READS_MARKER, "tracing"]}
         # read_scopes is None: the kernel predates read recording, so its cache may hold anything.
         runtime = KernelRuntime.objects.create(
-            team=self.team, notebook=self.notebook, notebook_short_id=self.notebook.short_id, user=self.user
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=producer,
+            read_scopes=read_scopes.get(kernel),
         )
         run = self._create_run(NotebookNodeRun.Status.RUNNING, node_type=NotebookNodeRun.NodeType.PYTHON)
         with team_scope(self.team.id):

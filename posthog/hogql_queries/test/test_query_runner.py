@@ -85,6 +85,7 @@ from posthog.hogql_queries.actors_query_runner import ActorsQueryRunner
 from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
 from posthog.hogql_queries.query_failure_handling import budget_for_limit_context, classify_failure
 from posthog.hogql_queries.query_runner import (
+    CACHE_ENTRY_READ_SCOPES_KEY,
     SHARED_FORCE_BLOCKING_STALENESS_WINDOW,
     AnalyticsQueryRunner,
     CacheKeyIgnoredField,
@@ -2240,6 +2241,44 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
 
         assert key_denied != userless_runner.get_cache_key()
 
+    def test_entry_cached_before_system_reads_were_recorded_is_judged_from_its_query(self) -> None:
+        query = HogQLQuery(query="select short_id from system.notebooks")
+        # Entries from before system reads were recorded carry the old key, without the system tables they read.
+        before_system_reads = staticmethod(lambda response, _scopes: {**response, "_read_scopes": []})
+        with (
+            mock.patch("posthog.hogql.query.sync_execute", return_value=([], [("short_id", "String")])),
+            # Stands in for an indirect read the name-based fingerprint misses, so both runs share one key.
+            mock.patch("posthog.hogql_queries.query_runner.queried_access_controlled_resources", return_value=set()),
+        ):
+            with mock.patch.object(QueryRunner, "_with_read_scopes", before_system_reads):
+                get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+            self._ac(resource="notebook", access_level="none")
+            with self.assertRaises(TableAccessDeniedError):
+                get_query_runner(query, self.team, user=self.user).run(
+                    ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+                )
+
+    def test_entry_under_the_old_key_keeps_the_product_scopes_it_recorded(self) -> None:
+        query = HogQLQuery(query="select event from events")
+        # The old entry recorded `tracing` for a read the query text doesn't name, such as a warehouse lazy join.
+        before_system_reads = staticmethod(lambda response, _scopes: {**response, "_read_scopes": ["tracing"]})
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="no tracing", secure_value="sha256$" + "e" * 64, scopes=["query:read"]
+        )
+        with (
+            mock.patch("posthog.hogql.query.sync_execute", return_value=([], [("event", "String")])),
+            mock.patch("posthog.hogql_queries.query_runner.queried_access_controlled_resources", return_value=set()),
+        ):
+            with mock.patch.object(QueryRunner, "_with_read_scopes", before_system_reads):
+                warm = get_query_runner(query, self.team, user=self.user)
+                warm.run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+            principal: Any = ProjectSecretAPIKeyUser(key)
+            runner = get_query_runner(query, self.team, user=principal)
+            assert runner.get_cache_key() == warm.get_cache_key()
+            response = runner.run(ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE)
+
+        assert not getattr(response, "is_cached", False)
+
     @parameterized.expand(
         [("tracing_none_member",), ("secret_key_without_tracing",), ("share_link",), ("tracing_viewer",)]
     )
@@ -2295,7 +2334,24 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         stored = entry.as_full_response()
         assert stored is not None
         assert stored["results"] == ([] if legacy else ["renamed"])
-        assert ("_read_scopes" not in stored) == legacy
+        assert (CACHE_ENTRY_READ_SCOPES_KEY not in stored) == legacy
+
+    def test_unanalysable_entry_under_the_old_key_is_held_to_system_tables(self) -> None:
+        runner = self._runner(self.user, queried_resources=None)
+        before_system_reads = staticmethod(lambda response, _scopes: {**response, "_read_scopes": []})
+        with mock.patch.object(QueryRunner, "_with_read_scopes", before_system_reads):
+            runner.run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        self._ac(resource="notebook", access_level="none")
+
+        response = runner.run(ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE)
+
+        assert not getattr(response, "is_cached", False)
+
+    def test_entry_keeps_product_scopes_under_the_old_key_for_older_workers(self) -> None:
+        stored = QueryRunner._with_read_scopes({"results": []}, ["tracing", "system.notebooks"])
+        assert stored[CACHE_ENTRY_READ_SCOPES_KEY] == ["system.notebooks", "tracing"]
+        # A worker from before the rename reads only this key, and only knows product scopes.
+        assert stored["_read_scopes"] == ["tracing"]
 
     @parameterized.expand([("marked_entry", False), ("legacy_entry", True)])
     def test_a_served_trace_hit_labels_whatever_publishes_it(self, _name, legacy: bool) -> None:
@@ -3131,6 +3187,28 @@ class TestQuerySingleFlightRunner(BaseTest):
                 mock.patch("posthoganalytics.feature_enabled", side_effect=_single_flight_flag),
                 credential_denied_scopes(["tracing"]),
                 self.assertRaises(TableAccessDeniedError),
+            ):
+                get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+
+    def test_follower_denied_a_system_table_the_leader_read_gets_the_access_error(self):
+        query = HogQLQuery(query="select short_id from system.notebooks")
+        with (
+            mock.patch("posthog.hogql.query.sync_execute", return_value=([], [("short_id", "String")])),
+            mock.patch("posthog.hogql_queries.query_runner.queried_access_controlled_resources", return_value=set()),
+        ):
+            get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+            # The follower is denied a resource only `system.*` tables carry, so the error must still name a table.
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+            AccessControl.objects.create(team=self.team, resource="notebook", access_level="none")
+            self._become_follower(FlightWait(outcome="done", last_refresh=datetime(2026, 1, 1, tzinfo=UTC)))
+            with (
+                mock.patch("posthoganalytics.feature_enabled", side_effect=_single_flight_flag),
+                self.assertRaisesMessage(TableAccessDeniedError, "system.notebooks"),
             ):
                 get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
 

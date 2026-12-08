@@ -256,6 +256,7 @@ def execute_process_query(
     from posthog.hogql.database.database import (
         READ_SCOPE_QUERY_STATUS_LABEL_PREFIX,
         READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+        SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL,
         credential_denied_scopes as credential_denial,
         read_posthog_table_scopes,
     )
@@ -334,6 +335,7 @@ def execute_process_query(
         query_status.labels = [
             *(query_status.labels or []),
             READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+            SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL,
             *(f"{READ_SCOPE_QUERY_STATUS_LABEL_PREFIX}{scope}" for scope in sorted(read_scopes)),
         ]
         if isinstance(results, BaseModel):

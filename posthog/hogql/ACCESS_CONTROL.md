@@ -101,6 +101,13 @@ A copy is dated by its last full ClickHouse build, because an incremental run ke
 So an incremental view that saw such a change stays gated until someone forces a full refresh: its scheduled runs stay incremental and never clear it.
 Managed-view synchronization updates `query_updated_at` when the query changes so the same stale-copy gate applies.
 
+`materialized_view_read_scopes()` in `posthog/hogql_queries/access_controlled_resources.py` also checks recorded build history.
+Each ClickHouse job accumulates product scopes and qualified `system.*` table names in `DataModelingJob.read_scopes` before writing Delta batches.
+The gate includes running, failed, and canceled jobs because their partial writes can survive into a retry.
+Only a completed full refresh starts a new history window; a resumed first build carries forward the scopes of the partial rows it keeps.
+The downstream job records an upstream copy's scopes while resolving it, so later upstream edits, renames, removals, or unmaterialization cannot remove those recorded requirements.
+Legacy jobs with null scopes contribute no history and still use the definition checks above.
+
 ### Object-level access
 
 Some resources support per-object access controls - dashboards, insights, notebooks, feature flags, experiments, surveys, error tracking issues, session recordings, etc.
@@ -162,8 +169,8 @@ The two behave differently when the user has access to the view but not the unde
   That nested lookup of the underlying table hits the denied schema and raises `You don't have access to table ...`.
   So if you can't query the table directly, you can't reach it through the view either.
 - **Materialized view:** the view resolves straight to its backing `DataWarehouseTable` — a real table, so no re-resolution of the source query happens.
-  Access is checked on the view object only, so this works even when access to the table used in the materialized view is denied.
-  **This is the supported way to expose a subset of columns from a restricted table.**
+  Access to the view can expose a subset of columns from a restricted warehouse table.
+  Product and copyable system-table restrictions also apply to the copy, using its definitions and recorded build reads.
 
 ### Contexts without a request user
 
@@ -184,7 +191,7 @@ Without a user, warehouse access control denies every warehouse table and view, 
 execute_hogql_query(query=..., team=team, bypass_warehouse_access_control=True)
 ```
 
-Data Modeling materialized views are project-owned. Refreshes do not run as `created_by` and do not inherit account, ticket, or object-level access. Data Modeling passes `allowed_system_tables` to declassify approved system tables into warehouse data. The allowlist accepts exact table names and denies every other system table. Warehouse-view permissions protect the materialized result. Billing entitlements still apply, and only userless database builds can use the allowlist.
+Data Modeling materialized views are project-owned. Refreshes do not run as `created_by` and do not inherit account, ticket, or object-level access. Data Modeling passes `allowed_system_tables` to read approved system tables into warehouse data. The allowlist accepts exact table names and denies every other system table. Warehouse-view permissions and the recorded source scopes protect the materialized result. Stored system rows require resource-level access and no blocked objects because the build did not filter its rows for the reader. Billing entitlements still apply, and only userless database builds can use the allowlist.
 
 4. **Public dashboards / notebooks / shared insights:** the viewer is anonymous, so queries run as `SharedLinkUser` (`posthog/shared_link_user.py`, built in `SharingViewerPageViewSet`).
    `Database.create_for` doesn't restrict any warehouse tables or views for a shared-link viewer; the access gate is at publish time instead.
