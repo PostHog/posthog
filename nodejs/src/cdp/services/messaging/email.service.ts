@@ -26,6 +26,7 @@ import { IntegrationManagerService } from '../managers/integration-manager.servi
 import { RecipientManagerRecipient, RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
+import { DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from '../organization-admission'
 import { RateLimiterService } from '../rate-limiter/rate-limiter.service'
 import {
     AttachmentMissingError,
@@ -215,6 +216,8 @@ class MessageTooLargeError extends Error {
         this.name = 'MessageTooLargeError'
     }
 }
+
+class DeactivatedSendCanceledError extends Error {}
 
 class SesNotReachedError extends Error {
     constructor(message: string) {
@@ -816,7 +819,8 @@ export class EmailService {
         private teamEmailRateLimiter: RateLimiterService | null = null,
         private attachmentStore: AttachmentStore | null = null,
         private sesCopyBucket: SesBucket | null = null,
-        private sesTestSendMetering: SesTestSendMetering = null
+        private sesTestSendMetering: SesTestSendMetering = null,
+        private organizationAdmission?: OrganizationAdmission
     ) {
         this.sesTransport = this.sesConfig.sesRegion
             ? new SesTransport({
@@ -988,6 +992,11 @@ export class EmailService {
                 )
             }
         } catch (error) {
+            if (error instanceof DeactivatedSendCanceledError) {
+                result.canceled = true
+                addLog('info', DEACTIVATED_RUN_CANCELED)
+                return result
+            }
             if (this.rescheduleAfterSendError(error, result, invocation, params, isTest, teamBudgetCharged, addLog)) {
                 // On throttle, skip both the VM-state push and the business-metric
                 // emit. The eventual successful retry will produce `email_sent` and
@@ -1189,6 +1198,9 @@ export class EmailService {
         const files = deadline
             ? await this.loadAttachments(result.invocation.teamId, sendParams.attachments!, deadline)
             : []
+        if (this.organizationAdmission?.cancels(result.invocation.teamId, 'hog_function_dispatch')) {
+            throw new DeactivatedSendCanceledError()
+        }
         if (provider === 'maildev') {
             await this.sendEmailWithMaildev(result, sendParams, from, trackingEnabled, isTest, files)
             return undefined
