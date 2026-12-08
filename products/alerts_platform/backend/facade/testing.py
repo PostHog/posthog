@@ -192,6 +192,16 @@ def start_firing(
         )
 
 
+def start_firing_without_start(configuration_id: UUID, *, team_id: int, grouping_key: str = "") -> None:
+    """Put a configuration's instance inside a firing that began before the platform recorded firing starts."""
+    PlatformAlert.objects.update_or_create(
+        team_id=team_id,
+        configuration_id=configuration_id,
+        grouping_key=grouping_key,
+        defaults={"state": "firing", "firing_started_at": None},
+    )
+
+
 def record_legacy_emission(configuration_id: UUID, *, team_id: int, at: datetime) -> None:
     """Record that a delivery emitted the configuration's legacy events at `at`, as live delivery does."""
     thread = PlatformAlertThread.objects.for_team(team_id).create(
