@@ -34,6 +34,8 @@ _UNSUBSCRIBE_LINK = re.compile(rf"(?<!\{{\{{)(?<!\{{\{{ )(?<!\.){_UNSUBSCRIBE_PL
 _PLAIN_NAME = re.compile(r"[A-Za-z_@][\w.@-]{0,40}")
 # A tag of a Handlebars condition or loop, as in `{{#if a}}`, `{{^items}}` or `{{else if b}}`.
 _BLOCK_TAG = re.compile(r"\{\{~?\s*(?:[#^/]|else\b)")
+# A tag kept as written, whose arguments are text, not values the app passes.
+_RAW = re.compile(r"\{% raw %\}.*?\{% endraw %\}", re.DOTALL)
 _LIQUID_TAG = re.compile(r"\{[{%].{0,2000}?[%}]\}", re.DOTALL)
 _APP_VALUE = re.compile(r"\bvariables\.([\w-]+)")
 
@@ -66,9 +68,9 @@ class ConvertedTemplate:
 def convert_text(source: str | None, *, is_html: bool) -> ConvertedText:
     if not source:
         return ConvertedText(text="")
-    # Removed before converting, so the text on either side of a placeholder can only join into Handlebars, which the
-    # converter reads like any other tag.
-    source, removed = _UNSUBSCRIBE_LINK.subn("", source.replace("\x00", ""))
+    # Removed before converting, and replaced with a space, so the braces on either side can't join into a tag, as
+    # `{__unsubscribe_url__{{footer}}}` would join into raw HTML.
+    source, removed = _UNSUBSCRIBE_LINK.subn(" ", source.replace("\x00", ""))
     if len(source) > _MAX_SOURCE_CHARS or source.count("{{") > _MAX_SOURCE_TAGS:
         return ConvertedText(text=_as_text(source, is_html), too_large=True, links_removed=removed > 0)
     converter = HandlebarsToLiquid(is_html=is_html, dialect="mailtrap")
@@ -81,7 +83,7 @@ def convert_text(source: str | None, *, is_html: bool) -> ConvertedText:
     return ConvertedText(
         text=converted,
         unsupported=tuple(dict.fromkeys(converter.unsupported)),
-        app_values=tuple(dict.fromkeys(_APP_VALUE.findall("".join(_LIQUID_TAG.findall(converted))))),
+        app_values=tuple(dict.fromkeys(_APP_VALUE.findall("".join(_LIQUID_TAG.findall(_RAW.sub("", converted)))))),
         links=tuple(dict.fromkeys(_MAILTRAP_LINK.findall(converted))),
         links_removed=removed > 0,
     )

@@ -48,6 +48,7 @@ class TestMailtrapTemplates(SimpleTestCase):
             ("glued_to_a_word", "body_text", "Leave:x__unsubscribe_url__now"),
             ("subject", "subject", "Leave at __unsubscribe_url__"),
             ("joins_braces", "body_html", "{__unsubscribe_url__{ person.properties.email }}"),
+            ("joins_triple_braces", "body_html", "{__unsubscribe_url__{{footer}}}"),
         ]
     )
     def test_unsubscribe_placeholders_are_removed_and_flagged(self, _name: str, field: str, source: str) -> None:
@@ -56,6 +57,8 @@ class TestMailtrapTemplates(SimpleTestCase):
         # No placeholder can become the person's preferences link, so none can reach another site.
         for text in (converted.subject, converted.html, converted.text):
             assert "_url__" not in text and "unsubscribe_url }}" not in text and "{{ person" not in text
+            # Braces joined around a removed placeholder would turn an escaped value into raw HTML.
+            assert "| raw" not in text or "{{{" in source
         assert any("Add PostHog's unsubscribe link" in note for note in converted.notes)
 
     def test_a_placeholder_posthog_doesnt_know_stays_and_is_named(self) -> None:
@@ -82,6 +85,7 @@ class TestMailtrapTemplates(SimpleTestCase):
             ("block", '{{#customHelper "sk_live_SECRET123"}}x{{/customHelper}}', "a `#customHelper` block"),
             ("helper", '{{formatDate when "sk_live_SECRET123"}}', "a `formatDate` helper"),
             ("chained_branch", '{{#if ok}}a{{else if a "sk_live_SECRET123"}}b{{/if}}', "an `else` branch"),
+            ("literal_like_a_variable", '{{custom "variables.sk_live_SECRET123"}}', "a `custom` helper"),
         ]
     )
     def test_notes_name_a_tag_that_didnt_convert_without_its_arguments(self, _name: str, html: str, kind: str) -> None:
