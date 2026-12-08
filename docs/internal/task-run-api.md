@@ -9,7 +9,7 @@ A sandbox token can start a background agent run through `start_run` or the task
 - A run that a sandbox started cannot start more runs, and neither can a resume of that run. A sandbox also cannot start a run of its own task. These cases return `403` with code `nested`.
 - The new run can have open network access, write access to GitHub and every MCP connection of its creator. Its token holds the read-only scope preset. The starting run must have all of these. The response is `403` with code `restricted` when it has one of these limits:
   - Limited network access.
-  - A read-only or scoped GitHub token. A task or profile without write access to GitHub counts too.
+  - A read-only or scoped GitHub token, or a GitHub token that the caller supplied. A task or profile without write access to GitHub counts too.
   - A connector selection or an MCP agent identity. A profile that turns off MCP Store servers, personal MCP servers or some MCP tools counts too.
   - A token that lacks a scope of that preset. A run on a person's own Claude or ChatGPT subscription holds no gateway scope, so it cannot start runs.
 - Every other gate runs as the token's user: the internal project, the `tasks-mcp-agent-run-start` feature flag, Desktop access, usage limits, and task visibility.

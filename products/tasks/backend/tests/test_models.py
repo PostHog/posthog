@@ -3347,6 +3347,8 @@ class TestTaskRunAccessLimits(SimpleTestCase):
             ("read_access_off", {"github_read_access": False}, None, None, False),
             ("read_scope", {"github_token_scope": "read"}, None, None, True),
             ("push_scope", {"github_token_scope": "push"}, None, None, True),
+            ("caller_token", {"github_credential_source": "caller_token"}, None, None, True),
+            ("server_integration", {"github_credential_source": "server_integration"}, None, None, False),
             ("read_option", {}, {"github_access": "read"}, None, True),
             ("none_option", {}, {"github_access": "none"}, None, True),
             ("write_option", {}, {"github_access": "write"}, None, False),

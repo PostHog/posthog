@@ -3022,7 +3022,11 @@ class TaskRun(models.Model):
 
     def has_limited_github_access(self) -> bool:
         state = self.state or {}
-        if state.get("github_read_access") is True or state.get("github_token_scope") is not None:
+        if (
+            state.get("github_read_access") is True
+            or state.get("github_token_scope") is not None
+            or state.get("github_credential_source") == "caller_token"
+        ):
             return True
         if self.task.github_access_limit not in (None, GithubAccess.WRITE):
             return True
