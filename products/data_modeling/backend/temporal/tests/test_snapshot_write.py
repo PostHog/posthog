@@ -200,12 +200,13 @@ def test_contract_refuses_batches_that_cannot_have_a_history(batch: pa.RecordBat
         assert_snapshot_contract(batch, ("id",))
 
 
-def test_an_added_column_fills_open_versions_without_new_ones(snapshot: _Snapshot) -> None:
+@pytest.mark.parametrize("column", ["seats", 'seat "count"'])
+def test_an_added_column_fills_open_versions_without_new_ones(snapshot: _Snapshot, column: str) -> None:
     snapshot.run(1, [{"id": 1, "plan": "free"}, {"id": 2, "plan": "free"}])
     snapshot.run(2, [{"id": 1, "plan": "paid"}, {"id": 2, "plan": "free"}])
-    seats = pa.schema([*PLAN_FIELDS, pa.field("seats", pa.int64())])
+    seats = pa.schema([*PLAN_FIELDS, pa.field(column, pa.int64())])
 
-    stats = snapshot.run(3, [{"id": 1, "plan": "paid", "seats": 5}, {"id": 2, "plan": "free", "seats": 1}], seats)
+    stats = snapshot.run(3, [{"id": 1, "plan": "paid", column: 5}, {"id": 2, "plan": "free", column: 1}], seats)
 
     assert (stats.added, stats.changed, stats.removed, stats.unchanged) == (0, 0, 0, 2)
     rows = (
@@ -213,7 +214,7 @@ def test_an_added_column_fills_open_versions_without_new_ones(snapshot: _Snapsho
         .to_pyarrow_table()
         .sort_by([("id", "ascending"), (VALID_FROM, "ascending")])
     )
-    assert [(row["id"], row["plan"], row["seats"]) for row in rows.to_pylist()] == [
+    assert [(row["id"], row["plan"], row[column]) for row in rows.to_pylist()] == [
         (1, "free", None),
         (1, "paid", 5),
         (2, "free", 1),

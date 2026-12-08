@@ -151,6 +151,10 @@ def added_columns(history: pa.Schema, current: pa.Schema) -> list[str]:
     return [name for name in current.names if name not in stored]
 
 
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 def fill_added_columns(
     history_table_uri: str, dataset: Any, unique_key: tuple[str, ...], added: list[str], storage_options: dict[str, str]
 ) -> None:
@@ -160,12 +164,12 @@ def fill_added_columns(
     starts over. Closed versions keep a null: the source can't say what the column held back then.
     """
     source = dataset.to_table(columns=[*unique_key, *added])
-    matches = " AND ".join(f't."{name}" = s."{name}"' for name in unique_key)
+    matches = " AND ".join(f"t.{_quoted(name)} = s.{_quoted(name)}" for name in unique_key)
     predicate = f'{matches} AND t."{HISTORY_PARTITION}" = \'{CURRENT_PARTITION}\' AND t."{VALID_TO}" IS NULL'
     history = deltalake.DeltaTable(history_table_uri, storage_options=storage_options)
     (
         history.merge(source, predicate, source_alias="s", target_alias="t", merge_schema=True)
-        .when_matched_update({f'"{name}"': f's."{name}"' for name in added})
+        .when_matched_update({_quoted(name): f"s.{_quoted(name)}" for name in added})
         .execute()
     )
 
