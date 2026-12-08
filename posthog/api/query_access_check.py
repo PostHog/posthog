@@ -4,19 +4,30 @@ The compile core behind every save-time access gate: publishing a public link, e
 artifact, and saving a subscription all ask this one question about the acting person.
 """
 
-from typing import Any
+from typing import Any, Optional
 
 from django.db import DatabaseError
+
+import pydantic_core
 
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_user
 from posthog.hogql.printer import prepare_ast_for_printing
 
-from posthog.hogql_queries.query_runner import get_query_runner_or_none
+from posthog.api.services.query import query_runner_for_dict
+from posthog.hogql_queries.query_runner import QueryRunner, get_query_runner_or_none
 from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+
+
+def _query_runner(query: dict[str, Any], team: Team, user: User) -> Optional[QueryRunner]:
+    try:
+        return query_runner_for_dict(team, query, user=user)
+    except pydantic_core.ValidationError:
+        # Execution does not run a query that fails validation. The raw lookup still checks what it can resolve.
+        return get_query_runner_or_none(query, team, user=user)
 
 
 def denied_query_resources(
@@ -36,8 +47,8 @@ def denied_query_resources(
     denied_resources: set[str] = set()
     for query in queries:
         try:
-            # get_query_runner unwraps container nodes (DataTableNode, InsightVizNode, ...) itself.
-            runner = get_query_runner_or_none(query, team, user=user)
+            # Find the runner the way execution does, so the gate checks every query a share link can run.
+            runner = _query_runner(query, team, user)
             if runner is None:
                 continue
             # Resource-level check first for product runners (logs, metrics, customer analytics, ...)

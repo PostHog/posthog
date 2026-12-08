@@ -2576,6 +2576,21 @@ class TestSharingPublishGate(APIBaseTest):
             assert denied_table in str(response.json())
             assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
+    @parameterized.expand([("source_kind_set", {"kind": "HogQLQuery"}), ("source_kind_omitted", {})])
+    def test_data_visualization_source_is_gated_as_execution_resolves_it(self, _name: str, source_kind: dict):
+        AccessControl.objects.create(team=self.team, resource="logs", access_level="none")
+        self.insight.query = {
+            "kind": "DataVisualizationNode",
+            "source": {**source_kind, "query": "SELECT body FROM logs"},
+        }
+        self.insight.save()
+
+        response = self._enable_sharing("insight")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "logs" in str(response.json())
+        assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+
     @parameterized.expand([("denied",), ("allowed",)])
     def test_runner_level_resource_access_gates_publishing(self, case: str):
         # AccountsQuery enforces access in validate_query_runner_access (resource level),

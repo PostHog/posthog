@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Optional, overload
 
@@ -319,6 +320,19 @@ def plan_query_dict(
     return PlannedQuery(
         query_runner=query_runner, upgraded_query=upgraded_query, cache_key=query_runner.plan_cache_key()
     )
+
+
+def query_runner_for_dict(team: Team, query_json: dict, *, user: Optional[User]) -> Optional[QueryRunner]:
+    """The runner `process_query_dict` would run `query_json` with, found from the validated query.
+
+    Validation fills in defaults that the stored dict can leave out, such as the `kind` of a `source` that allows one
+    query kind only. A lookup on the raw dict misses those runners. Raises `pydantic_core.ValidationError` when the
+    query does not validate, because `process_query_dict` does not run such a query.
+    """
+    # upgrade() edits nested dicts in place, and callers pass stored queries.
+    query = QuerySchemaRoot.model_validate(upgrade(deepcopy(query_json))).root
+    query_runner, _ = _find_query_runner(query, team, limit_context=None, user=user, user_access_control=None)
+    return query_runner
 
 
 def _parse_overrides(
