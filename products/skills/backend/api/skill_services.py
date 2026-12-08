@@ -717,6 +717,7 @@ def create_skill(
                     raise LLMSkillFilePathConflictError(path="") from err
                 raise
 
+        assert_skill_publish_allowed(team=team, skill=new_skill, user=user)
         log_skill_activity(team=team, user=user, item_id=str(new_skill.pk), skill_name=name, activity="created")
 
     refreshed = get_active_skill_queryset(team).filter(pk=new_skill.pk).first()
@@ -780,6 +781,7 @@ def duplicate_skill(
         seed_skill_owner(team, new_name, user)
 
         _copy_files(source_latest, new_skill)
+        assert_skill_publish_allowed(team=team, skill=new_skill, user=user)
 
         log_skill_activity(
             team=team,

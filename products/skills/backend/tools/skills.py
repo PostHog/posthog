@@ -449,6 +449,8 @@ class CreateLLMSkillTool(MaxTool):
             raise MaxToolFatalError(f"Cannot attach more than {err.max_count} bundled files to a skill.")
         except LLMSkillDescriptionTooLongError as err:
             raise MaxToolFatalError(f"Shorten the skill description to {err.max_length} characters before creating it.")
+        except SkillPublishRefused as err:
+            raise MaxToolFatalError(str(err))
 
         return (
             f"Created skill '{skill.name}' at v{skill.version}. It is now discoverable via `list_llm_skills`.",

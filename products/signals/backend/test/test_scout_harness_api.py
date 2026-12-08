@@ -2296,6 +2296,27 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         latest = LLMSkill.objects.get(team=self.team, name="signals-scout-hygiene", is_latest=True)
         assert (latest.body == "taken over") is (expected == status.HTTP_200_OK)
 
+    @parameterized.expand(
+        [("another_member", False, status.HTTP_400_BAD_REQUEST), ("admin", True, status.HTTP_201_CREATED)]
+    )
+    def test_recreating_a_locked_scouts_archived_skill_needs_its_acting_user(
+        self, _name: str, is_admin: bool, expected: int
+    ) -> None:
+        owner = self._other_member()
+        self._config(lifecycle_locked=True, enabled_by=owner)
+        self._authored_by(owner)
+        LLMSkill.objects.filter(team=self.team, name="signals-scout-hygiene").update(deleted=True)
+        if is_admin:
+            self._become_admin()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/llm_skills/",
+            {"name": "signals-scout-hygiene", "description": "taken over", "body": "taken over"},
+            format="json",
+        )
+
+        assert response.status_code == expected, response.json()
+
     def test_an_unlocked_scout_keeps_the_plain_scope_bar(self) -> None:
         # The lock is opt-in: without it the fleet must behave exactly as before, or every project
         # that never asked for the guard loses its own pause button.

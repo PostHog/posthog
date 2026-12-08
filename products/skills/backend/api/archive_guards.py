@@ -20,6 +20,8 @@ allows.
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from rest_framework.exceptions import ValidationError
+
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -80,8 +82,14 @@ def register_skill_rename_hook(fn: SkillRenameHook) -> None:
     _rename_hooks.append(fn)
 
 
-class SkillPublishRefused(Exception):
-    """A registered guard refused this new version. Carries the message to show the caller."""
+class SkillPublishRefused(ValidationError):
+    """A registered guard refused this new version. Carries the message to show the caller.
+
+    A DRF validation error, so an API path that does not catch it still answers 400.
+    """
+
+    def __str__(self) -> str:
+        return str(self.detail[0]) if isinstance(self.detail, list) and self.detail else super().__str__()
 
 
 # (team, skill, user) -> None, raising SkillPublishRefused to refuse. `skill` is the new version

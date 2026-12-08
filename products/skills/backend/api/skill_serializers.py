@@ -21,6 +21,7 @@ from ..marketplace.packaging import (
     SPEC_DESCRIPTION_MAX_LENGTH,
 )
 from ..models.skills import MAX_SKILL_CATEGORY_LENGTH, LLMSkill, LLMSkillFile, category_for_skill_name
+from .archive_guards import assert_skill_publish_allowed
 from .community_publish_services import (
     DISPLAY_NAME_PATTERN,
     MAX_DISPLAY_NAME_LENGTH,
@@ -937,6 +938,7 @@ class LLMSkillCreateSerializer(LLMSkillSerializer):
                         for f in files
                     ]
                 )
+            assert_skill_publish_allowed(team=team, skill=skill, user=request.user)
             log_skill_activity(
                 team=team, user=request.user, item_id=str(skill.pk), skill_name=skill.name, activity="created"
             )

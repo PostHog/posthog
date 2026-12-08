@@ -275,9 +275,14 @@ def assert_can_publish_scout_skill(*, team: Team, skill_name: str, version: int,
     A scout runs as the author of its latest version, so publishing hands the scout, and with it
     the lock, to the publisher. The claim is read from the versions before `version`, because the
     guard runs after the new version is written.
+
+    The config row lock serializes this with a config update that turns the lock on: whichever
+    commits second sees the other's change.
     """
     scoped_team = canonical_team(team)
-    config = SignalScoutConfig.objects.for_team(scoped_team.id).filter(skill_name=skill_name).first()
+    config = (
+        SignalScoutConfig.objects.for_team(scoped_team.id).select_for_update().filter(skill_name=skill_name).first()
+    )
     if config is None or not config.lifecycle_locked:
         return
     if _is_project_admin(user, scoped_team):
