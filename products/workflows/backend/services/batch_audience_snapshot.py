@@ -198,7 +198,9 @@ def record_audience_snapshot_failure(*, team_id: int, batch_job_id: str, reason:
 
 def _store_copied_members(job: HogFlowBatchJob, members: SnapshotMembers, max_audience_size: int) -> None:
     with transaction.atomic():
-        HogFlowBatchJob.objects.select_for_update().filter(pk=job.pk).values_list("pk", flat=True).first()
+        # A copy that waited here behind another may find the audience already published, or the run ended.
+        if not _lock_open_job(job):
+            return
         if members.offset == 0:
             delete_audience_snapshot(team_id=job.team_id, batch_job_id=str(job.id))
         HogFlowBatchJobAudienceMember.objects.for_team(job.team_id).bulk_create(
@@ -222,13 +224,25 @@ def _store_copied_members(job: HogFlowBatchJob, members: SnapshotMembers, max_au
         )
 
 
+def _lock_open_job(job: HogFlowBatchJob) -> bool:
+    return (
+        HogFlowBatchJob.objects.select_for_update()
+        .filter(pk=job.pk)
+        .exclude(status__in=TERMINAL_STATES)
+        .exclude(audience_status=HogFlowBatchJobAudienceStatus.READY)
+        .values_list("pk", flat=True)
+        .first()
+        is not None
+    )
+
+
 def _rank_ab_test_arms(job: HogFlowBatchJob, max_audience_size: int) -> int:
     """Give each member of an A/B test send its arm, by a hash of the run and the person. Members past the cap get
     none, so the resolver never pages them. Returns the number of members the run sends to."""
     members = HogFlowBatchJobAudienceMember.objects.for_team(job.team_id).filter(batch_job_id=job.id)
-    person_ids = [str(person_id) for person_id in members.values_list("person_id", flat=True)]
     if not job.ab_test:
-        return len(person_ids)
+        return members.count()
+    person_ids = [str(person_id) for person_id in members.values_list("person_id", flat=True)]
     ranked = sorted(
         person_ids, key=lambda person_id: (hashlib.sha256(f"{job.id}:{person_id}".encode()).hexdigest(), person_id)
     )[:max_audience_size]
@@ -252,15 +266,7 @@ def _publish_audience(
 ) -> None:
     # A redelivered task can run beside the first, and a run that ends waits here, so its cleanup sees these rows.
     with transaction.atomic():
-        still_open = (
-            HogFlowBatchJob.objects.select_for_update()
-            .filter(pk=job.pk)
-            .exclude(status__in=TERMINAL_STATES)
-            .exclude(audience_status=HogFlowBatchJobAudienceStatus.READY)
-            .values_list("pk", flat=True)
-            .first()
-        )
-        if still_open is None:
+        if not _lock_open_job(job):
             return
         _replace_audience_members(job, person_ids)
         HogFlowBatchJob.objects.filter(pk=job.pk).update(

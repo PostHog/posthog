@@ -19,6 +19,7 @@ from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.services import batch_audience
 from products.workflows.backend.services.batch_audience_snapshot import (
     SnapshotMembers,
+    _store_copied_members,
     get_audience_snapshot_page,
     request_audience_snapshot,
     resolve_audience_snapshot,
@@ -365,6 +366,7 @@ class TestBatchAudienceSnapshot(TestCase):
 
     def test_stores_copied_members_in_chunks_and_ranks_them_once_done(self, _dispatch):
         job = self._job(ab_test={"mode": "split", "flag_key": "broadcast-ab-1"})
+        stale = HogFlowBatchJob.objects.get(pk=job.pk)
 
         first = request_audience_snapshot(
             team_id=self.team.pk,
@@ -380,6 +382,9 @@ class TestBatchAudienceSnapshot(TestCase):
             max_audience_size=100,
             members=SnapshotMembers(person_ids=PERSON_IDS[4:], offset=4, done=True),
         )
+
+        # A copy that read the audience before it was ready waits on the lock, and must leave it alone.
+        _store_copied_members(stale, SnapshotMembers(person_ids=PERSON_IDS[:1], offset=0, done=True), 100)
 
         assert (first.status, done.status, done.audience_size) == ("resolving", "ready", 7)
         assert sorted(self._arms(job, ["control", "test"]).values()) == ["control"] * 4 + ["test"] * 3
