@@ -17,7 +17,7 @@ from products.warehouse_sources.sources.pganalyze.pganalyze import (
     _resolve_api_url,
     validate_credentials,
 )
-from products.warehouse_sources.sources.pganalyze.settings import PGANALYZE_API_URL
+from products.warehouse_sources.sources.pganalyze.settings import PGANALYZE_API_URL, PGANALYZE_MAX_RETRY_ATTEMPTS
 from products.warehouse_sources.sources.pganalyze.source import PgAnalyzeSource
 from products.warehouse_sources.sources.sdk.testing import (
     RecordedRequest,
@@ -101,6 +101,35 @@ class TestPostGraphql:
 
         assert result == {"getServers": []}
         assert session.post.call_count == 2
+
+    @parameterized.expand(
+        [
+            ("ended_prematurely", "Response ended prematurely"),
+            ("connection_broken", "Connection broken: InvalidChunkLength(got length b'', 0 bytes read)"),
+        ]
+    )
+    def test_retries_on_chunked_encoding_error(self, _label: str, message: str) -> None:
+        session = mock.MagicMock()
+        session.post.side_effect = [
+            requests.exceptions.ChunkedEncodingError(message),
+            _mock_response(json_data={"data": {"getServers": []}}),
+        ]
+
+        result = _post_graphql(session, "https://app.pganalyze.com/graphql", "query {}", {})
+
+        assert result == {"getServers": []}
+        assert session.post.call_count == 2
+
+    def test_raises_after_exhausting_chunked_encoding_retries(self) -> None:
+        session = mock.MagicMock()
+        session.post.side_effect = requests.exceptions.ChunkedEncodingError("Response ended prematurely")
+
+        with pytest.raises(requests.exceptions.ChunkedEncodingError):
+            _post_graphql(session, "https://app.pganalyze.com/graphql", "query {}", {})
+
+        assert session.post.call_count == PGANALYZE_MAX_RETRY_ATTEMPTS
+        retryable = PgAnalyzeSource().get_retryable_errors()
+        assert any(key in "Response ended prematurely" for key in retryable)
 
 
 class TestValidateCredentials:

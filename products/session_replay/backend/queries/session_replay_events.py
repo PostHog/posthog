@@ -25,7 +25,7 @@ from products.access_control.backend.property_access_control import (
     strip_restricted_properties,
 )
 from products.event_definitions.backend.models.property_definition import PropertyDefinition
-from products.session_replay.backend.facade.contracts import DEFAULT_EVENT_FIELDS
+from products.session_replay.backend.facade.contracts import DEFAULT_EVENT_FIELDS, SessionEventsPage
 from products.session_replay.backend.models.metadata import ONGOING_SESSION_WINDOW_MINUTES, RecordingMetadata
 
 if TYPE_CHECKING:
@@ -38,15 +38,6 @@ _UUIDV7_SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]
 SESSION_ID_CLOCK_SKEW_SLACK = timedelta(days=3)
 
 _EARLIEST_PLAUSIBLE_SESSION_START = datetime(2020, 1, 1, tzinfo=pytz.UTC)
-
-
-@dataclass(frozen=True)
-class SessionEventsPage:
-    """One page of a recording's analytics events."""
-
-    columns: list | None
-    rows: list | None
-    has_more: bool
 
 
 @dataclass(frozen=True)
@@ -676,7 +667,8 @@ class SessionReplayEvents:
     def get_events_query(
         self,
         session_id: str,
-        metadata: RecordingMetadata,
+        start_time: datetime,
+        end_time: datetime,
         # Optional, to avoid modifying the existing behavior
         events_to_ignore: list[str] | None = None,
         extra_fields: list[str] | None = None,
@@ -715,8 +707,8 @@ class SessionReplayEvents:
             values={
                 # Add some wiggle room to the timings, to ensure we get all the events
                 # The time range is only to stop CH loading too much data to find the session
-                "start_time": metadata["start_time"] - timedelta(seconds=100),
-                "end_time": metadata["end_time"] + timedelta(seconds=100),
+                "start_time": start_time - timedelta(seconds=100),
+                "end_time": end_time + timedelta(seconds=100),
                 "session_id": session_id,
                 "events_to_ignore": events_to_ignore,
                 "limit": limit,
@@ -729,7 +721,8 @@ class SessionReplayEvents:
         self,
         session_id: str,
         team: Team,
-        metadata: RecordingMetadata,
+        start_time: datetime,
+        end_time: datetime,
         # Optional, to avoid modifying the existing behavior
         events_to_ignore: list[str] | None = None,
         extra_fields: list[str] | None = None,
@@ -746,10 +739,16 @@ class SessionReplayEvents:
             # Fetch `limit+1` so a returned-row count of `limit+1` proves another page exists.
             # `offset` is computed from the user-facing `limit`, not the inflated fetch limit.
             hq = self.get_events_query(
-                session_id, metadata, events_to_ignore, extra_fields, limit=limit + 1, offset=page * limit
+                session_id,
+                start_time,
+                end_time,
+                events_to_ignore,
+                extra_fields,
+                limit=limit + 1,
+                offset=page * limit,
             )
         else:
-            hq = self.get_events_query(session_id, metadata, events_to_ignore, extra_fields, limit, page)
+            hq = self.get_events_query(session_id, start_time, end_time, events_to_ignore, extra_fields, limit, page)
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY, team_id=team.pk)
         result: HogQLQueryResponse = HogQLQueryRunner(
             team=team,

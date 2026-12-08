@@ -227,6 +227,11 @@ export class CdpDeadLetterService implements InvocationFailureSink {
         return true
     }
 
+    public discardPending(): void {
+        this.failures = []
+        this.messageFailures = []
+    }
+
     /**
      * Produces one record per event and step, then clears the buffer.
      *
