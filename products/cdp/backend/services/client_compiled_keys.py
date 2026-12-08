@@ -54,6 +54,7 @@ def report_client_compiled_keys(
     *,
     route: Literal["hog_function", "hog_flow"],
     user_id: int | None,
+    impersonated: bool,
     credential_type: str,
 ) -> None:
     """Counts and logs a test invocation request body that carries compiled keys. Call it before validation strips them."""
@@ -67,6 +68,8 @@ def report_client_compiled_keys(
         "test_invocation_with_client_compiled_keys",
         route=route,
         auth=credential_type,
+        # Under impersonation, user_id is the impersonated user rather than the staff member who sent it.
         user_id=user_id,
+        impersonated=impersonated,
         keys=sorted(keys),
     )

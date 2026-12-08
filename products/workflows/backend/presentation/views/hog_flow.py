@@ -8157,6 +8157,7 @@ class HogFlowViewSet(
             request.data,
             route="hog_flow",
             user_id=getattr(request.user, "id", None),
+            impersonated=is_impersonated(request),
             credential_type=getattr(request.successful_authenticator, "activity_credential_type", "other"),
         )
         serializer = HogFlowInvocationSerializer(

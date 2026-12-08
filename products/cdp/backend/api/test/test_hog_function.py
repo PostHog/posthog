@@ -4978,7 +4978,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             assert reported == []
             return
         assert after == before + 1
-        assert [log["keys"] for log in reported] == [expected_keys]
+        assert [(log["keys"], log["impersonated"]) for log in reported] == [(expected_keys, False)]
         assert "caller-code" not in json.dumps(reported)
 
 
