@@ -8,7 +8,11 @@ from django.db import transaction
 from posthog.dataclasses import frozen
 from posthog.models import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
-from posthog.models.workload_trust_policy import WorkloadTrustPolicy, workload_provider_choices
+from posthog.models.workload_trust_policy import (
+    WorkloadTrustPolicy,
+    workload_provider_choices,
+    workload_trust_policy_grantable_scopes,
+)
 from posthog.scopes.catalog import APIScopeObject, translate_renamed_scopes
 from posthog.service_accounts.operations import create_service_account
 
@@ -52,7 +56,11 @@ def _project_is_private(team_id: int) -> bool:
 def _scoped_resource_levels(scopes: Sequence[str]) -> dict[APIScopeObject, AccessControlLevel]:
     """The access level each scoped resource needs: editor for a write scope, viewer for a read scope."""
     levels: dict[APIScopeObject, AccessControlLevel] = {}
+    # The exchange issues only scopes that are still grantable, so the others need no access.
+    grantable = workload_trust_policy_grantable_scopes()
     for scope in translate_renamed_scopes(scopes):
+        if scope not in grantable:
+            continue
         resource, _, action = scope.partition(":")
         if resource not in ACCESS_CONTROL_RESOURCES:
             continue
@@ -160,11 +168,12 @@ def _link_policy(policy_id: str) -> tuple[bool, bool]:
 
         policy.service_account = membership.user
         update_fields = ["service_account", "updated_at"]
-        # A service account is exempt from the checks that stopped the owner, so a policy whose tokens
-        # the owner could not use stays off rather than starting to work.
+        # A service account is exempt from the checks that stopped the owner. For a policy whose tokens the
+        # owner could not use, the account starts disabled, so the policy still matches and the exchange
+        # still refuses, rather than a broader policy matching instead. An admin enables the account.
         if not _owner_could_use_tokens(policy.team.organization):
-            policy.enabled = False
-            update_fields.append("enabled")
+            membership.user.is_active = False
+            membership.user.save(update_fields=["is_active"])
         policy.save(update_fields=update_fields)
         return True, bool(grants)
 

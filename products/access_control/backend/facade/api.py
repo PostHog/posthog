@@ -558,10 +558,19 @@ def _restricted_object_ids(
         level for level in ordered_access_levels(resource) if _grants_at_least(resource, level, required_level)
     ]
     rules = AccessControl.objects.filter(team_id=team_id, resource=resource, resource_id__isnull=False)
-    if not include_subject_rules:
-        rules = rules.filter(organization_member_id__isnull=True, role_id__isnull=True)
-    restricted = rules.exclude(access_level__in=satisfying).values_list("resource_id", flat=True)
-    return {resource_id for resource_id in restricted if resource_id}
+    if include_subject_rules:
+        restricted = rules.exclude(access_level__in=satisfying).values_list("resource_id", flat=True)
+        return {resource_id for resource_id in restricted if resource_id}
+
+    # Resolution takes the highest of an object's rules for everyone, so the object is restricted only
+    # when that highest level falls short.
+    levels = ordered_access_levels(resource)
+    highest: dict[str, str] = {}
+    everyone_rules = rules.filter(organization_member_id__isnull=True, role_id__isnull=True)
+    for resource_id, access_level in everyone_rules.values_list("resource_id", "access_level"):
+        if resource_id and _level_rank(levels, access_level) > _level_rank(levels, highest.get(resource_id, "")):
+            highest[resource_id] = access_level
+    return {resource_id for resource_id, level in highest.items() if level not in satisfying}
 
 
 def object_ids_with_rules(*, team_id: int, resource: APIScopeObject) -> set[str]:

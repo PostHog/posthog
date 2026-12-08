@@ -44,7 +44,7 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
     def _account_rules(self, policy: WorkloadTrustPolicy) -> list[tuple[str, str | None, str]]:
         membership = OrganizationMembership.objects.get(user=policy.service_account)
         rules = access_rules(
-            team_id=self.team.id, resources=["project", "feature_flag", "dashboard", "notebook", "insight"]
+            team_id=self.team.id, resources=["project", "feature_flag", "dashboard", "notebook", "insight", "hog_flow"]
         )
         return sorted(
             (rule.resource, rule.resource_id, rule.access_level)
@@ -116,6 +116,8 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
         self.organization.save()
         set_resource_access_rule(team_id=self.team.id, resource="feature_flag", access_level="none")
         set_resource_access_rule(team_id=self.team.id, resource="notebook", access_level="none")
+        # A stored scope that is no longer grantable never reaches a token, so it needs no rule.
+        set_resource_access_rule(team_id=self.team.id, resource="hog_flow", access_level="none")
         replace_object_access_rules(
             team_id=self.team.id,
             resource="dashboard",
@@ -135,7 +137,7 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
             resource_id="8",
             rules=[ObjectAccessRuleInput(access_level="none", organization_member_id=self.organization_membership.id)],
         )
-        policy = self._policy(scopes=["feature_flag:write", "dashboard:read", "insight:write"])
+        policy = self._policy(scopes=["feature_flag:write", "dashboard:read", "insight:write", "hog_flow:write"])
 
         self._run(dry_run=False)
 
@@ -162,7 +164,7 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
         assert list(result.failed) == [str(policy.id)]
 
     @parameterized.expand([("no_active_owner",), ("owner_outside_verified_domains",)])
-    def test_keeps_a_policy_whose_owner_could_not_use_its_tokens_off(self, case: str) -> None:
+    def test_starts_the_account_disabled_when_the_owner_could_not_use_the_tokens(self, case: str) -> None:
         if case == "no_active_owner":
             self.organization_membership.level = OrganizationMembership.Level.ADMIN
             self.organization_membership.save()
@@ -177,5 +179,5 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
         self._run(dry_run=False)
 
         policy.refresh_from_db()
-        assert policy.service_account is not None
-        assert not policy.enabled
+        assert policy.enabled
+        assert not policy.service_account.is_active
