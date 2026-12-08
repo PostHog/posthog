@@ -8,6 +8,7 @@ import hashlib
 import datetime as dt
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import QuerySet
@@ -188,10 +189,10 @@ _SUSPENSION_ENGINES = {
 
 
 def is_saved_query_suspended(
-    saved_query: "DataWarehouseSavedQuery", *, engine: MaterializationEngine | None = None
+    team_id: int, saved_query_id: UUID, *, engine: MaterializationEngine | None = None
 ) -> bool:
     """Without an engine, whether any engine's marker is set."""
-    state = suspension_state_for_saved_query(saved_query)
+    state = merged_suspension_state(Node.objects.filter(team_id=team_id, saved_query_id=saved_query_id))
     if engine is None:
         return bool(state)
     return _SUSPENSION_ENGINES[engine].value in state

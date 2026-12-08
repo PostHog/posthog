@@ -630,7 +630,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         body.is_valid(raise_exception=True)
         engine = body.validated_data.get("engine")
         saved_query = self.get_object()
-        if not is_saved_query_suspended(saved_query, engine=engine):
+        if not is_saved_query_suspended(saved_query.team_id, saved_query.id, engine=engine):
             return response.Response({"resumed": False}, status=status.HTTP_200_OK)
         assert_user_can_read_saved_query(saved_query, cast(User, request.user))
         resumed = unsuspend_saved_query(saved_query, engine=engine)
@@ -744,7 +744,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             if self.user_access_control.check_access_level_for_object(saved_query, "editor"):
                 editable.append(saved_query)
         for saved_query in editable:
-            if not is_saved_query_suspended(saved_query):
+            if not is_saved_query_suspended(saved_query.team_id, saved_query.id):
                 continue
             try:
                 assert_user_can_read_saved_query(saved_query, cast(User, request.user))
