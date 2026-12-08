@@ -110,6 +110,16 @@ def _event_alert(request: AlertDeliveryRequest) -> _EventAlert | None:
     return _EventAlert(team_id=request.team_id, configuration=configuration, insight=insight)
 
 
+def configured_insight(team_id: int, configuration_id: str | None) -> Insight | None:
+    """The insight a platform insight alert checks, found from its configuration."""
+    if not configuration_id:
+        return None
+    configuration = get_configuration(
+        team_id=team_id, source_kinds=[SourceKind.INSIGHT.value], configuration_id=UUID(configuration_id)
+    )
+    return _insight_of(team_id, configuration) if configuration is not None else None
+
+
 def _insight_of(team_id: int, configuration: PlatformAlertConfigurationView) -> Insight | None:
     # A deleted insight still names the alert, as its row did, because deleting an insight deletes
     # its alerts after it, and their resolves go out then.

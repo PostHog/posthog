@@ -1041,18 +1041,15 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("platform_sends_the_alertmanager_body", PlatformAlertOwner.PLATFORM, False, "webhook", False),
-            ("team_keeps_the_legacy_webhook_body", PlatformAlertOwner.PLATFORM, True, "webhook", True),
-            ("webhook_body_flag_unreadable", PlatformAlertOwner.PLATFORM, None, "webhook", True),
-            ("handed_back_after_the_alert_was_read", PlatformAlertOwner.SOURCE, False, "webhook", True),
-            ("pagerduty_keeps_the_stock_incident", PlatformAlertOwner.PLATFORM, False, "pagerduty", True),
+            ("platform_sends_the_webhook", PlatformAlertOwner.PLATFORM, "webhook", False),
+            ("handed_back_after_the_alert_was_read", PlatformAlertOwner.SOURCE, "webhook", True),
+            ("pagerduty_keeps_the_stock_incident", PlatformAlertOwner.PLATFORM, "pagerduty", True),
         ]
     )
     def test_a_new_destination_gets_hog_functions_only_where_a_row_would_not_send_what_they_send(
         self,
         _name: str,
         copy_owner: PlatformAlertOwner,
-        keeps_legacy_body: bool | None,
         route: str,
         has_hog_functions: bool,
     ) -> None:
@@ -1067,11 +1064,7 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
             else {"pagerduty_routing_key": "a" * 32}
         )
 
-        with patch(
-            "products.alerts.backend.presentation.views.alert.keeps_legacy_webhook_body",
-            return_value=keeps_legacy_body,
-        ):
-            created = self.client.post(f"{destinations_url}{route}/", payload, format="json")
+        created = self.client.post(f"{destinations_url}{route}/", payload, format="json")
 
         assert created.status_code == status.HTTP_201_CREATED, created.json()
         (listed,) = self.client.get(destinations_url).json()

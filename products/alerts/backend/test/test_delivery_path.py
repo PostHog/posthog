@@ -11,13 +11,14 @@ from products.alerts.backend.logic.delivery_path import _TeamDestinations
 from products.alerts_platform.backend.facade.contracts import DeliveryPath, SourceKind
 
 
-def _destination(template_id: str, event_id: str) -> DestinationEligibility:
+def _destination(template_id: str, event_id: str, *, sends_event_webhook_body: bool = False) -> DestinationEligibility:
     return DestinationEligibility(
         hog_function_id=uuid4(),
         template_id=template_id,
         hold_backs=(),
         code_hash="",
         event_ids=frozenset({event_id}),
+        sends_event_webhook_body=sends_event_webhook_body,
     )
 
 
@@ -46,25 +47,41 @@ class TestDeliveryPathChoice(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("logs_keeps_legacy_body", SourceKind.LOGS, True, DeliveryPathChoice()),
-            ("logs_gets_platform_body", SourceKind.LOGS, False, DeliveryPathChoice()),
+            ("logs_keeps_legacy_body", SourceKind.LOGS, True, False, DeliveryPathChoice()),
+            ("logs_gets_platform_body", SourceKind.LOGS, False, False, DeliveryPathChoice()),
+            ("insight_keeps_legacy_body", SourceKind.INSIGHT, True, False, DeliveryPathChoice()),
+            ("insight_gets_platform_body", SourceKind.INSIGHT, False, False, DeliveryPathChoice()),
             (
-                "insight_keeps_legacy_body",
+                "insight_keeps_legacy_body_on_the_event_body",
                 SourceKind.INSIGHT,
+                True,
                 True,
                 DeliveryPathChoice(reason=HogFunctionPathReason.LEGACY_WEBHOOK_BODY_NOT_NATIVE),
             ),
-            ("insight_gets_platform_body", SourceKind.INSIGHT, False, DeliveryPathChoice()),
+            ("insight_gets_platform_body_on_the_event_body", SourceKind.INSIGHT, False, True, DeliveryPathChoice()),
+            (
+                "source_without_a_native_legacy_body",
+                SourceKind.ERROR_TRACKING,
+                True,
+                False,
+                DeliveryPathChoice(reason=HogFunctionPathReason.LEGACY_WEBHOOK_BODY_NOT_NATIVE),
+            ),
             (
                 "unreadable_flag",
                 SourceKind.LOGS,
                 None,
+                False,
                 DeliveryPathChoice(reason=HogFunctionPathReason.WEBHOOK_BODY_UNKNOWN),
             ),
         ]
     )
     def test_a_stock_webhook_delivers_natively_unless_its_team_keeps_a_body_native_delivery_lacks(
-        self, _name: str, source: SourceKind, keeps_legacy_body: bool | None, expected: DeliveryPathChoice
+        self,
+        _name: str,
+        source: SourceKind,
+        keeps_legacy_body: bool | None,
+        sends_event_webhook_body: bool,
+        expected: DeliveryPathChoice,
     ) -> None:
         team = _TeamDestinations(source=source, team_id=1, allowed_event_ids=())
         event_id = f"${source.value}_alert_firing"
@@ -75,4 +92,7 @@ class TestDeliveryPathChoice(SimpleTestCase):
                 "products.alerts.backend.logic.delivery_path.keeps_legacy_webhook_body", return_value=keeps_legacy_body
             ),
         ):
-            assert team.choice([_destination("template-webhook", event_id)]) == expected
+            choice = team.choice(
+                [_destination("template-webhook", event_id, sends_event_webhook_body=sends_event_webhook_body)]
+            )
+        assert choice == expected

@@ -10,8 +10,10 @@ This mirrors `products/logs/backend/destination_conversion.py`. Insight differs 
 HogFunctions, because a row must not change what the receiver gets:
 
 - PagerDuty: the native incident has another dedup key, source and details than the stock HogFunction's.
-- A webhook whose stock HogFunction sends the legacy insight body: insight has no native legacy body,
-  so a row would send the Alertmanager body instead.
+- A webhook on the template's default body, which posts the whole event, on a team that keeps the legacy
+  body: native delivery reproduces only the stock insight alert body. Elsewhere a row converts, and on a
+  team that keeps the legacy body it is marked to keep sending it.
+- A webhook while the alert, or a firing it has open, sends through HogFunctions.
 - A group a Terraform state reads: retiring it deletes a `posthog_hog_function` resource under Terraform.
 
 A firing alert converts too. Its fire decisions come from the platform alert's state, which conversion
@@ -35,6 +37,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
+from posthog.models import Team
 
 from products.alerts.backend.facade.contracts import INSIGHT_ALERT_DESTINATION_EVENT_IDS
 from products.alerts.backend.facade.destinations import (
@@ -69,6 +72,7 @@ from products.alerts_platform.backend.facade.contracts import (
     DestinationType,
     SourceKind,
 )
+from products.alerts_platform.backend.facade.delivery import keeps_legacy_webhook_body
 from products.alerts_platform.backend.facade.enums import DeliveryPath
 
 # An emitted event waits in the internal events queue until the CDP consumer picks its HogFunctions, so
@@ -86,6 +90,7 @@ class GroupOutcome(StrEnum):
     TERRAFORM_HELD = "terraform_held"
     PAGERDUTY_NOT_NATIVE = "pagerduty_not_native"
     LEGACY_WEBHOOK_BODY = "legacy_webhook_body"
+    EVENT_WEBHOOK_BODY = "event_webhook_body"
     RECENTLY_EMITTED = "recently_emitted"
     PARTLY_ENABLED = "partly_enabled"
     PARTLY_COPIED = "partly_copied"
@@ -145,19 +150,36 @@ def _convert_alert(team_id: int, alert_id: UUID, *, apply: bool) -> list[GroupCo
                     )
                     for group, facts in candidates
                 ]
-            # On the HogFunction path a stock webhook sends the legacy insight body, which no row can send.
-            # A firing keeps the path it started on, so it can be on that path after a new firing's moved to
-            # native. Read before any group moves.
-            webhook_sends_legacy_body = choose_delivery_path(
-                source=SourceKind.INSIGHT,
-                team_id=team_id,
-                alert_id=str(alert_id),
-                allowed_event_ids=INSIGHT_ALERT_DESTINATION_EVENT_IDS,
-            ) == DeliveryPath.HOG_FUNCTION or firing_delivers_through_hog_functions(team_id=team_id, public_id=alert_id)
+            team_webhook_body = (
+                keeps_legacy_webhook_body(Team.objects.get(id=team_id))
+                if any(facts.data["type"] == DestinationType.WEBHOOK for _, facts in candidates)
+                else False
+            )
+            keeps_legacy_body = team_webhook_body is True
+            # A firing keeps the path it started on, so it can be on the HogFunction path after a new firing's
+            # moved to native. Read before any group moves. An unreadable body flag holds every webhook, because
+            # the path choice reads it again and a success there would convert an event-body webhook unmarked.
+            webhook_on_hog_functions = (
+                team_webhook_body is None
+                or choose_delivery_path(
+                    source=SourceKind.INSIGHT,
+                    team_id=team_id,
+                    alert_id=str(alert_id),
+                    allowed_event_ids=INSIGHT_ALERT_DESTINATION_EVENT_IDS,
+                )
+                == DeliveryPath.HOG_FUNCTION
+                or firing_delivers_through_hog_functions(team_id=team_id, public_id=alert_id)
+            )
             groups = [group for group, _ in candidates]
             return [
                 _convert_group(
-                    team_id, alert_id, group, facts, groups, webhook_sends_legacy_body=webhook_sends_legacy_body
+                    team_id,
+                    alert_id,
+                    group,
+                    facts,
+                    groups,
+                    webhook_on_hog_functions=webhook_on_hog_functions,
+                    keeps_legacy_body=keeps_legacy_body,
                 )
                 for group, facts in candidates
             ]
@@ -172,16 +194,18 @@ class _GroupFacts:
     customized: bool
     terraform_held: bool
     enabled_count: int
+    sends_event_webhook_body: bool
     data: AlertDestinationData
 
 
 def _stock_candidates(team_id: int, alert_id: UUID) -> list[tuple[AlertDestinationGroup, _GroupFacts]]:
     alert_key = str(alert_id)
-    receives_alert_events = {
-        eligibility.hog_function_id
-        for eligibility in classify_alert_destinations(
-            team_id=team_id, alert_id=alert_key, allowed_event_ids=INSIGHT_ALERT_DESTINATION_EVENT_IDS
-        )
+    eligibilities = classify_alert_destinations(
+        team_id=team_id, alert_id=alert_key, allowed_event_ids=INSIGHT_ALERT_DESTINATION_EVENT_IDS
+    )
+    receives_alert_events = {eligibility.hog_function_id for eligibility in eligibilities}
+    sends_event_body = {
+        eligibility.hog_function_id for eligibility in eligibilities if eligibility.sends_event_webhook_body
     }
     # A function on the same event id that reads captured events is not the alert's destination, and the
     # customized check never classifies it, so it would otherwise convert as stock.
@@ -223,6 +247,7 @@ def _stock_candidates(team_id: int, alert_id: UUID) -> list[tuple[AlertDestinati
                 customized=not customized.isdisjoint(group.hog_function_ids),
                 terraform_held=not terraform_read.isdisjoint(group.hog_function_ids),
                 enabled_count=len(enabled_ids.intersection(group.hog_function_ids)),
+                sends_event_webhook_body=not sends_event_body.isdisjoint(group.hog_function_ids),
                 data=data_by_group.get(group.hog_function_ids, group.data),
             ),
         )
@@ -237,7 +262,8 @@ def _convert_group(
     facts: _GroupFacts,
     groups: Sequence[AlertDestinationGroup],
     *,
-    webhook_sends_legacy_body: bool,
+    webhook_on_hog_functions: bool,
+    keeps_legacy_body: bool,
 ) -> GroupConversion:
     def result(outcome: GroupOutcome, detail: str = "") -> GroupConversion:
         return GroupConversion(
@@ -250,8 +276,12 @@ def _convert_group(
         return result(GroupOutcome.CUSTOMIZED)
     if facts.data["type"] == DestinationType.PAGERDUTY:
         return result(GroupOutcome.PAGERDUTY_NOT_NATIVE)
-    if facts.data["type"] == DestinationType.WEBHOOK and webhook_sends_legacy_body:
-        return result(GroupOutcome.LEGACY_WEBHOOK_BODY)
+    is_webhook = facts.data["type"] == DestinationType.WEBHOOK
+    if is_webhook:
+        if keeps_legacy_body and facts.sends_event_webhook_body:
+            return result(GroupOutcome.EVENT_WEBHOOK_BODY)
+        if webhook_on_hog_functions:
+            return result(GroupOutcome.LEGACY_WEBHOOK_BODY)
     if 0 < facts.enabled_count < len(group.hog_function_ids):
         return result(GroupOutcome.PARTLY_ENABLED)
     copied = copied_by_source_rows(team_id=team_id, public_id=alert_id, hog_function_ids=group.hog_function_ids)
@@ -260,7 +290,15 @@ def _convert_group(
 
     try:
         with transaction.atomic():
-            outcome = _write_row(team_id, alert_id, group, facts, groups, copied)
+            outcome = _write_row(
+                team_id,
+                alert_id,
+                group,
+                facts,
+                groups,
+                copied,
+                keeps_legacy_webhook_body=keeps_legacy_body and is_webhook,
+            )
             # A queryset update, not a save: a HogFunction saved as deleted deletes every row that copies it.
             soft_delete_alert_destinations(
                 team_id=team_id,
@@ -282,6 +320,8 @@ def _write_row(
     facts: _GroupFacts,
     groups: Sequence[AlertDestinationGroup],
     copied: frozenset[UUID],
+    *,
+    keeps_legacy_webhook_body: bool,
 ) -> GroupOutcome:
     enabled = facts.enabled_count > 0
     if copied:
@@ -293,7 +333,7 @@ def _write_row(
             hog_function_ids=group.hog_function_ids,
             hog_function_groups=groups,
             enabled=enabled,
-            keeps_legacy_webhook_body=False,
+            keeps_legacy_webhook_body=keeps_legacy_webhook_body,
         )
         if kept is not None:
             return GroupOutcome.KEPT_ROW
@@ -307,6 +347,7 @@ def _write_row(
         # Every group, so a second group that sends to the same place keeps both on HogFunctions.
         hog_function_groups=groups,
         enabled=enabled,
+        keeps_legacy_webhook_body=keeps_legacy_webhook_body,
     )
     if recorded is None:
         raise _NoSourceDestinations

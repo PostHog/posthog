@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple, cast
+from typing import Any, Final, NamedTuple, cast
 from uuid import UUID
 
 from django.db import transaction
@@ -108,13 +108,18 @@ def group_alert_destination_rows(rows: Collection[AlertDestinationRow]) -> dict[
     return ids_by_group
 
 
+# Only these receive alert events. Any other function on the same event id reads captured events.
+RECEIVES_ALERT_EVENTS: Final = {"type": "internal_destination", "filters__source": "internal-events"}
+
+
 def list_alert_destination_groups(
-    *, team_id: int, alert_id: str, allowed_event_ids: Collection[str]
+    *, team_id: int, alert_id: str, allowed_event_ids: Collection[str], receives_alert_events_only: bool = False
 ) -> list[AlertDestinationGroup]:
+    functions = owned_alert_destinations_qs(team_id=team_id, alert_ids=[alert_id], allowed_event_ids=allowed_event_ids)
+    if receives_alert_events_only:
+        functions = functions.filter(**RECEIVES_ALERT_EVENTS)
     raw_rows = list(
-        owned_alert_destinations_qs(team_id=team_id, alert_ids=[alert_id], allowed_event_ids=allowed_event_ids)
-        .order_by("created_at", "id")
-        .values_list("id", "template_id", "inputs", "encrypted_inputs", "enabled")
+        functions.order_by("created_at", "id").values_list("id", "template_id", "inputs", "encrypted_inputs", "enabled")
     )
     rows = [
         AlertDestinationRow(row_id, template_id, stored_inputs(inputs, encrypted_inputs))

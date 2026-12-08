@@ -11,7 +11,7 @@ from parameterized import parameterized
 
 from posthog.models.team.team import Team
 
-from products.alerts.backend.facade.destinations import serialize_deliveries
+from products.alerts.backend.facade.destinations import list_delivery_destination_groups, serialize_deliveries
 from products.alerts.backend.logic.destination_configs import (
     DESTINATION_SPECS,
     HOG_FUNCTION_DESTINATION_TYPES,
@@ -751,6 +751,27 @@ class TestFlushAlertInternalEvents(SimpleTestCase):
 
 
 class TestListActiveAlertDestinations(AlertDestinationTestCase):
+    def test_native_delivery_reaches_only_functions_that_hear_the_alerts_events(self) -> None:
+        hears = self._make_hog_function(template_id="template-webhook", alert_id="alert-1")
+        self._make_hog_function(
+            template_id="template-webhook",
+            alert_id="alert-1",
+            inputs=webhook_inputs("https://captured.example.com/hook"),
+            source="events",
+        )
+        self._make_hog_function(
+            template_id="template-webhook",
+            alert_id="alert-1",
+            inputs=webhook_inputs("https://site.example.com/hook"),
+            function_type="destination",
+        )
+
+        groups = list_delivery_destination_groups(
+            team_id=self.team.id, alert_id="alert-1", allowed_event_ids=["$logs_alert_firing"]
+        )
+
+        assert [group.hog_function_ids for group in groups] == [(hears.id,)]
+
     @parameterized.expand(
         [
             ("slack", "template-slack", "slack"),

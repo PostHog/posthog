@@ -13,4 +13,7 @@ def list_delivery_destination_groups(
 ) -> list[AlertDestinationGroup]:
     """An alert's HogFunction destinations. An insight alert's subscribers are `AlertDestination` rows on
     its platform copy, which the platform reads itself."""
-    return list_alert_destination_groups(team_id=team_id, alert_id=alert_id, allowed_event_ids=allowed_event_ids)
+    # A function that reads captured events would never get the alert's events from the CDP.
+    return list_alert_destination_groups(
+        team_id=team_id, alert_id=alert_id, allowed_event_ids=allowed_event_ids, receives_alert_events_only=True
+    )

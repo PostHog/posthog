@@ -45,11 +45,12 @@ class WebhookUrlTransport(ABC):
         if not url:
             raise DeliveryError(f"This {self.display_name} destination has no webhook URL.")
         self.check_url(url)
+        body, headers = self.request_for(target, message)
         post_json(
             self.send_url(url),
-            self.body_for(message),
+            body,
             display_name=self.display_name,
-            headers=self.headers_for(target),
+            headers=headers,
             owner_refusals=self.owner_refusals,
             owner_host=self.owner_host,
         )
@@ -58,6 +59,10 @@ class WebhookUrlTransport(ABC):
     def check_url(self, url: str) -> None:
         """Refuses a URL this provider never issues. The SSRF check runs on every send regardless."""
         return None
+
+    def request_for(self, target: AlertDestinationData, message: AlertMessage) -> tuple[dict[str, Any], dict[str, str]]:
+        """The body and headers one send posts."""
+        return self.body_for(message), self.headers_for(target)
 
     def headers_for(self, target: AlertDestinationData) -> dict[str, str]:
         return self.headers

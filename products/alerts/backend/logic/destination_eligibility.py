@@ -39,7 +39,11 @@ from products.alerts.backend.logic.destination_configs import (
     added_webhook_headers,
     input_value,
 )
-from products.alerts.backend.logic.destinations import _allowed_event_filter, owned_alert_destinations_qs
+from products.alerts.backend.logic.destinations import (
+    RECEIVES_ALERT_EVENTS,
+    _allowed_event_filter,
+    owned_alert_destinations_qs,
+)
 from products.alerts_platform.backend.facade.delivery import refused_destination
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
@@ -81,6 +85,8 @@ LOGS_STOCK_INPUT_VALUES: Final = _load_stock_input_values("logs_destination_stoc
 _LOGS_ALERT_EVENT_PREFIX: Final = "$logs_alert_"
 _NOT_SENT_INPUTS: Final = frozenset({"debug"})
 
+_EVENT_WEBHOOK_BODY: Final = {"event": "{event}", "person": "{person}"}
+
 _DERIVED_FILTER_KEYS: Final = ("bytecode", "bytecode_error", "bytecode_contract", "transpiled")
 
 
@@ -98,8 +104,6 @@ _BUCKET_ORDER: Final = tuple(DestinationBucket)
 # The alert-id match is an OR of JSON containment clauses, so a team's alerts are read in batches.
 _ALERT_BATCH_SIZE: Final = 200
 
-# Only these receive alert events. Any other function on the same event id reads captured events.
-_RECEIVES_ALERT_EVENTS: Final = {"type": "internal_destination", "filters__source": "internal-events"}
 # Compiled code and drafts are large and never classified, so they stay unread.
 _UNCLASSIFIED_FIELDS: Final = ("bytecode", "transpiled", "draft")
 
@@ -112,7 +116,7 @@ def classify_alert_destinations(
         owned_alert_destinations_qs(
             team_id=team_id, alert_ids=[alert_id], allowed_event_ids=allowed_event_ids, known_templates_only=False
         )
-        .filter(**_RECEIVES_ALERT_EVENTS)
+        .filter(**RECEIVES_ALERT_EVENTS)
         .defer(*_UNCLASSIFIED_FIELDS)
         .order_by("created_at", "id")
     )
@@ -130,7 +134,7 @@ def classify_destinations_by_alert(
             owned_alert_destinations_qs(
                 team_id=team_id, alert_ids=batch, allowed_event_ids=allowed_event_ids, known_templates_only=False
             )
-            .filter(**_RECEIVES_ALERT_EVENTS)
+            .filter(**RECEIVES_ALERT_EVENTS)
             .defer(*_UNCLASSIFIED_FIELDS)
             .order_by("created_at", "id")
         )
@@ -177,6 +181,8 @@ def _classify(
             ),
             code_hash=hashlib.md5((function.hog or "").encode(), usedforsecurity=False).hexdigest(),
             event_ids=_filter_event_ids(function.filters),
+            sends_event_webhook_body=function.template_id == WebhookDestination.template_id
+            and input_value(function.inputs or {}, "body") == _EVENT_WEBHOOK_BODY,
         )
         for function in functions
     )
@@ -222,7 +228,7 @@ def alert_has_enabled_destinations(*, team_id: int, alert_id: str, allowed_event
         owned_alert_destinations_qs(
             team_id=team_id, alert_ids=[alert_id], allowed_event_ids=allowed_event_ids, known_templates_only=False
         )
-        .filter(enabled=True, **_RECEIVES_ALERT_EVENTS)
+        .filter(enabled=True, **RECEIVES_ALERT_EVENTS)
         .exists()
     )
     return (
@@ -269,7 +275,7 @@ def _unbound_alert_event_functions(
             team_id=team_id,
             deleted=False,
             **enabled,
-            **_RECEIVES_ALERT_EVENTS,
+            **RECEIVES_ALERT_EVENTS,
         )
         .annotate(
             bound_to_one_alert=Func(
@@ -312,6 +318,9 @@ def _hold_backs(
         return (DestinationHoldBack.OTHER_TEMPLATE, *((DestinationHoldBack.CODE,) if code_edited else ()))
 
     found: list[DestinationHoldBack] = []
+    # Checked on the current filters too, because a function can be created already narrowed.
+    if _narrows_past_the_alert(function.filters):
+        found.append(DestinationHoldBack.FILTERS)
     if function.masking:
         found.append(DestinationHoldBack.MASKING)
     if function.mappings:
@@ -435,6 +444,25 @@ def _has_template(value: Any) -> bool:
     if isinstance(value, dict):
         return any(_has_template(item) for item in value.values())
     return isinstance(value, str) and "{" in value
+
+
+def _narrows_past_the_alert(filters: Any) -> bool:
+    """Whether the filters drop some of the alert's events or name another alert. Native delivery sends every event."""
+    if not isinstance(filters, dict):
+        return False
+    if filters.get("filter_test_accounts") or filters.get("actions"):
+        return True
+    entries = [filters, *(event for event in filters.get("events") or () if isinstance(event, dict))]
+    properties = [prop for entry in entries for prop in entry.get("properties") or ()]
+    if any(
+        not isinstance(prop, dict) or prop.get("key") != "alert_id" or prop.get("type") not in (None, "event")
+        for prop in properties
+    ):
+        return True
+    # Destinations are found by alert id under any operator, so `is_not B` beside `exact A` would read as bound to B.
+    return any(prop.get("operator", "exact") != "exact" for prop in properties) or (
+        len({str(prop.get("value")) for prop in properties}) > 1
+    )
 
 
 def _without_derived(filters: Any) -> Any:

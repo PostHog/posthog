@@ -268,6 +268,65 @@ class TestDestinationEligibility(APIBaseTest):
 
         assert self._classify() == (DestinationHoldBack.TEMPLATED_ADDRESS,)
 
+    @parameterized.expand(
+        [
+            ("stock", {}, {}, ()),
+            (
+                "an_extra_property",
+                {"properties": [{"key": "breaches", "value": "p95", "operator": "icontains", "type": "event"}]},
+                {},
+                (DestinationHoldBack.FILTERS,),
+            ),
+            ("test_accounts_filtered", {"filter_test_accounts": True}, {}, (DestinationHoldBack.FILTERS,)),
+            (
+                "another_alert_negated",
+                {"properties": [{"key": "alert_id", "value": "other", "operator": "is_not", "type": "event"}]},
+                {},
+                (DestinationHoldBack.FILTERS,),
+            ),
+            (
+                "the_alert_matched_loosely",
+                {},
+                {"properties": [{"key": "alert_id", "value": ALERT_ID, "operator": "icontains", "type": "event"}]},
+                (DestinationHoldBack.FILTERS,),
+            ),
+            (
+                "the_alert_id_read_from_the_person",
+                {},
+                {"properties": [{"key": "alert_id", "value": ALERT_ID, "operator": "exact", "type": "person"}]},
+                (DestinationHoldBack.FILTERS,),
+            ),
+            (
+                "another_alert_named",
+                {"properties": [{"key": "alert_id", "value": "other", "operator": "exact", "type": "event"}]},
+                {},
+                (DestinationHoldBack.FILTERS,),
+            ),
+            (
+                "an_event_level_property",
+                {},
+                {"properties": [{"key": "insight_name", "value": "Signups", "operator": "exact", "type": "event"}]},
+                (DestinationHoldBack.FILTERS,),
+            ),
+        ]
+    )
+    def test_a_function_built_already_narrowed_is_held_back(
+        self,
+        _name: str,
+        top_level: dict[str, Any],
+        event_level: dict[str, Any],
+        expected: tuple[DestinationHoldBack, ...],
+    ) -> None:
+        function = self._function("template-webhook", WEBHOOK_INPUTS)
+        stock = function.filters or {}
+        filters = {**stock, "events": [{**stock["events"][0], **event_level}]}
+        for key, value in top_level.items():
+            filters[key] = [*filters.get(key, []), *value] if isinstance(value, list) else value
+        # No revision: the narrowing was there from creation, so no edit shows it.
+        HogFunction.objects.filter(pk=function.pk).update(filters=filters)
+
+        assert self._classify() == expected
+
     def test_a_revision_taken_long_after_an_untracked_build_is_no_baseline(self) -> None:
         function = self._function("template-slack", SLACK_INPUTS)
         HogFunction.objects.filter(pk=function.pk).update(created_at=datetime(2026, 7, 1, tzinfo=UTC))
@@ -404,7 +463,7 @@ class TestDestinationEligibility(APIBaseTest):
 
         assert [(d.alert_id, d.eligibility.hog_function_id, bucket_for(d.eligibility)) for d in report[:3]] == [
             (None, team_wide.id, DestinationBucket.CODE),
-            (None, excluding_one_alert.id, DestinationBucket.STOCK),
+            (None, excluding_one_alert.id, DestinationBucket.PORTABLE),
             (ALERT_ID, bound.id, DestinationBucket.STOCK),
         ]
         assert [d.alert_id for d in report] == [None, None, ALERT_ID, other_alert]

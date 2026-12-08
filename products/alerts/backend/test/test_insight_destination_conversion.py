@@ -168,23 +168,38 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("team_keeps_the_legacy_body", True, False, None, "legacy_webhook_body"),
-            ("alert_sends_on_hog_functions_for_a_customized_destination", False, True, None, "legacy_webhook_body"),
-            ("alertmanager_body_already_sent_natively", False, False, None, None),
-            ("firing_started_on_hog_functions", False, False, DeliveryPath.HOG_FUNCTION, "legacy_webhook_body"),
-            ("firing_started_natively", False, False, DeliveryPath.NATIVE, None),
+            ("team_keeps_the_legacy_body", True, False, False, None, "keeps_legacy_body"),
+            ("team_keeps_the_legacy_body_on_the_event_body", True, True, False, None, "event_webhook_body"),
+            ("alertmanager_body_on_the_event_body", False, True, False, None, "converted"),
+            (
+                "alert_sends_on_hog_functions_for_a_customized_destination",
+                False,
+                False,
+                True,
+                None,
+                "legacy_webhook_body",
+            ),
+            ("alertmanager_body_already_sent_natively", False, False, False, None, "converted"),
+            ("firing_started_on_hog_functions", True, False, False, DeliveryPath.HOG_FUNCTION, "legacy_webhook_body"),
+            ("firing_started_natively", True, False, False, DeliveryPath.NATIVE, "keeps_legacy_body"),
         ]
     )
-    def test_a_webhook_converts_only_where_its_receiver_already_gets_the_native_body(
+    def test_a_webhook_converts_only_where_a_row_sends_the_body_its_receiver_gets(
         self,
         _name: str,
         team_keeps_legacy_body: bool,
+        sends_event_body: bool,
         has_customized: bool,
         firing_path: DeliveryPath | None,
-        outcome: str | None,
+        outcome: str,
     ) -> None:
         (alert_id,) = self._alerts(1)
         webhook_ids = self._add_stock_destination(alert_id, "webhook/", WEBHOOK)
+        if sends_event_body:
+            webhook = HogFunction.objects.get(id=webhook_ids[0])
+            HogFunction.objects.filter(id=webhook.id).update(
+                inputs={**(webhook.inputs or {}), "body": {"value": {"event": "{event}", "person": "{person}"}}}
+            )
         if firing_path is not None:
             with team_scope(self.team.id):
                 platform_testing.start_firing(
@@ -202,14 +217,22 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
             )
             assert edited.status_code == status.HTTP_200_OK, edited.json()
 
-        with patch(
-            "products.alerts.backend.logic.delivery_path.keeps_legacy_webhook_body",
-            return_value=team_keeps_legacy_body,
+        with (
+            patch(
+                "products.alerts.backend.logic.delivery_path.keeps_legacy_webhook_body",
+                return_value=team_keeps_legacy_body,
+            ),
+            patch(
+                "products.alerts.backend.destination_conversion.keeps_legacy_webhook_body",
+                return_value=team_keeps_legacy_body,
+            ),
         ):
             out = self._run("--apply")
 
-        if outcome is None:
+        if outcome in ("converted", "keeps_legacy_body"):
             assert self._live(webhook_ids) == 0
+            (row,) = [row for row in self._rows(alert_id) if row.data["type"] == "webhook"]
+            assert row.keeps_legacy_webhook_body is (outcome == "keeps_legacy_body")
         else:
             assert f"hog_functions={webhook_ids[0]} outcome={outcome}" in out
             assert self._live(webhook_ids) == 1

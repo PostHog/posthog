@@ -213,11 +213,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
     StoredAlertDestination,
 )
-from products.alerts_platform.backend.facade.delivery import (
-    delivery_test_destination_ids,
-    has_legacy_webhook_body,
-    keeps_legacy_webhook_body,
-)
+from products.alerts_platform.backend.facade.delivery import delivery_test_destination_ids
 from products.alerts_platform.backend.facade.enums import ManagedClient, PlatformAlertOwner
 from products.alerts_platform.backend.facade.scheduling import validate_and_normalize_schedule_start_time
 from products.alerts_platform.backend.presentation.views.schedule_restriction import ScheduleRestrictionField
@@ -3038,17 +3034,9 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 only_while_platform_owned=not hog_function_ids,
             )
 
-        # A native PagerDuty incident differs from the stock HogFunction's (its key, source and details), and
-        # native delivery has no insight legacy webhook body, so these keep HogFunctions until they match.
-        sends_from_a_row = (
-            alert.platform_owned
-            and data["type"] != DestinationType.PAGERDUTY
-            and not (
-                data["type"] == DestinationType.WEBHOOK
-                and keeps_legacy_webhook_body(alert.team) is not False
-                and not has_legacy_webhook_body(SourceKind.INSIGHT)
-            )
-        )
+        # A native PagerDuty incident differs from the stock HogFunction's (its key, source and details), so
+        # it keeps HogFunctions until they match.
+        sends_from_a_row = alert.platform_owned and data["type"] != DestinationType.PAGERDUTY
         hog_function_ids: tuple[uuid.UUID, ...] = ()
         try:
             with transaction.atomic():
