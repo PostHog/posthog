@@ -1,5 +1,13 @@
 import type { Meta, StoryObj } from '@storybook/react'
-import { BellIcon, ChevronsUpDownIcon, LayoutDashboardIcon, PlusIcon, RefreshCwIcon } from 'lucide-react'
+import {
+    BellIcon,
+    ChevronsUpDownIcon,
+    ExternalLinkIcon,
+    LayoutDashboardIcon,
+    LifeBuoyIcon,
+    PlusIcon,
+    RefreshCwIcon,
+} from 'lucide-react'
 import { useState } from 'react'
 
 import {
@@ -12,6 +20,7 @@ import {
     SwitcherMenu,
 } from '@posthog/quill-components'
 import {
+    Badge,
     Breadcrumb,
     BreadcrumbItem,
     BreadcrumbLink,
@@ -27,6 +36,7 @@ import {
     PageHeaderAction,
     PageHeaderActions,
     PageHeaderDescription,
+    PageHeaderFacts,
     PageHeaderMenus,
     PageHeaderTabActions,
     PageHeaderTabRow,
@@ -59,6 +69,7 @@ const TAB_ACTIONS = [
 interface DashboardHeaderOptions {
     name: string
     description: boolean
+    facts: boolean
     switcher: boolean
     menus: boolean
     secondaryAction: boolean
@@ -70,6 +81,7 @@ interface DashboardHeaderOptions {
 const ALL_PARTS: DashboardHeaderOptions = {
     name: 'Weekly growth',
     description: true,
+    facts: false,
     switcher: true,
     menus: true,
     secondaryAction: true,
@@ -148,6 +160,24 @@ function DashboardHeader({
                                 Pinned
                             </SearchableMenubarCheckboxItem>
                         </SearchableMenubarMenu>
+                        <SearchableMenubarMenu label="Help">
+                            <SearchableMenubarItem
+                                render={
+                                    <a
+                                        href="https://posthog.com/docs/product-analytics/dashboards"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                    />
+                                }
+                            >
+                                <ExternalLinkIcon />
+                                Docs
+                            </SearchableMenubarItem>
+                            <SearchableMenubarItem>
+                                <LifeBuoyIcon />
+                                Support
+                            </SearchableMenubarItem>
+                        </SearchableMenubarMenu>
                     </PageHeaderMenus>
                 )}
                 {(parts.secondaryAction || parts.primaryAction) && (
@@ -167,6 +197,13 @@ function DashboardHeader({
                         placeholder="Add a description"
                     />
                 </PageHeaderDescription>
+            )}
+            {parts.facts && (
+                <PageHeaderFacts>
+                    <Badge>12 insights</Badge>
+                    <Badge>Edited Mar 4, 2025</Badge>
+                    <Badge>Refreshed 5 minutes ago</Badge>
+                </PageHeaderFacts>
             )}
             {parts.tabs && (
                 <PageHeaderTabRow>
@@ -227,6 +264,25 @@ export const Folds: StoryObj<typeof meta> = {
                     <span className="text-xs text-muted-foreground">{label}</span>
                     <div className={`rounded-md border ${className}`}>
                         <DashboardHeader className="border-b-0" />
+                    </div>
+                </div>
+            ))}
+        </div>
+    ),
+}
+
+/** Facts in place of the description, at full width and 480px. A fact that does not fit is hidden whole. */
+export const Facts: StoryObj<typeof meta> = {
+    render: () => (
+        <div className="flex flex-col gap-6 p-4">
+            {[
+                { label: 'Full width', className: 'w-full' },
+                { label: '480px', className: 'w-120' },
+            ].map(({ label, className }) => (
+                <div key={label} className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">{label}</span>
+                    <div className={`rounded-md border ${className}`}>
+                        <DashboardHeader className="border-b-0" description={false} facts />
                     </div>
                 </div>
             ))}

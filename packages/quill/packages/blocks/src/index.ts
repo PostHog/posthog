@@ -8,6 +8,7 @@ export {
     PageHeaderAction,
     PageHeaderActions,
     PageHeaderDescription,
+    PageHeaderFacts,
     PageHeaderMenus,
     PageHeaderTabActions,
     PageHeaderTabRow,

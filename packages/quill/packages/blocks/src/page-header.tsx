@@ -157,13 +157,33 @@ export const PageHeaderDescription = React.forwardRef<HTMLDivElement, React.Comp
             <div
                 ref={ref}
                 data-slot="page-header-description"
-                // The title row keeps its own 7px of space below, so this pulls up to leave 2px between the lines.
-                className={cn('-mt-1.25 flex h-7.5 min-w-0 items-center px-4 pb-1.5', className)}
+                // The title row keeps its own 7px of space below, so this pulls up to leave 2px between the lines. The
+                // 17px start puts the text, which sits 7px inside its box, on the 24px line of the crumb icon and tabs.
+                className={cn('-mt-1.25 flex h-7.5 min-w-0 items-center ps-4.25 pe-4 pb-1.5', className)}
                 {...props}
             />
         )
     }
 )
+
+export const PageHeaderFacts = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'>>(function PageHeaderFacts(
+    { className, ...props },
+    ref
+) {
+    return (
+        <div
+            ref={ref}
+            data-slot="page-header-facts"
+            // The description's line, with the first fact on the 24px line of the crumb icon and tabs. A fact that does
+            // not fit wraps to a second line, which the fixed height hides, so each fact shows whole or not at all.
+            className={cn(
+                '-mt-1.25 flex h-7.5 min-w-0 flex-wrap content-start items-center gap-x-1.5 gap-y-3 overflow-hidden ps-6 pe-4 pt-1 pb-1.5',
+                className
+            )}
+            {...props}
+        />
+    )
+})
 
 export const PageHeaderTabRow = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'>>(function PageHeaderTabRow(
     { className, ...props },
@@ -173,7 +193,8 @@ export const PageHeaderTabRow = React.forwardRef<HTMLDivElement, React.Component
         <div
             ref={ref}
             data-slot="page-header-tab-row"
-            className={cn('flex h-9.5 min-w-0 items-center gap-2 border-t px-4', className)}
+            // The tab list adds 3px and a tab 7px, so the 14px start puts the first label on the 24px line.
+            className={cn('flex h-9.5 min-w-0 items-center gap-2 border-t ps-3.5 pe-4', className)}
             {...props}
         />
     )
