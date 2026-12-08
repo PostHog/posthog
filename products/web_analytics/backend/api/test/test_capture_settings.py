@@ -2,7 +2,6 @@ from datetime import UTC, datetime, timedelta
 
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
-from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
@@ -15,7 +14,6 @@ from posthog.models.event.util import format_clickhouse_timestamp
 from posthog.models.remote_config import RemoteConfig
 from posthog.models.team.team_heatmap_config import TeamHeatmapConfig
 
-from products.web_analytics.backend.capture_settings import oldest_saved_heatmap_urls
 from products.web_analytics.backend.models.heatmap_capture_config_version import HeatmapCaptureConfigVersion
 from products.web_analytics.backend.models.heatmap_saved import SavedHeatmap
 from products.web_analytics.backend.presentation.views.capture_settings import HeatmapCaptureSettingsRequestSerializer
@@ -143,25 +141,20 @@ class TestCaptureSettings(APIBaseTest):
         [
             (
                 "data_url_wins",
-                [("https://ex.com/products?id=42", "https://ex.com/products*")],
-                ["https://ex.com/products*"],
+                [("https://ex.com/products?id=42", "https://ex.com/products")],
+                ["https://ex.com/products"],
+            ),
+            (
+                "wildcard_data_url_uses_the_page",
+                [("https://ex.com/blog/a", "https://ex.com/blog/*")],
+                ["https://ex.com/blog/a"],
             ),
             ("empty_data_url_falls_back", [("https://ex.com/a", "")], ["https://ex.com/a"]),
             ("site_root_gets_a_slash", [("https://ex.com", None)], ["https://ex.com/"]),
             ("root_with_query_gets_a_slash", [("https://ex.com?ref=x", None)], ["https://ex.com/?ref=x"]),
             (
-                "regex_data_url_becomes_a_pattern",
-                [("https://ex.com/docs", "^https://ex.com/docs/.*$")],
-                ["https://ex.com/docs/*"],
-            ),
-            (
-                "escaped_data_url_becomes_literal",
-                [("https://ex.com/p", "https://ex.com/p\\?id=.*")],
-                ["https://ex.com/p?id=*"],
-            ),
-            (
-                "reads_past_the_first_page",
-                [(f"https://ex.com/source-{i}", "https://ex.com/a") for i in range(60)] + [("https://ex.com/b", None)],
+                "heatmaps_sharing_a_data_url_count_once",
+                [(f"https://ex.com/source-{i}", "https://ex.com/a") for i in range(3)] + [("https://ex.com/b", None)],
                 ["https://ex.com/a", "https://ex.com/b"],
             ),
             (
@@ -202,46 +195,14 @@ class TestCaptureSettings(APIBaseTest):
         assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/b"]
 
         with self.captureOnCommitCallbacks(execute=True):
-            heatmap.data_url = "https://ex.com/b*"
+            heatmap.data_url = "https://ex.com/c"
             heatmap.save()
-        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/b*"]
+        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/c"]
 
         with self.captureOnCommitCallbacks(execute=True):
             heatmap.deleted = True
             heatmap.save()
         assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == []
-
-    def test_free_default_list_reads_heatmaps_sharing_a_data_url_as_one_row(self) -> None:
-        self.organization.has_active_subscription = False
-        self.organization.save()
-        for i in range(60):
-            SavedHeatmap.objects.create(team=self.team, url=f"https://ex.com/source-{i}", data_url="https://ex.com/a")
-
-        with self.assertNumQueries(1):
-            assert oldest_saved_heatmap_urls(self.team) == ["https://ex.com/a"]
-
-    def test_free_default_list_reads_past_the_first_page(self) -> None:
-        self.organization.has_active_subscription = False
-        self.organization.save()
-        for i, url in enumerate(["https://ex.com", "https://ex.com/", "https://ex.com/b", "https://ex.com/c"]):
-            with time_machine.travel(datetime(2025, 1, 1, tzinfo=UTC) + timedelta(minutes=i), tick=False):
-                SavedHeatmap.objects.create(team=self.team, url=url)
-
-        with patch("products.web_analytics.backend.capture_settings.SAVED_HEATMAP_PAGE_SIZE", 2):
-            assert oldest_saved_heatmap_urls(self.team) == ["https://ex.com/", "https://ex.com/b", "https://ex.com/c"]
-
-    @parameterized.expand([("free_default", False, 1), ("paid_captures_all", True, 0)])
-    def test_saved_heatmap_changes_rebuild_the_sdk_config_only_when_the_default_list_is_used(
-        self, _name: str, paid: bool, rebuilds: int
-    ) -> None:
-        self.organization.has_active_subscription = paid
-        self.organization.save()
-        with (
-            patch("posthog.tasks.remote_config.update_team_remote_config.delay") as delay,
-            self.captureOnCommitCallbacks(execute=True),
-        ):
-            SavedHeatmap.objects.create(team=self.team, url="https://ex.com/a")
-        assert delay.call_count == rebuilds
 
     def test_downgraded_org_reads_clamped_settings(self) -> None:
         self.organization.has_active_subscription = True

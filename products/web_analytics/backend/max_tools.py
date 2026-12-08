@@ -37,7 +37,6 @@ from products.web_analytics.backend.api.heatmaps_api import (
     SCROLL_DEPTH_QUERY,
     HeatmapsRequestSerializer,
     HeatmapViewSet,
-    capture_allowlist_predicates,
     parse_fold_summary_row,
 )
 from products.web_analytics.backend.heatmap_screenshot_grounding import GroundingResult, ground_heatmap_hotspots
@@ -764,7 +763,6 @@ def _heatmap_predicates(
 
     placeholders = HeatmapViewSet._build_placeholders(validated)
     exprs = HeatmapViewSet._predicate_expressions(placeholders)
-    exprs.extend(capture_allowlist_predicates(team, validated["date_from"], validated.get("date_to")))
     return validated, exprs
 
 

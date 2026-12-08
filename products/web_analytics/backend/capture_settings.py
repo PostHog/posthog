@@ -1,6 +1,4 @@
-import re
-from collections.abc import Iterable, Iterator
-from itertools import count
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
@@ -21,7 +19,6 @@ if TYPE_CHECKING:
     from posthog.models import Team, User
 
 HEATMAP_FREE_CAPTURE_URL_LIMIT = 3
-SAVED_HEATMAP_PAGE_SIZE = 50
 
 
 @frozen
@@ -42,7 +39,7 @@ def default_capture_mode(team: "Team") -> str:
 
 def with_root_path(url: str) -> str:
     parts = urlsplit(url)
-    if not parts.scheme or not parts.netloc or parts.path or "*" in parts.netloc:
+    if not parts.scheme or not parts.netloc or parts.path:
         return url
     return urlunsplit(parts._replace(path="/"))
 
@@ -57,19 +54,11 @@ def first_distinct(urls: Iterable[str], limit: int) -> list[str]:
     return distinct
 
 
-def saved_heatmap_capture_pattern(value: str) -> str:
-    trimmed = value.strip()
-    if "*" not in trimmed:
-        return trimmed
-    return re.sub(r"\\(.)", r"\1", re.sub(r"^\^|\$$", "", trimmed).replace(".*", "*"))
-
-
 def saved_heatmap_capture_url(data_url: str | None, url: str) -> str | None:
-    candidates = (saved_heatmap_capture_pattern(candidate) for candidate in (data_url, url) if candidate)
-    return next(candidates, None)
+    return next((candidate for candidate in (data_url, url) if candidate and "*" not in candidate), None)
 
 
-def oldest_saved_heatmap_rows(team: "Team") -> Iterator[tuple[str | None, str]]:
+def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_URL_LIMIT) -> list[str]:
     heatmaps = (
         SavedHeatmap.objects.filter(team=team, deleted=False, is_prewarm=False)
         .annotate(selector=Coalesce(NullIf("data_url", Value("")), "url"))
@@ -78,29 +67,12 @@ def oldest_saved_heatmap_rows(team: "Team") -> Iterator[tuple[str | None, str]]:
         .order_by("first_created_at", "selector")
         .values_list("selector", "page_url")
     )
-    for start in count(0, SAVED_HEATMAP_PAGE_SIZE):
-        page = list(heatmaps[start : start + SAVED_HEATMAP_PAGE_SIZE])
-        yield from page
-        if len(page) < SAVED_HEATMAP_PAGE_SIZE:
-            return
-
-
-def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_URL_LIMIT) -> list[str]:
-    capture_urls = (saved_heatmap_capture_url(data_url, url) for data_url, url in oldest_saved_heatmap_rows(team))
+    capture_urls = (saved_heatmap_capture_url(selector, page_url) for selector, page_url in heatmaps)
     return first_distinct((with_root_path(url) for url in capture_urls if url), limit)
 
 
 def has_saved_capture_settings(team: "Team") -> bool:
     return HeatmapCaptureConfigVersion.objects.for_team(team.pk).exists()
-
-
-def uses_saved_heatmap_default(team: "Team") -> bool:
-    if is_capture_all_urls_entitled(team):
-        return False
-    if not has_saved_capture_settings(team):
-        return True
-    config = TeamHeatmapConfig.objects.filter(team=team).first()
-    return config is None or config.capture_mode != TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST
 
 
 def effective_capture_settings(team: "Team", config: TeamHeatmapConfig | None) -> EffectiveCaptureSettings:
