@@ -112,10 +112,10 @@ export function BroadcastEmailPreview({
                             srcDoc={previewHtml}
                             sandbox=""
                             title="Email preview"
-                            className="block h-96 w-full rounded border border-border bg-white"
+                            className="ph-no-capture block h-96 w-full rounded border border-border bg-white"
                         />
                     ) : (
-                        <div className="text-muted max-h-96 overflow-y-auto whitespace-pre-wrap text-sm">
+                        <div className="ph-no-capture text-muted max-h-96 overflow-y-auto whitespace-pre-wrap text-sm">
                             {previewText}
                         </div>
                     )}
