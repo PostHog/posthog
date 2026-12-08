@@ -94,12 +94,13 @@ class ScoutTrialInspection:
         source = get_skill_by_name_from_db(self.config.team, self.config.skill_name, version)
         if source is None:
             raise exceptions.NotFound("The source scout skill is no longer available.")
-        if not authorization.check(
-            resource=resource_for_object(source, team=self.config.team),
-            action=Action.EDIT,
-            subject=Subject(user_id=self.user.pk),
-        ):
-            raise exceptions.PermissionDenied("Skill editor access is required for the source scout.")
+        with authorization.authorization_session(fresh=True):
+            if not authorization.check(
+                resource=resource_for_object(source, team=self.config.team),
+                action=Action.EDIT,
+                subject=Subject(user_id=self.user.pk),
+            ):
+                raise exceptions.PermissionDenied("Skill editor access is required for the source scout.")
 
     def setup(self, context_id: UUID | None = None) -> TrialSetup:
         self._check_skill_access()

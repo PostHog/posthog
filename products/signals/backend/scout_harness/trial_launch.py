@@ -215,12 +215,13 @@ def _validate_source(context: TrialContext) -> SignalScoutConfig:
     access = UserAccessControl(user=user, team=team)
     if not access.has_project_access:
         raise ScoutTrialLaunchError("The operator no longer has access to this project.")
-    for version in (None, context.skill_version):
-        source = get_skill_by_name_from_db(team, context.skill_name, version)
-        if source is None or not authorization.check(
-            resource=resource_for_object(source, team=team), action=Action.EDIT, subject=Subject(user_id=user.pk)
-        ):
-            raise ScoutTrialLaunchError("Skill editor access is required for the source scout.")
+    with authorization.authorization_session(fresh=True):
+        for version in (None, context.skill_version):
+            source = get_skill_by_name_from_db(team, context.skill_name, version)
+            if source is None or not authorization.check(
+                resource=resource_for_object(source, team=team), action=Action.EDIT, subject=Subject(user_id=user.pk)
+            ):
+                raise ScoutTrialLaunchError("Skill editor access is required for the source scout.")
     validate_scout_repositories(list(config.repositories or []), {"team": team})
     current = load_skill_for_run(team, context.skill_name)
     pinned = load_skill_for_run(team, context.skill_name, version=context.skill_version)

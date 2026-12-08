@@ -424,12 +424,16 @@ class SignalScoutChatTaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
             canonical_team = self.team.parent_team or self.team
             # The batch is `signal_scout` data on the canonical project; a member whose access to
             # it is "none" must not read its evidence into a task of their own.
-            if not authorization.check(
-                resource=Resource(type=ResourceType.SIGNAL_SCOUT, project_id=canonical_team.id),
-                action=Action.VIEW,
-                subject=request_subject(request),
-            ):
-                raise exceptions.PermissionDenied("You don't have access to this project's scout suggestions.")
+            with authorization.authorization_session(fresh=True):
+                subject = request_subject(request)
+                if not authorization.check(
+                    resource=Resource.project(canonical_team.id), action=Action.VIEW, subject=subject
+                ) or not authorization.check(
+                    resource=Resource(type=ResourceType.SIGNAL_SCOUT, project_id=canonical_team.id),
+                    action=Action.VIEW,
+                    subject=subject,
+                ):
+                    raise exceptions.PermissionDenied("You don't have access to this project's scout suggestions.")
             record = find_suggestion(canonical_team.id, suggestion_id)
             if record is None:
                 raise exceptions.ValidationError({"suggestion_id": "That suggestion is no longer in this project."})

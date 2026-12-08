@@ -9,9 +9,12 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
+from posthog.models import OrganizationMembership, User
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.signals.backend.scout_chat import SCOUT_CHAT_TEMPLATES, ScoutChatTaskCreateSerializer
 from products.signals.backend.scout_harness.suggestions import ScoutSuggestionItem, persist_suggestion_batch
 from products.tasks.backend.logic.services.code_usage_gate import CodeUsageStatus
@@ -220,6 +223,35 @@ class TestScoutChatFromSuggestion(APIBaseTest):
         self.assertEqual(plain.status_code, status.HTTP_201_CREATED)
         self.assertEqual(Task.objects.filter(origin_product=Task.OriginProduct.SIGNALS_CHAT).count(), 1)
         mock_workflow.assert_called_once()
+
+    @patch("products.signals.backend.scout_chat.find_suggestion")
+    def test_does_not_load_suggestion_after_access_changes_during_the_usage_check(self, find_suggestion):
+        self.organization.available_product_features = [
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        user = User.objects.create_and_join(self.organization, "scout-reader@example.com", None)
+        membership = OrganizationMembership.objects.get(user=user, organization=self.organization)
+        self.client.force_login(user)
+
+        def revoke_access(*_args):
+            create_access_control(
+                team_id=self.team.id,
+                resource="signal_scout",
+                access_level="none",
+                organization_member_id=membership.pk,
+            )
+
+        with patch("products.signals.backend.scout_chat.usage_limit_response", side_effect=revoke_access):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/signals/scout/chat_tasks/",
+                {"chat_type": "author_scout", "suggestion_id": self._suggestion_id()},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.data
+        find_suggestion.assert_not_called()
 
     @parameterized.expand(
         [
