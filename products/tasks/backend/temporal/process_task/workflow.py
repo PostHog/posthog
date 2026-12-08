@@ -162,6 +162,7 @@ _PATCH_ID_GIT_EGRESS_CLONE_CONCURRENCY = "tasks-git-egress-clone-concurrency"
 _PATCH_ID_SHARED_STARTUP_TIMING = "tasks-shared-startup-timing"
 _PATCH_ID_BACKGROUND_SLACK_AND_TRACK = "tasks-background-slack-and-track"
 _PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME = "tasks-checkout-branch-on-unrestored-resume"
+_PATCH_ID_CREDENTIAL_REFRESH_READ_ACCESS = "tasks-credential-refresh-read-access"
 
 
 class _TaskCompletedDuringSandboxCreation(Exception):
@@ -3320,7 +3321,10 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         )
 
     def _spawn_credential_refresh(self, sandbox_id: str) -> asyncio.Task[None] | None:
-        if not (self.context.has_github_credentials or self.context.github_read_access or self._git_egress_required()):
+        refresh_for_read_access = self.context.github_read_access and workflow.patched(
+            _PATCH_ID_CREDENTIAL_REFRESH_READ_ACCESS
+        )
+        if not (self.context.has_github_credentials or refresh_for_read_access or self._git_egress_required()):
             return None
         return asyncio.ensure_future(self._run_credential_refresh_until_sandbox_gone(sandbox_id))
 
