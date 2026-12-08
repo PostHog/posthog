@@ -83,6 +83,10 @@ impl GroupingRule {
     }
 
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
+        super::contain_panics("grouping", self.id, self.team_id, || self.evaluate(props))
+    }
+
+    fn evaluate(&self, props: &Value) -> Result<bool, VmError> {
         let rule_bytecode = match &self.bytecode {
             Value::Array(ops) => ops,
             _ => {
@@ -174,7 +178,11 @@ where
                 );
                 continue;
             }
-            Err(err) => rule.disable(pool, err.to_string(), props.clone()).await?,
+            Err(VmError::Panicked(_)) => continue,
+            Err(err) => {
+                rule.disable(pool, err.to_string(), props.clone()).await?;
+                team_manager.grouping_rules.invalidate(&team_id);
+            }
         }
     }
 
@@ -259,5 +267,26 @@ mod test {
             .unwrap();
 
         assert!(matched.is_none());
+    }
+
+    #[sqlx::test(migrations = "./tests/test_migrations")]
+    async fn a_rule_that_fails_is_evicted_from_the_cache(db: PgPool) {
+        let team_manager = TeamManager::new(&ProcessingConfig::init_with_defaults().unwrap());
+        let test_team_id = 1;
+        let returns_a_string = GroupingRule {
+            bytecode: json!(["_H", 1, 32, "not a boolean", 38]),
+            ..get_test_rule()
+        };
+        team_manager
+            .grouping_rules
+            .insert(test_team_id, vec![returns_a_string]);
+
+        let props = test_props(JsonValue::from("test_value"));
+        let matched = evaluate_grouping_rules(&db, test_team_id, &team_manager, || Ok(props))
+            .await
+            .unwrap();
+
+        assert!(matched.is_none());
+        assert!(team_manager.grouping_rules.get(&test_team_id).is_none());
     }
 }

@@ -144,6 +144,17 @@ impl SeverityRule {
         properties: &Value,
         remaining_steps: &mut usize,
     ) -> Result<Option<RuleSeverity>, VmError> {
+        super::contain_panics("severity", self.id, self.team_id, || {
+            self.evaluate(issue, properties, remaining_steps)
+        })
+    }
+
+    fn evaluate(
+        &self,
+        issue: &Value,
+        properties: &Value,
+        remaining_steps: &mut usize,
+    ) -> Result<Option<RuleSeverity>, VmError> {
         let rule_bytecode = match &self.bytecode {
             Value::Array(ops) if ops.len() <= MAX_SEVERITY_RULE_BYTECODE_OPS => ops,
             Value::Array(ops) => {
@@ -270,6 +281,7 @@ pub async fn try_severity_rules(
                     "severity rule exceeded HogVM step budget for this event, skipping"
                 );
             }
+            Err(VmError::Panicked(_)) => {}
             Err(error) => {
                 rule.disable(
                     &mut *connection,

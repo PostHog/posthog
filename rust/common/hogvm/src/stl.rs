@@ -1,5 +1,6 @@
 use core::str;
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::sync::Arc;
 
 use crate::values::HogMap;
@@ -1104,8 +1105,10 @@ pub fn stl() -> Vec<(String, NativeFunction)> {
                 })?;
                 let n = utc.naive_utc();
                 let weekday = n.weekday().number_from_monday() as i64; // Mon=1..Sun=7
-                let start = (n.date() - chrono::Duration::days(weekday - 1))
-                    .and_hms_opt(0, 0, 0)
+                let start = n
+                    .date()
+                    .checked_sub_signed(chrono::Duration::days(weekday - 1))
+                    .and_then(|monday| monday.and_hms_opt(0, 0, 0))
                     .ok_or_else(|| VmError::NativeCallFailed("toStartOfWeek: bad date".to_string()))?;
                 make_hog_datetime(zone_local_timestamp(&zone, &start)?, &zone)
             }),
@@ -2550,7 +2553,11 @@ fn format_datetime_impl(vm: &HogVM, args: &[HogValue]) -> Result<HogValue, VmErr
             ))
         }
     };
-    Ok(HogLiteral::from(dt.format(&translated).to_string()).into())
+    let mut formatted = String::new();
+    write!(formatted, "{}", dt.format(&translated)).map_err(|_| {
+        VmError::NativeCallFailed(format!("formatDateTime: invalid format {format}"))
+    })?;
+    Ok(HogLiteral::from(formatted).into())
 }
 
 // Translate the reference's ClickHouse-style format tokens (% + token) to chrono strftime codes.
@@ -2559,9 +2566,11 @@ fn translate_clickhouse_format(format: &str) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '%' && i + 1 < chars.len() {
+        if chars[i] == '%' {
             i += 1;
-            out.push_str(translate_format_token(chars[i]));
+            if let Some(token) = chars.get(i) {
+                out.push_str(translate_format_token(*token));
+            }
         } else {
             out.push(chars[i]);
         }

@@ -167,6 +167,12 @@ impl AssignmentRule {
         issue: &Value,
         props: &Value,
     ) -> Result<Option<NewAssignment>, VmError> {
+        super::contain_panics("assignment", self.id, self.team_id, || {
+            self.evaluate(issue, props)
+        })
+    }
+
+    fn evaluate(&self, issue: &Value, props: &Value) -> Result<Option<NewAssignment>, VmError> {
         let rule_bytecode = match &self.bytecode {
             Value::Array(ops) => ops,
             _ => {
@@ -275,6 +281,7 @@ pub async fn try_assignment_rules(
                 );
                 continue;
             }
+            Err(VmError::Panicked(_)) => continue,
             Err(err) => {
                 rule.disable(
                     &mut *con,
@@ -282,7 +289,8 @@ pub async fn try_assignment_rules(
                     issue_json.clone(),
                     props_json.clone(),
                 )
-                .await?
+                .await?;
+                team_manager.assignment_rules.invalidate(&issue.team_id);
             }
         }
     }
