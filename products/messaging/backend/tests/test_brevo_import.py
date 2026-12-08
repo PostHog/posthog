@@ -1,6 +1,7 @@
 import json
 from typing import Any
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
@@ -30,6 +31,7 @@ from products.messaging.backend.provider_imports.base import (
 )
 from products.messaging.backend.provider_imports.contacts import TOO_MANY_CONTACTS_MESSAGE
 from products.messaging.backend.services.brevo_client import BrevoClient
+from products.messaging.backend.services.suppression import remove_suppressions
 from products.messaging.backend.tests.brevo_fake_server import (
     API_KEY,
     MAX_LIMITS,
@@ -141,6 +143,7 @@ class TestBrevoImport(BaseTest):
             "manual": 2,
             "unsubscribed": 1,
             "already_present": 0,
+            "kept_removed": 0,
             "invalid": 1,
         }
         assert not run.progress["blocked_contacts"].get("items")
@@ -206,6 +209,14 @@ class TestBrevoImport(BaseTest):
 
         assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
         assert run.progress["templates"]["counts"]["too_large"] == 2
+
+    def test_emails_that_together_store_more_than_one_import_takes_stop_the_step(self) -> None:
+        self._patch("products.messaging.backend.provider_imports.runs.MAX_STORED_BYTES", 1000)
+
+        run = self._run(["templates"])
+
+        assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
+        assert run.progress["templates"]["last_error"] == runs.STORED_TOO_MUCH_MESSAGE
 
     def test_importing_again_leaves_what_posthog_already_has(self) -> None:
         self._run(QUICK_STEPS)
@@ -520,6 +531,18 @@ class TestBrevoImport(BaseTest):
         assert (row.suppressed, row.hard_bounced_at is not None) == (True, True)
         if suppressed:
             assert (row.source, row.reason) == (source, "Recorded by PostHog")
+
+    def test_an_address_removed_in_posthog_after_brevo_blocked_it_stays_removed_and_is_counted(self) -> None:
+        MessageSuppression.objects.for_team(self.team.id).create(
+            team_id=self.team.id, identifier="spam@example.com", source=SuppressionSource.MANUAL, suppressed=True
+        )
+        with time_machine.travel("2026-03-10T00:00:00Z", tick=False):
+            remove_suppressions(self.team.id, ["spam@example.com"], confirm_complaints=False)
+
+        run = self._run(["blocked_contacts"])
+
+        assert not MessageSuppression.objects.for_team(self.team.id).get(identifier="spam@example.com").suppressed
+        assert run.progress["blocked_contacts"]["counts"]["kept_removed"] == 1
 
     def test_an_address_brevo_blocks_without_a_reason_is_still_blocked(self) -> None:
         self.fake.data["blocked"] = [{"email": "no-reason@example.com", "senderEmail": None, "reason": {}}]

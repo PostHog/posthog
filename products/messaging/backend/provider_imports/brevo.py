@@ -45,6 +45,7 @@ from products.messaging.backend.provider_imports.base import (
     SavedPage,
     StepCheckpoint,
     UnknownImportStep,
+    stored_size,
 )
 from products.messaging.backend.provider_imports.brevo_records import (
     Attribute,
@@ -240,6 +241,7 @@ class BrevoImportProvider(ImportProvider):
                 ("manual", "Blocked by your team or unsubscribed from transactional email, which block all email"),
                 ("unsubscribed", "Unsubscribed, now also opted out of all marketing email"),
                 ("already_present", "Already in PostHog, left as they are"),
+                ("kept_removed", "Removed in PostHog, and Brevo shows no newer block, so not added back"),
                 ("invalid", "Skipped because the address isn't valid"),
             ),
         ),
@@ -604,7 +606,8 @@ def _save_blocked_contacts(
             "complained": result.added.get(SuppressionSource.COMPLAINT, 0),
             "manual": result.added.get(SuppressionSource.MANUAL, 0),
             "unsubscribed": opted_out,
-            "already_present": result.already_present + len(unsubscribed) - opted_out,
+            "already_present": result.already_present - result.kept_removed + len(unsubscribed) - opted_out,
+            "kept_removed": result.kept_removed,
             "invalid": invalid,
         },
     )
@@ -1170,7 +1173,8 @@ def _save_emails(
                     url=f"/workflows/library/templates/{created.id}",
                     notes=entry.notes,
                 )
-    return SavedPage(imported=counts["created"] + counts["needs_review"], counts=dict(counts), items=tuple(items))
+    imported, stored = counts["created"] + counts["needs_review"], sum(stored_size(entry.fields) for entry in pending)
+    return SavedPage(imported=imported, counts=dict(counts), items=tuple(items), stored_bytes=stored)
 
 
 def _senders(team_id: int) -> dict[str, IntegrationRecord]:
