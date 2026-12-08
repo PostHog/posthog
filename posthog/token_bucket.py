@@ -232,23 +232,23 @@ class LocalBuckets:
     def __init__(self, max_keys: int = 10_000) -> None:
         self._max_keys = max_keys
         self._lock = threading.Lock()
-        # key -> (tokens, updated_at)
-        self._buckets: dict[str, tuple[float, float]] = {}
+        # key -> (tokens, updated_at, full_at)
+        self._buckets: dict[str, tuple[float, float, float]] = {}
 
     def consume(self, key: str, budget: Budget) -> BucketDecision:
         now = time.time()
         with self._lock:
             if key not in self._buckets and len(self._buckets) >= self._max_keys:
-                self._evict_full(budget, now)
+                self._evict_full(now)
                 if len(self._buckets) >= self._max_keys:
                     # Nothing is safe to drop, so new keys share a bucket per limit rather than reset anyone's.
                     key = f"{_LOCAL_OVERFLOW_KEY}:{key.split(':', 1)[0]}"
-            tokens, updated_at = self._buckets.get(key, (float(budget.burst), now))
+            tokens, updated_at, _full_at = self._buckets.get(key, (float(budget.burst), now, now))
             tokens = min(float(budget.burst), tokens + max(0.0, now - updated_at) * budget.refill_per_second)
             allowed = tokens >= 1
             if allowed:
                 tokens -= 1
-            self._buckets[key] = (tokens, now)
+            self._buckets[key] = (tokens, now, now + (budget.burst - tokens) / budget.refill_per_second)
         return BucketDecision(
             allowed=allowed,
             remaining=math.floor(tokens),
@@ -257,10 +257,9 @@ class LocalBuckets:
             reset=math.ceil((budget.burst - tokens) / budget.refill_per_second),
         )
 
-    def _evict_full(self, budget: Budget, now: float) -> None:
-        refill_seconds = budget.burst / budget.refill_per_second
-        for key, (_tokens, updated_at) in list(self._buckets.items()):
-            if now - updated_at >= refill_seconds:
+    def _evict_full(self, now: float) -> None:
+        for key, (_tokens, _updated_at, full_at) in list(self._buckets.items()):
+            if now >= full_at:
                 del self._buckets[key]
 
     def clear(self) -> None:
