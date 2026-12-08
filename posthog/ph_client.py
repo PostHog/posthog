@@ -102,8 +102,11 @@ _URL_VALUE = r"[^/?#&%\s\"'<>\\]+"
 _RESET_QUERY = re.compile(
     rf"{_URL_SEPARATOR}(?:reset|reset_2fa){_URL_SEPARATOR}{_UUID}{_URL_SEPARATOR}?(?:\?|%3F)[^#\s\"'<>]*", re.IGNORECASE
 )
-# The render page of an export takes the asset token in its query.
-_EXPORTER_QUERY = re.compile(rf"{_URL_SEPARATOR}exporter{_URL_SEPARATOR}?(?:\?|%3F)[^#\s\"'<>]*", re.IGNORECASE)
+# An export's render page and file links take the asset token in the query. The view decodes percent
+# escapes in parameter names, so the whole query goes.
+_EXPORTER_QUERY = re.compile(
+    rf"({_URL_SEPARATOR}exporter(?:{_URL_SEPARATOR}[^/?#\s\"'<>]*?)?)(?:\?|%3F)[^\s\"'<>]*", re.IGNORECASE
+)
 _QUERY_TOKEN = re.compile(rf"((?:\?|&|%3F|%26)token(?:=|%3D)){_URL_VALUE}", re.IGNORECASE)
 # The provisioning login views decode percent escapes in parameter names and values, so the whole query and
 # fragment go. The frontend mirror keeps the same pattern for links that reach the app instead of the view.
@@ -129,7 +132,7 @@ _SENSITIVE_URL_SEGMENTS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[s
         r"\1:token",
     ),
     (_RESET_QUERY, _redact_query_token),
-    (_EXPORTER_QUERY, _redact_query_token),
+    (_EXPORTER_QUERY, r"\1?:query"),
     (_PROVISIONING_LOGIN_QUERY, r"\1?:query"),
     (re.compile(rf"({_URL_SEPARATOR}signup{_URL_SEPARATOR}){_UUID}(?![0-9a-f])", re.IGNORECASE), r"\1:id"),
     # Invite signup passes the invite id to social login in the query.

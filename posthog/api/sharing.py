@@ -1554,8 +1554,9 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
             team_for_public_context=resource.team,
         )
         if request.GET.get("token"):
-            # The page address carries the asset token, and a full referrer hands it to every request the page sends.
-            page["Referrer-Policy"] = "strict-origin"
+            # The page address carries the asset token, and a referrer hands it to every request the page sends.
+            page["Referrer-Policy"] = "no-referrer"
+            page["Cache-Control"] = "private, no-store"
         return page
 
     def exported_asset_for_sharing_configuration(self, resource: SharingConfiguration) -> ExportedAsset | None:

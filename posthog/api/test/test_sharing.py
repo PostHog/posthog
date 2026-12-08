@@ -1873,7 +1873,8 @@ class TestSharedAdhocQueryExport(APIBaseTest):
 
         response = self.client.get(f"/exporter?token={get_render_access_token(asset)}")
         assert response.status_code == 200
-        assert response.headers["Referrer-Policy"] == "strict-origin"
+        assert response.headers["Referrer-Policy"] == "no-referrer"
+        assert response.headers["Cache-Control"] == "private, no-store"
 
         exported_data = json.loads(mock_render_template.call_args[1]["context"]["exported_data"])
         assert exported_data["query"] == self._SOURCE_QUERY
