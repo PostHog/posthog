@@ -148,15 +148,16 @@ class DeltaRead:
             # can name the file it came from.
             for fragment in fragments if fragments is not None else self.dataset.get_fragments():
                 file_name = fragment.path if with_file_names else None
-                footer_row_bytes = _footer_row_bytes(fragment)
-                if not decoded_row_bytes:
-                    decoded_row_bytes = _sampled_row_bytes(fragment, footer_row_bytes)
-                rows = _batch_rows(max(decoded_row_bytes, footer_row_bytes), batch_rows)
-                for batch in self._scanner([fragment], rows).to_batches():
-                    if batch.num_rows:
-                        decoded_row_bytes = max(decoded_row_bytes, batch.nbytes / batch.num_rows)
-                        yielded = True
-                        yield self._tagged(pa.Table.from_batches([batch]), with_version, with_file_names, file_name)
+                with self._opened(fragment) as opened:
+                    footer_row_bytes = _footer_row_bytes(opened)
+                    if not decoded_row_bytes:
+                        decoded_row_bytes = _sampled_row_bytes(opened, footer_row_bytes)
+                    rows = _batch_rows(max(decoded_row_bytes, footer_row_bytes), batch_rows)
+                    for batch in self._scanner([opened], rows).to_batches():
+                        if batch.num_rows:
+                            decoded_row_bytes = max(decoded_row_bytes, batch.nbytes / batch.num_rows)
+                            yielded = True
+                            yield self._tagged(pa.Table.from_batches([batch]), with_version, with_file_names, file_name)
         except pa.ArrowInvalid as e:
             raise ObjectStorageError(
                 f"{FILE_PARSE_ERROR} a data file of the Delta table '{self.table_name}': {e}"
@@ -169,6 +170,19 @@ class DeltaRead:
             # An empty snapshot still has to reach the pipeline as a schema, or the table is dropped and
             # never recreated.
             yield self._tagged(self.dataset.schema.empty_table(), with_version, with_file_names, None)
+
+    @contextmanager
+    def _opened(self, fragment: ds.FileFragment) -> Iterator[ds.FileFragment]:
+        """The fragment, read through one open of its data file.
+
+        The footer, the sample and the scan then share that open. s3fs looks up the size of a file
+        on each open, so separate opens would add a request per data file.
+        """
+        with self.dataset.filesystem.open_input_file(fragment.path) as data_file:
+            yield cast(
+                ds.FileFragment,
+                self.dataset.format.make_fragment(data_file, partition_expression=fragment.partition_expression),
+            )
 
     def _scanner(self, fragments: list[ds.FileFragment], batch_rows: int) -> ds.Scanner:
         # Built from the snapshot's own fragments, so partition columns come back as in a full read.

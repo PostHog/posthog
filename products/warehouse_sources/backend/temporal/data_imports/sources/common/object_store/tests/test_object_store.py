@@ -977,6 +977,27 @@ class TestReadTable:
         row_ids: list[int] = [row["id"] for table in tables for row in table.to_pylist()]
         assert sorted(row_ids) == list(range(400))
 
+    def test_each_delta_file_gets_a_batch_size_for_its_own_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(delta, "DELTA_BATCH_BYTES", 2_000_000)
+        path = str(tmp_path / "notes")
+        wide_ids = list(range(1000, 1400))
+        write_deltalake(path, pa.table({"id": wide_ids, "body": [f"{i:05d}" + "x" * 20_000 for i in wide_ids]}))
+        # Delta lists the newest file first, so the narrow file is read before any wide row is seen.
+        write_deltalake(
+            path, pa.table({"id": list(range(400)), "body": [f"{i:05d}" for i in range(400)]}), mode="append"
+        )
+        store = local_store(tmp_path)
+
+        tables = list(iter_delta_tables(store.delta_uri("notes"), {}, "notes", batch_rows=150))
+
+        narrow = [table.num_rows for table in tables if table.column("id")[0].as_py() < 1000]
+        wide = [table.num_rows for table in tables if table.column("id")[0].as_py() >= 1000]
+        assert narrow == [150, 150, 100]
+        assert sum(wide) == 400
+        assert 50 <= max(wide) <= 100
+
 
 def _append(path: str) -> None:
     write_deltalake(path, pa.table({"id": [3], "day": ["b"]}), mode="append")
