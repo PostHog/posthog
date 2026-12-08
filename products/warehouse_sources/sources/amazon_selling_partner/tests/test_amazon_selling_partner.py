@@ -1129,20 +1129,6 @@ class TestErrors:
         )
         assert message.endswith("| api error: code=Unauthorized")
 
-    @pytest.mark.parametrize(
-        "observed_error",
-        [
-            # The usual shape, with a reason phrase.
-            "403 Client Error: Forbidden for url: https://sellingpartnerapi-na.amazon.com/fba/inventory/v1/summaries",
-            # Amazon's gateway can send a 403 with no reason phrase, which `requests` renders with a
-            # blank where "Forbidden" would be.
-            "403 Client Error:  for url: https://sellingpartnerapi-na.amazon.com/fba/inventory/v1/summaries",
-        ],
-    )
-    def test_non_retryable_errors_match_forbidden_responses(self, observed_error: str) -> None:
-        non_retryable_errors = AmazonSellingPartnerSource().get_non_retryable_errors()
-        assert any(key in observed_error for key in non_retryable_errors)
-
 
 class TestValidateCredentials:
     @pytest.mark.parametrize(

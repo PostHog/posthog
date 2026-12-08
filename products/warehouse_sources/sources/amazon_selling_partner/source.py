@@ -2,6 +2,7 @@ from typing import Optional, cast
 
 from products.warehouse_sources.sources.amazon_selling_partner._config import AmazonSellingPartnerSourceConfig
 from products.warehouse_sources.sources.amazon_selling_partner.amazon_selling_partner import (
+    FORBIDDEN_TABLE_MESSAGE,
     MISSING_MARKETPLACES_MESSAGE,
     AmazonSellingPartnerResumeConfig,
     amazon_selling_partner_source,
@@ -77,10 +78,10 @@ class AmazonSellingPartnerSource(ResumableSource[AmazonSellingPartnerSourceConfi
             "HTTP 400 from the OAuth2 token endpoint": "Amazon rejected the refresh token. Re-authorize the app for this seller and update the refresh token.",
             "HTTP 401 from the OAuth2 token endpoint": "Amazon rejected the Login with Amazon client ID or client secret. Check them in the Amazon developer console and update the source.",
             "401 Client Error: Unauthorized for url: https://sellingpartnerapi": "Amazon rejected the access token. Re-authorize the app for this seller and update the refresh token.",
-            "403 Client Error: Forbidden for url: https://sellingpartnerapi": "Amazon refused access to this table. Check that the app has the role the table needs and that the account authorized it.",
+            "403 Client Error: Forbidden for url: https://sellingpartnerapi": FORBIDDEN_TABLE_MESSAGE,
             # Amazon's gateway sends some 403s with no reason phrase, so `requests` renders the
             # reason as blank instead of "Forbidden".
-            "403 Client Error:  for url: https://sellingpartnerapi": "Amazon refused access to this table. Check that the app has the role the table needs and that the account authorized it.",
+            "403 Client Error:  for url: https://sellingpartnerapi": FORBIDDEN_TABLE_MESSAGE,
             MISSING_MARKETPLACES_MESSAGE: MISSING_MARKETPLACES_MESSAGE,
             "Unknown Amazon marketplace ID for real-time sales": "A marketplace ID in the source settings is not one Amazon lists. Check the IDs and update the source.",
             OAUTH2_PERMANENT_ERROR_MARKER: "Amazon rejected the Login with Amazon credentials. Check the client ID, client secret and refresh token, then update the source.",
