@@ -960,7 +960,15 @@ async def test_raw_patches_stay_out_of_metadata_and_traces(monkeypatch: pytest.M
             tool_call_completed_line("2026-04-15T10:00:02.000Z", "call-1", "ok"),
         ]
     )
-    artifacts = AgentArtifacts(exit_code=0, git_diff="+API_KEY=secret\n", files_changed=["config.py"])
+    artifacts = AgentArtifacts(
+        exit_code=0,
+        stdout="API_KEY=secret",
+        stderr="secret",
+        test_output="secret",
+        lint_output="secret",
+        git_diff="+API_KEY=secret\n",
+        files_changed=["config.py"],
+    )
 
     output = await run._post_process(
         SandboxedEvalCase(name="case", prompt="Edit the config"),

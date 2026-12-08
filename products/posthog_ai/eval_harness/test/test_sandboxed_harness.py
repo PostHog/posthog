@@ -844,12 +844,29 @@ class TestGitChangesSummary:
 
         assert artifacts.git_changes_summary()["cut"] is False
 
-    def test_the_shareable_dump_leaves_out_the_patch_and_the_paths(self) -> None:
-        data = AgentArtifacts(exit_code=0, git_diff="+token\n", files_changed=["a.py"]).shareable_dump()
+    def test_the_shareable_dump_keeps_only_fields_without_content(self) -> None:
+        artifacts = AgentArtifacts(
+            exit_code=0,
+            stdout="API_KEY=secret",
+            stderr="secret",
+            git_diff="+token\n",
+            files_changed=["a.py"],
+            test_output="secret",
+            lint_output="secret",
+            tool_call_count=3,
+            duration_seconds=1.5,
+            pr_url="https://github.com/PostHog/hedgebox/pull/1",
+        )
 
-        assert "git_diff" not in data
-        assert "files_changed" not in data
-        assert data["git_changes"] == {"files_changed": 1, "diff_lines": 1, "diff_chars": 7, "cut": False}
+        assert artifacts.shareable_dump() == {
+            "exit_code": 0,
+            "test_exit_code": None,
+            "lint_exit_code": None,
+            "tool_call_count": 3,
+            "duration_seconds": 1.5,
+            "has_pr_url": True,
+            "git_changes": {"files_changed": 1, "diff_lines": 1, "diff_chars": 7, "cut": False},
+        }
 
 
 class TestSliceTurnLogs:

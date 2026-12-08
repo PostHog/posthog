@@ -218,6 +218,10 @@ def test_prepare_keeps_patches_and_paths_local() -> None:
         "git_diff": "+token = 'secret'\n",
         "files_changed": ["config.py"],
         "messages": [{"role": "assistant", "content": "tool output"}],
+        "stdout": "API_KEY=secret",
+        "stderr": "warning: secret",
+        "test_output": "secret in a failing test",
+        "lint_output": "secret in a lint message",
         "git_changes": summary,
         "answer": "Done",
     }
@@ -225,7 +229,15 @@ def test_prepare_keeps_patches_and_paths_local() -> None:
     payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
 
     assert payload["output"] == {"git_changes": summary, "answer": "Done"}
-    assert {"output.git_diff", "output.files_changed", "output.messages"} <= set(payload["metadata"]["omitted_fields"])
+    assert {
+        "output.git_diff",
+        "output.files_changed",
+        "output.messages",
+        "output.stdout",
+        "output.stderr",
+        "output.test_output",
+        "output.lint_output",
+    } <= set(payload["metadata"]["omitted_fields"])
 
 
 @parameterized.expand(

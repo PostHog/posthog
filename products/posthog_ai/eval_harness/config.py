@@ -141,4 +141,12 @@ class AgentArtifacts(BaseModel):
         }
 
     def shareable_dump(self) -> dict[str, Any]:
-        return self.model_dump(exclude={"git_diff", "files_changed"}) | {"git_changes": self.git_changes_summary()}
+        return {
+            "exit_code": self.exit_code,
+            "test_exit_code": self.test_exit_code,
+            "lint_exit_code": self.lint_exit_code,
+            "tool_call_count": self.tool_call_count,
+            "duration_seconds": self.duration_seconds,
+            "has_pr_url": self.pr_url is not None,
+            "git_changes": self.git_changes_summary(),
+        }
