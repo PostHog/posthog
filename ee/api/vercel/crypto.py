@@ -32,11 +32,7 @@ def decrypt_payload(token: str, salt: str, ttl: int) -> dict:
 
 
 def mark_token_used(jti: str, ttl: int) -> bool:
-    cache_key = f"{USED_TOKEN_CACHE_PREFIX}{jti}"
-    if cache.get(cache_key):
-        return False
-    cache.set(cache_key, True, timeout=ttl)
-    return True
+    return cache.add(f"{USED_TOKEN_CACHE_PREFIX}{jti}", True, timeout=ttl)
 
 
 def release_used_token(jti: str) -> None:

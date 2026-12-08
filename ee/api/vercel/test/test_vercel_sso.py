@@ -1,11 +1,14 @@
 import dataclasses
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import SESSION_KEY
+from django.core.cache import caches
+from django.test import override_settings
 
 from django_otp.plugins.otp_totp.models import TOTPDevice
 from rest_framework import status
@@ -13,7 +16,9 @@ from rest_framework import status
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.integration import Integration
 from posthog.models.organization_integration import OrganizationIntegration
+from posthog.test.plain_data_redis import redis_default_and_plain_data_caches
 
+from ee.api.vercel.crypto import USED_TOKEN_CACHE_PREFIX, mark_token_used
 from ee.api.vercel.types import VercelUserClaims
 from ee.vercel.client import SSOTokenResponse
 
@@ -767,3 +772,14 @@ class TestSSOCrossRegionClaimsToken:
 
         assert response2.status_code == status.HTTP_302_FOUND
         assert mark_results == [False]
+
+
+def test_an_unreadable_used_token_marker_still_blocks_reuse() -> None:
+    with override_settings(CACHES=redis_default_and_plain_data_caches("vercel-used-token")):
+        default_cache = caches["default"]
+        try:
+            default_cache.set(f"{USED_TOKEN_CACHE_PREFIX}used-jti", datetime(2026, 12, 8, tzinfo=UTC))
+
+            assert mark_token_used("used-jti", ttl=60) is False
+        finally:
+            default_cache.delete_pattern("*")  # type: ignore[attr-defined]
