@@ -90,7 +90,7 @@ def is_stale() -> bool:
 def main(argv: list[str]) -> int:
     if "--check" in argv:
         if is_stale():
-            print(f"{RUST_TABLE_PATH} is stale. Run `{GENERATE_COMMAND}`.", file=sys.stderr)
+            sys.stderr.write(f"{RUST_TABLE_PATH} is stale. Run `{GENERATE_COMMAND}`.\n")
             return 1
         return 0
     RUST_TABLE_PATH.parent.mkdir(parents=True, exist_ok=True)
