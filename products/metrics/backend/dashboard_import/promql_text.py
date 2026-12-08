@@ -18,7 +18,8 @@ from products.metrics.backend.promql import CLAUSE_LABEL
 
 TokenKind = Literal["space", "string", "number", "ident", "variable", "punct"]
 
-MAX_CARRIED_TOKENS = 1500
+MAX_CARRIED_TOKENS = 1000
+MAX_CARRIED_CHARACTERS = 16_000
 _CARRIED_CONTEXT = 2
 
 _TOKEN_RE = re.compile(
@@ -268,6 +269,8 @@ def carry_variable_references(unchanged: str, templated: str, edited: str) -> st
     """
     if edited == unchanged:
         return templated
+    if max(len(unchanged), len(templated), len(edited)) > MAX_CARRIED_CHARACTERS:
+        return None
     original, with_references, changed = (_significant(tokenize(expr)) for expr in (unchanged, templated, edited))
     if max(len(original), len(with_references), len(changed)) > MAX_CARRIED_TOKENS:
         return None
