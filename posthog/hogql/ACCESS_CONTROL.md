@@ -313,7 +313,7 @@ Two things keep cache hit rates high:
 
 A query that may read cohort membership partitions on `cohort`: any string value that mentions a cohort, any actions node (a saved action can filter on a cohort), and enabled test-account filters that mention one. A team with a saved expression or a view link partitions every query on `cohort` when an expression, a link's target, keys or configuration, or any of its saved views mentions a cohort, because those definitions don't appear in the query. A child team's expressions come from its parent team. The scan also walks each HogQL query that a structured query holds.
 
-Queries containing `matchesInsight` conservatively partition on all access-control scopes. So does every query on a team with a saved expression, a view link, or a saved view reached through them that contains `matchesInsight`.
+Queries containing `matchesInsight` conservatively partition on all access-control scopes. So does every query on a team with a saved expression, a view link, or a saved view reached through them that contains `matchesInsight` or a query tag. A team whose definitions add any scope also puts a digest of those definitions in the cache key, so an edit that removes a cohort read does not reuse results computed before it.
 Function detection parses HogQL expression fields, including quoted function names, and ignores literal property values and request metadata.
 It includes effective query modifiers and enabled project test-account filters, including those used by nested queries.
 HogQLX query tags also partition on every scope because their expanded queries and saved filters are absent from the outer table scan.
