@@ -13,6 +13,11 @@ describe('removeNonWebUrls', () => {
             expected: '<img src="http://example.com/t.png" data-ph-web-url />',
         },
         {
+            case: 'an https link that a browser still reads through a leading space and a tab',
+            html: '<a href=" ht\ttps://example.com/v" data-ph-web-url>x</a>',
+            expected: '<a href=" ht\ttps://example.com/v" data-ph-web-url>x</a>',
+        },
+        {
             case: 'a javascript link with a leading space and mixed case',
             html: '<a href=" JavaScript:alert(1)" data-ph-web-url target="_blank">x</a>',
             expected: '<a  data-ph-web-url target="_blank">x</a>',

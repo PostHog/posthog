@@ -53,13 +53,15 @@ const TAG_OR_COMMENT = /<!--(?!\[if\b[^<>]*\]>)|<([A-Za-z][^\t\n\f\r />]*)/g
 // As in HTML, `<!-->` is a whole comment, which the editor's `<!--[if !mso]><!-->` relies on.
 const COMMENT_END = /(?<=--)>|--!>/g
 
+// Reads the scheme the way a browser does (it trims control characters and spaces, and drops tabs and newlines)
+// without parsing the whole URL, because parsing a recipient's oversized hostname can stall the worker.
 const isWebUrl = (value: string): boolean => {
-    try {
-        const { protocol } = new URL(decodeHtmlEntitiesInHref(value))
-        return protocol === 'http:' || protocol === 'https:'
-    } catch {
-        return false
+    const url = decodeHtmlEntitiesInHref(value).replace(/[\t\n\r]/g, '')
+    let start = 0
+    while (start < url.length && url.charCodeAt(start) <= 0x20) {
+        start++
     }
+    return /^https?:/i.test(url.slice(start, start + 'https:'.length))
 }
 
 /** Removes each URL attribute of a marked tag that is not an http(s) link, so a link without one is plain content. */
