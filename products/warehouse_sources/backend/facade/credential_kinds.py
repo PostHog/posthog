@@ -974,6 +974,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "PeecAI": "peec-ai",
     "Pendo": "pendo",
     "Pennylane": "pennylane",
+    "PerformMedia": "perform-media",
     "Perigon": "perigon",
     "Perk": "perk",
     "PersistIq": "persist-iq",
