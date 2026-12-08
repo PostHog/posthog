@@ -474,7 +474,7 @@ def _accessible_org_team_ids(
 
 
 def installation_linked_within_reach(
-    user: User, organization: Organization, installation_id: str, scoped_team_ids: list[int]
+    user: User, organization: Organization, installation_id: str, scoped_team_ids: list[int] | None
 ) -> bool:
     """Whether a project the user and the token can both reach already has ``installation_id`` linked."""
     team_ids = _accessible_org_team_ids(user, organization, scoped_team_ids)
@@ -509,6 +509,7 @@ def link_existing_team_github_integration(
     installation_id_param: Any | None,
     discovery_id: str | None = None,
     scoped_team_ids: list[int] | None = None,
+    allow_personal_github: bool = True,
 ) -> IntegrationRecord:
     if installation_id_param and not is_valid_github_installation_id(installation_id_param):
         raise ValidationError("Invalid installation_id")
@@ -547,8 +548,8 @@ def link_existing_team_github_integration(
             # No PostHog team anywhere in the org has this installation linked. It may still be
             # installed on GitHub — e.g. approved by a GitHub org admin without completing PostHog's
             # callback. Adoption re-proves personal access rather than raising outright.
-            # A project-limited token has no personal GitHub access to lend, like a workload token.
-            if scoped_team_ids:
+            # A restricted token has no personal GitHub access to lend, like a workload token.
+            if not allow_personal_github:
                 raise ValidationError(
                     "No team in your organization has this GitHub installation linked",
                     code=GITHUB_LINK_EXISTING_ERROR_ORPHAN_INSTALLATION,
@@ -650,6 +651,7 @@ def list_org_github_installations(
     exclude_team_id: int | None = None,
     discovery: PersonalGitHubDiscovery | None = None,
     scoped_team_ids: list[int] | None = None,
+    allow_personal_github: bool = True,
 ) -> list[dict[str, Any]]:
     """List the distinct GitHub App installations ``user`` can link to a project in ``organization``.
 
@@ -708,7 +710,7 @@ def list_org_github_installations(
             "source_team_name": team_names[integration.team_id],
         }
 
-    if scoped_team_ids:
+    if not allow_personal_github:
         personal_installations = None
     else:
         personal_installations = (

@@ -177,6 +177,7 @@ from posthog.permissions import (
     TimeSensitiveActionPermission,
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
+    get_request_reachable_organization_ids,
     is_service_auth,
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
@@ -2837,6 +2838,19 @@ class IntegrationViewSet(
             )
         )
 
+    def _check_restricted_token_installation(self, request: Request, installation_id: str | None) -> None:
+        # The callback that completes a GitHub link runs under the user's session, which can't see the
+        # token's limits, so a restricted token may only start one for an installation already in reach.
+        if get_request_reachable_organization_ids(request) is None:
+            return
+        if installation_id is None or not installation_linked_within_reach(
+            cast(User, request.user),
+            self.organization,
+            installation_id,
+            get_authenticator_scoped_team_ids(request.successful_authenticator),
+        ):
+            raise ValidationError("This token can only use GitHub installations already linked to its projects.")
+
     @extend_schema(request=GitHubPrepareCallbackRequestSerializer, responses={204: None})
     @action(methods=["POST"], detail=False, url_path="github/prepare_callback")
     def github_prepare_callback(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -2853,16 +2867,7 @@ class IntegrationViewSet(
         installation_id = str(serializer.validated_data.get("installation_id") or "") or None
         if installation_id is not None and not is_valid_github_installation_id(installation_id):
             raise ValidationError("Invalid installation_id")
-        # The callback that consumes this state runs under the user's session, which can't see the
-        # token's project limit, so check the limit here.
-        scoped_team_ids = get_authenticator_scoped_team_ids(request.successful_authenticator)
-        if scoped_team_ids and (
-            installation_id is None
-            or not installation_linked_within_reach(
-                cast(User, request.user), self.organization, installation_id, scoped_team_ids
-            )
-        ):
-            raise ValidationError("This token can only update GitHub installations linked to its projects.")
+        self._check_restricted_token_installation(request, installation_id)
         token = os.urandom(33).hex()
         github_callback_state.store_unified_authorize_state(
             GitHubAuthorizeState(
@@ -2899,6 +2904,7 @@ class IntegrationViewSet(
             exclude_team_id=self.team_id,
             discovery=discovery,
             scoped_team_ids=get_authenticator_scoped_team_ids(request.successful_authenticator),
+            allow_personal_github=get_request_reachable_organization_ids(request) is None,
         )
         payload = {
             "installations": GitHubAvailableInstallationSerializer(installations, many=True).data,
@@ -2934,6 +2940,7 @@ class IntegrationViewSet(
                 installation_id_param=serializer.validated_data.get("installation_id"),
                 discovery_id=discovery_id,
                 scoped_team_ids=get_authenticator_scoped_team_ids(request.successful_authenticator),
+                allow_personal_github=get_request_reachable_organization_ids(request) is None,
             )
         except ValidationError as exc:
             audit.record(
@@ -2964,6 +2971,7 @@ class IntegrationViewSet(
     @action(methods=["POST"], detail=False, url_path="github/oauth_authorize")
     def github_oauth_authorize(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Mint a User OAuth URL to bootstrap a fresh `code` when the install flow returns without one."""
+        self._check_restricted_token_installation(request, str(request.data.get("installation_id") or "") or None)
         oauth_url = build_team_oauth_authorize_url(
             user_id=cast(User, request.user).id,
             team_id=self.team_id,

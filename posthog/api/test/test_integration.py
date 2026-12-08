@@ -5889,26 +5889,29 @@ class TestGitHubTeamIntegrationComplete:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["personal_github_connected"] is connected
 
-    def _project_scoped_key(self) -> str:
+    def _scoped_key(self, key_scope: str) -> str:
         key_value = "phx_scoped_github_key"
         PersonalAPIKey.objects.create(
             label="Scoped",
             user=self.user,
             secure_value=hash_key_value(key_value),
             scopes=["integration:write"],
-            scoped_teams=[self.team.pk],
+            scoped_teams=[self.team.pk] if key_scope == "project" else None,
+            scoped_organizations=[str(self.organization.id)] if key_scope == "organization" else None,
         )
         return f"Bearer {key_value}"
 
-    @pytest.mark.parametrize("via_personal_github", [False, True])
+    @pytest.mark.parametrize(
+        "key_scope,via_personal_github", [("project", False), ("project", True), ("organization", True)]
+    )
     @patch("posthog.models.integration.github.GitHubIntegration.verify_user_installation_access", return_value=True)
     @patch("posthog.api.github_callback.personal_state.github_request")
     @patch("posthog.models.integration.github.GitHubIntegration.integration_from_installation_id")
-    def test_project_scoped_key_cannot_reach_installation_outside_its_scope(
-        self, mock_from_install, mock_request, _mock_verify, via_personal_github, client: HttpClient
+    def test_scoped_key_cannot_reach_installation_outside_its_scope(
+        self, mock_from_install, mock_request, _mock_verify, key_scope, via_personal_github, client: HttpClient
     ):
         # The user can reach installation 777 (through a sibling project, or through their personal
-        # GitHub link), but the key is limited to self.team, so it must neither list nor link it.
+        # GitHub link), but the key's limits exclude it, so it must neither list nor link it.
         if via_personal_github:
             self._personal_github_integration(self.user)
         else:
@@ -5917,7 +5920,7 @@ class TestGitHubTeamIntegrationComplete:
         mock_response.status_code = 200
         mock_response.json.return_value = {"installations": [{"id": 777, "account": {"login": "Other Org"}}]}
         mock_request.return_value = mock_response
-        auth = self._project_scoped_key()
+        auth = self._scoped_key(key_scope)
 
         listed = client.get(
             f"/api/environments/{self.team.pk}/integrations/github/available_installations/",
@@ -5935,9 +5938,11 @@ class TestGitHubTeamIntegrationComplete:
         assert linked.status_code == status.HTTP_400_BAD_REQUEST
         mock_from_install.assert_not_called()
 
-    @pytest.mark.parametrize("linked_to_own_project,expected_status", [(True, 204), (False, 400)])
-    def test_project_scoped_key_prepares_callback_only_for_installation_in_scope(
-        self, linked_to_own_project, expected_status, client: HttpClient
+    @pytest.mark.parametrize("action", ["prepare_callback", "oauth_authorize"])
+    @pytest.mark.parametrize("linked_to_own_project", [True, False])
+    @override_settings(GITHUB_APP_CLIENT_ID="test-client-id")
+    def test_project_scoped_key_starts_github_link_only_for_installation_in_scope(
+        self, action, linked_to_own_project, client: HttpClient
     ):
         if linked_to_own_project:
             self._team_github_integration(installation_id="777")
@@ -5945,13 +5950,13 @@ class TestGitHubTeamIntegrationComplete:
             self._sibling_github_integration("Other Project", "777")
 
         response = client.post(
-            f"/api/environments/{self.team.pk}/integrations/github/prepare_callback/",
+            f"/api/environments/{self.team.pk}/integrations/github/{action}/",
             {"installation_id": "777"},
             content_type="application/json",
-            HTTP_AUTHORIZATION=self._project_scoped_key(),
+            HTTP_AUTHORIZATION=self._scoped_key("project"),
         )
 
-        assert response.status_code == expected_status
+        assert response.status_code < 300 if linked_to_own_project else response.status_code == 400
 
 
 class TestStripeIntegration:
