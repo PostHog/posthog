@@ -15,7 +15,7 @@ from dateutil.relativedelta import relativedelta
 from posthoganalytics import capture_exception
 from rest_framework import renderers, request, serializers, status, viewsets
 from rest_framework.decorators import renderer_classes
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
@@ -50,11 +50,24 @@ from products.cdp.backend.models.plugin import (
     PluginAttachment,
     PluginConfig,
     PluginSourceFile,
+    TranspilerResourceError,
     get_secret_fields,
     transpile,
     update_validated_data_from_url,
 )
 from products.cdp.backend.templates import HOG_FUNCTION_MIGRATORS
+
+
+class _TranspilerUnavailable(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_code = "transpiler_unavailable"
+
+
+def _to_transpiler_api_error(exc: TranspilerResourceError) -> APIException:
+    if exc.is_size_limit:
+        return ValidationError(str(exc))
+    return _TranspilerUnavailable(str(exc))
+
 
 # Keep this in sync with: frontend/scenes/plugins/utils.ts
 SECRET_FIELD_VALUE = "**************** POSTHOG SECRET FIELD ****************"
@@ -329,18 +342,25 @@ class PluginSerializer(serializers.ModelSerializer):
         if validated_data.get("is_global") and not can_globally_manage_plugins(validated_data["organization_id"]):
             raise PermissionDenied("This organization can't manage global plugins!")
 
-        plugin = Plugin.objects.install(**validated_data)
-
-        for source_file in PluginSourceFile.objects.filter(plugin=plugin):
-            if source_file.filename in ("site.tsx", "frontend.tsx"):
-                try:
-                    source_file.transpiled = transpile(source_file.source, type=source_file.filename.split(".")[0])
-                    source_file.status = PluginSourceFile.Status.TRANSPILED
-                    source_file.save()
-                except Exception as e:
-                    source_file.status = PluginSourceFile.Status.ERROR
-                    source_file.error = str(e)
-                    source_file.save()
+        try:
+            with transaction.atomic():
+                plugin = Plugin.objects.install(**validated_data)
+                for source_file in PluginSourceFile.objects.filter(plugin=plugin):
+                    if source_file.filename in ("site.tsx", "frontend.tsx"):
+                        try:
+                            source_file.transpiled = transpile(
+                                source_file.source, type=source_file.filename.split(".")[0]
+                            )
+                            source_file.status = PluginSourceFile.Status.TRANSPILED
+                            source_file.save()
+                        except TranspilerResourceError:
+                            raise
+                        except Exception as e:
+                            source_file.status = PluginSourceFile.Status.ERROR
+                            source_file.error = str(e)
+                            source_file.save()
+        except TranspilerResourceError as e:
+            raise _to_transpiler_api_error(e) from e
 
         return plugin
 
@@ -478,21 +498,26 @@ class PluginViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         performed_changes = False
         for plugin_source_file in PluginSourceFile.objects.filter(plugin=plugin):
             sources[plugin_source_file.filename] = plugin_source_file
+        compiled_entries: list[tuple[str, Any, Optional[str], Optional[str], Optional[str]]] = []
         for key, source in request.data.items():
             transpiled = None
             error = None
-            status = None
+            file_status = None
             try:
                 if key == "site.ts":
                     transpiled = transpile(source, type="site")
-                    status = PluginSourceFile.Status.TRANSPILED
+                    file_status = PluginSourceFile.Status.TRANSPILED
                 elif key == "frontend.tsx":
                     transpiled = transpile(source, type="frontend")
-                    status = PluginSourceFile.Status.TRANSPILED
+                    file_status = PluginSourceFile.Status.TRANSPILED
+            except TranspilerResourceError as e:
+                raise _to_transpiler_api_error(e) from e
             except Exception as e:
                 error = str(e)
-                status = PluginSourceFile.Status.ERROR
+                file_status = PluginSourceFile.Status.ERROR
+            compiled_entries.append((key, source, transpiled, file_status, error))
 
+        for key, source, transpiled, file_status, error in compiled_entries:
             if key not in sources:
                 performed_changes = True
                 sources[key], created = PluginSourceFile.objects.update_or_create(
@@ -501,7 +526,7 @@ class PluginViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                     defaults={
                         "source": source,
                         "transpiled": transpiled,
-                        "status": status,
+                        "status": file_status,
                         "error": error,
                     },
                 )
@@ -513,7 +538,7 @@ class PluginViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 else:
                     sources[key].source = source
                     sources[key].transpiled = transpiled
-                    sources[key].status = status
+                    sources[key].status = file_status
                     sources[key].error = error
                     sources[key].save()
 
@@ -559,9 +584,12 @@ class PluginViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         ):
             validated_data: dict[str, Any] = {}
             plugin_json = update_validated_data_from_url(validated_data, plugin.url)
-            with transaction.atomic():
-                serializer.update(plugin, validated_data)
-                PluginSourceFile.objects.sync_from_plugin_archive(plugin, plugin_json)
+            try:
+                with transaction.atomic():
+                    serializer.update(plugin, validated_data)
+                    PluginSourceFile.objects.sync_from_plugin_archive(plugin, plugin_json)
+            except TranspilerResourceError as e:
+                raise _to_transpiler_api_error(e) from e
         return Response(serializer.data)
 
     def destroy(self, request: request.Request, *args, **kwargs) -> Response:

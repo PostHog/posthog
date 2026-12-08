@@ -84,6 +84,19 @@ class UnreadableTriggerGroupsError(Exception):
     """
 
 
+def _find_previous_site_function_js(previous_config: Any, site_function_id: Any) -> str | None:
+    if not isinstance(previous_config, dict):
+        return None
+    previous_entries = previous_config.get("siteAppsJS")
+    if not isinstance(previous_entries, list):
+        return None
+    marker = f"id: '{site_function_id}',"
+    for entry in previous_entries:
+        if isinstance(entry, str) and marker in entry:
+            return entry
+    return None
+
+
 class RemoteConfig(UUIDTModel):
     """
     RemoteConfig is a helper model. There is one per team and stores a highly cacheable JSON object
@@ -433,14 +446,14 @@ class RemoteConfig(UUIDTModel):
                     )
                 except Exception as e:
                     if is_transpiler_resource_error(e):
-                        raise
+                        previous_entry = _find_previous_site_function_js(self.config, site_function.id)
+                        if previous_entry is not None:
+                            site_functions_js.append(previous_entry)
                     # Caught exceptions never reach error tracking on their own, and degrading
                     # silently here hides a broken site function from everyone.
                     logger.exception(f"Failed to build JS for site function {site_function.id}")
                     capture_exception(e)
         except Exception as e:
-            if is_transpiler_resource_error(e):
-                raise
             logger.exception(f"Failed to fetch site functions for team {self.team.id}")
             capture_exception(e)
 

@@ -351,7 +351,16 @@ class TranspilerError(Exception):
 
 
 class TranspilerResourceError(TranspilerError):
-    pass
+    def __init__(self, message: str, *, is_size_limit: bool = False) -> None:
+        super().__init__(message)
+        self.is_size_limit = is_size_limit
+
+
+def _is_resource_limit_exit(returncode: int, stderr_text: str) -> bool:
+    if returncode in (-signal.SIGABRT, -signal.SIGKILL, 134, 137):
+        return True
+    lowered = stderr_text.lower()
+    return "heap out of memory" in lowered or "allocation failed" in lowered
 
 
 def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
@@ -432,7 +441,7 @@ def _read_output_chunk(
         return
     target.extend(chunk)
     if len(target) > max_output_bytes:
-        raise TranspilerResourceError(f"Transpiler {label} output exceeds maximum allowed size")
+        raise TranspilerResourceError(f"Transpiler {label} output exceeds maximum allowed size", is_size_limit=True)
 
 
 def _remaining_seconds(deadline: float) -> float:
@@ -447,17 +456,23 @@ def _wait_for_exit_without_reaping(process: subprocess.Popen[bytes], deadline: f
         time.sleep(min(0.01, _remaining_seconds(deadline)))
 
 
+def _kill_process_group_quietly(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
 def _reap_exited_process_group(process: subprocess.Popen[bytes], deadline: float) -> int:
     if not hasattr(os, "waitid"):
         try:
-            return process.wait(timeout=_remaining_seconds(deadline))
+            returncode = process.wait(timeout=_remaining_seconds(deadline))
         except subprocess.TimeoutExpired as exc:
             raise TranspilerResourceError("Transpiler timed out") from exc
+        _kill_process_group_quietly(process.pid)
+        return returncode
     _wait_for_exit_without_reaping(process, deadline)
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except OSError:
-        pass
+    _kill_process_group_quietly(process.pid)
     return process.wait()
 
 
@@ -524,31 +539,42 @@ def transpile(
     input_string: str,
     type: Literal["site", "frontend"] = "site",
     *,
-    timeout_seconds: float = TRANSPILE_TIMEOUT_SECONDS,
-    max_input_bytes: int = TRANSPILE_MAX_INPUT_BYTES,
-    max_output_bytes: int = TRANSPILE_MAX_OUTPUT_BYTES,
+    timeout_seconds: Optional[float] = None,
+    max_input_bytes: Optional[int] = None,
+    max_output_bytes: Optional[int] = None,
 ) -> Optional[str]:
     from posthog.settings.base_variables import BASE_DIR
+
+    resolved_timeout = TRANSPILE_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    resolved_max_input = TRANSPILE_MAX_INPUT_BYTES if max_input_bytes is None else max_input_bytes
+    resolved_max_output = TRANSPILE_MAX_OUTPUT_BYTES if max_output_bytes is None else max_output_bytes
 
     transpiler_path = os.path.join(BASE_DIR, "common/plugin_transpiler/dist/index.js")
     if type not in ["site", "frontend"]:
         raise Exception('Invalid type. Must be "site" or "frontend".')
 
-    if len(input_string) > max_input_bytes:
-        raise TranspilerError(f"Transpiler input exceeds maximum allowed size ({max_input_bytes} bytes)")
+    if len(input_string) > resolved_max_input:
+        raise TranspilerResourceError(
+            f"Transpiler input exceeds maximum allowed size ({resolved_max_input} bytes)", is_size_limit=True
+        )
 
     input_bytes = input_string.encode("utf-8")
-    if len(input_bytes) > max_input_bytes:
-        raise TranspilerError(f"Transpiler input exceeds maximum allowed size ({max_input_bytes} bytes)")
+    if len(input_bytes) > resolved_max_input:
+        raise TranspilerResourceError(
+            f"Transpiler input exceeds maximum allowed size ({resolved_max_input} bytes)", is_size_limit=True
+        )
 
     result = _run_bounded_transpiler(
         ["node", f"--max-old-space-size={TRANSPILE_MAX_OLD_SPACE_MB}", transpiler_path, "--type", type],
         input_bytes=input_bytes,
-        timeout_seconds=timeout_seconds,
-        max_output_bytes=max_output_bytes,
+        timeout_seconds=resolved_timeout,
+        max_output_bytes=resolved_max_output,
     )
     if result.returncode != 0:
-        raise TranspilerError(result.stderr.decode("utf-8", errors="replace"))
+        stderr_text = result.stderr.decode("utf-8", errors="replace")
+        if _is_resource_limit_exit(result.returncode, stderr_text):
+            raise TranspilerResourceError(stderr_text)
+        raise TranspilerError(stderr_text)
     return result.stdout.decode("utf-8")
 
 
