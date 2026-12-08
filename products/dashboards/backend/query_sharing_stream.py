@@ -17,7 +17,7 @@ from pydantic import JsonValue
 from posthog.hogql.query import hogql_execution_override
 from posthog.hogql.query_stats import QueryStats, query_stats_scope
 
-from posthog.clickhouse.cancel import cancel_query_on_cluster
+from posthog.clickhouse.cancel import cancel_queries_on_cluster
 from posthog.clickhouse.query_tagging import tags_context
 from posthog.errors import QueryErrorCategory
 from posthog.renderers import SafeJSONRenderer
@@ -233,22 +233,15 @@ class DashboardQuerySharingStream:
             self._emit({"type": "error"})
             if self._pool:
                 self._pool.shutdown(wait=False, cancel_futures=True)
-            if not complete and active:
-                with ThreadPoolExecutor(
-                    max_workers=len(active), thread_name_prefix="dashboard-sharing-cancel"
-                ) as cancels:
-                    for query_id in active:
-                        cancels.submit(self._cancel, query_id)
+            if not complete:
+                try:
+                    cancel_queries_on_cluster(team_id=self._team_id, client_query_ids=active)
+                except Exception:
+                    logger.exception("Failed to cancel dashboard query sharing execution")
         finally:
             if self._admitted:
                 self._release_slot_when_workers_finish()
             self.closed.set()
-
-    def _cancel(self, query_id: str) -> None:
-        try:
-            cancel_query_on_cluster(team_id=self._team_id, client_query_id=query_id)
-        except Exception:
-            logger.exception("Failed to cancel dashboard query sharing execution")
 
     @staticmethod
     def _encode(event: _StreamEvent) -> bytes:

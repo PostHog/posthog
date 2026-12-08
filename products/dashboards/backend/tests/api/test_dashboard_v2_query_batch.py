@@ -309,7 +309,7 @@ class TestQueryBatchCacheReads(_QueryBatchMixin, APIBaseTest):
             client_query_id="dashboard-v2-batch-test",
         )
         batch._active.add("dashboard-v2-batch-test-0")
-        with patch("products.dashboards.backend.v2.query_batch.cancel_query_on_cluster", side_effect=cancel):
+        with patch("products.dashboards.backend.v2.query_batch.cancel_queries_on_cluster", side_effect=cancel):
             batch._close(complete=False)
             self.assertTrue(cancelled.wait(timeout=5))
             batch._idle.set()

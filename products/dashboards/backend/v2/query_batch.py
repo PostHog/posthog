@@ -45,7 +45,7 @@ from posthog.api.services.query import (
 )
 from posthog.api.utils import is_async_query, is_insight_actors_options_query, is_insight_actors_query
 from posthog.api_queries_budget import BudgetSpec
-from posthog.clickhouse.cancel import cancel_query_on_cluster
+from posthog.clickhouse.cancel import cancel_queries_on_cluster
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
@@ -1528,12 +1528,11 @@ class QueryBatch:
     def _cancel_until_idle(self, active: tuple[str, ...]) -> None:
         deadline = monotonic() + CANCEL_WINDOW_SECONDS
         while active:
-            for query_id in active:
-                try:
-                    with tags_context(product=Product.PRODUCT_ANALYTICS, feature=Feature.QUERY):
-                        cancel_query_on_cluster(team_id=self._team.pk, client_query_id=query_id)
-                except Exception:
-                    logger.exception("dashboard_v2_query_batch_cancel_failed", team_id=self._team.pk)
+            try:
+                with tags_context(product=Product.PRODUCT_ANALYTICS, feature=Feature.QUERY):
+                    cancel_queries_on_cluster(team_id=self._team.pk, client_query_ids=active)
+            except Exception:
+                logger.exception("dashboard_v2_query_batch_cancel_failed", team_id=self._team.pk)
             if monotonic() >= deadline or self._idle.wait(CANCEL_RETRY_SECONDS):
                 return
             with self._lock:
