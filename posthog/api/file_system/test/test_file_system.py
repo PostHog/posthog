@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, timedelta
+from datetime import UTC, date, timedelta
 from typing import Any, TypedDict, cast
 
 import pytest
@@ -108,6 +108,106 @@ class TestFileSystemAPI(APIBaseTest):
         self.assertEqual([item["ref"] for item in self.client.get(url, {"limit": 1}).json()], ["regular"])
         self.client.force_login(self._create_user("different@example.com"))
         self.assertEqual(self.client.get(url).json(), [])
+
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
+    def test_most_viewed_ranks_items_by_people_who_opened_them_in_the_window(self) -> None:
+        now = timezone.now()
+        users = [self.user, *(self._create_user(f"viewer{index}@example.com") for index in range(3))]
+        # (ref, type, surface, days ago that each listed person opened it)
+        cases = [
+            ("team-wide", "notebook", "web", [[1], [2], [3]]),
+            ("weekly-pair", "notebook", "web", [[1, 8, 15], [2, 9]]),
+            ("one-off-pair", "dashboard", "web", [[1], [5]]),
+            ("solo", "notebook", "web", [[0]]),
+            ("stale", "notebook", "web", [[40], [41], [42], [43]]),
+            ("desktop", "notebook", "desktop", [[0], [0], [0], [0]]),
+            ("board", "dashboard_v2", "web", [[1], [2], [3], [4]]),
+            ("pipeline", "hog_function/destination", "web", [[32]]),
+            ("ActivityLogs", "scene", "web", [[1], [2], [3], [4]]),
+            ("events", "warehouse_table", "web", [[1], [2], [3], [4]]),
+        ]
+        for ref, item_type, surface, viewers in cases:
+            FileSystem.objects.create(team=self.team, path=f"Docs/{ref}", type=item_type, ref=ref, surface=surface)
+            for user, days in zip(users, viewers):
+                FileSystemViewLog.objects.create(
+                    team=self.team,
+                    user=user,
+                    type=item_type,
+                    ref=ref,
+                    surface=surface,
+                    viewed_at=now - timedelta(days=min(days), hours=1),
+                    view_days=[(now - timedelta(days=day)).date() for day in days],
+                )
+        FileSystem.objects.create(
+            team=self.team, path="Docs/long-link", type="notebook", ref="long-link", href="/" + "a" * 3000
+        )
+        FileSystemViewLog.objects.create(
+            team=self.team,
+            user=self.user,
+            type="notebook",
+            ref="long-link",
+            viewed_at=now - timedelta(days=1, hours=1),
+            view_days=[(now - timedelta(days=1)).date()],
+        )
+        url = f"/api/projects/{self.team.id}/file_system/most_viewed/"
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(
+            [(item["ref"], item["repeat_viewers"], item["viewers"], item["view_days"]) for item in response.json()],
+            [("weekly-pair", 2, 2, 5), ("team-wide", 0, 3, 3), ("one-off-pair", 0, 2, 2), ("solo", 0, 1, 1)],
+        )
+        self.assertEqual(
+            [item["ref"] for item in self.client.get(url, {"order_by": "viewers"}).json()],
+            ["team-wide", "weekly-pair", "one-off-pair", "solo"],
+        )
+        self.assertEqual([item["ref"] for item in self.client.get(url, {"type": "dashboard"}).json()], ["one-off-pair"])
+        self.assertEqual([item["ref"] for item in self.client.get(url, {"days": 1}).json()], ["solo"])
+        key = self.create_personal_api_key_with_scopes(["file_system:read", "notebook:read"])
+        self.client.logout()
+        self.assertEqual(
+            [item["ref"] for item in self.client.get(url, headers={"Authorization": f"Bearer {key}"}).json()],
+            ["weekly-pair", "team-wide", "solo"],
+        )
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get(url, {"days": "35", "type": "hog_function/destination"}).json(), [])
+
+    @time_machine.travel("2026-03-15T03:00:00Z", tick=False)
+    def test_most_viewed_starts_the_window_on_the_projects_day(self) -> None:
+        # One day back is 20:00 on 13 March in Los Angeles, so that local day is inside the window.
+        self.team.timezone = "America/Los_Angeles"
+        self.team.save()
+        FileSystem.objects.create(team=self.team, path="Docs/evening", type="notebook", ref="evening")
+        FileSystemViewLog.objects.create(
+            team=self.team,
+            user=self.user,
+            type="notebook",
+            ref="evening",
+            viewed_at=timezone.now() - timedelta(hours=1),
+            view_days=[date(2026, 3, 13), date(2026, 3, 14)],
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/file_system/most_viewed/", {"days": 1})
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(
+            [(item["ref"], item["repeat_viewers"], item["view_days"]) for item in response.json()],
+            [("evening", 1, 2)],
+        )
+
+    def test_most_viewed_returns_503_when_the_ranking_outruns_its_timeout(self) -> None:
+        def slow_ranking(**kwargs: object) -> list:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_sleep(1)")
+            return []
+
+        with (
+            patch("posthog.api.file_system.file_system.MOST_VIEWED_TIMEOUT_MS", 50),
+            patch("posthog.api.file_system.file_system.most_viewed_file_system_items", side_effect=slow_ranking),
+        ):
+            response = self.client.get(f"/api/projects/{self.team.id}/file_system/most_viewed/")
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE, response.content)
 
     def test_list_files_initially_empty(self):
         """
@@ -1868,6 +1968,43 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
     def _create_sibling_team(self) -> Team:
         return Team.objects.create(project=self.project, organization=self.organization, name="Env-2")
 
+    @patch("posthoganalytics.feature_enabled", return_value=True)
+    def test_most_viewed_skips_items_whose_backing_object_the_caller_cannot_view(self, _mock_flag: MagicMock) -> None:
+        denied_dashboard = Dashboard.objects.create(team=self.team, name="Denied", created_by=self.other_user)
+        # The caller filed this row, which the tree filter lets through, but the dashboard denies them.
+        FileSystem.objects.create(
+            team=self.team, path="Docs/Denied", type="dashboard", ref=str(denied_dashboard.id), created_by=self.user
+        )
+        self._create_access_control("dashboard", str(denied_dashboard.id), "none")
+        notebook = Notebook.objects.create(team=self.team, title="Hidden", created_by=self.other_user)
+        FileSystem.objects.create(
+            team=self.team, path="Docs/Hidden", type="notebook", ref=notebook.short_id, created_by=self.other_user
+        )
+        self._create_access_control("notebook", None, "none")
+        now = timezone.now()
+        # The hidden items have more viewers, so they rank above the visible dashboard.
+        for item_type, ref, viewers in (
+            ("dashboard", str(self.file_b.ref), [self.other_user]),
+            ("dashboard", str(denied_dashboard.id), [self.other_user, self.user]),
+            ("notebook", notebook.short_id, [self.other_user, self.user]),
+        ):
+            for viewer in viewers:
+                FileSystemViewLog.objects.create(
+                    team=self.team,
+                    user=viewer,
+                    type=item_type,
+                    ref=ref,
+                    viewed_at=now - timedelta(hours=1),
+                    view_days=[now.date()],
+                )
+        url = f"/api/projects/{self.team.id}/file_system/most_viewed/"
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual([item["ref"] for item in response.json()], [self.file_b.ref])
+        self.assertEqual([item["ref"] for item in self.client.get(url, {"limit": 1}).json()], [self.file_b.ref])
+
     @parameterized.expand(
         [
             (
@@ -2025,8 +2162,10 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
         )
         return folder, row
 
+    @parameterized.expand([("frequent",), ("most_viewed",)])
     @patch("posthoganalytics.feature_enabled", return_value=True)
-    def test_frequent_files_filter_access_before_selecting_top_items(self, mock_flag: MagicMock) -> None:
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
+    def test_ranked_files_filter_access_before_selecting_top_items(self, action: str, mock_flag: MagicMock) -> None:
         assert self.file_b.ref is not None
         Dashboard.objects.filter(id=self.file_b.ref).update(created_by=self.other_user)
         FileSystem.objects.filter(team=self.team, type="dashboard", ref=self.file_b.ref).update(
@@ -2044,7 +2183,7 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
                 viewed_at=now - timedelta(days=min(days)),
                 view_days=[(now - timedelta(days=day)).date() for day in days],
             )
-        response = self.client.get(f"/api/projects/{self.team.id}/file_system/frequent/", {"limit": 1})
+        response = self.client.get(f"/api/projects/{self.team.id}/file_system/{action}/", {"limit": 1})
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual([item["ref"] for item in response.json()], [self.file_a.ref])
 
@@ -3712,6 +3851,7 @@ TREE_READ_PATHS: list[tuple[str, str, dict[str, str]]] = [
     ("search", "search/", {"search": "welcome"}),
     ("unfiled", "unfiled/", {}),
     ("frequent", "frequent/", {}),
+    ("most_viewed", "most_viewed/", {}),
 ]
 
 

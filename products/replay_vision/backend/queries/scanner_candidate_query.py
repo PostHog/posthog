@@ -12,15 +12,16 @@ from posthog.schema import RecordingsQuery
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
-from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.clickhouse.workload import Workload
 from posthog.models import Team, User
 
 from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.models.replay_scanner import SETTLE_INTERVAL
+from products.replay_vision.backend.queries.execution import run_query
 from products.replay_vision.backend.session_limits import (
     MAX_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
     MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
@@ -111,15 +112,17 @@ def execute_candidate_query(
 
     The dedicated user keeps sweep and backfill admission out of the contended shared `default` pool.
     """
-    with tags_context(product=Product.REPLAY_VISION, feature=Feature.ENRICHMENT, scanner_id=scanner_id):
-        response = execute_hogql_query(
-            query=query,
-            team=team,
-            query_type=query_type,
-            settings=HogQLGlobalSettings(max_execution_time=max_execution_time_seconds),
-            ch_user=ClickHouseUser.REPLAY_VISION,
-        )
-    return response.results or []
+    return run_query(
+        query,
+        team=team,
+        query_type=query_type,
+        # Follows the caller: the sweep and backfill ticks run in a worker, a backfill quote in a request.
+        workload=Workload.DEFAULT,
+        ch_user=ClickHouseUser.REPLAY_VISION,
+        feature=Feature.ENRICHMENT,
+        settings=HogQLGlobalSettings(max_execution_time=max_execution_time_seconds),
+        scanner_id=scanner_id,
+    )
 
 
 @dataclass(frozen=True)

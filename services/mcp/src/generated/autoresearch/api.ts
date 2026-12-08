@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 24 enabled ops
+ * PostHog API - MCP 25 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -1067,6 +1067,30 @@ export const AutoresearchTrainCreateBody = () => zod.object({
         .optional()
         .describe(
             "Iterations for this training run. Defaults to the pipeline's iterations_per_run. The project's iteration limit per run can lower it."
+        ),
+})
+
+/**
+ * Set the project's own monthly budget for sandbox training, in whole US dollars, up to the ceiling that the limits endpoint reports. At the budget a new training run is refused, a run in progress finishes, and scoring continues. The month is the UTC calendar month. Null clears the project's budget, so the ceiling applies. The other limits can only be changed by staff. The change is recorded in the activity log.
+ * @summary Change the project's training budget
+ */
+export const AutoresearchLimitsPartialUpdateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const autoresearchLimitsPartialUpdateBodyMaxTrainingSpendUsdPerMonthMin = 0
+
+export const AutoresearchLimitsPartialUpdateBody = () => zod.object({
+    max_training_spend_usd_per_month: zod
+        .number()
+        .min(autoresearchLimitsPartialUpdateBodyMaxTrainingSpendUsdPerMonthMin)
+        .nullish()
+        .describe(
+            "The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: at the budget a new training run is refused, a run in progress finishes, and scoring continues. Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. Null clears the project's budget, so the ceiling applies."
         ),
 })
 

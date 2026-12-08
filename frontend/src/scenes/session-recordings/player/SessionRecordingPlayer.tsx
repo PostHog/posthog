@@ -9,7 +9,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@posthog/q
 import { FEATURE_FLAGS } from 'lib/constants'
 import { FloatingContainerContext } from 'lib/hooks/useFloatingContainerContext'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { isFeedReplayLayout, playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
+import { playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
 import { MatchingEventsMatchType } from 'scenes/session-recordings/playlist/sessionRecordingsPlaylistLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -185,9 +185,7 @@ function SessionRecordingPlayerInternal({
     const debugReplayAction = showDebugReplayButton && logicProps.playerKey !== 'modal' ? <DebugReplayButton /> : null
 
     if (watchLayout) {
-        const feed = isFeedReplayLayout(replayLayout)
-        const debugInListColumn = feed || watchStacked
-        const rightDock = debugMode && !debugInListColumn && watchDebugDock === 'right' && !isFullScreen
+        const rightDock = debugMode && !watchStacked && watchDebugDock === 'right' && !isFullScreen
         const playerClassName = clsx(
             'SessionRecordingPlayerWrapper__player',
             isFullScreen && 'SessionRecordingPlayerWrapper__player--fullscreen'
@@ -245,7 +243,7 @@ function SessionRecordingPlayerInternal({
                         <WatchPanelResizablePanel />
                     </ResizablePanelGroup>
                 )}
-                {debugInListColumn && debugMode && !isFullScreen && <FeedDebugPanel belowList={watchStacked} />}
+                {watchStacked && debugMode && !isFullScreen && <FeedDebugPanel />}
                 {rightDock && (
                     <PlayerSidebar
                         tabs={debugTabKeys(linkedIssuesAvailable)}

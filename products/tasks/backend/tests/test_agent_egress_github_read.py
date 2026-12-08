@@ -1,5 +1,6 @@
 import json
 import hashlib
+from collections.abc import Callable
 from datetime import timedelta
 from typing import TypedDict
 from urllib.parse import parse_qs, urlparse
@@ -10,6 +11,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.conf import settings
+from django.db import connection
 from django.db.models import QuerySet
 from django.test import override_settings
 from django.utils import timezone
@@ -464,6 +466,35 @@ class TestAgentEgressGitHubRead(BaseTest):
             result = self.send()
         self.assertEqual(result.status_code, 200)
         self.assertEqual(self.http.calls[0].request.headers["Authorization"], "Bearer synthetic-upstream-token")
+
+    @parameterized.expand([("lease", False), ("lease", True), ("credential", False), ("credential", True)])
+    def test_expiry_is_checked_after_the_final_registration_read(self, expiry: str, expired: bool) -> None:
+        self.http.get(f"{ROOT}/pulls", json=[])
+        deadline = timezone.now() + timedelta(seconds=30) if expiry == "lease" else self.credential.expires_at
+        AgentEgressRegistration.objects.for_team(self.team.id).filter(execution_id=self.scope["execution_id"]).update(
+            lease_expires_at=deadline + (timedelta(seconds=30) if expiry == "credential" else timedelta())
+        )
+
+        def finish_read(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+        ) -> object:
+            result = execute(sql, params, many, context)
+            if (
+                sql.startswith("SELECT")
+                and '"posthog_agent_egress_registration"' in sql
+                and '"github_api_read_grant_version" = ' in sql
+                and self.http.calls
+            ):
+                traveller.move_to(deadline - (timedelta() if expired else timedelta(microseconds=1)))
+            return result
+
+        with time_machine.travel(timezone.now(), tick=False) as traveller, connection.execute_wrapper(finish_read):
+            result = self.send()
+
+        self.assertEqual(result.status_code, 404 if expired else 200, result.content)
+        if expired:
+            self.assertEqual(result.json(), {"detail": "github_grant_changed"})
+        self.assertEqual(len(self.http.calls), 1)
 
     @parameterized.expand(
         [("delete",), ("credential_expiry",), ("scope",), ("provider",), ("actor",), ("domain",), ("connection",)]

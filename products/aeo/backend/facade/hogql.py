@@ -113,12 +113,12 @@ aeo_citation_checks: PostgresTable = PostgresTable(
         "brand_sentiment": StringDatabaseField(
             name="brand_sentiment",
             nullable=True,
-            description="Sentiment of the sentences that name the brand: 'positive', 'neutral' or 'negative'. Null until scored, and when the answer never names the brand.",
+            description="Sentiment of the sentences about the brand: 'positive', 'neutral' or 'negative'. An answer that both praises and criticizes the brand is 'positive'. Null until scored, and when the answer never names the brand.",
         ),
         "brand_sentiment_score": FloatDatabaseField(
             name="brand_sentiment_score",
             nullable=True,
-            description="Classifier confidence (0-1) in brand_sentiment.",
+            description="Model confidence (0-1) behind brand_sentiment: the strongest positive or negative sentence, or the mean neutral probability.",
         ),
         "cost_usd": FloatDatabaseField(
             name="cost_usd", nullable=True, description="Engine-reported cost, where the engine reports one."

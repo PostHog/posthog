@@ -876,6 +876,8 @@ def _looks_like_uuid(value: str) -> bool:
 
 
 CLASSIFIED_WORKFLOW_EVENTS: Final = frozenset({"hog_flow_created", "hog_flow_activated", "hog_flow_draft_published"})
+# Published workflows split by the A/B test flag are the baseline for how many workflows run a test.
+PUBLISHED_WORKFLOW_EVENTS: Final = frozenset({"hog_flow_activated", "hog_flow_draft_published"})
 
 
 def _classification_properties(
@@ -6879,6 +6881,7 @@ class HogFlowViewSet(
                     "team_id": str(self.team_id),
                     "organization_id": str(self.organization.id),
                     **_classification_properties(event, instance),
+                    **({"ab_tests_enabled": ab_tests_enabled(self.team)} if event in PUBLISHED_WORKFLOW_EVENTS else {}),
                     **(extra_properties or {}),
                 },
                 team=self.team,
