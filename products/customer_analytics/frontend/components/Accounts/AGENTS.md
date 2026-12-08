@@ -92,6 +92,10 @@ Other text that holds only hostname characters (after `parse_company_domain` str
 `account_search_q` in `backend/logic/account_filters.py` defines the Postgres predicate, while `backend/logic/account_member_search.py` owns the staff-only member lookup.
 The list query, account search endpoint, and agent entity search share both paths.
 
+For an empty search, the `accountsLogic.searchEmptyState` selector explains how to add or change the churn filter.
+It suggests adjusting the search or filters when `includeChurned` is set or a lifecycle filter selects churned or ignored accounts, including in an OR group.
+Each group applies its own default lifecycle exclusions.
+
 Ignored accounts (`ignored_at IS NOT NULL`) are excluded from list rows and overview metrics by default. A direct account route sets `includeIgnored` as well as `includeChurned`, so an ignored account still opens by id. `ignored_at` is a selectable account field, but the Accounts UI does not write it.
 
 **Assignment filter (`assignmentStatus`).**

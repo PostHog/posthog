@@ -100,6 +100,7 @@ Account property, relationship, and custom-property filters can be placed in OR 
 Filters within each group use AND, while search, tags, assignment status, and selected overview tile filters apply to every group.
 Saved views keep the groups. Older views without groups retain their AND behavior.
 A group that filters on churned or ignored accounts includes them only in that group. Other groups still exclude them by default.
+If an Accounts search returns no rows, use **Churned at** with **is set** to search churned accounts. The search term, tags, and assignment filters still apply.
 When a saved condition refers to a deleted property, the list keeps the valid conditions in that group.
 
 The toolbar keeps a Filters button with a spaced, theme-aware accent count. The button highlights while the compact groups are open in a bordered area below it.

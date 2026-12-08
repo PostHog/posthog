@@ -1035,18 +1035,35 @@ class TestAccountsTableQueryRunner(BaseTest):
                 ],
                 {"Churned ignored"},
             ),
+            ("domain_search", [AccountsTableSearchFilter(query="example.com")], set()),
+            (
+                "domain_search_with_churn_filter",
+                [
+                    AccountsTableSearchFilter(query="example.com"),
+                    AccountsTableAccountFieldFilter(
+                        field=AccountsTableAccountField.CHURNED_AT,
+                        operator=AccountsTableAccountFieldOperator.IS_SET,
+                    ),
+                ],
+                {"Churned tracked"},
+            ),
         ]
     )
     def test_lifecycle_filters_include_the_requested_state_for_rows_and_metrics(
         self,
         _name: str,
-        filters: list[AccountsTableAccountFieldFilter],
+        filters: list[AccountsTableAccountFieldFilter | AccountsTableSearchFilter],
         expected_names: set[str],
     ) -> None:
         timestamp = datetime(2026, 1, 1, tzinfo=UTC)
         create_account(team_id=self.team.id, name="Active tracked")
         create_account(team_id=self.team.id, name="Active ignored", ignored_at=timestamp)
-        create_account(team_id=self.team.id, name="Churned tracked", churned_at=timestamp)
+        create_account(
+            team_id=self.team.id,
+            name="Churned tracked",
+            churned_at=timestamp,
+            _properties={"website_domain": "example.com"},
+        )
         create_account(team_id=self.team.id, name="Churned ignored", churned_at=timestamp, ignored_at=timestamp)
 
         rows = self._run(AccountsTableQuery(columns=[], filters=filters)).results

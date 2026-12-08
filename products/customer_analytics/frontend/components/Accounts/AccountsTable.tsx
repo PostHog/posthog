@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 import { useMemo, useState } from 'react'
 
@@ -894,7 +895,8 @@ function AccountsTableSkeleton(): JSX.Element {
 }
 
 export function AccountsTable(): JSX.Element {
-    const { accountsDataTableQuery, accountsQuerySource, sortedRowsTransformer } = useValues(accountsLogic)
+    const { accountsDataTableQuery, accountsQuerySource, searchEmptyState, sortedRowsTransformer } =
+        useValues(accountsLogic)
     const { columnWidths } = useValues(accountsViewsLogic)
     const { responseLoading, response } = useValues(
         dataNodeLogic({
@@ -917,16 +919,24 @@ export function AccountsTable(): JSX.Element {
             expandable,
             dataTableRowsTransformer: sortedRowsTransformer,
             dataNodeLogicKey: ACCOUNTS_TABLE_DATA_NODE_KEY,
-            emptyStateHeading: 'There are no matching accounts for this query',
-            emptyStateDetail: 'Try adjusting the filters or refreshing',
+            emptyStateHeading: searchEmptyState?.emptyStateHeading ?? 'There are no matching accounts for this query',
+            emptyStateDetail: searchEmptyState?.emptyStateDetail ?? 'Try adjusting the filters or refreshing',
         }),
-        [contextColumns, columnWidths, hasAutoSizedColumns, expandable, sortedRowsTransformer]
+        [contextColumns, columnWidths, hasAutoSizedColumns, expandable, sortedRowsTransformer, searchEmptyState]
     )
     if ((responseLoading || !accountsQuerySource) && !response) {
         return <AccountsTableSkeleton />
     }
     return (
-        <div ref={tableRef} className="@container">
+        <div
+            ref={tableRef}
+            className={clsx(
+                '@container',
+                // Keep DataTable's empty message within the visible table width when columns overflow.
+                searchEmptyState &&
+                    '[&_[data-attr=insight-empty-state]]:sticky [&_[data-attr=insight-empty-state]]:left-0 [&_[data-attr=insight-empty-state]]:w-[100cqw] [&_[data-attr=insight-empty-state]]:max-w-full'
+            )}
+        >
             <DataTable
                 uniqueKey="customer-analytics-accounts-table"
                 query={accountsDataTableQuery}

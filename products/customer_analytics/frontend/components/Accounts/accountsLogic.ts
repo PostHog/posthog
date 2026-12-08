@@ -73,6 +73,7 @@ import { accountsOverviewTilesLogic, TileFilter } from './accountsOverviewTilesL
 import type { AccountsOverviewTile } from './accountsOverviewTilesLogic'
 import type { AccountFilter } from './accountsPropertyFilters'
 import { sortAccountRows } from './accountsSort'
+import { getAccountsTableSearchEmptyState } from './accountsTableEmptyState'
 import {
     AccountsTableQueryPlan,
     BuildAccountsTableQueryPlanInput,
@@ -294,6 +295,7 @@ export interface accountsLogicValues {
     savingCustomProperties: Record<string, true>
     savingRoles: Record<string, true>
     savingTags: Record<string, true>
+    searchEmptyState: ReturnType<typeof getAccountsTableSearchEmptyState>
     searchInput: string
     searchQuery: string
     serverSortOrder: AccountSortOrder
@@ -697,6 +699,9 @@ export interface accountsLogicMeta {
             awaitingSavedView: boolean,
             viewStateHydrated: boolean
         ) => AccountsTableQuery | null
+        searchEmptyState: (
+            accountsQuerySource: AccountsTableQuery | null
+        ) => ReturnType<typeof getAccountsTableSearchEmptyState>
         accountsDataTableQuery: (
             accountsTableQueryPlan: AccountsTableQueryPlan,
             accountsQuerySource: AccountsTableQuery | null
@@ -1222,6 +1227,11 @@ export const accountsLogic = kea<accountsLogicType>([
                 viewStateHydrated: boolean
             ): AccountsTableQuery | null =>
                 !awaitingSavedView && viewStateHydrated ? accountsTableQueryPlan.query : null,
+        ],
+        searchEmptyState: [
+            (s) => [s.accountsQuerySource],
+            (query: AccountsTableQuery | null): ReturnType<typeof getAccountsTableSearchEmptyState> =>
+                getAccountsTableSearchEmptyState(query),
         ],
         accountsDataTableQuery: [
             (s) => [s.accountsTableQueryPlan, s.accountsQuerySource],
