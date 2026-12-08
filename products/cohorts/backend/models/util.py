@@ -968,11 +968,13 @@ def hogql_cohort_subquery_sql(
     *,
     team: Team,
     bypass_warehouse_access_control: bool = False,
+    bypass_property_access_control: bool = False,
 ) -> tuple[str, HogQLContext]:
     from posthog.hogql_queries.hogql_cohort_query import HogQLCohortQuery
 
     executor = HogQLCohortQuery(cohort=cohort, team=team).get_query_executor(
-        bypass_warehouse_access_control=bypass_warehouse_access_control
+        bypass_warehouse_access_control=bypass_warehouse_access_control,
+        bypass_property_access_control=bypass_property_access_control,
     )
     sql, hogql_context = executor.generate_clickhouse_sql()
 
@@ -994,11 +996,13 @@ def _recalculate_cohortpeople_for_team_hogql(
         history.save(update_fields=["finished_at", "count", "error", "error_code"])
         return 0
     else:
-        # SECURITY-SENSITIVE: recalculation always executes without warehouse access control.
+        # SECURITY-SENSITIVE: recalculation always executes without warehouse or property access control.
         # It is internal maintenance of a team-owned definition with no acting user - access is
         # enforced when the filters are saved (CohortSerializer), and failing here would only
         # silently freeze the cohort's membership.
-        cohort_query, hogql_context = hogql_cohort_subquery_sql(cohort, team=team, bypass_warehouse_access_control=True)
+        cohort_query, hogql_context = hogql_cohort_subquery_sql(
+            cohort, team=team, bypass_warehouse_access_control=True, bypass_property_access_control=True
+        )
         cohort_params = hogql_context.values
 
     # Group the member IDs so that the number of rows the insert writes is the number of distinct people.
@@ -1260,6 +1264,24 @@ def get_all_cohort_dependencies(
     return cohorts
 
 
+def cohorts_evaluated_for_flags(
+    cohort: Cohort, seen_cohorts_cache: dict[int, CohortOrEmpty] | None = None
+) -> list[Cohort]:
+    """The cohort and the cohorts it includes whose criteria a feature flag that targets it evaluates.
+
+    A static cohort holds a materialised person list, so its stored criteria are inert, and neither they nor the
+    cohorts they include are evaluated. The flag engine's dependency extraction skips them the same way.
+    """
+    return [
+        each
+        for each in [
+            cohort,
+            *get_all_cohort_dependencies(cohort, seen_cohorts_cache=seen_cohorts_cache, stop_traversal_at_static=True),
+        ]
+        if not each.is_static
+    ]
+
+
 def get_all_cohort_dependents(cohort: Cohort, using_database: str = "default") -> list[Cohort]:
     """
     Get all cohorts that reference the given cohort, traversing the full dependent chain.
@@ -1407,8 +1429,10 @@ def build_static_cohort_filters_query(cohort: Cohort, *, team: Team) -> tuple[st
     # it's being populated for the first time, so we evaluate the criteria rather than reading the
     # (still-empty) static cohort table — HogQLCohortQuery builds from cohort.properties regardless of is_static.
     # SECURITY-SENSITIVE: background population of a saved, team-owned definition with no acting
-    # user - warehouse access is enforced when the definition is saved (CohortSerializer).
-    cohort_query, hogql_context = hogql_cohort_subquery_sql(cohort, team=team, bypass_warehouse_access_control=True)
+    # user - warehouse and property access are enforced when the definition is saved (CohortSerializer).
+    cohort_query, hogql_context = hogql_cohort_subquery_sql(
+        cohort, team=team, bypass_warehouse_access_control=True, bypass_property_access_control=True
+    )
 
     # Params live on hogql_context.values, which the consumer already spreads — pass {} to avoid spreading twice.
     return f"SELECT id AS actor_id FROM ({cohort_query})", {}, hogql_context

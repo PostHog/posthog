@@ -5,7 +5,7 @@ import { combineUrl, router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import type { ProductSetupProbe } from 'lib/components/ProductEmptyState/setupProbes'
-import { FEATURE_FLAGS, INSIGHT_VISUAL_ORDER } from 'lib/constants'
+import { AI_VISIBILITY_STAGE, FEATURE_FLAGS, INSIGHT_VISUAL_ORDER } from 'lib/constants'
 import { toParams } from 'lib/utils/url'
 import type { Params } from 'scenes/sceneTypes'
 import type { SurveysTabs } from 'scenes/surveys/surveysLogic'
@@ -689,6 +689,7 @@ export const productRedirects: Record<
         return urls.workflows()
     },
     '/messaging/broadcasts/:id': ({ id }) => urls.broadcast(id ?? ''),
+    '/workflows/library/templates': () => urls.workflows('library'),
 }
 
 /** This const is auto-generated, as is the whole file */
@@ -2606,6 +2607,7 @@ export const getTreeItemsNew = (): FileSystemImport[] => [
 
 /** This const is auto-generated, as is the whole file */
 export type ProductTreePath =
+    | 'AI visibility'
     | 'Application observability'
     | 'Apps'
     | 'Autoresearch'
@@ -2660,6 +2662,17 @@ export type ProductTreePath =
 
 /** This const is auto-generated, as is the whole file */
 export const getTreeItemsProducts = (): FileSystemImport[] => [
+    {
+        path: 'AI visibility',
+        intents: [ProductKey.WEB_ANALYTICS],
+        category: ProductItemCategory.ANALYTICS,
+        href: urls.webAnalyticsContentAutopilot(),
+        searchKeywords: ['aeo', 'llm citations', 'chatgpt', 'answer engine optimization'],
+        iconType: 'ai_visibility',
+        tags: [AI_VISIBILITY_STAGE],
+        flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
+        sceneKeys: [],
+    },
     {
         path: 'Application observability',
         intents: [ProductKey.TRACING],
@@ -3373,6 +3386,12 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             { name: 'My insights', href: urls.savedInsights(SavedInsightsTabs.Yours) },
             { name: 'Alerts', href: urls.alerts() },
             { name: 'Notifications', href: urls.savedInsights(SavedInsightsTabs.Notifications) },
+            {
+                name: 'Collections',
+                href: urls.analyticsSpaces(),
+                flag: FEATURE_FLAGS.TODAY_RAIL_NAV,
+                searchKeywords: ['spaces'],
+            },
         ],
         iconType: 'product_analytics',
         iconColor: ['var(--color-product-product-analytics-light)', 'var(--color-product-product-analytics-dark)'],
@@ -3631,11 +3650,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             { name: 'Page reports', href: urls.webAnalyticsPageReports() },
             { name: 'Live', href: urls.webAnalyticsLive() },
             { name: 'Installation health', href: urls.webAnalyticsHealth() },
-            {
-                name: 'AI visibility',
-                href: urls.webAnalyticsContentAutopilot(),
-                flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
-            },
             {
                 name: 'AI traffic',
                 href: urls.webAnalyticsPagePerformance(),

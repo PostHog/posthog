@@ -530,6 +530,7 @@ export interface NotificationSettings {
     organization_member_join_email_disabled?: Record<string, boolean>
     realtime_notifications_disabled?: Record<string, Record<string, boolean>>
     pipeline_notifications_disabled?: Record<string, boolean>
+    messaging_failures_disabled?: Record<string, boolean>
     task_comments_slack_dm?: boolean
 }
 
@@ -3922,6 +3923,7 @@ export interface Survey extends WithAccessControl {
             introScreenButtonText?: string
             submitButtonText?: string
             backButtonText?: string
+            skipButtonText?: string
         }
     > | null
 }
@@ -4005,6 +4007,7 @@ export interface SurveyAppearance {
     surveyPopupDelaySeconds?: number
     allowGoBack?: boolean
     backButtonText?: string
+    skipButtonText?: string
     // widget only
     widgetType?: SurveyWidgetType
     widgetSelector?: string
@@ -6021,6 +6024,7 @@ export enum ActivityScope {
     RECOMMENDATION_RESOLUTION = 'RecommendationResolution',
     SANDBOX_ENVIRONMENT = 'SandboxEnvironment',
     SANDBOX_CUSTOM_IMAGE = 'SandboxCustomImage',
+    AUTORESEARCH_PROJECT_SETTINGS = 'AutoresearchProjectSettings',
 }
 
 export type CommentType = {
@@ -6582,6 +6586,7 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
      * and other filters run in the pipeline; `[]` means all filters run in the pipeline.
      */
     row_filter_columns?: readonly RowFilterColumnApi[] | null
+    resync_history_limit_days?: ExternalDataSchemaApi['resync_history_limit_days']
     /** User-managed vendor API version override; null syncs on the source's pinned version */
     api_version?: string | null
     /** Set when this schema's version override is deprecated by the vendor */

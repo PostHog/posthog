@@ -99,6 +99,44 @@ class TestFanOut:
             f"{DEEPGRAM_BASE_URL}/projects/p2/members",
         ]
 
+    def test_purchases_requests_max_limit_and_unwraps_orders(self) -> None:
+        result = _driver().run(
+            "purchases",
+            [
+                _response({"projects": [{"project_id": "p1"}, {"project_id": "p2"}]}),
+                _response(
+                    {
+                        "orders": [
+                            {
+                                "order_id": "o1",
+                                "created": "2026-01-15T10:00:00Z",
+                                "expiration": "2027-01-15T10:00:00Z",
+                                "amount": "500.00",
+                                "units": "usd",
+                                "order_type": "manual",
+                            }
+                        ]
+                    }
+                ),
+                _response({"orders": []}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.params("limit") == [None, "1000", "1000"]
+        assert result.paths == ["/v1/projects", "/v1/projects/p1/purchases", "/v1/projects/p2/purchases"]
+        assert result.rows == [
+            {
+                "project_id": "p1",
+                "order_id": "o1",
+                "created": "2026-01-15T10:00:00Z",
+                "expiration": "2027-01-15T10:00:00Z",
+                "amount": "500.00",
+                "units": "usd",
+                "order_type": "manual",
+            }
+        ]
+
 
 class TestRequestsPagination:
     def test_checkpoint_advances_page_after_yield(self) -> None:

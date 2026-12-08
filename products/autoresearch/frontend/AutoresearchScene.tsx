@@ -19,6 +19,7 @@ import { autoresearchLogic } from './autoresearchLogic'
 import { AutoresearchModelCard } from './AutoresearchModelCard'
 import { autoresearchEmptyState } from './emptyState/autoresearchEmptyState'
 import { MODEL_LIST_SORT_OPTIONS } from './modelList'
+import { TrainingBudgetCard } from './TrainingBudgetCard'
 
 export const scene: SceneExport = {
     component: AutoresearchScene,
@@ -82,6 +83,7 @@ export function AutoresearchScene(): JSX.Element {
                     Couldn't load your models. Try again, and if it keeps happening contact support.
                 </LemonBanner>
             )}
+            <TrainingBudgetCard />
             {!(pipelinesLoadFailed && pipelines.length === 0) && (
                 <div className="@container flex flex-col gap-4">
                     {pipelines.length > 0 && (

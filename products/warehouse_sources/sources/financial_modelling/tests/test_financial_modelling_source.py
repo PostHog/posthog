@@ -51,6 +51,13 @@ class TestGetSchemas:
             ("market_capitalization", False),
             ("historical_market_capitalization", True),
             ("institutional_positions_summary", False),
+            ("insider_trades", False),
+            ("insider_trade_statistics", False),
+            ("revenue_product_segmentation", False),
+            ("revenue_geographic_segmentation", False),
+            ("analyst_estimates", False),
+            ("price_target_consensus", False),
+            ("quotes", False),
         ]
     )
     def test_incremental_support_matches_date_window(self, endpoint: str, expected_incremental: bool) -> None:

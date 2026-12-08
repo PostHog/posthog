@@ -64,20 +64,20 @@ fn evaluation_corpora_have_unique_ids_and_the_pinned_families() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            family("v2_boolean_evaluation", "ordering", 18),
+            family("v2_boolean_evaluation", "ordering", 15),
             family("v2_boolean_evaluation", "properties", 67),
             family("v2_boolean_evaluation", "context", 8),
             family("v2_boolean_evaluation", "errors", 6),
             family("v2_boolean_evaluation", "hashing", 21),
             family("v2_boolean_evaluation", "white_box", 10),
             family("v2_boolean_evaluation", "eligibility", 3),
-            family("v2_boolean_evaluation", "parser", 9),
+            family("v2_boolean_evaluation", "parser", 14),
             family("v2_value_evaluation", "ordering", 27),
             family("v2_value_evaluation", "values", 11),
             family("v2_value_evaluation", "parser", 11),
             family("v2_experiment_evaluation", "ordering", 20),
             family("v2_experiment_evaluation", "assignment", 21),
-            family("v2_experiment_evaluation", "values", 9),
+            family("v2_experiment_evaluation", "values", 8),
             family("v2_experiment_evaluation", "white_box", 10),
             family("v2_experiment_evaluation", "parser", 13),
         ])
@@ -173,7 +173,7 @@ fn parsed_configs_match_every_core_case_without_mutating_cached_inputs() {
         }
         executed += 1;
     }
-    assert_eq!((executed, rejected), (120 + 38 + 50, 9 + 11 + 13));
+    assert_eq!((executed, rejected), (117 + 38 + 49, 14 + 11 + 13));
 }
 
 fn assert_experiment_hash_evidence(
@@ -678,5 +678,5 @@ async fn corpus_cases_project_through_the_matcher_and_the_legacy_formats() {
         }
         projected += 1;
     }
-    assert_eq!((projected, direct, skipped), (121 + 49 + 63, 8, 13 + 10));
+    assert_eq!((projected, direct, skipped), (123 + 49 + 62, 8, 13 + 10));
 }

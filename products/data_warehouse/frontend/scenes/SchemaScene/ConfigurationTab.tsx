@@ -47,6 +47,10 @@ import {
 import { confirmPendingSelfManagedSync } from 'products/data_warehouse/frontend/shared/confirmPendingSelfManagedSync'
 import { isFileUploadSource } from 'products/data_warehouse/frontend/shared/fileUploadSources'
 import {
+    confirmResyncHistoryLimit,
+    resyncHistoryLimitNote,
+} from 'products/data_warehouse/frontend/shared/resyncHistoryLimit'
+import {
     IncrementalSyncBlockedMessageMap,
     StatusTagSetting,
     SyncFrequencyLabelMap,
@@ -839,6 +843,7 @@ function ApiVersionSection({
                         previous API version. Vendors can rename or remove fields between versions, so future syncs may
                         not line up with the existing rows. A full resync is recommended.
                     </p>
+                    {resyncHistoryLimitNote([schema]) && <p>{resyncHistoryLimitNote([schema])}</p>}
                     {isRunning && <p>The sync currently running will be canceled when you save.</p>}
                 </div>
             ),
@@ -1047,6 +1052,7 @@ function ColumnsAndRowFiltersSection({
                             or unmasked in place. A masked column no longer matches the same values in tables where it
                             isn't masked.
                         </span>
+                        {resyncHistoryLimitNote([schema]) && <span>{resyncHistoryLimitNote([schema])}</span>}
                         {isRunning && syncType !== 'cdc' && (
                             <span>The sync currently running will be canceled when you save.</span>
                         )}
@@ -1110,6 +1116,7 @@ function ColumnsAndRowFiltersSection({
                         <code>{syncType}</code> table. Existing rows will be backfilled with <code>NULL</code> for the
                         new column(s) unless you full-resync the table.
                     </span>
+                    {resyncHistoryLimitNote([schema]) && <span>{resyncHistoryLimitNote([schema])}</span>}
                     {added.length <= 6 && (
                         <span className="text-xs text-muted">Added: {added.map((c) => `"${c}"`).join(', ')}</span>
                     )}
@@ -1715,7 +1722,7 @@ function DangerZoneSection({
                                     <LemonButton
                                         type="secondary"
                                         status="danger"
-                                        onClick={() => resyncSchema(schema)}
+                                        onClick={() => confirmResyncHistoryLimit(schema, () => resyncSchema(schema))}
                                         loading={resyncingSchema}
                                         disabledReason={disabledReason}
                                     >

@@ -4,7 +4,7 @@ import uuid
 import base64
 import asyncio
 import hashlib
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -16,7 +16,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import connection
+from django.db import connection, transaction
 from django.http import StreamingHttpResponse
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -24,6 +24,7 @@ from django.utils import timezone as django_timezone
 from django.utils.html import escape
 
 import jwt
+import psycopg
 import responses
 import posthoganalytics
 from parameterized import parameterized
@@ -33,10 +34,12 @@ from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.test import APIClient
 from rest_framework.views import APIView
+from structlog.testing import capture_logs
 from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.constants import AvailableFeature
+from posthog.dbrouter import ReplicaRouter
 from posthog.models import Integration, Organization, OrganizationMembership, PersonalAPIKey, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken
@@ -122,7 +125,6 @@ from products.tasks.backend.logic.stream.redis_stream import (
 )
 from products.tasks.backend.models import (
     ENDED_BY_STALE_SWEEP_STATE_KEY,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
     Channel,
     ChannelMembership,
     SandboxCustomImage,
@@ -148,6 +150,7 @@ from products.tasks.backend.presentation.serializers import (
 )
 from products.tasks.backend.presentation.views import api as views_api
 from products.tasks.backend.redis import get_tasks_cache, get_tasks_stream_redis_sync
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.utils import get_cached_github_user_token
 
 from ee.billing.quota_limiting import QuotaResource
@@ -333,7 +336,7 @@ class BaseTaskAPITest(TestCase):
         self.mock_feature_flag = self.feature_flag_patcher.start()
 
         def check_flag(flag_name, *_args, **_kwargs):
-            if flag_name in {"tasks", "pi-harness", "tasks-mcp-agent-run-start"}:
+            if flag_name in {"tasks", "tasks-mcp-agent-run-start"}:
                 return enabled
             return False
 
@@ -2377,30 +2380,38 @@ class TestTaskAPI(BaseTaskAPITest):
             assert response.status_code == status.HTTP_200_OK, response.json()
             assert TaskRun.objects.get(task=task).artifacts == [artifact]
         else:
-            failure_path = (
-                "posthog.storage.object_storage.tag"
-                if failure in ("retention", "partial_retention")
-                else "products.tasks.backend.facade.api._save_artifact_manifest"
-            )
-            with (
-                patch(
-                    failure_path,
-                    side_effect=[None, RuntimeError("Attachment setup failed")]
+
+            def reject_manifest_write(
+                execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+            ) -> object:
+                if failure == "manifest" and sql.startswith('UPDATE "posthog_task_run" SET "artifacts"'):
+                    return execute("SELECT 1 / 0", [], many, context)
+                return execute(sql, params, many, context)
+
+            if failure in ("retention", "partial_retention"):
+                tag.side_effect = (
+                    [None, RuntimeError("Attachment setup failed")]
                     if failure == "partial_retention"
-                    else RuntimeError("Attachment setup failed"),
-                ),
+                    else RuntimeError("Attachment setup failed")
+                )
+            with (
+                connection.execute_wrapper(reject_manifest_write),
                 self.captureOnCommitCallbacks(execute=True),
             ):
                 response = self.client.post(url, payload, format="json")
             assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-            assert not TaskRun.objects.filter(task=task).exists()
+            failed_run = TaskRun.objects.get(task=task)
+            assert failed_run.status == TaskRun.Status.FAILED
+            assert failed_run.state["pending_artifact_retention"] is True
             assert not TaskWorkflowDispatch.objects.for_team(self.team.id).filter(task_run__task=task).exists()
             assert get_task_staged_artifacts(task, ["artifact-123"]) == ([artifact], [])
 
+            tag.side_effect = None
             with self.captureOnCommitCallbacks(execute=True):
                 response = self.client.post(url, payload, format="json")
             assert response.status_code == status.HTTP_200_OK, response.json()
-            assert TaskRun.objects.filter(task=task).count() == 1
+            assert TaskRun.objects.filter(task=task).count() == 2
+            assert TaskRun.objects.filter(task=task, status=TaskRun.Status.NOT_STARTED).count() == 1
 
     @time_machine.travel("2026-09-18T12:00:00Z", tick=False)
     @patch("products.tasks.backend.facade.api._idling_warm_run_for_task")
@@ -3778,6 +3789,8 @@ class TestTaskAPI(BaseTaskAPITest):
         [
             # a live implementation claims the report's one slot, and the message says it is live
             ("created_never_run", [], False, status.HTTP_429_TOO_MANY_REQUESTS, "already in progress"),
+            # a first run that never started stops holding the slot once its grace period ends
+            ("created_never_run_past_grace", [], False, status.HTTP_201_CREATED, None, timedelta(minutes=3)),
             (
                 "run_in_progress",
                 [("in_progress", None)],
@@ -3810,12 +3823,13 @@ class TestTaskAPI(BaseTaskAPITest):
         ]
     )
     def test_second_implementation_task_per_report_gated_on_prior_state(
-        self, _name, run_specs, prior_deleted, expected_status, expected_detail
+        self, _name, run_specs, prior_deleted, expected_status, expected_detail, prior_age=timedelta(0)
     ):
         from products.signals.backend.models import SignalReport
 
         report = SignalReport.objects.create(team=self.team)
-        self._create_implementation_task_with_runs(report, run_specs, deleted=prior_deleted)
+        prior = self._create_implementation_task_with_runs(report, run_specs, deleted=prior_deleted)
+        Task.objects.filter(id=prior.id).update(created_at=django_timezone.now() - prior_age)
 
         response = self._post_signal_report_task(report.id, "implementation")
 
@@ -4503,17 +4517,6 @@ class TestTaskAPI(BaseTaskAPITest):
         self.assertEqual(response.json()["attr"], field)
         mock_workflow.assert_not_called()
 
-    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
-    def test_run_endpoint_rejects_pi_task_when_disabled(self, mock_workflow):
-        task = self.create_task(runtime=Task.Runtime.PI)
-        self.set_tasks_feature_flag(False)
-
-        response = self.client.post(f"/api/projects/@current/tasks/{task.id}/run/")
-
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(response.json()["error"], "Pi cloud runtime is disabled")
-        mock_workflow.assert_not_called()
-
     @parameterized.expand(
         [
             ("run_source_omitted", None, "full"),
@@ -4618,6 +4621,401 @@ class TestTaskAPI(BaseTaskAPITest):
         self.assertEqual(response.json()["run_error"], "Failed to start task workflow.")
         self.assertIsNotNone(response.json()["latest_run"])
 
+    @parameterized.expand(
+        [(Task.Runtime.ACP, False), (Task.Runtime.ACP, True), (Task.Runtime.PI, False), (Task.Runtime.PI, True)]
+    )
+    @patch(
+        "products.tasks.backend.temporal.client.execute_task_processing_workflow",
+        side_effect=AssertionError("Unexpected workflow dispatch"),
+    )
+    def test_run_endpoint_rejects_scoped_api_resume(
+        self, runtime: Task.Runtime, rejected_successor: bool, _dispatch: MagicMock
+    ) -> None:
+        task = self.create_task(runtime=runtime)
+        session = TaskSession.create_for_task(task) if runtime == "pi" else None
+        previous = TaskRun.objects.create(
+            task=task,
+            team=self.team,
+            status=TaskRun.Status.COMPLETED,
+            github_api_read_access={"repositories": []},
+            active_task_session=session,
+            state={"github_read_access": True},
+        )
+        if rejected_successor:
+            previous = TaskRun.objects.create(
+                task=task,
+                team=self.team,
+                status=TaskRun.Status.FAILED,
+                active_task_session=session,
+                state={"resume_from_run_id": str(previous.id)} if runtime == "acp" else {},
+            )
+        count = task.runs.count()
+        response = self.client.post(
+            f"/api/projects/@current/tasks/{task.id}/run/",
+            {"resume_from_run_id": str(previous.id)},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "resume_from_run_id"
+        assert "cannot be resumed" in response.json()["detail"]
+        assert task.runs.count() == count
+
+    @parameterized.expand(
+        [
+            ("unscoped", True),
+            ("scoped", False),
+            ("missing_parent", False),
+            ("invalid_parent", False),
+            ("cycle", False),
+            ("unrelated_scoped", True),
+            ("shared_session", True),
+            ("session_bridge", False),
+            ("foreign_parent", False),
+        ]
+    )
+    def test_github_api_resume_checks_long_histories_with_bounded_queries(self, case: str, allowed: bool) -> None:
+        task = self.create_task()
+        runs: list[TaskRun] = []
+        for index in range(101):
+            runs.append(
+                TaskRun(
+                    task=task,
+                    team=self.team,
+                    status=TaskRun.Status.COMPLETED,
+                    state={"resume_from_run_id": str(runs[-1].id)} if runs else {},
+                    github_api_read_access={"repositories": []} if case == "scoped" and index == 0 else None,
+                )
+            )
+        if case in ("missing_parent", "invalid_parent", "cycle"):
+            runs[0].state = {
+                "resume_from_run_id": {
+                    "missing_parent": str(uuid.uuid4()),
+                    "invalid_parent": "invalid",
+                    "cycle": str(runs[-1].id),
+                }[case]
+            }
+        TaskRun.objects.bulk_create(runs)
+        if case == "unrelated_scoped":
+            TaskRun.objects.create(task=task, team=self.team, github_api_read_access={"repositories": []})
+        if case in ("shared_session", "session_bridge"):
+            session = TaskSession.create_for_task(task)
+            task.runs.update(active_task_session=session)
+            if case == "session_bridge":
+                scoped = TaskRun.objects.create(task=task, team=self.team, github_api_read_access={"repositories": []})
+                TaskRun.objects.create(
+                    task=task,
+                    team=self.team,
+                    active_task_session=session,
+                    state={"resume_from_run_id": str(scoped.id)},
+                )
+        if case == "foreign_parent":
+            foreign = TaskRun.objects.create(task=self.create_task(), team=self.team)
+            runs[0].state = {"resume_from_run_id": str(foreign.id)}
+            runs[0].save(update_fields=["state"])
+        with self.assertNumQueries(7):
+            assert runs[-1].supports_github_api_resume() is allowed
+        if allowed:
+            successor = task.create_run(extra_state={"resume_from_run_id": str(runs[-1].id)})
+            assert successor.supports_github_api_resume()
+
+    @parameterized.expand(
+        [
+            ("canonical", True),
+            ("hex", True),
+            ("urn", True),
+            ("braces", True),
+            ("null", True),
+            ("oversized", False),
+            ("boolean", False),
+            ("number", False),
+            ("list", False),
+            ("object", False),
+            ("empty", False),
+        ]
+    )
+    def test_github_api_resume_validates_uuid_parent_representations(self, representation: str, allowed: bool) -> None:
+        task = self.create_task()
+        parent = TaskRun.objects.create(task=task, team=self.team)
+        parent_id: object = {
+            "canonical": str(parent.id),
+            "hex": parent.id.hex,
+            "urn": parent.id.urn,
+            "braces": "{" + str(parent.id) + "}",
+            "null": None,
+            "oversized": "{" * 128 + str(parent.id) + "}" * 128,
+            "boolean": False,
+            "number": 0,
+            "list": [],
+            "object": {},
+            "empty": "",
+        }[representation]
+        run = TaskRun.objects.create(task=task, team=self.team, state={"resume_from_run_id": parent_id})
+        assert run.supports_github_api_resume() is allowed
+
+    def test_github_api_resume_uses_the_writer_for_uncommitted_session_members(self) -> None:
+        task = self.create_task(runtime=Task.Runtime.PI)
+        source = self._github_api_resume_history(task, 1)[0]
+        with (
+            transaction.atomic(),
+            override_settings(DATABASE_ROUTERS=[ReplicaRouter(opt_in={"TaskRun"})]),
+        ):
+            successor = TaskRun.objects.create(
+                task=task, team=self.team, active_task_session_id=source.active_task_session_id
+            )
+            assert successor.supports_github_api_resume()
+            TaskRun.objects.filter(id=source.id).update(github_api_read_access={"repositories": []})
+            assert not successor.supports_github_api_resume()
+
+    @parameterized.expand([("chain", 3, True), ("chain", 4, False), ("session", 3, True), ("session", 4, False)])
+    def test_github_api_resume_bounds_the_reachable_history(self, shape: str, count: int, allowed: bool) -> None:
+        task = self.create_task()
+        session = TaskSession.create_for_task(task) if shape == "session" else None
+        runs: list[TaskRun] = []
+        for _ in range(count):
+            runs.append(
+                TaskRun(
+                    task=task,
+                    team=self.team,
+                    active_task_session=session,
+                    state={"resume_from_run_id": str(runs[-1].id)} if runs and shape == "chain" else {},
+                )
+            )
+        TaskRun.objects.bulk_create(runs)
+        TaskRun.objects.bulk_create(
+            [TaskRun(task=task, team=self.team, github_api_read_access={"repositories": []}) for _ in range(10)]
+        )
+        with patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", 3):
+            assert runs[-1].supports_github_api_resume() is allowed
+
+    @parameterized.expand([(1,), (2,)])
+    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
+    def test_github_api_resume_timeout_can_be_retried(self, delayed_check: int, mock_workflow: MagicMock) -> None:
+        task = self.create_task()
+        run = TaskRun.objects.create(task=task, team=self.team, status=TaskRun.Status.COMPLETED)
+        checks = 0
+
+        def delayed_query(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+        ) -> object:
+            nonlocal checks
+            if sql.lstrip().startswith("WITH RECURSIVE"):
+                checks += 1
+                if checks == delayed_check:
+                    return execute("SELECT pg_sleep(%s)", [0.1], many, context)
+            return execute(sql, params, many, context)
+
+        endpoint = f"/api/projects/@current/tasks/{task.id}/run/"
+        payload = {"resume_from_run_id": str(run.id)}
+        with (
+            connection.execute_wrapper(delayed_query),
+            patch("products.tasks.backend.github_api_resume.RESUME_HISTORY_TIMEOUT_MS", 10),
+        ):
+            response = self.client.post(endpoint, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.json(), {"error": "Couldn't check run history. Try again."})
+        self.assertEqual(response["Retry-After"], "1")
+        self.assertEqual(task.runs.count(), 1)
+        mock_workflow.assert_not_called()
+        response = self.client.post(endpoint, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(task.runs.count(), 2)
+
+    def _github_api_resume_history(self, task: Task, count: int) -> list[TaskRun]:
+        session = TaskSession.create_for_task(task) if task.runtime == Task.Runtime.PI else None
+        runs: list[TaskRun] = []
+        for _ in range(count):
+            runs.append(
+                TaskRun(
+                    task=task,
+                    team=self.team,
+                    status=TaskRun.Status.COMPLETED,
+                    active_task_session=session,
+                    state={"resume_from_run_id": str(runs[-1].id)} if runs and session is None else {},
+                )
+            )
+        TaskRun.objects.bulk_create(runs)
+        return runs
+
+    @parameterized.expand([("session",), ("personal_key",), ("other_project",)])
+    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
+    def test_github_api_resume_contention_can_be_retried(self, auth: str, _dispatch: MagicMock) -> None:
+        task = self.create_task()
+        source = self._github_api_resume_history(task, 1)[0]
+        if auth == "personal_key":
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=self.user, label="resume", secure_value=hash_key_value(key), scopes=["task:read", "task:write"]
+            )
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
+        endpoint = f"/api/projects/{self.team.id}/tasks/{task.id}/run/"
+        payload = {"resume_from_run_id": str(source.id)}
+        with psycopg.connect(**connection.get_connection_params()) as blocker:
+            blocker.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                [f"tasks-resume-history:{self.team.id + (auth == 'other_project')}"],
+            )
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.post(endpoint, payload, format="json")
+            if auth == "other_project":
+                assert response.status_code == status.HTTP_200_OK
+                assert task.runs.count() == 2
+                return
+            assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+            assert response["Retry-After"] == "1"
+            assert task.runs.count() == 1
+            assert not any("WITH RECURSIVE" in query["sql"] for query in queries)
+        response = self.client.post(endpoint, payload, format="json")
+        assert response.status_code == status.HTTP_200_OK
+        assert task.runs.count() == 2
+
+    @parameterized.expand([(Task.Runtime.ACP, 2), (Task.Runtime.ACP, 3), (Task.Runtime.PI, 2), (Task.Runtime.PI, 3)])
+    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
+    def test_github_api_resume_reserves_the_successor(
+        self, runtime: Task.Runtime, count: int, _dispatch: MagicMock
+    ) -> None:
+        task = self.create_task(runtime=runtime)
+        source = self._github_api_resume_history(task, count)[-1]
+        with patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", 3):
+            response = self.client.post(
+                f"/api/projects/@current/tasks/{task.id}/run/",
+                {"resume_from_run_id": str(source.id)},
+                format="json",
+            )
+            allowed = count < 3
+            assert response.status_code == (status.HTTP_200_OK if allowed else status.HTTP_400_BAD_REQUEST)
+            assert task.runs.count() == count + allowed
+            assert source.supports_github_api_resume()
+            if allowed:
+                successor = TaskRun.objects.get(id=response.json()["run"]["id"])
+                assert successor.supports_github_api_resume()
+
+    @parameterized.expand([(Task.Runtime.ACP, False), (Task.Runtime.ACP, True), (Task.Runtime.PI, False)])
+    @time_machine.travel("2026-09-18T12:00:00Z", tick=False)
+    def test_github_api_resume_refusal_preserves_staged_retention(self, runtime: Task.Runtime, scheduled: bool) -> None:
+        task = self.create_task(runtime=runtime)
+        source = self._github_api_resume_history(task, 3)[-1]
+        artifact = build_task_artifact_entry(
+            artifact_id="resume-attachment",
+            name="spec.txt",
+            artifact_type="user_attachment",
+            source="user_attachment",
+            size=32,
+            content_type="text/plain",
+            storage_path=f"tasks/artifacts/team_{self.team.id}/task_{task.id}/staged/resume-attachment/spec.txt",
+        )
+        cache_task_staged_artifact(task, artifact)
+        tags = {artifact["storage_path"]: {"ttl_days": "1", "team_id": str(self.team.id)}}
+        payload: dict[str, Any] = {
+            "resume_from_run_id": str(source.id),
+            "pending_user_artifact_ids": ["resume-attachment"],
+        }
+        if scheduled:
+            payload["scheduled_at"] = "2026-09-19T12:00:00Z"
+        with (
+            patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", 3),
+            patch.object(object_storage, "tag", side_effect=lambda path, value: tags.update({path: value})),
+            patch.object(object_storage, "head_object_strict", return_value={"LastModified": django_timezone.now()}),
+        ):
+            response = self.client.post(f"/api/projects/@current/tasks/{task.id}/run/", payload, format="json")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "resume_from_run_id"
+        assert task.runs.count() == 3
+        assert tags[artifact["storage_path"]]["ttl_days"] == "1"
+        assert get_task_staged_artifacts(task, ["resume-attachment"]) == ([artifact], [])
+
+    @parameterized.expand([("growth", False), ("growth", True), ("timeout", True)])
+    @time_machine.travel("2026-09-18T12:00:00Z", tick=False)
+    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
+    def test_github_api_resume_rolls_back_a_session_that_grows_after_admission(
+        self, failure: str, scheduled: bool, _dispatch: MagicMock
+    ) -> None:
+        task = self.create_task(runtime=Task.Runtime.ACP if scheduled else Task.Runtime.PI)
+        source = self._github_api_resume_history(task, 2)[-1]
+        grew = False
+        artifact = build_task_artifact_entry(
+            artifact_id="resume-attachment",
+            name="spec.txt",
+            artifact_type="user_attachment",
+            source="user_attachment",
+            size=32,
+            content_type="text/plain",
+            storage_path=f"tasks/artifacts/team_{self.team.id}/task_{task.id}/staged/resume-attachment/spec.txt",
+        )
+        cache_task_staged_artifact(task, artifact)
+        tags = {artifact["storage_path"]: {"ttl_days": "1", "team_id": str(self.team.id)}}
+
+        def grow_after_check(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+        ) -> object:
+            nonlocal grew
+            if sql.lstrip().startswith("WITH RECURSIVE") and grew and failure == "timeout":
+                return execute("SELECT pg_sleep(%s)", [0.1], many, context)
+            result = execute(sql, params, many, context)
+            if sql.lstrip().startswith("WITH RECURSIVE") and not grew:
+                grew = True
+                added = TaskRun.objects.create(
+                    task=task,
+                    team=self.team,
+                    status=TaskRun.Status.COMPLETED,
+                    active_task_session_id=source.active_task_session_id,
+                    state=source.state if scheduled else {},
+                )
+                if scheduled:
+                    TaskRun.update_state_atomic(source.id, updates={"resume_from_run_id": str(added.id)})
+            return result
+
+        with (
+            patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", 3),
+            patch("products.tasks.backend.github_api_resume.RESUME_HISTORY_TIMEOUT_MS", 10),
+            connection.execute_wrapper(grow_after_check),
+            patch.object(object_storage, "tag", side_effect=lambda path, value: tags.update({path: value})),
+            patch.object(object_storage, "head_object_strict", return_value={"LastModified": django_timezone.now()}),
+        ):
+            response = self.client.post(
+                f"/api/projects/@current/tasks/{task.id}/run/",
+                {
+                    "resume_from_run_id": str(source.id),
+                    **({"scheduled_at": "2026-09-19T12:00:00Z"} if scheduled else {}),
+                    "pending_user_artifact_ids": ["resume-attachment"],
+                },
+                format="json",
+            )
+            assert response.status_code == (
+                status.HTTP_503_SERVICE_UNAVAILABLE if failure == "timeout" else status.HTTP_400_BAD_REQUEST
+            )
+            assert task.runs.count() == 3
+            assert not task.runs.exclude(status=TaskRun.Status.COMPLETED).exists()
+            assert tags[artifact["storage_path"]]["ttl_days"] == "1"
+            assert get_task_staged_artifacts(task, ["resume-attachment"]) == ([artifact], [])
+
+    @parameterized.expand([(1, 2), (1, 1), (2, 1)])
+    @patch("products.tasks.backend.presentation.views.api.TaskViewSet._warm_enabled", return_value=True)
+    @patch("products.tasks.backend.facade.api._resolve_cloud_pr_authorship_mode", return_value=(None, None))
+    @patch("products.tasks.backend.logic.services.warm.is_team_limited", return_value=False)
+    @patch("products.tasks.backend.logic.services.warm.execute_task_processing_workflow")
+    def test_github_api_resume_warm_history_limit_returns_empty(
+        self,
+        count: int,
+        limit: int,
+        _dispatch: MagicMock,
+        _limited: MagicMock,
+        _authorship: MagicMock,
+        _enabled: MagicMock,
+    ) -> None:
+        task = self.create_task()
+        source = self._github_api_resume_history(task, count)[-1]
+        with patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", limit):
+            response = self.client.post(
+                f"/api/projects/@current/tasks/{task.id}/warm/",
+                {"resume_from_run_id": str(source.id)},
+                format="json",
+            )
+        assert response.status_code == status.HTTP_200_OK
+        assert task.runs.count() == count + (count < limit)
+        if count >= limit:
+            assert response.content == b""
+
     @parameterized.expand([({"pr_base_branch": "main"},), ({"pr_base_branch": None},), ({},)])
     @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
     def test_run_endpoint_rejects_different_resume_branch(self, base_state, mock_workflow):
@@ -4625,13 +5023,21 @@ class TestTaskAPI(BaseTaskAPITest):
         previous_run = TaskRun.objects.create(
             task=task, team=self.team, status=TaskRun.Status.COMPLETED, state=base_state
         )
-        response = self.client.post(
-            f"/api/projects/@current/tasks/{task.id}/run/",
-            {"resume_from_run_id": str(previous_run.id), "branch": "other"},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(task.runs.count(), 1)
+        with psycopg.connect(**connection.get_connection_params()) as blocker:
+            blocker.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                [f"tasks-resume-history:{self.team.id}"],
+            )
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.post(
+                    f"/api/projects/@current/tasks/{task.id}/run/",
+                    {"resume_from_run_id": str(previous_run.id), "branch": "other"},
+                    format="json",
+                )
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(task.runs.count(), 1)
+            assert not any("WITH RECURSIVE" in query["sql"] for query in queries)
+            assert not any("pg_try_advisory_xact_lock" in query["sql"] for query in queries)
         mock_workflow.assert_not_called()
 
     @parameterized.expand(
@@ -4961,8 +5367,10 @@ class TestTaskAPI(BaseTaskAPITest):
             patch(
                 "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
                 return_value=(
-                    GatewayModel(id="claude-opus-4-8", owned_by="anthropic", context_window=200_000),
-                    GatewayModel(id="gpt-5.5", owned_by="openai", context_window=400_000),
+                    GatewayModel(
+                        id="claude-opus-4-8", owned_by="anthropic", context_window=200_000, family="claude-opus"
+                    ),
+                    GatewayModel(id="gpt-5.5", owned_by="openai", context_window=400_000, family="gpt"),
                 ),
             ),
             patch(f"{lookup}.prompt_model_switch_enabled", return_value=True),
@@ -6120,11 +6528,11 @@ class TestTaskAPI(BaseTaskAPITest):
             ("gpt_5_6_sol_max", "codex", "gpt-5.6-sol", "max", "openai"),
             ("gpt_5_6_luna_xhigh", "codex", "gpt-5.6-luna", "xhigh", "openai"),
             ("gpt_5_6_luna_max", "codex", "gpt-5.6-luna", "max", "openai"),
-            ("glm_5_2_high", "claude", "@cf/zai-org/glm-5.2", "high", "anthropic"),
-            ("glm_5_2_max", "claude", "@cf/zai-org/glm-5.2", "max", "anthropic"),
+            ("glm_5_3_high", "claude", "zai-org/glm-5.3", "high", "anthropic"),
+            ("glm_5_3_max", "claude", "zai-org/glm-5.3", "max", "anthropic"),
         ]
     )
-    # GLM 5.2 is gated, and this case is about the metadata a run persists rather than about
+    # GLM is gated, and this case is about the metadata a run persists rather than about
     # entitlement, so the flag is granted here and gating is covered in `test_feature_flags`.
     @patch(
         "products.tasks.backend.feature_flags.posthoganalytics.feature_enabled",
@@ -6426,8 +6834,8 @@ class TestTaskAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
-            ("gpt_5_4_xhigh", "gpt-5.4", "xhigh", "low, medium, high"),
-            ("gpt_5_4_max", "gpt-5.4", "max", "low, medium, high"),
+            ("gpt_5_xhigh", "gpt-5", "xhigh", "low, medium, high"),
+            ("gpt_5_4_max", "gpt-5.4", "max", "low, medium, high, xhigh"),
             ("gpt_5_5_max", "gpt-5.5", "max", "low, medium, high, xhigh"),
         ]
     )
@@ -6462,7 +6870,7 @@ class TestTaskAPI(BaseTaskAPITest):
     @parameterized.expand(
         [
             ("unknown_model", "claude-sonnet-4-5", "high", "none"),
-            ("glm_medium", "@cf/zai-org/glm-5.2", "medium", "high, max"),
+            ("glm_medium", "zai-org/glm-5.3", "medium", "low, high, max"),
         ]
     )
     @patch("products.tasks.backend.presentation.serializers.posthoganalytics.capture")
@@ -6586,10 +6994,10 @@ class TestTaskAPI(BaseTaskAPITest):
     def test_run_endpoint_rejects_unsupported_claude_sonnet_4_6_reasoning_effort(
         self, reasoning_effort, mock_workflow, mock_capture
     ):
-        # claude-sonnet-4-6 supports low/medium/high but not xhigh/ultracode (claude-sonnet-5
-        # accepts the full set, ReviewHog pins its xhigh) - this pins the "Supported values:
-        # <non-empty list>" message and confirms the rejection capture also fires for a model
-        # with some supported efforts.
+        # claude-sonnet-4-6 lists low/medium/high/max but not xhigh, so it gets no ultracode either
+        # (claude-sonnet-5 accepts the full set, ReviewHog pins its xhigh). This pins the "Supported
+        # values: <non-empty list>" message and confirms the rejection capture also fires for a
+        # model with some supported efforts.
         task = self.create_task()
 
         response = self.client.post(
@@ -6608,7 +7016,7 @@ class TestTaskAPI(BaseTaskAPITest):
             "code": "invalid_input",
             "detail": (
                 f"Reasoning effort '{reasoning_effort}' is not supported for runtime_adapter 'claude' "
-                "and model 'claude-sonnet-4-6'. Supported values: low, medium, high."
+                "and model 'claude-sonnet-4-6'. Supported values: low, medium, high, max."
             ),
             "attr": "reasoning_effort",
         }
@@ -6624,7 +7032,7 @@ class TestTaskAPI(BaseTaskAPITest):
                 "reasoning_effort": reasoning_effort,
                 "error": (
                     f"Reasoning effort '{reasoning_effort}' is not supported for runtime_adapter 'claude' "
-                    "and model 'claude-sonnet-4-6'. Supported values: low, medium, high."
+                    "and model 'claude-sonnet-4-6'. Supported values: low, medium, high, max."
                 ),
             },
             groups=ANY,
@@ -6871,7 +7279,7 @@ class TestTaskAPI(BaseTaskAPITest):
             "code": "invalid_input",
             "detail": (
                 "Reasoning effort 'max' is not supported for runtime_adapter 'codex' "
-                "and model 'gpt-5.4'. Supported values: low, medium, high."
+                "and model 'gpt-5.4'. Supported values: low, medium, high, xhigh."
             ),
             "attr": "reasoning_effort",
         }
@@ -8908,6 +9316,32 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert response.status_code == status.HTTP_200_OK
         assert run.state.get(ENDED_BY_STALE_SWEEP_STATE_KEY) == kept
 
+    @parameterized.expand(
+        [
+            ("a_listed_client_key", {"fast_mode": True}, 0, []),
+            ("a_key_nobody_lists", {"made_up_key": 1}, 1, [["made_up_key"]]),
+            ("a_protected_key_dropped_before_the_count", {"sandbox_id": "sb-other"}, 0, []),
+            ("a_key_that_is_not_a_plain_name", {"someone@example.com": 1}, 1, [[]]),
+        ]
+    )
+    @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
+    def test_patch_counts_and_logs_state_keys_outside_the_listed_set(
+        self, _name, state, expected_count, expected_logged_keys, _mock_publish
+    ):
+        run = TaskRun.objects.create(task=self.create_task(), team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        metric, sample = "posthog_tasks_run_state_patch_unlisted_keys_total", {"caller": "client"}
+        before = REGISTRY.get_sample_value(metric, sample) or 0
+
+        with capture_logs() as logs:
+            response = self.client.patch(
+                f"/api/projects/@current/tasks/{run.task_id}/runs/{run.id}/", {"state": state}, format="json"
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert (REGISTRY.get_sample_value(metric, sample) or 0) - before == expected_count
+        logged_keys = [entry["keys"] for entry in logs if entry["event"] == "task_run_state_patch_unlisted_keys"]
+        assert logged_keys == expected_logged_keys
+
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     def test_patch_cannot_mutate_protected_credential_state_keys(self, _mock_publish):
         trial_context = {"version": 1, "launch_id": "synthetic-launch"}
@@ -8933,6 +9367,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 "analytics_query_context": [],
                 "sandbox_oauth_token_ids": ["server-token-id"],
                 "resume_from_run_id": "server-resume-id",
+                "pending_artifact_retention": True,
                 "systemPrompt": system_prompt,
                 "claude_model_access": "own-subscription",
                 "claude_subscription_user_id": self.user.id,
@@ -8940,6 +9375,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 "sandbox_id": "sb-real",
                 "agent_egress_probe": egress_probe,
                 "agent_egress_git_reads": True,
+                "github_api_read_access": {"repositories": []},
                 "sandbox_cpu_cores": 2,
                 "sandbox_memory_gb": 8,
                 "sandbox_ttl_seconds": 1800,
@@ -9012,6 +9448,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "analytics_query_context": [{"kind": "private"}],
                     "sandbox_oauth_token_ids": ["forged-token-id"],
                     "resume_from_run_id": "caller-resume-id",
+                    "pending_artifact_retention": False,
                     "systemPrompt": "Caller-controlled instructions",
                     "claude_model_access": "posthog-gateway",
                     "claude_subscription_user_id": self.user.id + 1,
@@ -9019,6 +9456,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "sandbox_id": "sb-attacker",
                     "agent_egress_probe": {"sandbox_id": "sb-attacker"},
                     "agent_egress_git_reads": False,
+                    "github_api_read_access": {"repositories": [{"repository": "example/foreign"}]},
                     "sandbox_cpu_cores": 128,
                     "sandbox_memory_gb": 512,
                     "sandbox_ttl_seconds": 86400,
@@ -9092,6 +9530,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["claude_subscription_user_id"] == self.user.id
         assert run.state["analytics_query_context"] == []
         assert run.state["resume_from_run_id"] == "server-resume-id"
+        assert run.state["pending_artifact_retention"] is True
         assert run.state["sandbox_oauth_token_ids"] == ["server-token-id"]
         assert run.state["github_credential_source"] == "caller_token"
         assert run.state["loop_id"] == "server-loop-id"
@@ -9101,6 +9540,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["sandbox_id"] == "sb-real"
         assert run.state["agent_egress_probe"] == egress_probe
         assert run.state["agent_egress_git_reads"] is True
+        assert run.state["github_api_read_access"] == {"repositories": []}
         assert run.state["sandbox_cpu_cores"] == 2
         assert run.state["sandbox_memory_gb"] == 8
         assert run.state["sandbox_ttl_seconds"] == 1800
@@ -9175,6 +9615,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "sandbox_oauth_token_ids",
                     "resume_from_run_id",
                     "resume_from_run_id",
+                    "pending_artifact_retention",
                     "systemPrompt",
                     "claude_model_access",
                     "claude_subscription_user_id",
@@ -9187,6 +9628,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "sandbox_id",
                     "agent_egress_probe",
                     "agent_egress_git_reads",
+                    "github_api_read_access",
                     "use_modal_vm_sandbox",
                     "custom_image_id",
                     "snapshot_external_id",
@@ -9238,6 +9680,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["sandbox_id"] == "sb-real"  # protected key survives removal
         assert run.state["agent_egress_probe"] == egress_probe
         assert run.state["agent_egress_git_reads"] is True
+        assert run.state["github_api_read_access"] == {"repositories": []}
         assert run.state["use_modal_vm_sandbox"] is False  # protected key survives removal
         assert run.state["custom_image_id"] == "img-server"
         assert run.state["snapshot_external_id"] == "im-real"  # protected key survives removal
@@ -9249,6 +9692,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["handoff_resume_idle"] is False
         assert run.state["workflow_id"] == "wf-real"  # protected key survives removal
         assert run.state["pending_dispatch"] == {"workflow_id_prefix": "review-real", "create_pr": True}
+        assert run.state["pending_artifact_retention"] is True
         assert run.state["sandbox_gone"] is False  # protected key survives removal
         # Dropping the model posture is as good as repointing it: the processing context reads these
         # back with .get(), so an absent key silently falls back to the runtime's default rather than
@@ -9286,6 +9730,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 "state_append": {
                     "agent_egress_probe": {"sandbox_id": "sb-attacker"},
                     "agent_egress_git_reads": False,
+                    "github_api_read_access": {"repositories": [{"repository": "example/foreign"}]},
                     "include_live_context": True,
                     "analytics_query_context": [{"kind": "private"}],
                     "sandbox_oauth_token_ids": ["forged-token-id"],
@@ -9311,6 +9756,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["slack_actor_slack_user_id"] == "U_ORIGINAL_ACTOR"
         assert run.state["agent_egress_probe"] == egress_probe
         assert run.state["agent_egress_git_reads"] is True
+        assert run.state["github_api_read_access"] == {"repositories": []}
 
     @patch("products.tasks.backend.facade.api.signal_workflow_completion")
     def test_update_run_status_to_completed_signals_workflow(self, mock_signal):
@@ -9342,14 +9788,13 @@ class TestTaskRunAPI(BaseTaskAPITest):
             ("agent", True, False, status.HTTP_403_FORBIDDEN),
         ]
     )
-    @patch("products.tasks.backend.presentation.views.api.tasks_facade.pi_cloud_runtime_enabled", return_value=True)
     @patch("products.tasks.backend.temporal.client.resume_task_in_cloud_workflow")
     @patch("products.tasks.backend.facade.streams.reset_task_run_stream", return_value=True)
     def test_resume_in_cloud_checks_agent_run_access(
-        self, run_source, flag_enabled, internal_team, expected_status, mock_reset_stream, mock_resume, _mock_pi_enabled
+        self, run_source, flag_enabled, internal_team, expected_status, mock_reset_stream, mock_resume
     ):
         self.mock_feature_flag.side_effect = lambda flag, *_args, **_kwargs: (
-            flag in {"tasks", "pi-harness"} or (flag == "tasks-mcp-agent-run-start" and flag_enabled)
+            flag == "tasks" or (flag == "tasks-mcp-agent-run-start" and flag_enabled)
         )
         task = self.create_task(runtime=Task.Runtime.PI)
         run_state = {"pr_authorship_mode": "bot"}
@@ -9500,6 +9945,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         [
             ("with_error_type", {"error_type": "agent_declined"}, "agent_declined"),
             ("rate_limited", {"error_type": "upstream_rate_limited"}, "upstream_rate_limited"),
+            ("gateway_usage_limit", {"error_type": "gateway_usage_limit"}, "gateway_usage_limit"),
             ("without_error_type", {}, None),
         ]
     )
@@ -13271,20 +13717,25 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         mock_signal.assert_called_once()
         assert mock_signal.call_args.args[0].status == TaskRun.Status.QUEUED
 
+    @parameterized.expand([("cancel", False), ("warm_release", True)])
     @patch("products.tasks.backend.models.posthoganalytics.capture")
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")
     @patch("products.tasks.backend.facade.cancellation._signal_complete_task", return_value="signaled")
     def test_cancel_interrupts_turn_then_signals_workflow(
-        self, mock_signal, mock_send_cancel, _mock_token, mock_capture
+        self, _name, warm_release, mock_signal, mock_send_cancel, _mock_token, mock_capture
     ):
         task = self.create_task()
-        run = self._create_run(task)
+        run = self._create_run(task, state={"await_user_message": warm_release})
         order = MagicMock()
         order.attach_mock(mock_send_cancel, "send_cancel")
         order.attach_mock(mock_signal, "signal")
 
-        response = self.client.post(self._cancel_url(task, run), {"reason": "changed my mind"}, format="json")
+        response = self.client.post(
+            self._cancel_url(task, run),
+            {"reason": "changed my mind", "only_if_awaiting_first_message": warm_release},
+            format="json",
+        )
 
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         direct_calls = [name for name, _args, _kwargs in order.mock_calls if name in ("send_cancel", "signal")]
@@ -13301,6 +13752,7 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         cancel_events = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == "task_run_cancel_requested"]
         self.assertEqual(len(cancel_events), 1)
         self.assertEqual(cancel_events[0].kwargs["properties"]["cancel_source"], "api")
+        self.assertIs(cancel_events[0].kwargs["properties"]["warm_release"], warm_release)
 
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")
@@ -17402,6 +17854,39 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(mock_post.call_args[1]["json"]["params"]["value"], "claude-opus-5")
 
+    @parameterized.expand(
+        [
+            ("with_the_flag", True, status.HTTP_200_OK),
+            ("without_the_flag", False, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY, DEBUG=False)
+    @patch("products.tasks.backend.presentation.views.api.http_requests.post")
+    @patch("products.tasks.backend.feature_flags.posthoganalytics.feature_enabled")
+    @patch("products.tasks.backend.feature_flags.get_required_model_flag", return_value=GATED_MODEL_FLAG)
+    def test_command_switches_to_a_gated_model_only_with_its_flag(
+        self, _name, flag_enabled, expected_status, _mock_required_flag, mock_feature_enabled, mock_post
+    ):
+        reset_sandbox_jwt_key_cache()
+        mock_feature_enabled.return_value = flag_enabled
+        self._mock_agent_response(mock_post, {"jsonrpc": "2.0", "id": "req-gated", "result": {"updated": True}})
+        task = self.create_task()
+        run = self._create_run_with_sandbox(task)
+
+        response = self.client.post(
+            self._command_url(task, run),
+            {
+                "jsonrpc": "2.0",
+                "method": "set_config_option",
+                "params": {"configId": "model", "value": "moonshotai/kimi-k3"},
+                "id": "req-gated",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status)
+        self.assertEqual(mock_post.called, flag_enabled)
+
     @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
     def test_command_proxies_mcp_response_with_payload(self, mock_post):
@@ -19005,23 +19490,6 @@ class TestCloudUsageGate(BaseTaskAPITest):
 
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertFalse(Task.objects.filter(title="Blocked task").exists())
-
-    @patch("products.tasks.backend.presentation.views.api._is_internal_debug_team", return_value=True)
-    @patch("products.tasks.backend.facade.api.pi_cloud_runtime_enabled", return_value=False)
-    def test_start_run_create_with_disabled_pi_runtime_creates_no_task(self, _mock_pi_enabled, _mock_internal_team):
-        response = self.client.post(
-            "/api/projects/@current/tasks/",
-            {
-                "title": "Blocked Pi task",
-                "description": "Run work",
-                "runtime": Task.Runtime.PI,
-                "start_run": True,
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertFalse(Task.objects.filter(title="Blocked Pi task").exists())
 
     @patch("products.tasks.backend.facade.api.warm_task_sandbox")
     @patch("products.tasks.backend.presentation.views.api.TaskViewSet._warm_enabled", return_value=True)
@@ -20790,8 +21258,21 @@ class TestTaskRunSlackTaskApiAccess(BaseTaskAPITest):
 
 class TestModelCatalogueAPI(BaseTaskAPITest):
     GATEWAY_MODELS = (
-        GatewayModel(id="claude-opus-5-5", owned_by="anthropic", context_window=1_000_000),
-        GatewayModel(id="moonshotai/kimi-k3.1-pro", owned_by="moonshotai", context_window=1_048_576),
+        GatewayModel(
+            id="claude-opus-5-5",
+            owned_by="anthropic",
+            context_window=1_000_000,
+            family="claude-opus",
+            reasoning_efforts=("low", "medium", "high", "xhigh", "max"),
+            api_shapes=("anthropic-messages",),
+        ),
+        GatewayModel(
+            id="moonshotai/kimi-k3.1-pro",
+            owned_by="moonshotai",
+            context_window=1_048_576,
+            family="kimi-pro",
+            api_shapes=("anthropic-messages",),
+        ),
         GatewayModel(id="titan-express", owned_by="bedrock", context_window=8_000),
     )
 
@@ -20886,7 +21367,7 @@ class TestTaskRunAnalyzeAPI(BaseTaskAPITest):
         def check_flag(flag_name, *_args, **_kwargs):
             if flag_name == "posthog-code-task-analysis":
                 return enabled
-            return flag_name in {"tasks", "pi-harness"}
+            return flag_name == "tasks"
 
         self.mock_feature_flag.side_effect = check_flag
 

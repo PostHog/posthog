@@ -37,21 +37,22 @@ class _FakeDltResource:
 class TestCortexTransport:
     @parameterized.expand(
         [
-            ("unauthorized", 401, None, False),
-            ("forbidden_at_create", 403, None, True),
-            ("forbidden_for_schema", 403, "entities", False),
-            ("ok", 200, None, True),
-            ("unexpected", 500, None, False),
+            ("unauthorized", 401, None, False, "/catalog"),
+            ("forbidden_at_create", 403, None, True, "/catalog"),
+            ("forbidden_for_schema", 403, "entities", False, "/catalog"),
+            ("ok", 200, None, True, "/catalog"),
+            ("unexpected", 500, None, False, "/catalog"),
+            ("audit_logs_permission", 403, "audit_logs", False, "/audit-logs"),
         ]
     )
     def test_validate_credentials_status_mapping(
-        self, _name: str, status_code: int, schema_name: str | None, expected_ok: bool
+        self, _name: str, status_code: int, schema_name: str | None, expected_ok: bool, expected_path: str
     ) -> None:
         with scripted_network(always(ScriptedResponse(status=status_code))) as network:
             is_valid, _message = validate_credentials(api_key="cx_key", schema_name=schema_name)
 
         assert is_valid is expected_ok
-        assert {request.path for request in network.requests_log} == {"/api/v1/catalog"}
+        assert {request.path for request in network.requests_log} == {f"/api/v1{expected_path}"}
         assert {request.param("pageSize") for request in network.requests_log} == {"1"}
 
     def test_validate_credentials_handles_request_exception(self) -> None:
@@ -174,6 +175,93 @@ class TestCortexTransport:
         assert result.raised is None
         assert result.paths == ["/api/v1/relationship-types", "/api/v1/relationships/depends-on"]
         assert result.rows[0]["relationship_type_tag"] == "depends-on"
+
+    @parameterized.expand(
+        [
+            (
+                "packages",
+                "packages",
+                [{"id": 18, "name": "example-client", "version": "1.0", "packageType": "PYTHON"}],
+                [{"id": 18, "name": "example-client", "version": "1.0", "packageType": "PYTHON"}],
+            ),
+            (
+                "current_on_call",
+                "integrations/oncall/current",
+                [{"current": []}, {"current": [{"provider": "PAGERDUTY", "escalations": []}]}],
+                [{"provider": "PAGERDUTY", "escalations": []}],
+            ),
+        ]
+    )
+    def test_entity_snapshots_read_unpaginated_children(
+        self, schema: str, child_path: str, payload: list[dict[str, Any]], expected_rows: list[dict[str, Any]]
+    ) -> None:
+        result = SourceDriver(CortexSource(), CortexSourceConfig(api_key="cx_key")).run(
+            schema,
+            [
+                ScriptedResponse(json={"entities": [{"id": "e1", "tag": "retired-service"}], "totalPages": 2}),
+                ScriptedResponse(status=404),
+                ScriptedResponse(json={"entities": [{"id": "e2", "tag": "services/example"}], "totalPages": 2}),
+                ScriptedResponse(json=payload),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/api/v1/catalog",
+            f"/api/v1/catalog/retired-service/{child_path}",
+            "/api/v1/catalog",
+            f"/api/v1/catalog/services%2Fexample/{child_path}",
+        ]
+        assert result.params("page") == ["0", None, "1", None]
+        assert result.params("pageSize") == ["250", None, "250", None]
+        assert result.rows == [dict(row, entity_id="e2", entity_tag="services/example") for row in expected_rows]
+
+    def test_custom_data_reads_until_an_empty_page_and_serializes_mixed_values(self) -> None:
+        result = SourceDriver(CortexSource(), CortexSourceConfig(api_key="cx_key")).run(
+            "custom_data",
+            [
+                ScriptedResponse(json={"entities": [{"id": "e1", "tag": "example"}], "totalPages": 1}),
+                ScriptedResponse(json=[{"key": "environment", "value": "test", "source": "YAML"}]),
+                ScriptedResponse(json=[{"key": "settings", "value": {"active": True}, "source": "API"}]),
+                ScriptedResponse(json=[{"key": "override", "value": None, "source": "API"}]),
+                ScriptedResponse(json=[]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v1/catalog", *["/api/v1/catalog/example/custom-data"] * 4]
+        assert result.params("page") == ["0", "0", "1", "2", "3"]
+        assert result.rows == [
+            {"entity_id": "e1", "entity_tag": "example", "key": "environment", "value": '"test"', "source": "YAML"},
+            {
+                "entity_id": "e1",
+                "entity_tag": "example",
+                "key": "settings",
+                "value": '{"active": true}',
+                "source": "API",
+            },
+            {"entity_id": "e1", "entity_tag": "example", "key": "override", "value": "null", "source": "API"},
+        ]
+
+    def test_audit_logs_reads_all_pages_and_preserves_identical_entries(self) -> None:
+        entry = {
+            "action": "UPDATE",
+            "objectType": "SERVICE",
+            "objectIdentifier": "example",
+            "timestamp": "2026-01-01T10:30:00Z",
+        }
+        result = SourceDriver(CortexSource(), CortexSourceConfig(api_key="cx_key")).run(
+            "audit_logs",
+            [
+                ScriptedResponse(json={"logs": [entry], "page": 0, "total": 2, "totalPages": 2}),
+                ScriptedResponse(json={"logs": [entry], "page": 1, "total": 2, "totalPages": 2}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v1/audit-logs"] * 2
+        assert result.params("page") == ["0", "1"]
+        assert result.rows == [entry, entry]
 
     @parameterized.expand(
         [

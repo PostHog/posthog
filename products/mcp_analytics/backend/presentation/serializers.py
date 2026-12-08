@@ -1219,7 +1219,12 @@ class MCPWrappedSerializer(serializers.Serializer):
     year = serializers.IntegerField(read_only=True, help_text="Year the wrap covers, Jan 1 to Dec 1.")
     generated_at = serializers.DateTimeField(read_only=True, help_text="When the wrap was computed.")
     expires_at = serializers.DateTimeField(
-        read_only=True, help_text="When the wrap stops showing, 14 days after it was computed."
+        read_only=True, help_text="When the wrap stops showing: January 15 of the next year, in UTC."
+    )
+    pop_up_until = serializers.DateTimeField(
+        read_only=True,
+        help_text="When the pop-up stops opening on its own: January 1 of the next year, in UTC. The header "
+        "button still opens the wrap until `expires_at`.",
     )
     cards = MCPWrappedCardsSerializer(read_only=True, help_text="Values for each story card.")
 

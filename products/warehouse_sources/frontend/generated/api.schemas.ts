@@ -742,6 +742,11 @@ export interface ExternalDataSchemaApi {
      * @nullable
      */
     readonly row_filter_columns: readonly RowFilterColumnApi[] | null
+    /**
+     * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+     * @nullable
+     */
+    readonly resync_history_limit_days: number | null
     /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for managed-schema sources (and once synced) it uses the synced table's visible columns so Descriptions keep matching annotations. Empty only before the first successful sync/refresh. */
     readonly available_columns: readonly ExternalDataSchemaApiAvailableColumnsItem[]
     /**
@@ -1038,6 +1043,11 @@ export interface PatchedExternalDataSchemaApi {
      * @nullable
      */
     readonly row_filter_columns?: readonly RowFilterColumnApi[] | null
+    /**
+     * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+     * @nullable
+     */
+    readonly resync_history_limit_days?: number | null
     /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for managed-schema sources (and once synced) it uses the synced table's visible columns so Descriptions keep matching annotations. Empty only before the first successful sync/refresh. */
     readonly available_columns?: readonly PatchedExternalDataSchemaApiAvailableColumnsItem[]
     /**
@@ -2645,6 +2655,8 @@ export interface SourceDocumentedTableApi {
     sync_methods: string[]
     incremental_fields: string[]
     primary_keys: string[]
+    /** Days of history a resync of this table imports again, or null when a resync restores all the history the source has. A resync deletes the table first, so older rows are lost. */
+    resync_history_limit_days?: number | null
 }
 
 /**

@@ -181,6 +181,8 @@ export function PrChecksSection({ report }: { report: SignalReport }): JSX.Eleme
             // not push the sections under it out of view. An error stays open so it is not hidden.
             key={prChecksError ? 'checks-error' : 'checks'}
             defaultCollapsed={!prChecksError}
+            quillDefaultOpen={!!prChecksError}
+            line={prChecksError ? { text: "Couldn't load the checks", tone: 'risk' } : undefined}
             meta={
                 sorted.length > 0 ? (open) => (open ? null : <CheckSummaryList counts={counts} compact />) : undefined
             }
