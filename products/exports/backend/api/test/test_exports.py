@@ -1250,6 +1250,9 @@ class TestExports(APIBaseTest):
             ("backslash", "abc\\def"),
             ("percent_encoded", "%2e%2e%2f2"),
             ("not_a_string", 12345),
+            ("empty_list", []),
+            ("empty_object", {}),
+            ("zero", 0),
             ("dot_segment", ".."),
             ("trailing_newline", "abc\n"),
         ]
@@ -2045,9 +2048,10 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            # (name, is_system, should_succeed)
-            ("system_assets_dont_count", True, True),
-            ("user_assets_count", False, False),
+            # (name, is_system, has_recording_id, should_succeed)
+            ("system_assets_dont_count", True, True, True),
+            ("user_assets_count", False, True, False),
+            ("assets_without_a_recording_id_dont_count", False, False, True),
         ]
     )
     @patch("products.exports.backend.api.exports.async_to_sync")
@@ -2056,6 +2060,7 @@ class TestExports(APIBaseTest):
         self,
         _name: str,
         is_system: bool,
+        has_recording_id: bool,
         should_succeed: bool,
         mock_async_connect,
         mock_async_to_sync,
@@ -2064,7 +2069,7 @@ class TestExports(APIBaseTest):
             ExportedAsset.objects.create(
                 team=self.team,
                 export_format="video/webm",
-                export_context={"session_recording_id": f"session_{i}"},
+                export_context={"session_recording_id": f"session_{i}" if has_recording_id else ""},
                 created_by=self.user,
                 is_system=is_system,
             )

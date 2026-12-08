@@ -29,7 +29,7 @@ from posthog.settings import (
     OBJECT_STORAGE_SECRET_ACCESS_KEY,
 )
 
-from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.facade.testing import create_access_control
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.facade import api as feature_flags_api
 from products.session_replay.backend.facade import api as session_replay_api
@@ -48,6 +48,7 @@ from products.session_replay.backend.logic.playlist_counts import (
     count_collection_recordings,
     precompute_recordings_counts,
 )
+from products.session_replay.backend.logic.synthetic_playlists import ExpiringPlaylistSource
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylistItem
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.models.session_recording_playlist import (
@@ -55,7 +56,6 @@ from products.session_replay.backend.models.session_recording_playlist import (
     SessionRecordingPlaylistViewed,
 )
 from products.session_replay.backend.presentation.views.playlists import PLAYLIST_LIST_MAX_LIMIT
-from products.session_replay.backend.synthetic_playlists import ExpiringPlaylistSource
 
 TEST_BUCKET = "test_storage_bucket-ee.TestSessionRecordingPlaylist"
 
@@ -519,8 +519,8 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
             feature_flag_id=flag_id,
             created_by_id=self.user.id,
         )
-        AccessControl.objects.create(
-            team=self.team, resource="experiment", resource_id=str(experiment_id), access_level="none"
+        create_access_control(
+            team_id=self.team.id, resource="experiment", resource_id=str(experiment_id), access_level="none"
         )
         return experiment_id, self._create_user("denied-playlist-viewer@posthog.com")
 

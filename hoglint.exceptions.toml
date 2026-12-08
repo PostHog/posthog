@@ -84,14 +84,6 @@ scope = "test"
 review_by = 2027-03-01
 
 [[exception]]
-rule = "model-crossings"
-match = { "dst.symbol" = "products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist", "src.module" = "posthog.models.file_system.unfiled_file_saver", "edge.label" = "registered" }
-reason = "Session replay registers its playlist model with the file system's unfiled saver from ReplayConfig.ready, as actions, canvas, dashboards and experiments do, so core never imports it. The row is new only because the model moved out of core. Exit: the file system takes a facade-level registration instead of a model."
-owners = ["team-replay"]
-scope = "prod"
-review_by = 2027-03-01
-
-[[exception]]
 rule = "no-new-package-cycles"
 match = { "src.package" = "workflows", "dst.package" = "experiments" }
 reason = "Workflow A/B test steps run on Experiments: publishing creates and launches the experiment, and an hourly job ships its winner. Experiments already reaches workflows through many products, so any import from workflows into experiments closes a cycle."

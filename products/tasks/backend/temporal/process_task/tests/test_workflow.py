@@ -1880,6 +1880,39 @@ async def test_flush_boot_telemetry_drains_finished_and_late_milestones(monkeypa
     assert tracked == expected
 
 
+@pytest.mark.parametrize(
+    ("started_at", "patched", "expect_refresh", "expect_patch_checked"),
+    [
+        (datetime(2026, 12, 8, 12, 0, tzinfo=UTC), True, True, True),
+        (datetime(2026, 12, 8, 12, 0, tzinfo=UTC), False, False, True),
+        (datetime(2026, 12, 8, 14, 0, tzinfo=UTC), False, True, False),
+    ],
+)
+async def test_read_access_credential_refresh_keeps_both_history_shapes_replayable(
+    monkeypatch, started_at, patched, expect_refresh, expect_patch_checked
+):
+    instance = ProcessTaskWorkflow()
+    instance._context = _build_context(github_integration_id=None, state={"github_read_access": True})
+    patch_ids: list[str] = []
+
+    def fake_patched(patch_id: str) -> bool:
+        patch_ids.append(patch_id)
+        return patched
+
+    monkeypatch.setattr(process_task_workflow_module.workflow, "patched", fake_patched)
+    monkeypatch.setattr(
+        process_task_workflow_module.workflow, "info", Mock(return_value=SimpleNamespace(start_time=started_at))
+    )
+    monkeypatch.setattr(instance, "_run_credential_refresh_until_sandbox_gone", AsyncMock())
+
+    refresh_task = instance._spawn_credential_refresh("sb-1")
+
+    assert (refresh_task is not None) is expect_refresh
+    assert (patch_ids == ["tasks-credential-refresh-read-access"]) is expect_patch_checked
+    if refresh_task is not None:
+        await refresh_task
+
+
 @pytest.mark.parametrize("timing_enabled", [False, True])
 @pytest.mark.parametrize(
     ("same_run_resume", "requested_at"),
