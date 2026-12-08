@@ -26,6 +26,7 @@ Dynamics365 not-checkable:no-request
 DynamoDB not-checkable:schemas
 Elasticsearch not-checkable:schemas
 Featurebase not-checkable:database
+FileMaker not-checkable:schemas
 FileUpload not-checkable:no-request
 Firebase not-checkable:schemas
 Framer not-checkable:no-request

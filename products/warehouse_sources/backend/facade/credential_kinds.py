@@ -465,6 +465,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "Feishu": "feishu",
     "Fieldpulse": "fieldpulse",
     "Fieldwire": "fieldwire",
+    "FileMaker": "file-maker",
     "FileUpload": "file-upload",
     "Filevine": "filevine",
     "Fillout": "fillout",
