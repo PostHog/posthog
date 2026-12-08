@@ -136,6 +136,8 @@ export interface OrganizationApi {
      * @nullable
      */
     enforce_verified_domains?: boolean | null
+    /** When True and the organization has member governance, its members can't belong to any other organization. */
+    enforce_exclusive_membership?: boolean
     /** @nullable */
     members_can_invite?: boolean | null
     /**
@@ -272,6 +274,8 @@ export interface PatchedOrganizationApi {
      * @nullable
      */
     enforce_verified_domains?: boolean | null
+    /** When True and the organization has member governance, its members can't belong to any other organization. */
+    enforce_exclusive_membership?: boolean
     /** @nullable */
     members_can_invite?: boolean | null
     /**
@@ -643,6 +647,15 @@ export interface MemberScopedApiKeysApi {
     has_keys_active_last_week: boolean
     /** The member's personal API keys that are scoped to this organization, one of its projects, or everything. */
     keys: MemberScopedApiKeyApi[]
+}
+
+export interface PaginatedUserBasicListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: UserBasicApi[]
 }
 
 export interface OrganizationPersonalAPIKeyOwnerApi {
@@ -1647,6 +1660,17 @@ export type MembersListParams = {
      * Match against member `first_name`, `last_name`, and `email`. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, prefix-as-you-type) matches instead. Each result's `search_match_type` is `exact` or `similar`. Capped at 200 characters.
      */
     search?: string
+}
+
+export type MembersInOtherListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
 }
 
 export type PersonalApiKeysListParams = {

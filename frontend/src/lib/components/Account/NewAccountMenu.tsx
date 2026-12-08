@@ -43,6 +43,7 @@ import { AvailableFeature } from '~/types'
 import { RenderKeybind } from '../Shortcuts/RenderKeybind'
 import { keyBinds } from '../Shortcuts/shortcuts'
 import { upgradeModalLogic } from '../UpgradeModal/upgradeModalLogic'
+import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from './exclusiveMembershipReasons'
 import { newAccountMenuLogic } from './newAccountMenuLogic'
 import { OrgModal } from './OrgModal'
 import { OrgSwitcher } from './OrgSwitcher'
@@ -276,6 +277,10 @@ export function NewAccountMenu({
                                         <ButtonPrimitive
                                             iconOnly
                                             tooltip="Create a new organization"
+                                            disabledReasons={{
+                                                [EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON]:
+                                                    user?.can_create_organization === false,
+                                            }}
                                             size="xs"
                                             className="absolute right-0 -top-1 p-0"
                                             data-attr="new-account-menu-create-organization-icon-button"

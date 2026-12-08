@@ -10,6 +10,7 @@ from unittest.mock import ANY, patch
 
 from django.core.cache import cache
 from django.db import connection
+from django.http import QueryDict
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -17,6 +18,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from rest_framework.fields import empty
 from rest_framework.test import APIRequestFactory
 
 from posthog.admin.admins.organization_admin import OrganizationAdminForm
@@ -406,12 +408,15 @@ class TestOrganizationAPI(APIBaseTest):
         self.organization.refresh_from_db()
         self.assertEqual(self.organization.is_ai_data_processing_approved, expected_approved)
 
-    def test_update_from_a_stale_instance_keeps_a_new_ai_data_processing_lock(self):
+    def test_update_from_a_stale_instance_keeps_newer_locked_settings(self):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
         stale = Organization.objects.get(id=self.organization.id)
         Organization.objects.filter(id=self.organization.id).update(
-            is_ai_data_processing_locked=True, is_ai_data_processing_approved=False
+            is_ai_data_processing_locked=True,
+            is_ai_data_processing_approved=False,
+            enforce_exclusive_membership=True,
+            available_product_features=[{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}],
         )
 
         with patch.object(OrganizationViewSet, "get_object", return_value=stale):
@@ -422,6 +427,8 @@ class TestOrganizationAPI(APIBaseTest):
         self.assertEqual(self.organization.name, "Renamed")
         self.assertTrue(self.organization.is_ai_data_processing_locked)
         self.assertFalse(self.organization.is_ai_data_processing_approved)
+        self.assertTrue(self.organization.enforce_exclusive_membership)
+        self.assertTrue(self.organization.is_feature_available(AvailableFeature.MEMBER_GOVERNANCE))
 
     def test_locking_in_the_organization_admin_turns_ai_data_processing_off(self):
         form = OrganizationAdminForm(instance=self.organization)
@@ -1153,6 +1160,73 @@ class TestOrganizationAPI(APIBaseTest):
         # Verify the value didn't change
         self.organization.refresh_from_db()
         self.assertEqual(self.organization.members_can_use_personal_api_keys, current_value)
+
+    @parameterized.expand(
+        [
+            ("enable_with_entitlement", True, False, True, status.HTTP_200_OK, True),
+            ("enable_without_entitlement", False, False, True, status.HTTP_400_BAD_REQUEST, False),
+            ("disable_without_entitlement", False, True, False, status.HTTP_200_OK, False),
+            ("resubmit_unchanged", True, True, True, status.HTTP_200_OK, True),
+        ]
+    )
+    def test_update_enforce_exclusive_membership(
+        self, _name, entitled, initial_value, new_value, expected_status, expected_value
+    ):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        self.organization.available_product_features = (
+            [{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}] if entitled else []
+        )
+        self.organization.enforce_exclusive_membership = initial_value
+        self.organization.save()
+
+        with patch("posthoganalytics.capture") as mock_capture, self.captureOnCommitCallbacks(execute=True):
+            response = self.client.patch(
+                f"/api/organizations/{self.organization.id}/", {"enforce_exclusive_membership": new_value}
+            )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            self.assertEqual(response.json()["code"], "payment_required")
+        toggled_events = [
+            captured.kwargs
+            for captured in mock_capture.call_args_list
+            if captured.args == ("organization exclusive membership toggled",)
+        ]
+        expected_events = (
+            [
+                {
+                    "distinct_id": self.user.distinct_id,
+                    "properties": {
+                        "enabled": new_value,
+                        "organization_id": str(self.organization.id),
+                        "organization_name": self.organization.name,
+                        "user_role": OrganizationMembership.Level.ADMIN,
+                    },
+                    "groups": {"instance": ANY, "organization": str(self.organization.id)},
+                }
+            ]
+            if expected_value != initial_value
+            else []
+        )
+        self.assertEqual(toggled_events, expected_events)
+        self.organization.refresh_from_db()
+        self.assertEqual(self.organization.enforce_exclusive_membership, expected_value)
+
+    def test_member_of_exclusive_organization_cannot_create_organization(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        self.organization.enforce_exclusive_membership = True
+        self.organization.save()
+
+        with self.is_cloud(True):
+            response = self.client.post("/api/organizations/", {"name": "Escape hatch"})
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.json())
+        self.assertEqual(response.json()["code"], "permission_denied")
+        self.assertIn(self.organization.name, response.json()["detail"])
+        self.assertEqual(Organization.objects.count(), 1)
 
     def test_projects_outside_personal_api_key_scoped_organizations_not_listed(self):
         other_org, _, _ = Organization.objects.bootstrap(self.user)
@@ -2151,3 +2225,10 @@ class TestOrganizationMemberNoticeValidation(SimpleTestCase):
             resaved = OrganizationMemberNoticeSerializer(data={"message": serializer.validated_data["message"]})
             self.assertTrue(resaved.is_valid(), resaved.errors)
             self.assertEqual(resaved.validated_data["message"], serializer.validated_data["message"])
+
+
+class TestOrganizationExclusiveMembershipFormInput(SimpleTestCase):
+    def test_form_put_that_omits_exclusive_membership_leaves_it_unchanged(self):
+        field = OrganizationSerializer().fields["enforce_exclusive_membership"]
+
+        self.assertIs(field.get_value(QueryDict("name=Renamed")), empty)

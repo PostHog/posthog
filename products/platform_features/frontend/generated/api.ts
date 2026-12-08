@@ -28,6 +28,7 @@ import type {
     ListParams,
     MemberOffboardingResourceApi,
     MemberScopedApiKeysApi,
+    MembersInOtherListParams,
     MembersListParams,
     OrganizationAIAccessRequestResponseApi,
     OrganizationApi,
@@ -47,6 +48,7 @@ import type {
     PaginatedOrganizationPersonalAPIKeyListApi,
     PaginatedRoleListApi,
     PaginatedRoleMembershipListApi,
+    PaginatedUserBasicListApi,
     PatchedApprovalPolicyApi,
     PatchedCommentApi,
     PatchedOrganizationApi,
@@ -360,6 +362,36 @@ export const membersScopedApiKeysRetrieve = async (
     options?: RequestInit
 ): Promise<MemberScopedApiKeysApi> => {
     return apiMutator<MemberScopedApiKeysApi>(getMembersScopedApiKeysRetrieveUrl(organizationId, userUuid), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getMembersInOtherListUrl = (organizationId: string, params?: MembersInOtherListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/organizations/${organizationId}/members/in_other_organizations/?${stringifiedParams}`
+        : `/api/organizations/${organizationId}/members/in_other_organizations/`
+}
+
+/**
+ * Members of this organization who also belong to at least one other organization. Admins and owners only, on plans with member governance.
+ */
+export const membersInOtherList = async (
+    organizationId: string,
+    params?: MembersInOtherListParams,
+    options?: RequestInit
+): Promise<PaginatedUserBasicListApi> => {
+    return apiMutator<PaginatedUserBasicListApi>(getMembersInOtherListUrl(organizationId, params), {
         ...options,
         method: 'GET',
     })

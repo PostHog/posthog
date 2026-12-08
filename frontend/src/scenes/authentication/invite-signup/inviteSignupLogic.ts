@@ -22,6 +22,7 @@ export enum ErrorCodes {
     InvalidInvite = 'invalid_invite',
     InvalidRecipient = 'invalid_recipient',
     UserAlreadyMember = 'user_already_member',
+    ExclusiveMembership = 'exclusive_membership',
     Unknown = 'unknown',
 }
 
@@ -275,6 +276,8 @@ export const inviteSignupLogic = kea<inviteSignupLogicType>([
                                 actions.setError({ code: ErrorCodes.InvalidRecipient, detail: e.detail })
                             } else if (e.code === 'user_already_member') {
                                 actions.setError({ code: ErrorCodes.UserAlreadyMember, detail: e.detail })
+                            } else if (e.code === 'exclusive_membership') {
+                                actions.setError({ code: ErrorCodes.ExclusiveMembership, detail: e.detail })
                             } else if (e.code === 'account_exists') {
                                 location.href = e.detail
                             } else if (e.code === 'invalid_input' && values.user) {

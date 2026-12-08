@@ -10,6 +10,7 @@ from django.conf import settings
 from django.contrib.auth import login
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
+from django.http import HttpRequest
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -26,7 +27,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.helpers.normal_login import normal_login_required_reason
 from posthog.integrations import CrossTeamFilter, IntegrationConflict, IntegrationManager, IntegrationRecord
-from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization import ExclusiveMembershipError, Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_integration import OrganizationIntegration
 from posthog.models.organization_provisioning import OrganizationProvisioning
@@ -368,9 +369,28 @@ class VercelIntegration:
                 user = existing_user
                 user_created = False
                 # Always add existing user to the new organization - they're installing so they should be a member
-                VercelIntegration._add_user_to_organization(
-                    existing_user, organization, OrganizationMembership.Level.OWNER
-                )
+                try:
+                    VercelIntegration._add_user_to_organization(
+                        existing_user, organization, OrganizationMembership.Level.OWNER
+                    )
+                except ExclusiveMembershipError as error:
+                    logger.info(
+                        "Vercel installation refused by exclusive membership",
+                        installation_id=installation_id,
+                        integration="vercel",
+                        reason=error.reason,
+                        contact_email_matches_token=contact_email_matches_token,
+                    )
+                    if not (contact_email_matches_token and user_claims.user_email_verified):
+                        # The contact can be someone other than the installer. A specific error would tell the
+                        # installer that this address has an account governed by another organization, so return
+                        # the same error as any other failed install.
+                        raise exceptions.ValidationError({"validation_error": "Something went wrong."}, code="unique")
+                    # The token proves the installer owns this address, so explain the refusal without naming their organization.
+                    raise exceptions.ValidationError(
+                        "The contact email belongs to a PostHog user whose organization doesn't let its members join other organizations.",
+                        code="exclusive_membership",
+                    )
             else:
                 user = VercelIntegration._create_user_for_email(
                     email=config.account.contact.email,
@@ -1035,8 +1055,15 @@ class VercelIntegration:
         return None
 
     @staticmethod
-    def _authenticate_and_login_user(request, claims: VercelUserClaims, resource_id: str | None) -> User:
-        user = VercelIntegration._find_sso_user(claims)
+    def _authenticate_and_login_user(request: HttpRequest, claims: VercelUserClaims, resource_id: str | None) -> User:
+        try:
+            user = VercelIntegration._find_sso_user(claims)
+        except ExclusiveMembershipError:
+            # The refusal names the account's organization, so a blocked account gets the standard refusal instead.
+            existing_user = EmailLookupHandler.get_user_by_email(claims.user_email or "", is_active=None)
+            if existing_user and account_refused(request, existing_user, call_site="vercel_sso", impersonated=False):
+                raise SSOLoginRefused()
+            raise
         if account_refused(request, user, call_site="vercel_sso", impersonated=False):
             raise SSOLoginRefused()
         if user.is_email_verified is not True and VercelIntegration._claims_prove_email(claims, user.email):
@@ -1061,7 +1088,7 @@ class VercelIntegration:
         return user
 
     @staticmethod
-    def complete_sso_for_logged_in_user(request, params: SSOParams) -> str:
+    def complete_sso_for_logged_in_user(request: HttpRequest, params: SSOParams) -> str:
         if not request.user.is_authenticated:
             raise exceptions.AuthenticationFailed("User must be logged in")
 
@@ -1140,6 +1167,8 @@ class VercelIntegration:
                 integration="vercel",
             )
             return redirect_url
+        except ExclusiveMembershipError as e:
+            raise exceptions.AuthenticationFailed(e.message)
         except Exception as e:
             logger.exception("Vercel SSO completion failed", error=str(e), integration="vercel")
             capture_exception(e)
@@ -1214,7 +1243,7 @@ class VercelIntegration:
         return f"/verify_email/{blocked.user.uuid}?{urlencode(params)}"
 
     @staticmethod
-    def authenticate_sso(request, params: SSOParams) -> str:
+    def authenticate_sso(request: HttpRequest, params: SSOParams) -> str:
         claims: VercelClaims | None = None
         try:
             # First check for cached claims (from a previous attempt with email mismatch)
@@ -1272,6 +1301,8 @@ class VercelIntegration:
             return VercelIntegration._verify_email_redirect(e, next_url)
         except SSOLoginRefused:
             return ACCOUNT_BLOCKED_LOGIN_URL
+        except ExclusiveMembershipError as e:
+            raise exceptions.AuthenticationFailed(e.message)
         except Exception as e:
             logger.exception("Vercel SSO authentication failed", error=str(e), integration="vercel")
             capture_exception(e)

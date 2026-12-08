@@ -1,17 +1,25 @@
+import threading
 from contextlib import suppress
 from datetime import datetime, timedelta
 
-from posthog.test.base import BaseTest, count_organization_access_cache_round_trips
+from posthog.test.base import BaseTest, NonAtomicBaseTest, count_organization_access_cache_round_trips
 from unittest import mock
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationInvite
-from posthog.models.organization import BillingPeriod, OrganizationMembership
+from posthog.models.organization import (
+    BillingPeriod,
+    ExclusiveMembershipError,
+    ExclusiveMembershipReason,
+    OrganizationMembership,
+)
 from posthog.models.user import User
 from posthog.organization_caching import (
     get_cached_organization,
@@ -20,6 +28,7 @@ from posthog.organization_caching import (
 )
 from posthog.plugins.test.mock import mocked_plugin_github_request, mocked_plugin_requests_get
 from posthog.plugins.test.plugin_archives import HELLO_WORLD_PLUGIN_GITHUB_ZIP
+from posthog.test.waiting import wait_until
 
 from products.cdp.backend.models.plugin import Plugin
 
@@ -782,3 +791,126 @@ class TestOrganizationMembership(BaseTest):
             },
             groups=mock.ANY,
         )
+
+
+class TestExclusiveMembership(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.other_organization = Organization.objects.create(name="Other org")
+
+    def _restrict(self, organization: Organization, *, entitled: bool = True) -> None:
+        # Writes through the queryset, so the in-memory instance stays stale like one loaded before the change.
+        Organization.objects.filter(pk=organization.pk).update(
+            enforce_exclusive_membership=True,
+            available_product_features=(
+                [{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}] if entitled else []
+            ),
+        )
+
+    @parameterized.expand(
+        [
+            ("neither_restricted", False, False, True, True, None),
+            ("target_restricted", True, False, True, True, ExclusiveMembershipReason.TARGET_RESTRICTED),
+            ("current_restricted", False, True, True, True, ExclusiveMembershipReason.MEMBER_OF_RESTRICTED),
+            ("current_restricted_but_deactivated", False, True, True, False, None),
+            ("restricted_without_entitlement", True, True, False, True, None),
+        ]
+    )
+    def test_join_rule(self, _name, restrict_target, restrict_current, entitled, current_active, expected_reason):
+        if restrict_target:
+            self._restrict(self.other_organization, entitled=entitled)
+        if restrict_current:
+            self._restrict(self.organization, entitled=entitled)
+        Organization.objects.filter(pk=self.organization.pk).update(is_active=current_active)
+
+        if expected_reason is None:
+            self.user.join(organization=self.other_organization)
+            self.assertTrue(self.user.organizations.filter(pk=self.other_organization.pk).exists())
+            return
+
+        with self.assertRaises(ExclusiveMembershipError) as context:
+            self.user.join(organization=self.other_organization)
+        restricted = self.other_organization if restrict_target else self.organization
+        self.assertEqual(context.exception.reason, expected_reason)
+        self.assertEqual(context.exception.organization_name, restricted.name)
+        self.assertFalse(self.user.organizations.filter(pk=self.other_organization.pk).exists())
+
+    def test_saving_a_deleted_membership_does_not_recreate_it(self):
+        membership = OrganizationMembership.objects.get(user=self.user, organization=self.organization)
+        OrganizationMembership.objects.filter(pk=membership.pk).delete()
+        membership.level = OrganizationMembership.Level.ADMIN
+
+        with self.assertRaises(DatabaseError), transaction.atomic():
+            membership.save()
+
+        self.assertFalse(OrganizationMembership.objects.filter(pk=membership.pk).exists())
+
+    def test_first_membership_in_restricted_organization_is_allowed(self):
+        self._restrict(self.other_organization)
+        newcomer = User.objects.create(email="newcomer@example.com")
+
+        newcomer.join(organization=self.other_organization)
+
+        self.assertTrue(newcomer.organizations.filter(pk=self.other_organization.pk).exists())
+
+    def test_member_of_restricted_organization_cannot_create_organization(self):
+        self._restrict(self.organization)
+        organization_count = Organization.objects.count()
+
+        with self.assertRaises(ExclusiveMembershipError):
+            Organization.objects.bootstrap(self.user, name="Escape hatch")
+
+        self.assertEqual(Organization.objects.count(), organization_count)
+
+    def test_existing_memberships_keep_working_after_enabling(self):
+        membership = OrganizationMembership.objects.create(user=self.user, organization=self.other_organization)
+        self._restrict(self.organization)
+
+        membership.level = OrganizationMembership.Level.ADMIN
+        membership.save()
+
+        membership.refresh_from_db()
+        self.assertEqual(membership.level, OrganizationMembership.Level.ADMIN)
+
+
+def another_connection_waits_on_this_one() -> bool:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+        )
+        return cursor.fetchone()[0]
+
+
+class TestExclusiveMembershipConcurrentJoins(NonAtomicBaseTest):
+    def test_join_that_overlaps_another_join_sees_it_once_committed(self):
+        restricted = Organization.objects.create(name="Restricted org")
+        Organization.objects.filter(pk=restricted.pk).update(
+            enforce_exclusive_membership=True,
+            available_product_features=[{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}],
+        )
+        unrestricted = Organization.objects.create(name="Open org")
+        newcomer = User.objects.create(email="newcomer@example.com")
+        errors: list[BaseException] = []
+
+        def join_restricted() -> None:
+            try:
+                User.objects.get(pk=newcomer.pk).join(organization=Organization.objects.get(pk=restricted.pk))
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                connection.close()
+
+        concurrent_join = threading.Thread(target=join_restricted)
+        with transaction.atomic():
+            newcomer.join(organization=unrestricted)
+            concurrent_join.start()
+            wait_until(
+                lambda: not concurrent_join.is_alive() or another_connection_waits_on_this_one(),
+                timeout=10,
+                message="the concurrent join neither finished nor waited on this one",
+            )
+        concurrent_join.join(timeout=10)
+
+        assert not concurrent_join.is_alive()
+        assert [type(error) for error in errors] == [ExclusiveMembershipError]
+        assert list(newcomer.organizations.values_list("name", flat=True)) == ["Open org"]

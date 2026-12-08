@@ -256,6 +256,7 @@ export type SettingId =
     | 'mcp-servers-manage'
     | 'members'
     | 'member-notifications'
+    | 'exclusive-membership'
     | 'service-accounts'
     | 'notifications'
     | 'optout'

@@ -1,6 +1,6 @@
 from typing import Any, cast
 
-from django.db.models import F, Model, Prefetch, QuerySet, TextChoices
+from django.db.models import Exists, F, Model, OuterRef, Prefetch, QuerySet, TextChoices
 from django.shortcuts import get_object_or_404
 
 from django_otp.plugins.otp_totp.models import TOTPDevice
@@ -25,7 +25,7 @@ from social_django.models import UserSocialAuth
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
-from posthog.constants import INTERNAL_BOT_EMAIL_SUFFIX
+from posthog.constants import INTERNAL_BOT_EMAIL_SUFFIX, AvailableFeature
 from posthog.event_usage import groups
 from posthog.helpers.trigram_search import (
     MAX_SEARCH_LENGTH,
@@ -39,7 +39,12 @@ from posthog.models import OrganizationMembership
 from posthog.models.user import User, UserType
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.organization_offboarding import OrganizationOffboarding
-from posthog.permissions import TimeSensitiveActionPermission, extract_organization
+from posthog.permissions import (
+    OrganizationAdminReadPermissions,
+    TimeSensitiveActionPermission,
+    extract_organization,
+    get_request_reachable_organization_ids,
+)
 from posthog.utils import posthoganalytics
 
 from products.access_control.backend.facade.subject_access_control import get_project_scoped_visible_membership_ids
@@ -396,6 +401,43 @@ class OrganizationMemberViewSet(
         )
 
         instance.user.leave(organization=instance.organization)
+
+    @extend_schema(
+        operation_id="members_in_other_organizations_list",
+        description="Members of this organization who also belong to at least one other organization. Admins and owners only, on plans with member governance.",
+        responses=UserBasicSerializer(many=True),
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="in_other_organizations",
+        required_scopes=["organization_member:read"],
+        permission_classes=[OrganizationAdminReadPermissions],
+    )
+    def in_other_organizations(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        if not self.organization.is_feature_available(AvailableFeature.MEMBER_GOVERNANCE):
+            raise exceptions.PermissionDenied("Member governance is not available for this organization.")
+        if get_request_reachable_organization_ids(request) is not None:
+            # Other memberships lie outside the organizations a scoped credential may reach.
+            raise exceptions.PermissionDenied(
+                "This report isn't available to API keys or tokens limited to specific organizations."
+            )
+        organization_id = self.organization.id
+        users = (
+            User.objects.filter(
+                pk__in=organization_members_base_queryset().filter(organization_id=organization_id).values("user_id")
+            )
+            .filter(
+                Exists(
+                    OrganizationMembership.objects.filter(user_id=OuterRef("id")).exclude(
+                        organization_id=organization_id
+                    )
+                )
+            )
+            .order_by("email", "id")
+        )
+        page = self.paginate_queryset(users)
+        return self.get_paginated_response(UserBasicSerializer(page, many=True).data)
 
     @extend_schema(
         operation_id="members_offboarding_preview_retrieve", responses=MemberOffboardingResourceSerializer(many=True)

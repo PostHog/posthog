@@ -5,6 +5,7 @@ from functools import cache as functools_cache
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Optional, Self, TypedDict, Union
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.core.cache import cache
@@ -306,6 +307,11 @@ class Organization(ModelActivityMixin, UUIDTModel):
         blank=True,
         help_text="When True, logins, signups, and invites for this organization are restricted to email addresses on its verified domains.",
     )
+    enforce_exclusive_membership = models.BooleanField(
+        default=False,
+        db_default=False,
+        help_text="When True and the organization has member governance, its members can't belong to any other organization.",
+    )
     members_can_invite = models.BooleanField(default=True, null=True, blank=True)
     members_can_create_projects = models.BooleanField(
         default=False,
@@ -413,6 +419,10 @@ class Organization(ModelActivityMixin, UUIDTModel):
     def ip_restrictions_enabled(self) -> bool:
         config = getattr(self, "ip_restrictions_config", None)
         return bool(config.enabled) if config is not None else False
+
+    @property
+    def has_exclusive_membership(self) -> bool:
+        return bool(self.enforce_exclusive_membership) and self.is_feature_available(AvailableFeature.MEMBER_GOVERNANCE)
 
     @classmethod
     def from_db(cls, db: str | None, field_names: Collection[str], values: Collection[Any], **kwargs: Any) -> Self:
@@ -829,6 +839,46 @@ class OrganizationAITerms(Organization):
         verbose_name_plural = "AI terms and conditions"
 
 
+class ExclusiveMembershipReason(models.TextChoices):
+    TARGET_RESTRICTED = "target_restricted"
+    MEMBER_OF_RESTRICTED = "member_of_restricted"
+
+
+class ExclusiveMembershipError(exceptions.ValidationError):
+    def __init__(self, reason: ExclusiveMembershipReason, organization_name: str) -> None:
+        self.reason = reason
+        self.organization_name = organization_name
+        if reason == ExclusiveMembershipReason.TARGET_RESTRICTED:
+            # The person is not a member of the target organization yet, so the message does not name it.
+            message = "This organization only allows people who aren't members of any other organization. Leave your other organizations, then try again."
+        else:
+            message = f"{organization_name} doesn't let its members join or create other organizations. Ask an admin of {organization_name} for help."
+        self.message = message
+        super().__init__(message, code="exclusive_membership")
+
+
+def exclusive_membership_conflict(user_id: int, organization: Organization | None) -> ExclusiveMembershipError | None:
+    """Return the error that refuses a new membership of the user in `organization`, or None when allowed.
+
+    Pass `organization=None` to check whether the user may create a new organization.
+    """
+    other_memberships = OrganizationMembership.objects.filter(user_id=user_id)
+    restricted_organizations = Organization.objects.filter(
+        membership__user_id=user_id, enforce_exclusive_membership=True
+    ).exclude(is_active=False)
+    if organization is not None:
+        other_memberships = other_memberships.exclude(organization_id=organization.id)
+        restricted_organizations = restricted_organizations.exclude(id=organization.id)
+        # The caller's instance can predate an admin turning the setting on, so read the stored policy.
+        organization = Organization.objects.filter(pk=organization.pk).first() or organization
+        if organization.has_exclusive_membership and other_memberships.exists():
+            return ExclusiveMembershipError(ExclusiveMembershipReason.TARGET_RESTRICTED, organization.name)
+    for restricted in restricted_organizations.order_by("name"):
+        if restricted.has_exclusive_membership:
+            return ExclusiveMembershipError(ExclusiveMembershipReason.MEMBER_OF_RESTRICTED, restricted.name)
+    return None
+
+
 class OrganizationMembershipQuerySet(models.QuerySet["OrganizationMembership"]):
     def with_effective_level(self) -> "QuerySet[Any]":
         return self.annotate(resolved_level=models.F("level"))
@@ -894,7 +944,19 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
             raise exceptions.ValidationError(
                 {"level": "Service accounts can only have the member level."}, code="service_account_level"
             )
-        super().save(*args, **kwargs)
+        if not self._state.adding:
+            # Without force_update, Django inserts the row again when it was deleted after this instance
+            # loaded, and that insert would skip the exclusive membership check below.
+            if not kwargs.get("force_insert"):
+                kwargs["force_update"] = True
+            super().save(*args, **kwargs)
+            return
+        with transaction.atomic():
+            # Serializes one user's new memberships, so two concurrent joins cannot both pass the check.
+            get_user_model().objects.select_for_update(no_key=True).only("pk").get(pk=self.user_id)
+            if conflict := exclusive_membership_conflict(self.user_id, self.organization):
+                raise conflict
+            super().save(*args, **kwargs)
 
     @property
     def effective_level(self) -> Level:

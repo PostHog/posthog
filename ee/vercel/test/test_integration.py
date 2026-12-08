@@ -19,6 +19,7 @@ from rest_framework import exceptions
 from rest_framework.exceptions import NotFound, ValidationError
 
 from posthog.api.email_verification import VERIFICATION_DISABLED_FLAG
+from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL
 from posthog.constants import AvailableFeature
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.integrations import IntegrationConflict, IntegrationReader
@@ -363,6 +364,36 @@ class TestVercelIntegration(TestCase):
 
         mock_report.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("installer_is_the_contact", EXISTING_USER_EMAIL, True, ["exclusive_membership"]),
+            ("installer_email_unverified", EXISTING_USER_EMAIL, False, {"validation_error": "unique"}),
+            ("installer_is_someone_else", "installer@example.com", True, {"validation_error": "unique"}),
+        ]
+    )
+    def test_upsert_installation_refuses_a_member_of_an_exclusive_organization_without_naming_it(
+        self, _name, token_email, token_email_verified, expected_codes
+    ):
+        exclusive_organization = Organization.objects.create(name="Exclusive Org")
+        exclusive_organization.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        exclusive_organization.enforce_exclusive_membership = True
+        exclusive_organization.save()
+        User.objects.create_and_join(exclusive_organization, EXISTING_USER_EMAIL, "existing")
+        self.payload["account"]["contact"]["email"] = EXISTING_USER_EMAIL
+        claims = self._create_user_claims("existing_user_789")
+        claims.installation_id = self.NEW_INSTALLATION_ID
+        claims.user_email = token_email
+        claims.user_email_verified = token_email_verified
+
+        with self.assertRaises(exceptions.ValidationError) as ctx:
+            VercelIntegration.upsert_installation(self.NEW_INSTALLATION_ID, self.payload, claims)
+
+        assert "Exclusive Org" not in str(ctx.exception.detail)
+        assert ctx.exception.get_codes() == expected_codes
+        assert not OrganizationIntegration.objects.filter(integration_id=self.NEW_INSTALLATION_ID).exists()
+
     @patch("ee.vercel.integration.report_user_signed_up")
     def test_upsert_installation_does_not_trust_prior_mapping_from_another_installation(self, mock_report):
         from ee.vercel.integration import RequiresExistingUserLogin
@@ -706,6 +737,58 @@ class TestVercelIntegration(TestCase):
 
         self.installation.refresh_from_db()
         assert self.installation.config["user_mappings"][claims.user_id] == inactive_user.pk
+
+    @parameterized.expand([("continue_while_logged_in", True), ("sso_login", False)])
+    def test_sso_explains_an_exclusive_membership_refusal(self, _name: str, logged_in: bool) -> None:
+        exclusive_org = Organization.objects.create(name="Exclusive org", enforce_exclusive_membership=True)
+        exclusive_org.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        exclusive_org.save()
+        member = User.objects.create_user(email="member@example.com", password="member", first_name="Member")
+        member.join(organization=exclusive_org)
+        claims = self._create_user_claims("vercel_exclusive_member")
+        claims.user_email = "member@example.com"
+        claims.user_email_verified = True
+        VercelIntegration.set_cached_claims("exclusive_code", claims, timeout=300)
+        request = RequestFactory().get("/")
+        SessionMiddleware(lambda request: HttpResponse()).process_request(request)
+
+        with pytest.raises(exceptions.AuthenticationFailed) as error:
+            if logged_in:
+                request.user = member
+                VercelIntegration.complete_sso_for_logged_in_user(
+                    request, SSOParams(mode="login", code="exclusive_code", state="test_state")
+                )
+            else:
+                VercelIntegration.authenticate_sso(
+                    request, SSOParams(mode="sso", code="exclusive_code", state="test_state")
+                )
+
+        assert "Exclusive org" in str(error.value.detail)
+        assert not OrganizationMembership.objects.filter(user=member, organization=self.organization).exists()
+
+    @patch("ee.vercel.integration.account_refused", return_value=True)
+    def test_sso_refuses_a_blocked_account_without_naming_its_organization(self, _refused) -> None:
+        exclusive_org = Organization.objects.create(name="Exclusive org", enforce_exclusive_membership=True)
+        exclusive_org.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        exclusive_org.save()
+        member = User.objects.create_user(email="member@example.com", password="member", first_name="Member")
+        member.join(organization=exclusive_org)
+        claims = self._create_user_claims("vercel_blocked_member")
+        claims.user_email = "member@example.com"
+        claims.user_email_verified = True
+        VercelIntegration.set_cached_claims("blocked_code", claims, timeout=300)
+        request = RequestFactory().get("/")
+        SessionMiddleware(lambda request: HttpResponse()).process_request(request)
+
+        redirect = VercelIntegration.authenticate_sso(
+            request, SSOParams(mode="sso", code="blocked_code", state="test_state")
+        )
+
+        assert redirect == ACCOUNT_BLOCKED_LOGIN_URL
 
     @parameterized.expand(
         [

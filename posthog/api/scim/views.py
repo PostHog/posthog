@@ -3,6 +3,7 @@ import dataclasses
 from collections.abc import Callable
 from typing import cast
 
+from django.db import transaction
 from django.db.models import Model, Q, QuerySet
 from django.http import HttpRequest
 from django.http.response import HttpResponseBase
@@ -42,6 +43,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import ActivityContextBase, Detail, log_activity
 from posthog.models.identity_provider_config import IdentityProviderConfig
+from posthog.models.organization import ExclusiveMembershipError
 from posthog.models.scim_provisioned_user import SCIMProvisionedUser
 from posthog.models.scim_request_log import SCIMRequestLog
 
@@ -50,6 +52,8 @@ from products.access_control.backend.models.role import Role
 logger = structlog.get_logger(__name__)
 
 MAX_ITEMS_PER_PAGE = 200
+# A PATCH holds the user row lock until its last operation, so the cap bounds how long sign-in can wait on it.
+MAX_PATCH_OPERATIONS = 100
 SCIM_TIMED_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
 
@@ -337,6 +341,21 @@ class PostHogGroupFilterQuery(GroupFilterQuery):
         ).order_by("id")
 
 
+EXCLUSIVE_MEMBERSHIP_CONFLICT_DETAIL = (
+    "This user belongs to another organization, and exclusive membership prevents adding them. "
+    "Ask them to leave their other organizations, then try again."
+)
+
+
+def _exclusive_membership_conflict_response() -> Response:
+    # One message for both reasons, so the identity provider learns only that the user has another membership,
+    # not which organization restricts them.
+    return Response(
+        {"schemas": [constants.SchemaURI.ERROR], "status": 409, "detail": EXCLUSIVE_MEMBERSHIP_CONFLICT_DETAIL},
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
 class SCIMUsersView(SCIMBaseView):
     def get(self, request: Request, scim_slug: str | None = None) -> Response:
         config = cast(IdentityProviderConfig, request.auth)
@@ -394,6 +413,8 @@ class SCIMUsersView(SCIMBaseView):
                 {"schemas": [constants.SchemaURI.ERROR], "status": 409, "detail": "User already exists"},
                 status=status.HTTP_409_CONFLICT,
             )
+        except ExclusiveMembershipError:
+            return _exclusive_membership_conflict_response()
         except ValueError as e:
             capture_exception(
                 e,
@@ -452,6 +473,8 @@ class SCIMUserDetailView(SCIMBaseView):
                 request=request,
             )
             return Response(scim_user.to_dict())
+        except ExclusiveMembershipError:
+            return _exclusive_membership_conflict_response()
         except ValueError as e:
             capture_exception(
                 e,
@@ -473,8 +496,19 @@ class SCIMUserDetailView(SCIMBaseView):
         config = cast(IdentityProviderConfig, request.auth)
         try:
             operations = request.data.get("Operations", [])
+            if len(operations) > MAX_PATCH_OPERATIONS:
+                return Response(
+                    {
+                        "schemas": [constants.SchemaURI.ERROR],
+                        "status": 400,
+                        "detail": f"A PATCH request can include at most {MAX_PATCH_OPERATIONS} operations. Split the changes into smaller requests.",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             operations = normalize_scim_operations(operations)
-            scim_user.handle_operations(operations)
+            # The handlers open a transaction per operation, so a refused operation would otherwise leave the earlier ones committed.
+            with transaction.atomic():
+                scim_user.handle_operations(operations)
             _log_scim_activity(
                 config=config,
                 activity="scim_updated",
@@ -483,6 +517,8 @@ class SCIMUserDetailView(SCIMBaseView):
                 request=request,
             )
             return Response(scim_user.to_dict())
+        except ExclusiveMembershipError:
+            return _exclusive_membership_conflict_response()
         except Exception as e:
             capture_exception(
                 e,

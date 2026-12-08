@@ -15,7 +15,7 @@ from posthog.email import is_email_available
 from posthog.helpers.email_utils import EmailNormalizer, EmailValidationHelper
 from posthog.models.activity_logging.model_activity import ActingUserContext, ModelActivityMixin
 from posthog.models.onboarding_delegation import mark_delegators_accepted
-from posthog.models.organization import OrganizationMembership
+from posthog.models.organization import OrganizationMembership, exclusive_membership_conflict
 from posthog.models.team import Team
 from posthog.models.utils import UUIDTModel, sane_repr
 from posthog.utils import absolute_uri
@@ -147,6 +147,9 @@ class OrganizationInvite(ModelActivityMixin, UUIDTModel):
                 "Another user with this email address already belongs to this organization.",
                 code="existing_email_address",
             )
+
+        if user is not None and (conflict := exclusive_membership_conflict(user.id, self.organization)):
+            raise conflict
 
     def use(self, user: "User", *, prevalidated: bool = False) -> None:
         if not prevalidated:

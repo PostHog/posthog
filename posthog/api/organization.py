@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any, Literal, Union, cast
 from uuid import UUID
 
@@ -20,6 +20,7 @@ from rest_framework.response import Response
 
 from posthog import settings
 from posthog.api import project_tags
+from posthog.api.fields import OmittableBooleanField
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.scoped_related_fields import OrgScopedPrimaryKeyRelatedField
 from posthog.api.shared import ProjectBasicSerializer, TeamBasicSerializer
@@ -49,7 +50,7 @@ from posthog.ip_restrictions import (
 )
 from posthog.models import Organization, OrganizationIPRestrictions, User
 from posthog.models.activity_logging.model_activity import ImpersonatedContext
-from posthog.models.organization import OrganizationMembership
+from posthog.models.organization import OrganizationMembership, exclusive_membership_conflict
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_external_project_link import OrganizationExternalProjectLink
 from posthog.models.tagged_item import TaggedItem
@@ -281,6 +282,10 @@ class OrganizationSerializer(
         read_only=True,
         help_text="Legacy field; member-join emails are controlled per user in account notification settings.",
     )
+    enforce_exclusive_membership = OmittableBooleanField(
+        required=False,
+        help_text="When True and the organization has member governance, its members can't belong to any other organization.",
+    )
     member_notice = OrganizationMemberNoticeField(
         required=False,
         allow_null=True,
@@ -329,6 +334,7 @@ class OrganizationSerializer(
             "customer_id",
             "enforce_2fa",
             "enforce_verified_domains",
+            "enforce_exclusive_membership",
             "members_can_invite",
             "members_can_create_projects",
             "members_can_use_personal_api_keys",
@@ -404,6 +410,8 @@ class OrganizationSerializer(
         user = self.context["request"].user
         if not user.is_human:
             raise exceptions.PermissionDenied("This account can't create organizations.")
+        if conflict := exclusive_membership_conflict(user.id, None):
+            raise exceptions.PermissionDenied(conflict.message)
         ip_restrictions = validated_data.pop("ip_restrictions", None)
         ip_restrictions_enabled = validated_data.pop("ip_restrictions_enabled", None)
         with transaction.atomic():
@@ -429,17 +437,33 @@ class OrganizationSerializer(
         ip_restrictions = validated_data.pop("ip_restrictions", None)
         ip_restrictions_enabled = validated_data.pop("ip_restrictions_enabled", None)
         with transaction.atomic():
-            # Support can lock AI off while this request is in flight. Read the stored consent under a row
-            # lock so an approval cannot slip past the lock, and so saving the stale instance cannot undo it.
-            instance.is_ai_data_processing_locked, instance.is_ai_data_processing_approved = (
+            # Support can lock AI off, another admin can toggle exclusive membership, and billing can change the
+            # entitlements while this request is in flight. Read the stored values under a row lock so an approval
+            # cannot slip past the lock, and so saving the stale instance cannot undo any of these changes.
+            (
+                instance.is_ai_data_processing_locked,
+                instance.is_ai_data_processing_approved,
+                instance.enforce_exclusive_membership,
+                instance.available_product_features,
+            ) = (
                 # nosemgrep: hot-parent-row-select-for-update -- the organization row is the resource being changed
                 Organization.objects.select_for_update()
                 .filter(pk=instance.pk)
-                .values_list("is_ai_data_processing_locked", "is_ai_data_processing_approved")
+                .values_list(
+                    "is_ai_data_processing_locked",
+                    "is_ai_data_processing_approved",
+                    "enforce_exclusive_membership",
+                    "available_product_features",
+                )
                 .get()
             )
             self.validate_is_ai_data_processing_approved(validated_data.get("is_ai_data_processing_approved"))
+            was_exclusive = instance.enforce_exclusive_membership
+            if "enforce_exclusive_membership" in validated_data:
+                self.validate_enforce_exclusive_membership(validated_data["enforce_exclusive_membership"])
             instance = super().update(instance, validated_data, *args, **kwargs)
+            if instance.enforce_exclusive_membership != was_exclusive:
+                transaction.on_commit(partial(self._capture_exclusive_membership_toggled, instance))
             if ip_restrictions is not None or ip_restrictions_enabled is not None:
                 defaults: dict[str, Any] = {}
                 if ip_restrictions is not None:
@@ -462,6 +486,20 @@ class OrganizationSerializer(
                         setattr(config, key, value)
                     config.save(update_fields=[*defaults, "updated_at"])
         return instance
+
+    def _capture_exclusive_membership_toggled(self, organization: Organization) -> None:
+        user = cast(User, self.context["request"].user)
+        posthoganalytics.capture(
+            "organization exclusive membership toggled",
+            distinct_id=str(user.distinct_id),
+            properties={
+                "enabled": organization.enforce_exclusive_membership,
+                "organization_id": str(organization.id),
+                "organization_name": organization.name,
+                "user_role": self.get_membership_level(organization),
+            },
+            groups=groups(organization),
+        )
 
     @tracer.start_as_current_span("organization_serializer.membership_level")
     def get_membership_level(self, organization: Organization) -> OrganizationMembership.Level | None:
@@ -662,6 +700,17 @@ class OrganizationSerializer(
                     "You must upgrade your plan to configure personal API key permissions.",
                     code="payment_required",
                 )
+        return value
+
+    def validate_enforce_exclusive_membership(self, value: bool) -> bool:
+        turning_on = value and not (self.instance and self.instance.enforce_exclusive_membership)
+        if turning_on and not (
+            self.instance and self.instance.is_feature_available(AvailableFeature.MEMBER_GOVERNANCE)
+        ):
+            raise serializers.ValidationError(
+                "You must upgrade your plan to limit members to this organization.",
+                code="payment_required",
+            )
         return value
 
     def validate_members_can_see_org_members(self, value: bool) -> bool:

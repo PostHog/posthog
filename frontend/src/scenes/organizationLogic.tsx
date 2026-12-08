@@ -68,6 +68,7 @@ export type OrganizationUpdatePayload = Partial<
         | 'logo_media_id'
         | 'enforce_2fa'
         | 'enforce_verified_domains'
+        | 'enforce_exclusive_membership'
         | 'members_can_invite'
         | 'members_can_create_projects'
         | 'members_can_use_personal_api_keys'

@@ -22,6 +22,7 @@ import { globalModalsLogic } from '~/layout/globalModalsLogic'
 import { AccessLevelIndicator } from '~/layout/navigation/AccessLevelIndicator'
 import { AvailableFeature, OrganizationBasicType } from '~/types'
 
+import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from './exclusiveMembershipReasons'
 import { newAccountMenuLogic } from './newAccountMenuLogic'
 import { pendingInvitesLogic, PendingInviteForCurrentUser } from './pendingInvitesLogic'
 
@@ -53,7 +54,7 @@ export function OrgSwitcher({ dialog = true }: { dialog?: boolean }): JSX.Elemen
     const { guardAvailableFeature } = useValues(upgradeModalLogic)
     const { showCreateOrganizationModal } = useActions(globalModalsLogic)
     const { currentOrganization } = useValues(organizationLogic)
-    const { otherOrganizations } = useValues(userLogic)
+    const { otherOrganizations, user } = useValues(userLogic)
     const { pendingInvites } = useValues(pendingInvitesLogic)
     const { updateCurrentOrganization } = useActions(userLogic)
     const { closeOrgSwitcher, setAccountMenuOpen } = useActions(newAccountMenuLogic)
@@ -172,7 +173,9 @@ export function OrgSwitcher({ dialog = true }: { dialog?: boolean }): JSX.Elemen
         return item.org.name
     }, [])
 
-    const canCreateOrg = preflight?.can_create_org !== false
+    const instanceAllowsNewOrg = preflight?.can_create_org !== false
+    const membershipAllowsNewOrg = user?.can_create_organization !== false
+    const canCreateOrg = instanceAllowsNewOrg && membershipAllowsNewOrg
 
     const spacingClass = dialog ? 'p-2' : 'p-1'
 
@@ -357,9 +360,11 @@ export function OrgSwitcher({ dialog = true }: { dialog?: boolean }): JSX.Elemen
                                                     fullWidth
                                                     disabled={!canCreateOrg}
                                                     tooltip={
-                                                        !canCreateOrg
+                                                        !instanceAllowsNewOrg
                                                             ? 'You do not have permission to create an organization'
-                                                            : undefined
+                                                            : !membershipAllowsNewOrg
+                                                              ? EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON
+                                                              : undefined
                                                     }
                                                     tooltipPlacement="right"
                                                 >

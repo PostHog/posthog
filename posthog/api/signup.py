@@ -71,6 +71,7 @@ from posthog.models import (
     User,
 )
 from posthog.models.identity_provider_config import ConfigScope, IdentityProviderConfig
+from posthog.models.organization import ExclusiveMembershipError, exclusive_membership_conflict
 from posthog.models.organization_invite import INVITE_DAYS_VALIDITY
 from posthog.models.user import email_allows_staff
 from posthog.models.webauthn_credential import WebauthnCredential
@@ -1120,15 +1121,22 @@ def lookup_invite_for_saml(email: str, saml_relay_state: str) -> Optional[Organi
         return None
     # An email can hold more than one pending invite in an organization, so use the unexpired one with the
     # highest level. An expired invite fails the same validation as a duplicate membership above.
-    return (
+    invite = (
         OrganizationInvite.objects.filter(
             target_email__iexact=email,
             organization_id=config.organization_id,
             created_at__gt=timezone.now() - timedelta(days=INVITE_DAYS_VALIDITY),
         )
+        .select_related("organization")
         .order_by("-level", "-created_at")
         .first()
     )
+    # The same holds for an invite that the exclusive membership rule refuses. A failed login there could
+    # lock the person out of the organization they must leave first.
+    existing_user = EmailLookupHandler.get_user_by_email(email, is_active=None) if invite else None
+    if invite and existing_user and exclusive_membership_conflict(existing_user.id, invite.organization):
+        return None
+    return invite
 
 
 def signup_refused(email: str, *, call_site: str) -> bool:
@@ -1196,8 +1204,17 @@ def process_social_invite_signup(
     # the only safe source of truth for delegation routing.
     is_delegation = bool(getattr(invite, "is_setup_delegation", False))
     if user:
-        invite.validate(user=user, email=email)
-        invite.use(user, prevalidated=True)
+        try:
+            invite.validate(user=user, email=email)
+            invite.use(user, prevalidated=True)
+        except ExclusiveMembershipError as error:
+            # Refusing the login here could lock the user out of the organization they must leave first.
+            logger.info(
+                "process_social_invite_signup_join_refused_exclusive_membership",
+                organization=invite.organization.id,
+                reason=error.reason,
+            )
+            return user
         if is_delegation:
             strategy.session_set("next", DELEGATED_ONBOARDING_NEXT)
         return user
@@ -1309,7 +1326,17 @@ def process_social_domain_jit_provisioning_signup(
             # Auto-join because JIT provisioning is enabled
             # SCIM (if enabled) will update roles/groups after they join
             if not user.organizations.filter(pk=domain_instance.organization_id).exists():
-                user.join(organization=domain_instance.organization)
+                try:
+                    user.join(organization=domain_instance.organization)
+                except ExclusiveMembershipError as error:
+                    # Refusing the login here could lock the user out of the organization they must leave first.
+                    logger.info(
+                        "process_social_domain_jit_provisioning_join_refused_exclusive_membership",
+                        domain=domain,
+                        organization=domain_instance.organization_id,
+                        reason=error.reason,
+                    )
+                    return user
                 logger.info(
                     f"process_social_domain_jit_provisioning_join_existing",
                     domain=domain,

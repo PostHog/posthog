@@ -11,9 +11,12 @@ from parameterized import parameterized
 from rest_framework import status
 from social_django.models import UserSocialAuth
 
+from posthog.constants import AvailableFeature
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User, UserType
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.webauthn_credential import WebauthnCredential
 
 
@@ -505,6 +508,63 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         self.assertEqual(updated_membership.level, OrganizationMembership.Level.ADMIN)
 
         mock_sync_delay.assert_called_once_with(str(self.organization.id))
+
+    @parameterized.expand(
+        [
+            ("admin", OrganizationMembership.Level.ADMIN, True, False, status.HTTP_200_OK),
+            ("member", OrganizationMembership.Level.MEMBER, True, False, status.HTTP_403_FORBIDDEN),
+            ("admin_without_entitlement", OrganizationMembership.Level.ADMIN, False, False, status.HTTP_403_FORBIDDEN),
+            (
+                "admin_with_organization_scoped_key",
+                OrganizationMembership.Level.ADMIN,
+                True,
+                True,
+                status.HTTP_403_FORBIDDEN,
+            ),
+        ]
+    )
+    def test_list_members_in_other_organizations(self, _name, level, entitled, scoped_key, expected_status):
+        self.organization_membership.level = level
+        self.organization_membership.save()
+        self.organization.available_product_features = (
+            [{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}] if entitled else []
+        )
+        self.organization.save()
+        other_organization = Organization.objects.create(name="Other org")
+        for email in ("both-a@posthog.com", "both-b@posthog.com"):
+            User.objects.create_and_join(self.organization, email, None).join(organization=other_organization)
+        User.objects.create_and_join(self.organization, "only@posthog.com", None)
+        deactivated = User.objects.create_and_join(self.organization, "deactivated@posthog.com", None)
+        deactivated.join(organization=other_organization)
+        deactivated.is_active = False
+        deactivated.save()
+        if scoped_key:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=self.user,
+                label="Scoped key",
+                secure_value=hash_key_value(token),
+                scopes=["organization_member:read"],
+                scoped_organizations=[str(self.organization.id)],
+            )
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self.client.get("/api/organizations/@current/members/in_other_organizations/?limit=1")
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if scoped_key:
+            self.assertIn("limited to specific organizations", response.json()["detail"])
+        if expected_status == status.HTTP_200_OK:
+            first_page = response.json()
+            second_page = self.client.get(first_page["next"]).json()
+            self.assertEqual(first_page["count"], 2)
+            self.assertEqual(
+                [user["email"] for user in first_page["results"] + second_page["results"]],
+                ["both-a@posthog.com", "both-b@posthog.com"],
+            )
+            self.assertIsNone(second_page["next"])
+            self.assertNotIn("Other org", response.content.decode())
 
     @override_settings(CLOUD_DEPLOYMENT="US")
     @patch("posthog.tasks.sync_billing.sync_members_to_billing.delay")

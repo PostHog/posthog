@@ -17,12 +17,13 @@ import { AccessLevelIndicator } from '~/layout/navigation/AccessLevelIndicator'
 import { AvailableFeature } from '~/types'
 
 import { upgradeModalLogic } from '../UpgradeModal/upgradeModalLogic'
+import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from './exclusiveMembershipReasons'
 
 export function OrgCombobox({ allowCreate = true }: { allowCreate?: boolean }): JSX.Element {
     const { preflight } = useValues(preflightLogic)
     const { showCreateOrganizationModal } = useActions(globalModalsLogic)
     const { currentOrganization } = useValues(organizationLogic)
-    const { otherOrganizations } = useValues(userLogic)
+    const { otherOrganizations, user } = useValues(userLogic)
     const { updateCurrentOrganization } = useActions(userLogic)
     const { guardAvailableFeature } = useValues(upgradeModalLogic)
 
@@ -111,6 +112,10 @@ export function OrgCombobox({ allowCreate = true }: { allowCreate?: boolean }): 
                             <ButtonPrimitive
                                 menuItem
                                 data-attr="new-organization-button"
+                                disabledReasons={{
+                                    [EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON]:
+                                        user?.can_create_organization === false,
+                                }}
                                 onClick={() =>
                                     guardAvailableFeature(
                                         AvailableFeature.ORGANIZATIONS_PROJECTS,
