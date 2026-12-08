@@ -966,6 +966,20 @@ def resolve_agent_gateway_server_ids(
     return resolved
 
 
+def gateway_server_names(team_id: int, server_ids: Iterable[str]) -> dict[str, str]:
+    """Names of the team's gateway servers, keyed by id. An id that names no server of the team is left out."""
+    valid_ids: dict[uuid.UUID, str] = {}
+    for server_id in server_ids:
+        try:
+            valid_ids[uuid.UUID(str(server_id))] = str(server_id)
+        except ValueError:
+            continue
+    if not valid_ids:
+        return {}
+    servers = MCPGatewayServer.objects.for_team(team_id).filter(id__in=valid_ids).values_list("id", "name")
+    return {valid_ids[server_id]: name for server_id, name in servers}
+
+
 def _installation_host(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 

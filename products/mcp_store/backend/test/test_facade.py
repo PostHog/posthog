@@ -18,6 +18,7 @@ from products.mcp_store.backend.facade.api import (
     SLACK_MCP_URL,
     call_member_server_tool,
     connect_slack_mcp_from_slack_link,
+    gateway_server_names,
     get_active_installations,
     get_installations_for_sandbox,
     get_sandbox_mcp_server_names,
@@ -992,6 +993,12 @@ class TestGetInstallationsForSandbox(BaseTest):
         }
         # A run with a credential owner also reaches that owner's personal grants.
         assert resolve(self.user.id)[str(personal_server.id)] == str(personal_server.id)
+        assert gateway_server_names(self.team.id, connector_ids) == {
+            str(team_server.id): "Team",
+            str(personal_server.id): "Personal",
+            str(disabled_server.id): "Disabled",
+            str(unshared_server.id): "Unshared",
+        }
 
     def test_sandbox_server_names_match_what_the_sandbox_mounts(self) -> None:
         # The names projection backs prompt steering (a scout's run prompt names its mounted
