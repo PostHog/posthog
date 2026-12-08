@@ -4909,6 +4909,16 @@ describe('EmailService', () => {
             { name: 'has bcc', cc: undefined, bcc: 'hidden@example.com', unsubscribeHeaders: false },
             { name: 'has cc and bcc', cc: 'copy@example.com', bcc: 'hidden@example.com', unsubscribeHeaders: false },
             {
+                name: 'has cc and sets its own unsubscribe headers',
+                cc: 'copy@example.com',
+                bcc: undefined,
+                headers: {
+                    'list-unsubscribe': '<https://example.com/unsubscribe>',
+                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                },
+                unsubscribeHeaders: false,
+            },
+            {
                 name: 'lost its only cc to suppression',
                 cc: 'bounced@example.com',
                 bcc: undefined,
@@ -4916,20 +4926,22 @@ describe('EmailService', () => {
             },
         ])(
             'sends one-click unsubscribe headers only when no copy goes out, as a marketing email that $name',
-            async ({ cc, bcc, unsubscribeHeaders }) => {
+            async ({ cc, bcc, headers, unsubscribeHeaders }) => {
                 await new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()).recordHardBounces(
                     team.id,
                     ['bounced@example.com']
                 )
                 invocation.hogFunction.metadata = { message_category_type: 'marketing' }
-                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc })
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc, headers })
 
                 const result = await service.executeSendEmail(invocation)
 
                 expect(result.error).toBeUndefined()
                 const [sent] = ses.sent
                 expect({
-                    unsubscribeHeaders: Object.keys(sent.headers).filter((name) => name.startsWith('List-Unsubscribe')),
+                    unsubscribeHeaders: Object.keys(sent.headers).filter((name) =>
+                        name.toLowerCase().startsWith('list-unsubscribe')
+                    ),
                     leftOutLogged: result.logs.some((log) =>
                         log.message.includes('Leaving out the one-click unsubscribe headers')
                     ),

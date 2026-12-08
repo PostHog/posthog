@@ -635,6 +635,16 @@ function withCallerHeaders(own: MessageHeader[], headers: Record<string, string>
     return [...own, ...callerHeaders]
 }
 
+const ONE_CLICK_UNSUBSCRIBE_HEADER_NAMES = new Set(['list-unsubscribe', 'list-unsubscribe-post'])
+
+function withoutUnsubscribeHeaders(headers: Record<string, string> | undefined): Record<string, string> | undefined {
+    return headers
+        ? Object.fromEntries(
+              Object.entries(headers).filter(([name]) => !ONE_CLICK_UNSUBSCRIBE_HEADER_NAMES.has(name.toLowerCase()))
+          )
+        : headers
+}
+
 function cleanDisplayName(name: string | undefined): string {
     return (name ?? '').replace(/[\x00-\x1F\x7F]/g, '').trim()
 }
@@ -1893,7 +1903,8 @@ export class EmailService {
         const isTransactionalEmail = result.invocation.hogFunction?.metadata?.message_category_type === 'transactional'
         // Every cc and bcc copy carries the same headers, and they unsubscribe the To recipient.
         const hasCopies = Boolean(parseAddressList(params.cc) || parseAddressList(params.bcc))
-        if (!isTransactionalEmail && hasCopies) {
+        const leaveOutUnsubscribeHeaders = !isTransactionalEmail && hasCopies
+        if (leaveOutUnsubscribeHeaders) {
             result.logs.push(
                 logEntry(
                     'info',
@@ -1909,7 +1920,9 @@ export class EmailService {
                   )
                 : []
         const sendEmailParams = buildSesEmail({
-            params,
+            params: leaveOutUnsubscribeHeaders
+                ? { ...params, headers: withoutUnsubscribeHeaders(params.headers) }
+                : params,
             from,
             html,
             text,
