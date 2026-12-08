@@ -7376,6 +7376,20 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         history_job = DataModelingJob.objects.create(team=self.team, saved_query=history_model)
         assert saved_query_blocked_by_mask_rebuild(self.team.pk, history_model.id, str(history_job.id)) is True
 
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+            _invalidate_masked_materializations_for_schema,
+        )
+
+        # Without a confirmed CDC history reseed, finalizing the mask rebuild must keep pending masks hidden.
+        _invalidate_masked_materializations_for_schema(
+            schema,
+            expected_mask_generation=schema.sync_type_config.get("mask_rebuild_generation"),
+            history_reseeded=False,
+        )
+        schema.refresh_from_db()
+        assert schema.sync_type_config.get("mask_rebuild_pending") is True
+        assert "email" not in history_table.hogql_definition().fields
+
         mock_s3 = mock.MagicMock()
         base = f"{settings.BUCKET_URL}/{schema.folder_path()}"
         mock_s3.ls.return_value = [
@@ -7393,6 +7407,133 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert consolidated.queryable_folder is None
         assert history_table.queryable_folder is None
         assert history_table.row_count == 0
+
+    def test_empty_mask_removal_preserves_incremental_history_table(self) -> None:
+        from django.conf import settings
+
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+            retire_table_for_empty_mask_rebuild,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        consolidated = DataWarehouseTable.objects.create(
+            name="postgres_events_src",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/events_src/*",
+            queryable_folder="events_src__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_events_src_cdc",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/events_src_cdc/*",
+            queryable_folder="events_src_cdc__query_1",
+            row_count=12,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table.mark_as_history_table(ph_naming=False)
+        history_table.save(update_fields=["options"])
+
+        schema = ExternalDataSchema.objects.create(
+            name="events_src",
+            team=self.team,
+            source=source,
+            table=consolidated,
+            should_sync=True,
+            sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
+            masked_columns=["email"],
+            sync_type_config={
+                "incremental_field": "id",
+                "incremental_field_type": "string",
+                "primary_key_columns": ["id"],
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": []},
+            )
+        assert response.status_code == 200, response.json()
+        schema.refresh_from_db()
+
+        mock_s3 = mock.MagicMock()
+        base = f"{settings.BUCKET_URL}/{schema.folder_path()}"
+        mock_s3.ls.return_value = [
+            f"{base}/events_src",
+            f"{base}/events_src__query_1",
+            f"{base}/events_src_cdc",
+            f"{base}/events_src_cdc__query_1",
+        ]
+        with mock.patch("products.data_warehouse.backend.facade.api.get_s3_client", return_value=mock_s3):
+            retire_table_for_empty_mask_rebuild(
+                schema, "events_src", expected_mask_generation=schema.sync_type_config.get("mask_rebuild_generation")
+            )
+        consolidated.refresh_from_db()
+        history_table.refresh_from_db()
+        assert consolidated.queryable_folder is None
+        assert history_table.queryable_folder == "events_src_cdc__query_1"
+        assert history_table.row_count == 12
+        mock_s3.rm.assert_called_once_with([f"{base}/events_src", f"{base}/events_src__query_1"], recursive=True)
+
+    def test_projection_revision_cache_does_not_pin_stale_digest_on_concurrent_invalidation(self) -> None:
+        from products.warehouse_sources.backend.facade.api import (
+            invalidate_team_warehouse_projection_revision,
+            team_warehouse_projection_revision,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/customer/*",
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            table=table,
+            should_sync=True,
+            masked_columns=None,
+        )
+        invalidate_team_warehouse_projection_revision(self.team.pk)
+
+        original_filter = ExternalDataSchema.objects.filter
+        raced = False
+
+        def racing_filter(*args: Any, **kwargs: Any) -> Any:
+            nonlocal raced
+            qs = original_filter(*args, **kwargs)
+            if not raced and kwargs.get("team_id") == self.team.pk:
+                raced = True
+                # Evaluate the pre-mask state, then commit a mask and invalidate before cache.set runs.
+                ExternalDataSchema.objects.filter(id=schema.id).update(
+                    masked_columns=["email"],
+                    sync_type_config={"mask_rebuild_pending": True, "mask_rebuild_generation": 1},
+                )
+                invalidate_team_warehouse_projection_revision(self.team.pk)
+                return original_filter(id=uuid.uuid4())
+            return qs
+
+        with mock.patch.object(ExternalDataSchema.objects, "filter", side_effect=racing_filter):
+            stale_read = team_warehouse_projection_revision(self.team.pk)
+        assert stale_read is None
+        assert team_warehouse_projection_revision(self.team.pk) is not None
 
     def test_revenuecat_events_webhook_only_rejects_masked_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.REVENUECAT)

@@ -1330,30 +1330,51 @@ def folded_stat_column_names(names: Collection[str]) -> set[str]:
 
 
 _TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS = 3600
+_TEAM_PROJECTION_EPOCH_CACHE_TTL_SECONDS = 86400
 
 
-def _team_projection_revision_cache_key(team_id: int) -> str:
-    return f"warehouse_projection_revision:{team_id}"
+def _team_projection_epoch_cache_key(team_id: int) -> str:
+    return f"warehouse_projection_revision_epoch:{team_id}"
+
+
+def _team_projection_revision_cache_key(team_id: int, epoch: str) -> str:
+    return f"warehouse_projection_revision:{team_id}:{epoch}"
 
 
 def invalidate_team_warehouse_projection_revision(team_id: int) -> None:
-    """Clear the cached team warehouse projection revision so subsequent queries miss stale caches."""
+    """Advance the team's warehouse projection epoch so in-flight DB reads cannot pin a stale digest."""
+    import uuid
+
     from django.core.cache import cache
 
-    cache.delete(_team_projection_revision_cache_key(team_id))
+    cache.set(
+        _team_projection_epoch_cache_key(team_id),
+        uuid.uuid4().hex,
+        _TEAM_PROJECTION_EPOCH_CACHE_TTL_SECONDS,
+    )
 
 
 def team_warehouse_projection_revision(team_id: int) -> str | None:
     """Digest of a team's active column selections and masks for query cache partitioning, or None if unused."""
     import json
+    import uuid
     import hashlib
 
     from django.core.cache import cache
 
-    cache_key = _team_projection_revision_cache_key(team_id)
-    cached = cache.get(cache_key)
-    if isinstance(cached, str):
-        return cached or None
+    epoch_key = _team_projection_epoch_cache_key(team_id)
+    epoch = cache.get(epoch_key)
+    if not isinstance(epoch, str) or not epoch:
+        candidate = uuid.uuid4().hex
+        cache.add(epoch_key, candidate, _TEAM_PROJECTION_EPOCH_CACHE_TTL_SECONDS)
+        stored = cache.get(epoch_key)
+        epoch = stored if isinstance(stored, str) and stored else None
+
+    cache_key = _team_projection_revision_cache_key(team_id, epoch) if epoch is not None else None
+    if cache_key is not None:
+        cached = cache.get(cache_key)
+        if isinstance(cached, str):
+            return cached or None
 
     rows = (
         _ExternalDataSchema.objects.filter(team_id=team_id, deleted=False)
@@ -1406,10 +1427,11 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
             }
         )
 
-    if not entries:
-        cache.set(cache_key, "", _TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS)
-        return None
-
-    digest = hashlib.sha256(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
-    cache.set(cache_key, digest, _TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS)
+    digest = (
+        hashlib.sha256(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+        if entries
+        else None
+    )
+    if cache_key is not None and cache.get(epoch_key) == epoch:
+        cache.set(cache_key, digest or "", _TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS)
     return digest

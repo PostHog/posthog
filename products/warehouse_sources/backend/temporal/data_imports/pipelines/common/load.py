@@ -533,7 +533,7 @@ async def _run_cdc_post_load(
     is_cdc_companion: bool,
     is_initial_load: bool,
     logger: FilteringBoundLogger,
-) -> None:
+) -> bool:
     from products.warehouse_sources.backend.temporal.data_imports.incremental_history import registered_history_columns
     from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync import (
         register_cdc_companion_table,
@@ -567,14 +567,18 @@ async def _run_cdc_post_load(
                 ),
             )
         logger.debug("Finished registering CDC companion table")
-        return
+        return False
 
     # After the initial snapshot load for a CDC schema, seed the companion _cdc table
     # with the snapshot rows as synthetic INSERT events. Seeding resets the companion, so
     # it must happen only on the initial load: a missing cdc_write_mode alone does not mean
     # "initial" — a redelivered final batch reaches post-load without one, and re-seeding
     # there throws away every SCD2 version the stream has accumulated since.
-    should_seed = is_initial_load and cdc_write_mode is None and schema.cdc_table_mode in ("cdc_only", "both")
+    should_seed = (
+        (is_initial_load or _mask_rebuild_requires_history_reseed(schema.sync_type_config))
+        and cdc_write_mode is None
+        and schema.cdc_table_mode in ("cdc_only", "both")
+    )
     logger.info(
         "cdc_seed_check",
         should_seed=should_seed,
@@ -593,6 +597,8 @@ async def _run_cdc_post_load(
             logger=logger,
         )
         logger.info("Finished seeding CDC companion table from snapshot")
+        return True
+    return False
 
 
 class PostLoadStep(Protocol):
@@ -614,6 +620,16 @@ class _Unset(Enum):
 
 _UNSET = _Unset.TOKEN
 _EXPECTED_MASK_GENERATION: ContextVar[int | None | _Unset] = ContextVar("_expected_mask_generation", default=_UNSET)
+_CDC_HISTORY_RESEEDED: ContextVar[bool] = ContextVar("_cdc_history_reseeded", default=False)
+
+
+def _mask_rebuild_requires_history_reseed(config: Any) -> bool:
+    if not isinstance(config, dict) or config.get("mask_rebuild_pending") is not True:
+        return False
+    pending = config.get("pending_masked_columns")
+    if isinstance(pending, list):
+        return len(pending) > 0
+    return True
 
 
 def _mask_generation_matches(config: dict[str, Any], expected_mask_generation: int | None | _Unset) -> bool:
@@ -628,6 +644,7 @@ def _invalidate_masked_materializations_for_schema(
     schema: ExternalDataSchema,
     *,
     expected_mask_generation: int | None | _Unset = _UNSET,
+    history_reseeded: bool = False,
 ) -> None:
     from django.db import transaction
     from django.utils import timezone
@@ -641,6 +658,13 @@ def _invalidate_masked_materializations_for_schema(
         if config.get("mask_rebuild_pending") is not True:
             return
         if not _mask_generation_matches(config, expected_mask_generation):
+            return
+        if (
+            locked.sync_type == ExternalDataSchema.SyncType.CDC
+            and locked.cdc_table_mode in ("cdc_only", "both")
+            and _mask_rebuild_requires_history_reseed(config)
+            and not history_reseeded
+        ):
             return
         data_modeling_api.invalidate_materializations_for_warehouse_table(locked.team_id, locked.table_id)
         config.pop("mask_rebuild_pending", None)
@@ -725,7 +749,12 @@ def retire_table_for_empty_mask_rebuild(
         if table is not None:
             tables_to_retire.append((table, query_folder_key))
 
-        history_entry = _registered_history(locked)
+        should_retire_history = (
+            locked.sync_type == ExternalDataSchema.SyncType.CDC
+            and locked.cdc_table_mode in ("cdc_only", "both")
+            and _mask_rebuild_requires_history_reseed(config)
+        )
+        history_entry = _registered_history(locked) if should_retire_history else None
         if history_entry is not None:
             history_table, history_naming = history_entry
             if table is None or history_table.id != table.id:
@@ -777,10 +806,12 @@ async def _invalidate_masked_materializations_step(
         return
 
     expected_mask_generation = _EXPECTED_MASK_GENERATION.get()
+    history_reseeded = _CDC_HISTORY_RESEEDED.get()
     await database_sync_to_async_pool(
         functools.partial(
             _invalidate_masked_materializations_for_schema,
             expected_mask_generation=expected_mask_generation,
+            history_reseeded=history_reseeded,
         )
     )(schema)
 
@@ -961,8 +992,9 @@ async def run_post_load_operations(
             job, schema, delta_table_ref, row_count, table_schema_dict, resource, queryable_folder, logger
         )
 
+    history_reseeded = False
     if is_cdc_companion or is_cdc_schema:
-        await _run_cdc_post_load(
+        history_reseeded = await _run_cdc_post_load(
             job=job,
             schema=schema,
             source=source,
@@ -978,9 +1010,11 @@ async def run_post_load_operations(
         )
 
     token = _EXPECTED_MASK_GENERATION.set(mask_rebuild_generation)
+    reseed_token = _CDC_HISTORY_RESEEDED.set(history_reseeded)
     try:
         await _run_post_load_steps(job, schema, source, delta_table_ref, is_cdc_companion, logger)
     finally:
         _EXPECTED_MASK_GENERATION.reset(token)
+        _CDC_HISTORY_RESEEDED.reset(reseed_token)
 
     return PostLoadResult(queryable_folder=queryable_folder, table_size_written=table_size_written)
