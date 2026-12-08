@@ -10,11 +10,11 @@ from structlog import get_logger
 
 from posthog.integrations import CrossTeamFilter, IntegrationManager, IntegrationRecord
 from posthog.models.integration import EmailIntegration
+from posthog.models.integration.email import EmailProviderBusy
 from posthog.scoping_audit import skip_team_scope_audit
 from posthog.tasks.utils import CeleryQueue
 
 from products.workflows.backend.facade.enums import EmailDomainSetupRecordKind
-from products.workflows.backend.providers.ses import EmailProviderBusy
 from products.workflows.backend.services.email_domain_dns import find_published_records
 from products.workflows.backend.services.email_domain_status import build_email_domain_records
 

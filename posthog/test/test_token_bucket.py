@@ -131,11 +131,11 @@ class TestTokenBucket(SimpleTestCase):
         with time_machine.travel("2026-01-01 00:00:00", tick=False):
             spent = buckets.consume("bucket:spent", one)
             buckets.consume("bucket:other", one)
-            newcomers = [buckets.consume(f"bucket:new-{i}", one) for i in range(2)]
+            newcomers = [buckets.consume(key, one) for key in ("sender:1", "project:1", "sender:2")]
             again = buckets.consume("bucket:spent", one)
 
         assert spent.allowed
-        assert [d.allowed for d in newcomers] == [True, False]
+        assert [d.allowed for d in newcomers] == [True, True, False]
         assert not again.allowed
 
     @parameterized.expand(

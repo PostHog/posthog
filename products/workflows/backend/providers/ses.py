@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from itertools import batched
-from time import monotonic, sleep
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from django.conf import settings
@@ -21,6 +21,7 @@ from rest_framework import exceptions
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
+from posthog.models.integration.email import EmailProviderBusy
 from posthog.token_bucket import Budget, consume_or_local
 
 from products.workflows.backend.facade.contracts import (
@@ -427,14 +428,6 @@ def _raise_if_domain_setup_denied(error: ClientError, domain: str) -> None:
 SES_DOMAIN_VERIFY_PACE = Budget(burst=1, per_hour=3600)
 # Each worker's own pace while Redis is down.
 SES_DOMAIN_VERIFY_FALLBACK_PACE = Budget(burst=1, per_hour=720)
-# An import adds its domains one after another, so a short wait for the pace beats failing the page.
-SES_DOMAIN_VERIFY_MAX_WAIT_SECONDS = 5
-
-
-class EmailProviderBusy(exceptions.Throttled):
-    default_detail = "Our email provider is busy checking other domains."
-    extra_detail_singular = "Try again in {wait} second."
-    extra_detail_plural = "Try again in {wait} seconds."
 
 
 class SESProvider:
@@ -944,18 +937,13 @@ class SESProvider:
     def _pace_domain_verification(self) -> None:
         if not settings.SES_DOMAIN_VERIFY_PACED:
             return
-        waited = 0
-        while not (
-            pace := consume_or_local(
-                f"ses_domain_verify_pace:{self._ses_region}",
-                SES_DOMAIN_VERIFY_PACE,
-                fallback=SES_DOMAIN_VERIFY_FALLBACK_PACE,
-            )
-        ).allowed:
-            if waited + pace.retry_after > SES_DOMAIN_VERIFY_MAX_WAIT_SECONDS:
-                raise EmailProviderBusy(pace.retry_after)
-            sleep(pace.retry_after)
-            waited += pace.retry_after
+        pace = consume_or_local(
+            f"ses_domain_verify_pace:{self._ses_region}",
+            SES_DOMAIN_VERIFY_PACE,
+            fallback=SES_DOMAIN_VERIFY_FALLBACK_PACE,
+        )
+        if not pace.allowed:
+            raise EmailProviderBusy(pace.retry_after)
 
     @property
     def _ses_region(self) -> str:

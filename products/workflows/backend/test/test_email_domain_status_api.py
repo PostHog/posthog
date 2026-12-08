@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from datetime import UTC, datetime
 from itertools import product
 from typing import Any
 
@@ -222,17 +221,16 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         body = {"kind": "email", "config": {"email": f"hello@send.{ROOT_DOMAIN}", "name": "Example", "provider": "ses"}}
 
         with time_machine.travel("2026-12-08 00:00:00", tick=False) as clock:
-            self.enterContext(patch("products.workflows.backend.providers.ses.sleep", side_effect=clock.shift))
             sender = self.create_sender(f"hello@{DOMAIN}")
-            waited = self.client.post(url, body, format="json")
-            waited_until = datetime.now(UTC)
-            with patch("products.workflows.backend.providers.ses.SES_DOMAIN_VERIFY_MAX_WAIT_SECONDS", 0):
-                paced = self.verify(sender)
+            paced = self.client.post(url, body, format="json")
+            identity_calls = self.world.ses.writes.count("verify_domain_identity")
+            clock.shift(1)
+            allowed = self.verify(sender)
 
-        assert waited.status_code == status.HTTP_201_CREATED, waited.json()
-        assert waited_until == datetime(2026, 12, 8, 0, 0, 1, tzinfo=UTC)
         assert paced.status_code == status.HTTP_429_TOO_MANY_REQUESTS
         assert paced.json()["detail"] == "Our email provider is busy checking other domains. Try again in 1 second."
+        assert identity_calls == 1
+        assert allowed.status_code == status.HTTP_200_OK
         assert self.world.ses.writes.count("verify_domain_identity") == 2
 
     @parameterized.expand(

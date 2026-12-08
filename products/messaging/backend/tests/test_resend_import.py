@@ -3,6 +3,7 @@ import copy
 import json
 import time
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from functools import partial
@@ -26,6 +27,7 @@ from prometheus_client import REGISTRY
 
 from posthog.constants import AvailableFeature
 from posthog.integrations import IntegrationManager, IntegrationRecord
+from posthog.models.integration.email import EmailProviderBusy
 from posthog.models.organization import OrganizationMembership
 from posthog.rate_limit import EmailSenderCreateThrottle
 
@@ -778,6 +780,32 @@ class TestResendImport(BaseTest):
         assert [sender.config["domain"] for sender in IntegrationManager.email.credentials.list(self.team.id)] == [
             "example.com"
         ]
+
+    @parameterized.expand(
+        [
+            ("busy_once_waits_its_turn", 1, {"created": 2, "not_verified": 1}),
+            ("busy_every_time_is_listed", 99, {"created": 1, "failed": 1, "not_verified": 1}),
+        ]
+    )
+    def test_a_busy_email_provider_waits_and_keeps_the_domains_it_added(
+        self, _name: str, busy_times: int, counts: dict[str, int]
+    ) -> None:
+        self._make_project_admin()
+        refusals = Counter[str]()
+
+        def create_ses_domain(domain: str, **_: Any) -> None:
+            if domain == "mail.example.org" and refusals[domain] < busy_times:
+                refusals[domain] += 1
+                raise EmailProviderBusy(1)
+
+        self._patch("products.workflows.backend.facade.api.create_ses_email_domain", create_ses_domain)
+        self._patch("products.messaging.backend.provider_imports.domain_setup.sleep")
+
+        run = self._run(["domain_setup"])
+
+        assert run.status == ProviderImportStatus.COMPLETED
+        assert run.progress["domain_setup"]["counts"] == counts
+        assert "example.com" in [s.config["domain"] for s in IntegrationManager.email.credentials.list(self.team.id)]
 
     def test_an_ses_error_on_one_domain_keeps_the_others_it_added(self) -> None:
         self._make_project_admin()

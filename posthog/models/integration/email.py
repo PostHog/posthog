@@ -73,6 +73,16 @@ class EmailDomainCheckThrottled(Throttled):
     extra_detail_plural = "Try again in {wait} seconds."
 
 
+class EmailProviderBusy(Throttled):
+    default_detail = "Our email provider is busy checking other domains."
+    extra_detail_singular = "Try again in {wait} second."
+    extra_detail_plural = "Try again in {wait} seconds."
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(retry_after)
+        self.retry_after = retry_after
+
+
 def _duplicate_sender_error(email_address: str) -> ValidationError:
     return ValidationError(f"A sender for {email_address} already exists. Edit that sender instead of adding it again.")
 
