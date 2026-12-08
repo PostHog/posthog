@@ -146,8 +146,9 @@ class SavedQueryResumeSchedulesRequestSerializer(serializers.Serializer):
         allow_empty=False,
         max_length=MAX_RESUME_SCHEDULES_VIEW_IDS,
         help_text=(
-            "Ids of the saved queries to resume. An id is ignored when it is not in this project, "
-            "has been deleted, or you cannot edit it."
+            f"Ids of the saved queries to resume, at most {MAX_RESUME_SCHEDULES_VIEW_IDS}. An id is ignored when "
+            "it is not in this project, has been deleted, is not suspended, or you cannot edit it. It is also "
+            "ignored when its query reads a table or property you cannot read, or no longer resolves."
         ),
     )
 

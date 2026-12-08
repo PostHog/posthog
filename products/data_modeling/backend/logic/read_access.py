@@ -7,6 +7,7 @@ from posthog.schema import HogQLQueryModifiers
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
@@ -82,9 +83,12 @@ def _print_context(
 
 
 def _clickhouse_sql(sql: str, context: HogQLContext) -> str:
-    clickhouse_sql, _ = prepare_and_print_ast(
-        parse_select(sql), context=context, dialect="clickhouse", prepared_ast_transform=_decision_inputs_as_tuples
-    )
+    try:
+        clickhouse_sql, _ = prepare_and_print_ast(
+            parse_select(sql), context=context, dialect="clickhouse", prepared_ast_transform=_decision_inputs_as_tuples
+        )
+    except (ExposedHogQLError, ResolutionError) as err:
+        raise exceptions.ValidationError(str(err))
     return clickhouse_sql
 
 

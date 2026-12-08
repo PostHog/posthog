@@ -8,8 +8,10 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 from rest_framework import status
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from temporalio.service import RPCError, RPCStatusCode
+
+from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
@@ -27,6 +29,7 @@ from products.data_modeling.backend.facade.api import (
 from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFrequencyBounds, TargetBounds
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
+from products.data_warehouse.backend.presentation.views.saved_query.editing import QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL
 from products.data_warehouse.backend.presentation.views.saved_query.sync_cadence import _frequency_bounds_payload
 from products.event_definitions.backend.facade.testing import create_property_definition
 from products.warehouse_sources.backend.facade.models import (
@@ -786,9 +789,11 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
             response = self.client.patch(f"{self._base()}/", {"sync_frequency": "24hour"}, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(response.json()["detail"], QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL)
 
     @parameterized.expand(
         [
+            ("reads_another_property", "select properties.other_field from events", False),
             ("decision_call_skips_the_property", "select jev(event, 'Is this a purchase?') from events", False),
             (
                 "decision_call_reads_the_property",
@@ -826,6 +831,17 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 with self.assertRaises(PermissionDenied):
                     assert_user_can_read_saved_query(self.view, self.editor_user)
             else:
+                assert_user_can_read_saved_query(self.view, self.editor_user)
+
+    def test_read_check_reports_a_print_error_as_a_bad_request(self):
+        self._deny_event_property_to_editor("secret_field")
+        self.view.query = {"kind": "HogQLQuery", "query": "select event from events"}
+
+        with patch(
+            "products.data_modeling.backend.logic.read_access.prepare_and_print_ast",
+            side_effect=ExposedHogQLError("refused table url"),
+        ):
+            with self.assertRaises(ValidationError):
                 assert_user_can_read_saved_query(self.view, self.editor_user)
 
     def _view_node(self, dag: DAG, name: str, sql: str, *, reads: Node | None = None) -> Node:
