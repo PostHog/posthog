@@ -34,6 +34,7 @@ _STORE_NAME_PARTS = (
 _STORE_NAMES = frozenset(
     {
         "PGHOST",
+        "PGHOSTADDR",
         "PGPORT",
         "PGUSER",
         "PGPASSWORD",
@@ -65,4 +66,4 @@ def set_environment_defaults() -> None:
     os.environ.update(STORE_DEFAULTS)
     # The worker signs nothing with it. A random key passes the base settings' check for the default key.
     os.environ.setdefault("SECRET_KEY", secrets.token_urlsafe(50))
-    os.environ.setdefault("OPT_OUT_CAPTURE", "1")
+    os.environ["OPT_OUT_CAPTURE"] = "1"

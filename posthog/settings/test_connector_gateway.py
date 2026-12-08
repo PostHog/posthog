@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
         ("POSTHOG_POSTGRES_HOST", True),
         ("PGPASSWORD", True),
         ("PGDATABASE", True),
+        ("PGHOSTADDR", True),
         ("POSTHOG_DB_PASSWORD", True),
         ("REDIS_URL", True),
         ("FLAGS_REDIS_URL", True),
@@ -55,6 +56,7 @@ def test_set_environment_defaults_replaces_inherited_stores_and_keeps_the_rest()
         "PGPASSWORD": "inherited-password",
         "SITE_URL": "https://app.example.com",
         "SECRET_KEY": "configured-key",
+        "OPT_OUT_CAPTURE": "",
     }
     with mock.patch.dict(os.environ, inherited, clear=True):
         set_environment_defaults()
