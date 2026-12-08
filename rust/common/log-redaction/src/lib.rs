@@ -300,6 +300,12 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     if end == value_start {
         return Err(name.end());
     }
+    if !matches!(decoded.as_str(), "cookie" | "set-cookie")
+        && text[..value_start].ends_with(char::is_whitespace)
+        && starts_credential_field(&text[value_start..end])
+    {
+        return Err(name.end());
+    }
     // A sentence can end right after the id, so trailing punctuation does not count against it.
     if decoded == "sessionid"
         && REPLAY_SESSION_ID.is_match(text[value_start..end].trim_end_matches(['.', ':', ')', ']']))
@@ -369,6 +375,16 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
                 .trim_end_matches([';', ' ', '\t'])
                 .len()
     }))
+}
+
+fn starts_credential_field(value: &str) -> bool {
+    value.split_once([':', '=']).is_some_and(|(name, _)| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_.-".contains(c))
+            && is_credential_name(name)
+    })
 }
 
 fn starts_field(rest: &str) -> bool {

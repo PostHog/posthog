@@ -2,6 +2,7 @@
     "text": [
         ["https://user:hunter2@example.com/a?b=1", "https://example.com/a?b=1"],
         ["sent cookie=ZmFrZS1jb29raWU= for replay", "sent cookie=[REDACTED] for replay"],
+        ["password=b' Authorization: Basic ZmFrZTpmYWtl'", "password=b' Authorization: Basic [REDACTED]'"],
         ["Cookie: theme=\"cut \"password\": fake-secret sent", "Cookie: theme=\"cut \"password\": [REDACTED] sent"],
         ["https://user@example.com/a", "https://example.com/a"],
         [" \nhttps://user:pw@example.com/x", " \nhttps://example.com/x"],

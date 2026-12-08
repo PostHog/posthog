@@ -66,6 +66,7 @@ _CREDENTIAL_VALUE = re.compile(rf"(?P<scheme>(?i:bearer|basic|token|digest)\s++)
 _SECOND_WORD = re.compile(rf"[ \t]++({_VALUE})")
 _SCHEME_WORD = re.compile(r"(?i:bearer|basic|token|digest)\Z")
 _FIELD_START = re.compile(r"\s++[\w.-]++[:=]")
+_FIELD_NAME = re.compile(r"([\w.-]++)[:=]")
 _AMBIGUOUS_PARAM = re.compile(rf"{_PARAM_START}((?i:{_AMBIGUOUS_NAMES})(?:=|%3[Dd])){_VALUE}")
 _BEARER = re.compile(rf"({_WORD_START}(?i:bearer)(?:\s++|%20|\+))([A-Za-z0-9._~+/=%-]{{16,}}+)")
 # The longest prefix comes first, so `sk-ant-` is tried before `sk-`.
@@ -108,6 +109,8 @@ def _redact_assignments(text: str) -> str:
         position = match.end()
         name = unquote(match["name"]).lower()
         if not is_credential_name(name) or (value := _CREDENTIAL_VALUE.match(text, position)) is None:
+            continue
+        if name not in _COOKIE_NAMES and text[position - 1 : position].isspace() and _starts_credential_field(value[0]):
             continue
         # A sentence can end right after the id, so trailing punctuation does not count against it.
         if name == "sessionid" and _REPLAY_SESSION_ID.fullmatch(value[0].rstrip(".:)]")) is not None:
@@ -158,6 +161,11 @@ def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
     if separator < 0:
         return value_start
     return value_start + len(text[value_start:separator].rstrip("; \t"))
+
+
+def _starts_credential_field(value: str) -> bool:
+    field = _FIELD_NAME.match(value)
+    return field is not None and is_credential_name(field[1])
 
 
 def _is_url_parameter(text: str, match: re.Match[str]) -> bool:
