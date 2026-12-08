@@ -2099,6 +2099,41 @@ def _with_saved_metric_variables(request_filters: dict, dashboard_filters: dict)
     return {**request_filters, "metricVariables": metric_variables}
 
 
+# Breakdown types whose value is parsed as a HogQL expression.
+_EXPRESSION_BREAKDOWN_TYPES = frozenset({"hogql", "event_metadata", "data_warehouse", "data_warehouse_person_property"})
+
+
+def override_carries_hogql(value: Any) -> bool:
+    """Whether a client-supplied override holds anything compiled as HogQL, at any depth."""
+    from posthog.models.property.property import QUERY_SCOPED_PROPERTY_TYPES
+
+    if isinstance(value, list):
+        return any(override_carries_hogql(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    # A value tagged this way is turned into AST when it fills a placeholder.
+    if "__hx_tag" in value or "__hx_ast" in value:
+        return True
+    if value.get("type") in QUERY_SCOPED_PROPERTY_TYPES or value.get("breakdown_type") in _EXPRESSION_BREAKDOWN_TYPES:
+        return True
+    # An item of `breakdowns` names its type in `type`, next to `property`.
+    if "property" in value and value.get("type") in _EXPRESSION_BREAKDOWN_TYPES:
+        return True
+    return any(override_carries_hogql(item) for item in value.values())
+
+
+def _require_query_scope_for_hogql_override(request: Request, override: Any, param: str) -> None:
+    from posthog.permissions import scopes_caller_lacks
+
+    if not override_carries_hogql(override):
+        return
+    missing = scopes_caller_lacks(request, ["query:read"])
+    if missing:
+        from posthog.exceptions import InsufficientScope
+
+        raise InsufficientScope(missing, detail=f"HogQL in {param} also needs: query:read.")
+
+
 def filters_override_requested_by_client(
     request: Request, dashboard: Optional["AppliedDashboard"], is_shared: bool = False
 ) -> dict:
@@ -2128,6 +2163,7 @@ def filters_override_requested_by_client(
     if isinstance(request_filters, dict):
         request_filters = _with_saved_metric_variables(request_filters, dashboard_filters or {})
     validate_filters_override(request_filters)
+    _require_query_scope_for_hogql_override(request, request_filters, "filters_override")
     return {**dashboard_filters, **request_filters}
 
 
@@ -2197,6 +2233,8 @@ def variables_override_requested_by_client(
         request_variables = json.loads(raw_override)
     except Exception:
         raise serializers.ValidationError({"variables_override": "Invalid JSON passed in variables_override parameter"})
+    if request:
+        _require_query_scope_for_hogql_override(request, request_variables, "variables_override")
 
     return map_stale_to_latest({**dashboard_variables, **request_variables}, variables)
 
@@ -2228,6 +2266,7 @@ def tile_filters_override_requested_by_client(
         raise serializers.ValidationError(
             {"tile_filters_override": "Invalid JSON passed in tile_filters_override parameter"}
         )
+    _require_query_scope_for_hogql_override(request, request_filters, "tile_filters_override")
 
     return {**tile_filters, **request_filters}
 

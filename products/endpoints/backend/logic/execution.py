@@ -80,6 +80,7 @@ from posthog.models import Team, User
 from posthog.permissions import is_authenticated_via_project_secret_api_key
 from posthog.schema_migrations.upgrade import upgrade
 from posthog.synthetic_user import SyntheticUser
+from posthog.utils import override_carries_hogql
 
 from products.data_modeling.backend.facade.api import (
     MaterializationRunTrigger,
@@ -413,6 +414,9 @@ class EndpointExecutionService(PydanticModelMixin):
         if data.filters_override is not None:
             if strategy.query_kind == "HogQLQuery":
                 raise ValidationError({"filters_override": "Not allowed for HogQL endpoints. Use variables instead."})
+            # Project secret keys can never hold query:read, so expressions are refused for every caller.
+            if override_carries_hogql(data.filters_override.model_dump(mode="json", exclude_none=True)):
+                raise ValidationError({"filters_override": "HogQL filters and breakdowns are not allowed."})
 
         if offset is not None and not strategy.supports_pagination:
             raise ValidationError({"offset": "offset is only supported for HogQL endpoints"})

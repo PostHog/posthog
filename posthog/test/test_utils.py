@@ -62,6 +62,7 @@ from posthog.utils import (
     get_short_user_agent,
     initialize_self_capture_api_token,
     load_data_from_request,
+    override_carries_hogql,
     refresh_requested_by_client,
     relative_date_parse,
     resolve_dogfood_flags_team,
@@ -1084,6 +1085,86 @@ class TestGetIpAddress(SimpleTestCase):
         if x_forwarded_for is not None:
             request.META["HTTP_X_FORWARDED_FOR"] = x_forwarded_for
         assert get_ip_address(request) == expected
+
+
+class TestOverrideQueryScope(SimpleTestCase):
+    def _request(self, scopes: list[str], param: str, value: Any) -> Request:
+        from types import SimpleNamespace
+
+        from posthog.auth import PersonalAPIKeyAuthentication
+
+        authenticator = PersonalAPIKeyAuthentication()
+        cast(Any, authenticator).personal_api_key = SimpleNamespace(scopes=scopes)
+        request = Request(RequestFactory().get("/", data={param: json.dumps(value)}))
+        cast(Any, request)._authenticator = authenticator
+        return request
+
+    @parameterized.expand(
+        [
+            ("hogql_breakdown", {"breakdown_filter": {"breakdown_type": "hogql", "breakdown": "1"}}, True),
+            (
+                "event_metadata_breakdowns_item",
+                {"breakdown_filter": {"breakdowns": [{"type": "event_metadata", "property": "distinct_id"}]}},
+                True,
+            ),
+            (
+                "event_metadata_property_filter",
+                {"properties": [{"type": "event_metadata", "key": "distinct_id"}]},
+                False,
+            ),
+            (
+                "event_metadata_breakdown_type",
+                {"breakdown_filter": {"breakdowns": [{"breakdown_type": "event_metadata", "property": "x"}]}},
+                True,
+            ),
+            (
+                "nested_hogql_property",
+                {"properties": {"type": "AND", "values": [{"type": "OR", "values": [{"type": "hogql", "key": "1"}]}]}},
+                True,
+            ),
+            ("data_warehouse_property", {"properties": [{"type": "data_warehouse", "key": "x"}]}, True),
+            ("ast_variable", {"env": {"__hx_tag": "HogQLQuery", "query": "select 1"}}, True),
+            ("date_only", {"date_from": "-7d"}, False),
+            (
+                "person_breakdown_and_event_property",
+                {
+                    "breakdown_filter": {"breakdown_type": "person", "breakdown": "email"},
+                    "properties": [{"type": "event", "key": "$browser", "value": "Chrome"}],
+                },
+                False,
+            ),
+        ]
+    )
+    def test_override_carries_hogql(self, _name, override, expected):
+        assert override_carries_hogql(override) is expected
+
+    @parameterized.expand(
+        [
+            ("filters_override",),
+            ("tile_filters_override",),
+            ("variables_override",),
+        ]
+    )
+    def test_hogql_override_needs_query_read(self, param):
+        from posthog.exceptions import InsufficientScope
+
+        value = (
+            {"env": {"__hx_tag": "HogQLQuery", "query": "select 1"}}
+            if param == "variables_override"
+            else {"properties": [{"type": "hogql", "key": "1 = 1"}]}
+        )
+
+        def call(scopes: list[str]) -> Any:
+            request = self._request(scopes, param, value)
+            if param == "filters_override":
+                return filters_override_requested_by_client(request, None)
+            if param == "tile_filters_override":
+                return tile_filters_override_requested_by_client(request, None)
+            return variables_override_requested_by_client(request, None, [])
+
+        with self.assertRaises(InsufficientScope):
+            call(["insight:read", "dashboard:read"])
+        call(["insight:read", "query:read"])
 
 
 class TestSharingOverrideProtection(SimpleTestCase):

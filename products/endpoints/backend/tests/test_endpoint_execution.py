@@ -583,7 +583,22 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("unknown_var", response.json()["detail"])
 
-    def test_insight_endpoint_rejects_query_override(self):
+    @parameterized.expand(
+        [
+            ("query_override", {"query_override": {"interval": "hour"}}, "query_override"),
+            (
+                "hogql_breakdown",
+                {"filters_override": {"breakdown_filter": {"breakdown_type": "hogql", "breakdown": "1"}}},
+                "filters_override",
+            ),
+            (
+                "hogql_property",
+                {"filters_override": {"properties": [{"type": "hogql", "key": "1 = 1"}]}},
+                "filters_override",
+            ),
+        ]
+    )
+    def test_insight_endpoint_rejects_override(self, _name, body, attr):
         endpoint = create_endpoint_with_version(
             name="trends_no_override",
             team=self.team,
@@ -594,12 +609,12 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
 
         response = self.client.post(
             f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/run/",
-            {"query_override": {"interval": "hour"}},
+            body,
             format="json",
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.json()["attr"], "query_override")
+        self.assertEqual(response.json()["attr"], attr)
 
     def test_insight_endpoint_accepts_filters_override_for_backwards_compat(self):
         endpoint = create_endpoint_with_version(
