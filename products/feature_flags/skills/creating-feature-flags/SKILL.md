@@ -63,7 +63,9 @@ There are two exceptions:
 ## Step 5: Check it works
 
 For a flag that's off or set to `client`, count who each release condition reaches with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works while the flag is off. It ignores the rollout percentage, so multiply `affected` by it for the real reach.
-`feature-flags-test-evaluation-create` shows what one person gets and why. Use it right away for a flag that starts on, or once the person turns the flag on. It returns `flag_not_found` for a flag that's off, and for a `client` flag, because it runs from PostHog's servers.
+`feature-flags-test-evaluation-create` shows what one person gets and why, with that person's properties.
+Run it only for a test identity the person gave you, such as their own account in the app, never for a customer you picked. Without one, skip it.
+Use it right away for a flag that starts on, or once the person turns the flag on. It returns `flag_not_found` for a flag that's off, and for a `client` flag, because it runs from PostHog's servers.
 Right after a flag is created or turned on, it can also return `flag_not_found` until PostHog's flag cache catches up. For a flag that's on and not `client`, try once more a few seconds later before you report it.
 
 Never call the live `/flags` or `/decide` API yourself, with curl, a script or a test, even to check the app's code. Those requests count toward the person's usage and add test traffic to the flag.
