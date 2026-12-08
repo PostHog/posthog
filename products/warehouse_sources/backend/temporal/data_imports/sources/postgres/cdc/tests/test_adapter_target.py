@@ -15,10 +15,14 @@ from posthog.models import Organization, Team
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.cdc.target import CDCTarget, read_cdc_config
 from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCLag
+from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.postgres import (
+    PostgresSourceConfig,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter import (
     ManagedPublicationMissingError,
     PostgresCDCAdapter,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.config import PostgresCDCConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
@@ -240,6 +244,7 @@ class TestResolveTarget:
         assert target.source_id == str(source.id)
         assert target.source_type == ExternalDataSourceType.POSTGRES
         assert target.team_id == source.team_id
+        assert isinstance(target.config, PostgresSourceConfig)
         assert target.config.host == "db.example.com"
         assert target.config.password == "pass"
         assert dict(target.cdc_settings) == CDC_SETTINGS
@@ -252,5 +257,6 @@ class TestResolveTarget:
 
         cdc_config = read_cdc_config(PostgresCDCAdapter(), source)
 
+        assert isinstance(cdc_config, PostgresCDCConfig)
         assert cdc_config.enabled is True
         assert cdc_config.slot_name == "posthog_slot"
