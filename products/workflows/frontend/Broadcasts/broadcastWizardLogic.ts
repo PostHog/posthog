@@ -455,6 +455,7 @@ export interface broadcastWizardLogicValues {
     integrationsLoading: boolean // integrationsLogic
     currentProjectId: number | null // projectLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
+    abTest: BroadcastABTest | null
     aiEmailDraft: AiEmailDraftResult | null
     aiEmailDraftApplied: boolean
     aiEmailDraftLoading: boolean
@@ -483,9 +484,8 @@ export interface broadcastWizardLogicValues {
     currentStep: BroadcastWizardStep
     currentStepHasErrors: boolean
     duplicating: boolean
-    effectiveTimezone: string
-    abTest: BroadcastABTest | null
     editingVariant: BroadcastEditingVariant
+    effectiveTimezone: string
     email: BroadcastEmailValue
     emailBrand: EmailBrand | null
     emailBrandLoading: boolean
@@ -783,6 +783,9 @@ export interface broadcastWizardLogicActions {
     sendToEveryoneAfterRejectedLink: () => {
         value: true
     }
+    setABTest: (abTest: BroadcastABTest | null) => {
+        abTest: BroadcastABTest | null
+    }
     setAudienceCohortLaunchErrors: (errors: AudienceCohortLaunchError[]) => {
         errors: AudienceCohortLaunchError[]
     }
@@ -798,14 +801,11 @@ export interface broadcastWizardLogicActions {
     setConversion: (conversion: HogFlowConversionApi) => {
         conversion: HogFlowConversionApi
     }
-    setEmail: (email: BroadcastEmailValue) => {
-        email: BroadcastEmailValue
-    }
-    setABTest: (abTest: BroadcastABTest | null) => {
-        abTest: BroadcastABTest | null
-    }
     setEditingVariant: (variant: BroadcastEditingVariant) => {
         variant: BroadcastEditingVariant
+    }
+    setEmail: (email: BroadcastEmailValue) => {
+        email: BroadcastEmailValue
     }
     setEmailRateLimit: (emailRateLimit: HogFlowEmailSendingRateLimitApi | null) => {
         emailRateLimit: HogFlowEmailSendingRateLimitApi | null
