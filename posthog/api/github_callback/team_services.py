@@ -479,14 +479,6 @@ def _accessible_org_team_ids(
     return team_ids & set(scoped_team_ids) if scoped_team_ids else team_ids
 
 
-def installation_linked_within_reach(
-    user: User, organization: Organization, installation_id: str, scoped_team_ids: list[int] | None
-) -> bool:
-    """Whether a project the user and the token can both reach already has ``installation_id`` linked."""
-    team_ids = _accessible_org_team_ids(user, organization, scoped_team_ids)
-    return IntegrationManager.github.oauth.find(team_ids=team_ids, external_id=installation_id) is not None
-
-
 def _org_linked_github_installation_ids(organization: Organization) -> set[str]:
     """Every GitHub installation id linked to *any* team in ``organization``, including projects the
     current user can't access.

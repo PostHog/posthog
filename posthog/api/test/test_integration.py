@@ -5935,6 +5935,7 @@ class TestGitHubTeamIntegrationComplete:
 
         assert listed.status_code == status.HTTP_200_OK
         assert listed.json()["installations"] == []
+        assert listed.json()["personal_github_connected"] is False
         assert linked.status_code == status.HTTP_400_BAD_REQUEST
         mock_from_install.assert_not_called()
 
@@ -5970,23 +5971,12 @@ class TestGitHubTeamIntegrationComplete:
         mock_verify.assert_not_called()
         mock_from_install.assert_not_called()
 
-    @pytest.mark.parametrize(
-        "action,linked_to_own_project,expected_status",
-        [
-            ("prepare_callback", True, 204),
-            ("prepare_callback", False, 400),
-            ("oauth_authorize", True, 400),
-            ("oauth_authorize", False, 400),
-        ],
-    )
+    @pytest.mark.parametrize("action", ["prepare_callback", "oauth_authorize"])
     @override_settings(GITHUB_APP_CLIENT_ID="test-client-id")
-    def test_project_scoped_key_starts_github_link_only_for_installation_in_scope(
-        self, action, linked_to_own_project, expected_status, client: HttpClient
-    ):
-        if linked_to_own_project:
-            self._team_github_integration(installation_id="777")
-        else:
-            self._sibling_github_integration("Other Project", "777")
+    def test_scoped_key_cannot_start_github_callback_flow(self, action, client: HttpClient):
+        # The callback finishes later under the owner's session, which can't recheck the key's limits,
+        # so even an installation inside the key's project is refused.
+        self._team_github_integration(installation_id="777")
 
         response = client.post(
             f"/api/environments/{self.team.pk}/integrations/github/{action}/",
@@ -5995,7 +5985,7 @@ class TestGitHubTeamIntegrationComplete:
             HTTP_AUTHORIZATION=self._scoped_key("project"),
         )
 
-        assert response.status_code == expected_status
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
 
 
 class TestStripeIntegration:

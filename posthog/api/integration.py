@@ -47,7 +47,6 @@ from posthog.api.github_callback.personal_state import PersonalGitHubDiscovery, 
 from posthog.api.github_callback.team_services import (
     build_team_oauth_authorize_url,
     create_team_github_integration_from_oauth_code,
-    installation_linked_within_reach,
     link_existing_team_github_integration,
     list_org_github_installations,
 )
@@ -2838,18 +2837,13 @@ class IntegrationViewSet(
             )
         )
 
-    def _check_restricted_token_installation(self, request: Request, installation_id: str | None) -> None:
-        # The callback that completes a GitHub link runs under the user's session, which can't see the
-        # token's limits, so a restricted token may only start one for an installation already in reach.
-        if get_request_reachable_organization_ids(request) is None:
-            return
-        if installation_id is None or not installation_linked_within_reach(
-            cast(User, request.user),
-            self.organization,
-            installation_id,
-            get_authenticator_scoped_team_ids(request.successful_authenticator),
-        ):
-            raise ValidationError("This token can only use GitHub installations already linked to its projects.")
+    def _refuse_restricted_token_github_flow(self, request: Request) -> None:
+        # The callback that completes these flows runs later under the user's session, which can't see
+        # a token's limits, so only a session may start them.
+        if get_request_reachable_organization_ids(request) is not None:
+            raise ValidationError(
+                "This token can't start a GitHub authorization. Sign in to PostHog to connect GitHub."
+            )
 
     @extend_schema(request=GitHubPrepareCallbackRequestSerializer, responses={204: None})
     @action(methods=["POST"], detail=False, url_path="github/prepare_callback")
@@ -2867,7 +2861,7 @@ class IntegrationViewSet(
         installation_id = str(serializer.validated_data.get("installation_id") or "") or None
         if installation_id is not None and not is_valid_github_installation_id(installation_id):
             raise ValidationError("Invalid installation_id")
-        self._check_restricted_token_installation(request, installation_id)
+        self._refuse_restricted_token_github_flow(request)
         token = os.urandom(33).hex()
         github_callback_state.store_unified_authorize_state(
             GitHubAuthorizeState(
@@ -2898,17 +2892,18 @@ class IntegrationViewSet(
             audit=GitHubAudit(organization_id=self.organization.id, team_id=self.team_id, user=user),
             discovery_id=str(uuid4()),
         )
+        allow_personal_github = get_request_reachable_organization_ids(request) is None
         installations = list_org_github_installations(
             user=user,
             organization=self.organization,
             exclude_team_id=self.team_id,
             discovery=discovery,
             scoped_team_ids=get_authenticator_scoped_team_ids(request.successful_authenticator),
-            allow_personal_github=get_request_reachable_organization_ids(request) is None,
+            allow_personal_github=allow_personal_github,
         )
         payload = {
             "installations": GitHubAvailableInstallationSerializer(installations, many=True).data,
-            "personal_github_connected": user_has_personal_github_integration(user),
+            "personal_github_connected": allow_personal_github and user_has_personal_github_integration(user),
             "personal_github_login": discovery.login,
             "personal_discovery_status": discovery.status,
             "discovery_id": discovery.discovery_id,
@@ -2971,11 +2966,7 @@ class IntegrationViewSet(
     @action(methods=["POST"], detail=False, url_path="github/oauth_authorize")
     def github_oauth_authorize(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Mint a User OAuth URL to bootstrap a fresh `code` when the install flow returns without one."""
-        # This flow exists to prove personal GitHub access, which a restricted token has none of to lend.
-        if get_request_reachable_organization_ids(request) is not None:
-            raise ValidationError(
-                "This token can't start a GitHub authorization. Sign in to PostHog to connect GitHub."
-            )
+        self._refuse_restricted_token_github_flow(request)
         oauth_url = build_team_oauth_authorize_url(
             user_id=cast(User, request.user).id,
             team_id=self.team_id,
