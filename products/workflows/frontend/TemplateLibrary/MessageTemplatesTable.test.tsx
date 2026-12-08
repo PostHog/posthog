@@ -58,4 +58,30 @@ describe('MessageTemplatesTable', () => {
             expect(item).toHaveAttribute('aria-disabled', expectedDisabled)
         }
     })
+
+    it('renders email template card preview inside a fully sandboxed iframe', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/messaging_templates/': {
+                    results: [
+                        {
+                            ...TEMPLATE,
+                            content: { email: { html: '<p>Hello preview</p>' } },
+                        },
+                    ],
+                },
+            },
+        })
+        initKeaTests()
+
+        render(
+            <Provider>
+                <MessageTemplatesTable />
+            </Provider>
+        )
+
+        const frame = await screen.findByTitle('Message template preview')
+        expect(frame).toHaveAttribute('sandbox', '')
+        expect(frame).toHaveAttribute('srcdoc', '<p>Hello preview</p>')
+    })
 })

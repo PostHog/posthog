@@ -36,7 +36,7 @@ export function MessageTemplateCard({
                     {emailHtml ? (
                         <iframe
                             srcDoc={emailHtml}
-                            sandbox="allow-same-origin"
+                            sandbox=""
                             title="Message template preview"
                             className="MessageTemplateItem__preview-frame border-0 bg-white pointer-events-none"
                         />
