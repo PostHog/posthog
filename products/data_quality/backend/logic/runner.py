@@ -9,7 +9,6 @@ check must not take down the rest of its suite.
 
 import time
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum, auto
@@ -321,8 +320,9 @@ def _reads_resolved_without_access_control(
         context = HogQLContext(
             team_id=team.pk, database=database, bypass_warehouse_access_control=True, enable_select_queries=True
         )
-        with suppress(BaseHogQLError):
-            prepare_ast_for_printing(clone_expr(compiled.query), context, "clickhouse")
+        prepare_ast_for_printing(clone_expr(compiled.query), context, "clickhouse")
+    except BaseHogQLError:
+        return None
     except Exception as err:
         capture_exception(err)
         return None

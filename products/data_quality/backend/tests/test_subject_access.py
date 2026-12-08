@@ -532,6 +532,45 @@ class TestMetricSubjectAccess(BaseTest):
                 assert (str(check.id) in {listed["id"] for listed in checks}) is readable
                 assert [run["failed_row_count"] for run in runs] == ([3] if readable else [])
 
+    @parameterized.expand([("last_pass", (0, 0.0)), ("failing_streak", (3, 3.0))])
+    def test_a_check_stays_hidden_while_its_status_dates_come_from_a_withheld_run(
+        self, _name: str, first_result: tuple[int, float]
+    ) -> None:
+        check = self._column_check_beyond_subject("table", "revenue.amount")
+        denied_member = self._create_user("denied@example.com")
+        self._deny("warehouse_table", self.metric_table.id, denied_member.organization_memberships.get())
+        columns = [("failure_count", "UInt64"), ("observed_value", "Float64")]
+
+        with (
+            patch(
+                "posthog.hogql.database.database.feature_enabled_or_false",
+                side_effect=lambda name, *args, **kwargs: name == "hogql-warehouse-access-control",
+            ),
+            patch("posthog.hogql.query.sync_execute", side_effect=[([first_result], columns), ([(3, 3.0)], columns)]),
+        ):
+            run_check(check, self._scheduled_suite(), self.team)
+            DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(column_name="amount")
+            check.refresh_from_db()
+            run_check(check, self._scheduled_suite(), self.team)
+
+            self.client.force_login(denied_member)
+            checks = self.client.get(f"/api/projects/{self.team.id}/data_quality_checks/").json()["results"]
+
+        assert str(check.id) not in {listed["id"] for listed in checks}
+
+    def test_an_errored_run_whose_query_does_not_resolve_records_unknown_references(self) -> None:
+        check = self._column_check_beyond_subject("table", "revenue.amount")
+        DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(column_name="revenue.missing")
+        check.refresh_from_db()
+
+        outcome = run_check(check, self._scheduled_suite(), self.team)
+
+        assert outcome.status == "errored"
+        assert DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check).referenced_subjects is None
+
+    def _scheduled_suite(self) -> DataQualitySuiteRun:
+        return DataQualitySuiteRun.objects.for_team(self.team.id).create(team=self.team, trigger="scheduled")
+
     @parameterized.expand(
         [
             ("success", False, False),
@@ -572,7 +611,7 @@ class TestMetricSubjectAccess(BaseTest):
             outcome = run_check(check, suite, self.team)
         assert outcome.status == ("errored" if engine_fails else "passed")
         run = DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check)
-        if discovery_fails:
+        if discovery_fails or engine_fails:
             assert run.referenced_subjects is None
             return
         assert run.referenced_subjects is not None

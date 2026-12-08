@@ -19,7 +19,7 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import UUID
 
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 
 from opentelemetry import trace
 
@@ -473,7 +473,7 @@ def hidden_check_ids(team_id: int, checks: Sequence[DataQualityCheck], context: 
     resolves today, the stored run by the identities it recorded.
     """
     hidden = definition_hidden_ids(team_id, checks, context, {})
-    return hidden | _checks_whose_latest_run_is_unreadable(
+    return hidden | _checks_whose_recorded_runs_are_unreadable(
         team_id, [check.id for check in checks if check.id not in hidden], context
     )
 
@@ -546,7 +546,7 @@ def visible_check_queryset(
         batch_hidden = definition_hidden_ids(team_id, batch, context, verdicts)
         hidden |= batch_hidden
         survivors.extend(check.id for check in batch if check.id not in batch_hidden)
-    hidden |= _checks_whose_latest_run_is_unreadable(team_id, survivors, context)
+    hidden |= _checks_whose_recorded_runs_are_unreadable(team_id, survivors, context)
     return queryset.exclude(id__in=hidden)
 
 
@@ -745,15 +745,18 @@ def _readable_identities(readable: ReadableSubjects) -> list[dict[str, str]]:
     ]
 
 
-def _checks_whose_latest_run_is_unreadable(
+def _checks_whose_recorded_runs_are_unreadable(
     team_id: int, check_ids: Sequence[UUID], context: DenialContext
 ) -> set[UUID]:
     run_ids = latest_run_ids(team_id, check_ids)
     if not run_ids:
         return set()
+    stamped_its_check = Q(finished_at=F("quality_check__last_succeeded_at")) | Q(
+        finished_at=F("quality_check__failing_since")
+    )
     unreadable = (
         DataQualityCheckRun.objects.for_team(team_id)
-        .filter(id__in=run_ids)
+        .filter(Q(id__in=run_ids) | Q(stamped_its_check, quality_check_id__in=check_ids))
         .filter(unreadable_runs_q(context))
         .values_list("quality_check_id", flat=True)
     )

@@ -2,15 +2,19 @@ from django.db import migrations
 from django.db.models import Q
 
 BATCH_SIZE = 1_000
-SUBJECT_TYPES_WITH_A_QUERY_BEHIND_THEM = ("view", "posthog_table")
+WAREHOUSE_TABLE = "table"
+CHECK_TYPES_THAT_READ_OTHER_SUBJECTS = ("relationships", "custom_sql")
 JOINED_COLUMN = "."
 
 
 def forget_references_recorded_from_config_alone(apps, schema_editor):
     DataQualityCheckRun = apps.get_model("data_quality", "DataQualityCheckRun")
-    could_read_past_its_subject = Q(referenced_subjects__isnull=False) & (
-        Q(subject_type__in=SUBJECT_TYPES_WITH_A_QUERY_BEHIND_THEM) | Q(column_name__contains=JOINED_COLUMN)
+    stayed_inside_its_subject = (
+        Q(subject_type=WAREHOUSE_TABLE)
+        & ~Q(check_type__in=CHECK_TYPES_THAT_READ_OTHER_SUBJECTS)
+        & ~Q(column_name__contains=JOINED_COLUMN)
     )
+    could_read_past_its_subject = Q(referenced_subjects__isnull=False) & ~stayed_inside_its_subject
     runs = DataQualityCheckRun.objects.order_by("id")
     last_id = None
     while True:
