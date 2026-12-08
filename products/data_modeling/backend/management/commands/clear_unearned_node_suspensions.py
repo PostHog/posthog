@@ -21,6 +21,7 @@ from uuid import UUID
 
 from django.core.management.base import BaseCommand, CommandParser
 
+from products.data_modeling.backend.facade.api import orphaned_endpoint_saved_query_ids
 from products.data_modeling.backend.logic.node_suspension import suspension_reset_at, suspension_state, unsuspend_nodes
 from products.data_modeling.backend.models.node import Node
 from products.data_modeling.backend.temporal.activities.utils import (
@@ -101,10 +102,16 @@ class Command(BaseCommand):
         if team_id is not None:
             nodes = nodes.filter(team_id=team_id)
 
+        orphaned = orphaned_endpoint_saved_query_ids(nodes.values_list("saved_query_id", flat=True))
         for node in nodes.iterator():
             saved_query_id = node.saved_query_id
             if saved_query_id is None:
                 continue  # the queryset already excludes these; this is what narrows the type
+            if saved_query_id in orphaned:
+                self.stdout.write(
+                    f"team={node.team_id} node={node.id} skipped: endpoint saved query with no endpoint version"
+                )
+                continue
             for engine, entry in suspension_state(node).items():
                 yield Marker(
                     node=node,

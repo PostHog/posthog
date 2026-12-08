@@ -1,5 +1,5 @@
 // The JSON form of one row. It mirrors the Python `IntegrationRecord`, plus `reference`, `version`,
-// `legacy_id` and `is_source_row`. It never holds a secret.
+// `source_version`, `legacy_id` and `is_source_row`. It never holds a secret.
 
 import type { JsonObject } from '../crypto/canonical'
 import type { IntegrationRow } from '../db/integrations'
@@ -21,6 +21,8 @@ export interface IntegrationRecordJson {
     display_name: string
     is_source_row: boolean
     version: number
+    /** The Django `row_version` that the mirror last wrote. Null for a row the mirror did not write. */
+    source_version: number | null
 }
 
 export function referenceOf(row: IntegrationRow): string {
@@ -52,6 +54,7 @@ export function toRecordJson(row: IntegrationRow): IntegrationRecordJson {
         display_name: displayName(row),
         is_source_row: row.isSourceRow,
         version: row.version,
+        source_version: row.sourceVersion,
     }
 }
 

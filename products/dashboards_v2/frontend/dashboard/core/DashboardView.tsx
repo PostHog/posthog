@@ -16,10 +16,12 @@ import { useContainerWidth } from 'react-grid-layout'
 
 import * as ideaPng from '@posthog/brand/hoggies/png/idea'
 import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
+import { ChartHoverSync } from '@posthog/quill-charts'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { getJSHeapMemory } from 'lib/utils/dom'
 
+import { AnnotationsContext, useAnnotationsContext } from '../../annotations/annotationsContext'
 import { FilterBar } from '../../filters/bar/FilterBar'
 import {
     type ActiveFilters,
@@ -31,15 +33,18 @@ import {
     withDefaultValues,
     withLockedValues,
 } from '../../filters/filtersContext'
+import { presetFilters } from '../../filters/presets/filterPresets'
 import { TIME_FILTER_TYPE, defaultTime, parseTimeRange, pickableTimeFilterId } from '../../filters/time/timeFilterSpec'
 import type { DropTarget } from '../../grid/drag/dropTargets'
 import { GridDragContext, type GridDragState } from '../../grid/drag/gridDrag'
 import { stackTiles } from '../../grid/layout/gridTiles'
 import { CapturingTileContext, TileMountContext, createTileMountScheduler } from '../../grid/tileMounting'
+import { AppearanceScope } from '../../panels/core/appearance'
 import { ErrorBoundary } from '../../panels/core/ErrorBoundary'
 import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { sizeOfPanels } from '../../panels/core/panelSpec'
 import { AddTileMenu } from '../../tiles/menu/AddTileMenu'
+import { TileEditor } from '../../tiles/TileEditor'
 import { TileSlideshow } from '../../tiles/TileSlideshow'
 import { LockFiltersDialog } from '../actions/LockFiltersDialog'
 import { useDashboardImage } from '../actions/useDashboardImage'
@@ -187,7 +192,9 @@ export function DashboardView(props: DashboardViewProps): JSX.Element {
             tag="dashboards-v2-dashboard"
             fallback={<DashboardFailed history={props.history} />}
         >
-            <DashboardViewContent {...props} />
+            <AppearanceScope themeId={props.dashboard.colorTheme}>
+                <DashboardViewContent {...props} />
+            </AppearanceScope>
         </ErrorBoundary>
     )
 }
@@ -251,6 +258,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     }, [controller.dashboard])
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
+    const [editingTileId, showEditor] = useState<string | null>(null)
     const [lockingFilters, showLockFilters] = useState(false)
     const refresh = useDashboardRefresh(controller.refresh)
     const { capturing, downloadImage, downloadAllTabsImage, copyImage } = useDashboardImage(
@@ -283,6 +291,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             downloadingImage,
             slideshowTileId,
             showSlideshow,
+            showEditor,
             lockingFilters,
             showLockFilters,
             refresh: refresh.button,
@@ -333,27 +342,41 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         })
     )
     useEffect(() => () => timing.dispose(), [timing])
-    const savedFilters = controller.dashboard.filters
     const rawFilters = controller.filters
+    const boardFilters = controller.dashboard.filters
+    const presets = rawFilters?.presets
+    // A preset can set a field the board has no filter on, so the bar adds one for this viewer without saving it.
+    const savedFilters = useMemo(
+        () =>
+            presets?.length && rawFilters && boardFilters
+                ? [...boardFilters, ...presetFilters(presets, boardFilters, rawFilters.kinds)]
+                : boardFilters,
+        [presets, rawFilters, boardFilters]
+    )
     const canLockFilters = state.isAbleTo('setFilterLocked')
     // A shared URL can carry any value, so one that doesn't fit its filter's type never reaches a control or panel.
     const filters = useMemo(() => {
         if (!rawFilters) {
             return undefined
         }
+        // Only the board's own filters get defaults: a preset's filter stays unset until the viewer picks the preset.
         const picked = withDefaultValues(
-            withLockedValues(rawFilters.values, savedFilters ?? [], canLockFilters),
-            savedFilters ?? [],
+            withLockedValues(rawFilters.values, boardFilters ?? [], canLockFilters),
+            boardFilters ?? [],
             rawFilters.kinds
         )
         return { ...rawFilters, values: validFilterValues(picked, savedFilters ?? [], rawFilters.kinds) }
     }, [rawFilters, savedFilters, canLockFilters])
-    const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
+    const syncTooltips = props.dashboard.hoverTooltips === 'all'
+    const panelHost = useMemo(
+        () => ({ refresh: refresh.count, timing, timezone, syncTooltips }),
+        [refresh.count, timing, timezone, syncTooltips]
+    )
 
     const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
     const filtersOn = !!filters && filters.kinds.length > 0 && !!controller.dashboard.showFilterBar
-    const savedDefaultTime = useMemo(() => defaultTime(savedFilters), [savedFilters])
+    const savedDefaultTime = useMemo(() => defaultTime(boardFilters), [boardFilters])
     const applied = useMemo(
         () =>
             filtersOn && filterValues
@@ -405,6 +428,13 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     }, [timing, refresh.count, activeFilters, activeTab.id])
 
     useUndoShortcut(history, isAbleTo)
+    const boardAnnotationSettings = props.dashboard.annotations
+    // A host turns annotations on by wrapping the view in a provider, such as `AnnotationsProvider`; the board adds its settings.
+    const hostAnnotations = useAnnotationsContext()
+    const annotationsValue = useMemo(
+        () => (hostAnnotations ? { ...hostAnnotations, settings: boardAnnotationSettings ?? {} } : null),
+        [hostAnnotations, boardAnnotationSettings]
+    )
 
     return (
         <DashboardStateContext.Provider value={state}>
@@ -412,105 +442,119 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                 <FiltersContext.Provider value={activeFilters}>
                     <FilterControlsContext.Provider value={filterControls}>
                         <PanelHostContext.Provider value={panelHost}>
-                            <TileMountContext.Provider value={capturing && !capturing.tileId ? null : mountScheduler}>
-                                <CapturingTileContext.Provider value={capturing?.tileId ?? null}>
-                                    <div
-                                        ref={rootRef}
-                                        data-quill
-                                        className={clsx('DashboardV2', downloadingImage && 'DashboardView--capturing')}
-                                    >
-                                        {header}
-                                        {!state.isBlank &&
-                                            filters &&
-                                            filters.kinds.length > 0 && (
-                                                // Stays mounted while hidden, so showing and hiding the bar can animate its height.
-                                                <div
-                                                    className={clsx(
-                                                        'DashboardView__filters',
-                                                        !filtersOn && 'DashboardView__filters--hidden'
-                                                    )}
-                                                >
-                                                    <div className="DashboardView__filter-bar">
-                                                        <FilterBar
-                                                            filters={savedFilters ?? []}
-                                                            kinds={filters.kinds}
-                                                            values={filters.values}
-                                                            onValueChange={filters.onValueChange}
-                                                            onAdd={
-                                                                isAbleTo('addFilter')
-                                                                    ? (filter) =>
-                                                                          state.onEdit({
-                                                                              edit: 'addFilter',
-                                                                              filter,
-                                                                          })
-                                                                    : undefined
-                                                            }
-                                                            onRemove={
-                                                                isAbleTo('removeFilter')
-                                                                    ? (id) => state.onEdit({ edit: 'removeFilter', id })
-                                                                    : undefined
-                                                            }
-                                                            onUpdate={
-                                                                isAbleTo('updateFilter')
-                                                                    ? (id, change) =>
-                                                                          state.onEdit({
-                                                                              edit: 'updateFilter',
-                                                                              id,
-                                                                              ...change,
-                                                                          })
-                                                                    : undefined
-                                                            }
-                                                            onPlace={
-                                                                isAbleTo('setFilterPlacement')
-                                                                    ? (id, placement) =>
-                                                                          state.onEdit({
-                                                                              edit: 'setFilterPlacement',
-                                                                              id,
-                                                                              placement,
-                                                                          })
-                                                                    : undefined
-                                                            }
-                                                            canChangeLocked={canLockFilters}
-                                                            onLockClick={
-                                                                canLockFilters ? () => showLockFilters(true) : undefined
-                                                            }
-                                                        />
-                                                    </div>
-                                                </div>
-                                            )}
-
-                                        {!state.isBlank && <DashboardTabs locked={downloadingImage} />}
+                            <AnnotationsContext.Provider value={annotationsValue}>
+                                <TileMountContext.Provider
+                                    value={capturing && !capturing.tileId ? null : mountScheduler}
+                                >
+                                    <CapturingTileContext.Provider value={capturing?.tileId ?? null}>
                                         <div
-                                            ref={containerRef as RefObject<HTMLDivElement>}
-                                            className="DashboardView__canvas"
+                                            ref={rootRef}
+                                            data-quill
+                                            className={clsx(
+                                                'DashboardV2',
+                                                downloadingImage && 'DashboardView--capturing'
+                                            )}
                                         >
-                                            {/* The header, filters and tabs stay outside, so a broken tab still lets a person switch tabs or undo. */}
-                                            <ErrorBoundary
-                                                key={activeTab.id}
-                                                resetKey={state.dashboard}
-                                                tag="dashboards-v2-grid"
-                                                fallback={<DashboardFailed history={history} />}
+                                            {header}
+                                            {!state.isBlank &&
+                                                filters &&
+                                                filters.kinds.length > 0 && (
+                                                    // Stays mounted while hidden, so showing and hiding the bar can animate its height.
+                                                    <div
+                                                        className={clsx(
+                                                            'DashboardView__filters',
+                                                            !filtersOn && 'DashboardView__filters--hidden'
+                                                        )}
+                                                    >
+                                                        <div className="DashboardView__filter-bar">
+                                                            <FilterBar
+                                                                filters={savedFilters ?? []}
+                                                                kinds={filters.kinds}
+                                                                values={filters.values}
+                                                                onValueChange={filters.onValueChange}
+                                                                presets={presets}
+                                                                onAdd={
+                                                                    isAbleTo('addFilter')
+                                                                        ? (filter) =>
+                                                                              state.onEdit({
+                                                                                  edit: 'addFilter',
+                                                                                  filter,
+                                                                              })
+                                                                        : undefined
+                                                                }
+                                                                onRemove={
+                                                                    isAbleTo('removeFilter')
+                                                                        ? (id) =>
+                                                                              state.onEdit({ edit: 'removeFilter', id })
+                                                                        : undefined
+                                                                }
+                                                                onUpdate={
+                                                                    isAbleTo('updateFilter')
+                                                                        ? (id, change) =>
+                                                                              state.onEdit({
+                                                                                  edit: 'updateFilter',
+                                                                                  id,
+                                                                                  ...change,
+                                                                              })
+                                                                        : undefined
+                                                                }
+                                                                onPlace={
+                                                                    isAbleTo('setFilterPlacement')
+                                                                        ? (id, placement) =>
+                                                                              state.onEdit({
+                                                                                  edit: 'setFilterPlacement',
+                                                                                  id,
+                                                                                  placement,
+                                                                              })
+                                                                        : undefined
+                                                                }
+                                                                canChangeLocked={canLockFilters}
+                                                                onLockClick={
+                                                                    canLockFilters
+                                                                        ? () => showLockFilters(true)
+                                                                        : undefined
+                                                                }
+                                                            />
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                            {!state.isBlank && <DashboardTabs locked={downloadingImage} />}
+                                            <div
+                                                ref={containerRef as RefObject<HTMLDivElement>}
+                                                className="DashboardView__canvas"
                                             >
-                                                {mounted && width > 0 && (
-                                                    <DashboardTileGrid
-                                                        key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
-                                                        gridId={activeTab.id}
-                                                        tiles={tiles}
-                                                        cols={GRID.columns}
-                                                        width={width}
-                                                        editable={isAbleTo('placeTiles')}
-                                                    />
-                                                )}
-                                                {activeTab.tiles.length === 0 && (
-                                                    <EmptyTab gridId={activeTab.id} canAdd={isAbleTo('addTile')} />
-                                                )}
-                                            </ErrorBoundary>
+                                                {/* The header, filters and tabs stay outside, so a broken tab still lets a person switch tabs or undo. */}
+                                                <ErrorBoundary
+                                                    key={activeTab.id}
+                                                    resetKey={state.dashboard}
+                                                    tag="dashboards-v2-grid"
+                                                    fallback={<DashboardFailed history={history} />}
+                                                >
+                                                    {mounted && width > 0 && (
+                                                        <ChartHoverSync enabled={syncTooltips}>
+                                                            <DashboardTileGrid
+                                                                key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
+                                                                gridId={activeTab.id}
+                                                                tiles={tiles}
+                                                                cols={GRID.columns}
+                                                                width={width}
+                                                                editable={isAbleTo('placeTiles')}
+                                                            />
+                                                        </ChartHoverSync>
+                                                    )}
+                                                    {activeTab.tiles.length === 0 && (
+                                                        <EmptyTab gridId={activeTab.id} canAdd={isAbleTo('addTile')} />
+                                                    )}
+                                                </ErrorBoundary>
+                                            </div>
                                         </div>
-                                    </div>
-                                    <TileSlideshow />
-                                    <LockFiltersDialog />
-                                </CapturingTileContext.Provider>
-                            </TileMountContext.Provider>
+                                        <TileSlideshow />
+                                        <TileEditor editingTileId={editingTileId} dashboardRef={rootRef} />
+                                        <LockFiltersDialog />
+                                    </CapturingTileContext.Provider>
+                                </TileMountContext.Provider>
+                            </AnnotationsContext.Provider>
                         </PanelHostContext.Provider>
                     </FilterControlsContext.Provider>
                 </FiltersContext.Provider>

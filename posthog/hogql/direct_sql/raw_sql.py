@@ -117,6 +117,11 @@ def _single_statement_tokens(sql: str, dialect: str) -> list["DialectToken"]:
     return statement
 
 
+def lex_single_direct_statement(sql: str, *, dialect: str) -> list["DialectToken"]:
+    """The tokens of the one statement in `sql`, lexed with the connection's literal and comment rules."""
+    return _single_statement_tokens(sql, dialect)
+
+
 def parse_direct_statements(sql: str, *, dialect: str) -> list[Statement]:
     """Build the guard's token tree using the connection's literal and comment rules.
 

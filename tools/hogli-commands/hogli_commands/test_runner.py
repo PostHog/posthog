@@ -569,10 +569,10 @@ def _detect_bun_test(
 def _detect_jest_test(file_only: str, file_path: str, node_id: str | None = None) -> TestRunConfig:
     """Detect Jest test configuration by finding the nearest package.json.
 
-    Tests under products/ are collected by the root @posthog/frontend jest config (its
-    `roots` include ../products), which carries the path aliases and transforms they
-    rely on. The product's own package.json has no jest config, so route them to
-    @posthog/frontend; jest treats the path as a testPathPattern and matches it there.
+    Tests under products/ and common/esbuilder/ are collected by the root @posthog/frontend
+    jest config (its `roots` include both), which carries the path aliases and transforms they
+    rely on. Their own package.json has no jest config, so route them to @posthog/frontend;
+    jest treats the path as a testPathPattern and matches it there.
 
     A package whose scripts run `bun test` uses `bun:test`, which Jest cannot run, so
     its tests go to that script instead.
@@ -581,7 +581,7 @@ def _detect_jest_test(file_only: str, file_path: str, node_id: str | None = None
         return _detect_desktop_vitest(file_only, node_id)
     if _is_under(file_only, _MCP_ROOT):
         return _detect_mcp_vitest(file_only, node_id)
-    if file_only.startswith("products/"):
+    if file_only.startswith(("products/", "common/esbuilder/")):
         pkg_name: str | None = "@posthog/frontend"
     else:
         package_json = _find_nearest(file_only, "package.json")

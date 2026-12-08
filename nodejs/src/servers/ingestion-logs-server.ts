@@ -1,7 +1,7 @@
 import { defaultConfig, overrideConfigWithEnv } from '~/common/config/config'
 import { createPosthogRedisConnectionConfig } from '~/common/config/redis-pools'
 import { KafkaProducerRegistry } from '~/common/outputs/kafka-producer-registry'
-import { QuotaLimiting } from '~/common/services/quota-limiting.service'
+import { createQuotaLimiting } from '~/common/services/quota-limiting.service'
 import { UsageIngestionConfig, createUsageIngestionClient, usageReportTeamMatcher } from '~/common/usage-ingestion'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { PostgresRouter } from '~/common/utils/db/postgres'
@@ -79,6 +79,7 @@ export class IngestionLogsServer implements NodeServer {
 
     private postgres?: PostgresRouter
     private posthogRedisPool?: RedisPool
+    private quotaLimitingCopyPool?: RedisPool
     private producerRegistry?: KafkaProducerRegistry<LogsProducerName>
     private pubsub?: PubSub
 
@@ -124,7 +125,8 @@ export class IngestionLogsServer implements NodeServer {
         logger.info('👍', 'PostHog Redis ready')
 
         const teamManager = new TeamManager(this.postgres)
-        const quotaLimiting = new QuotaLimiting(this.posthogRedisPool, teamManager)
+        const quotaLimiting = createQuotaLimiting(this.config, this.posthogRedisPool, teamManager)
+        this.quotaLimitingCopyPool = quotaLimiting.copy?.pool
         const samplingRulesCache = new SamplingRulesCache(this.postgres)
         // Metric rules are inert without an export URL — the consumer also gates on
         // LOGS_METRICS_RULES_ENABLED_TEAMS and the killswitch per team.
@@ -201,7 +203,7 @@ export class IngestionLogsServer implements NodeServer {
     private getCleanupResources(): CleanupResources {
         return {
             kafkaProducers: [],
-            redisPools: [this.posthogRedisPool].filter(Boolean) as RedisPool[],
+            redisPools: [this.posthogRedisPool, this.quotaLimitingCopyPool].filter(Boolean) as RedisPool[],
             postgres: this.postgres,
             // PubSub holds a client from posthogRedisPool — it must stop in the services
             // phase, before the base server drains the pool, or stop() hangs.

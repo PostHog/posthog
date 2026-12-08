@@ -15,7 +15,7 @@ const ITEMS = [
         id: 't2',
         name: 'plan-weekend-trip',
         createdAt: '2026-11-19T10:05:00Z',
-        isSlow: true,
+        hasError: true,
         totals: { ...makeTraceListItem().totals, latencyMs: 24800, costUsd: 0.21 },
     }),
     makeTraceListItem({
@@ -23,7 +23,6 @@ const ITEMS = [
         name: 'summarize-support-ticket',
         createdAt: '2026-11-19T09:31:00Z',
         hasError: true,
-        isSlow: true,
         totals: { ...makeTraceListItem().totals, latencyMs: 61200, costUsd: 1.37 },
     }),
     makeTraceListItem({ id: 't4', name: null, createdAt: '2026-11-19T08:12:00Z', hasError: true }),

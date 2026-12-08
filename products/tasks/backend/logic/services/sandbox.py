@@ -578,6 +578,7 @@ AGENT_SERVER_CAPABILITY_TOKENS: dict[str, str] = {
     "launch_before_repo_ready": "launchBeforeRepoReady",
     "pi_runtime": "POSTHOG_AGENT_RUNTIME",
     "prewarmed_resume_message_driven": "prewarmedResumeMessageDriven",
+    "tool_only": "features.shell_tool=false",
 }
 
 
@@ -644,7 +645,17 @@ class SandboxBase(ABC):
         """Collect stdout with a host-side byte limit and discard stderr."""
         raise NotImplementedError("This sandbox does not support bounded output.")
 
-    def execute_in_task_filesystem(self, command: str, timeout_seconds: int | None = None) -> ExecutionResult:
+    def execute_in_task_filesystem(
+        self, command: str, timeout_seconds: int | None = None, *, max_output_bytes: int | None = None
+    ) -> ExecutionResult:
+        if max_output_bytes is not None:
+            return self.execute_bounded(
+                command,
+                timeout_seconds=timeout_seconds
+                if timeout_seconds is not None
+                else self.config.default_execution_timeout_seconds,
+                max_output_bytes=max_output_bytes,
+            )
         return self.execute(command, timeout_seconds=timeout_seconds)
 
     @abstractmethod

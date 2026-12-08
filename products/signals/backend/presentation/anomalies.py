@@ -393,7 +393,8 @@ class AnomalySearchResponseSerializer(serializers.Serializer):
         help_text=(
             "Active insights that scoring checks: saved trends insights that a person viewed, that sit on a "
             "dashboard someone opened, or that were edited in the active window (90 days by default), "
-            "or that have an enabled alert or subscription. The count can be up to 5 minutes old."
+            "or that have an enabled alert or subscription. The count comes from a copy of these insights that "
+            "scoring refreshes every few hours, so it can lag behind recent views, edits and alerts."
         )
     )
     insights_scored_in_range = serializers.IntegerField(

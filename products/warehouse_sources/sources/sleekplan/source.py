@@ -51,6 +51,9 @@ class SleekplanSource(ResumableSource[SleekplanSourceConfig, SleekplanResumeConf
         return {
             "401 Client Error": "Your Sleekplan API key is invalid or has been revoked. Generate a new key under Settings > Developer and reconnect.",
             "403 Client Error": "Your Sleekplan API key does not have permission to read this data. A key inherits the permissions of the member who created it, so create the key from an account that can see this board.",
+            # `/v1` plan-gated endpoints (e.g. Promoter) answer a raw 402 instead of the `/v2`
+            # `upgrade_required` body that PLAN_UPGRADE_REQUIRED_MESSAGE covers.
+            "402 Client Error: Payment Required for url: https://api.sleekplan.com": "Your Sleekplan plan does not include this data. Upgrade your Sleekplan plan, or turn off the table, then try again.",
             PLAN_UPGRADE_REQUIRED_MESSAGE: None,
         }
 
@@ -107,7 +110,7 @@ class SleekplanSource(ResumableSource[SleekplanSourceConfig, SleekplanResumeConf
             name=ExternalDataSourceType.SLEEKPLAN,
             category=DataWarehouseSourceCategory.PRODUCTIVITY,
             label="Sleekplan",
-            caption="""Enter your Sleekplan API key to sync feedback posts, comments, votes, changelog updates, end users, groups, documents, and survey responses into the PostHog Data warehouse.
+            caption="""Enter your Sleekplan API key to sync feedback posts, comments, votes, changelog updates, end users, groups, documents, work items, and survey responses into the PostHog Data warehouse.
 
 Create a key in Sleekplan under **Settings > Developer**. A key inherits the permissions of the member who created it, so create it from an account that can see every board you want to sync.""",
             docsUrl="https://posthog.com/docs/cdp/sources/sleekplan",

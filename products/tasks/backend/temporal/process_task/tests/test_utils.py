@@ -1,11 +1,14 @@
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 import pytest
 import time_machine
+from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, call, patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
 from parameterized import parameterized
 from prometheus_client import REGISTRY
@@ -14,6 +17,7 @@ from posthog.egress.limiter.policies import Priority
 from posthog.models import Integration, Organization, Team
 from posthog.models.github_integration_base import GitHubIntegrationError
 from posthog.models.integration import GitHubIntegration
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.user import User
 from posthog.models.user_integration import UserGitHubIntegration, UserIntegration
 
@@ -70,13 +74,10 @@ BUSINESS_KNOWLEDGE = get_task_profile("business_knowledge")
 
 
 class TestRuntimeModelCapabilities(SimpleTestCase):
-    def test_glm_5_3_supports_claude_reasoning_efforts(self) -> None:
-        for model in ("zai-org/glm-5.3", "zai-org/glm-5.3-flash"):
-            assert model in get_models_for_runtime_adapter("claude")
-            assert tuple(effort.value for effort in get_supported_reasoning_efforts("claude", model)) == (
-                "high",
-                "max",
-            )
+    @parameterized.expand([("zai-org/glm-5.3", ("low", "high", "max")), ("zai-org/glm-5.3-flash", ())])
+    def test_glm_5_3_takes_the_efforts_its_listing_row_names(self, model: str, expected: tuple[str, ...]) -> None:
+        assert model in get_models_for_runtime_adapter("claude")
+        assert tuple(effort.value for effort in get_supported_reasoning_efforts("claude", model)) == expected
 
     def test_kimi_is_known_without_selectable_reasoning_effort(self) -> None:
         assert "moonshotai/kimi-k3" in get_models_for_runtime_adapter("claude")
@@ -622,6 +623,14 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
     MOCK_FACADE = "products.tasks.backend.temporal.process_task.utils.resolve_installations_for_sandbox"
     MOCK_API_URL = "products.tasks.backend.temporal.process_task.utils.get_sandbox_api_url"
 
+    def setUp(self) -> None:
+        super().setUp()
+        token_lookup = patch(
+            "products.tasks.backend.temporal.process_task.utils._token_may_run_write_tools", return_value=False
+        )
+        token_lookup.start()
+        self.addCleanup(token_lookup.stop)
+
     def _make_installation(self, **kwargs) -> ActiveInstallation:
         defaults = {
             "id": "abc-123",
@@ -685,6 +694,7 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
             allowed_gateway_server_ids=None,
             has_profile=profile is not None,
             profile_agent_key=profile.mcp_agent if profile is not None else None,
+            may_run_write_tools=False,
         )
         assert configs == [
             McpServerConfig(
@@ -817,6 +827,7 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
             allowed_gateway_server_ids=["server-1"],
             has_profile=False,
             profile_agent_key=None,
+            may_run_write_tools=False,
         )
         assert configs == [
             McpServerConfig(
@@ -865,6 +876,7 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
             allowed_gateway_server_ids=None,
             has_profile=False,
             profile_agent_key=None,
+            may_run_write_tools=False,
         )
 
     @patch(MOCK_API_URL)
@@ -905,6 +917,44 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
         assert len(configs) == 2
         assert configs[0].name == "Linear"
         assert configs[1].name == "Notion"
+
+
+class TestStoreToolWritesFollowTheRunToken(BaseTest):
+    @parameterized.expand(
+        [
+            ("project_write", "project:read project:write", True),
+            ("read_only", "project:read", False),
+            ("other_write_scope", "project:read insight:write", False),
+        ]
+    )
+    @patch(
+        "products.tasks.backend.temporal.process_task.utils.resolve_installations_for_sandbox",
+        return_value=SandboxInstallations(mounted=()),
+    )
+    def test_minted_token_scopes_decide_whether_store_tools_may_write(
+        self, _name: str, scope: str, may_write: bool, mock_facade: MagicMock
+    ) -> None:
+        application = OAuthApplication.objects.create(
+            name="Task agent",
+            client_id="task-agent-test",
+            client_type=OAuthApplication.CLIENT_PUBLIC,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            algorithm="RS256",
+            redirect_uris="https://example.com/callback",
+            organization=self.organization,
+            user=self.user,
+        )
+        token = OAuthAccessToken.objects.create(
+            user=self.user,
+            application=application,
+            token="pha_run_token",
+            expires=timezone.now() + timedelta(hours=1),
+            scope=scope,
+        )
+
+        get_user_mcp_server_configs(token.token, self.team.id, self.user.id)
+
+        assert mock_facade.call_args.kwargs["may_run_write_tools"] is may_write
 
 
 class TestGetGitIdentityEnvVars(TestCase):

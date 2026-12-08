@@ -39,9 +39,27 @@ function exampleError(
 function exampleErrors(): ErrorListItemApi[] {
     return [
         exampleError('example-rate-limit', 'RateLimitError: 429 Too Many Requests', 182, 1, [20, 24, 30, 26, 34, 28]),
-        exampleError('example-timeout', 'TimeoutError: request took longer than 60s', 64, 3, [8, 12, 10, 9, 14, 11]),
-        exampleError('example-json', 'ValidationError: tool arguments are not valid JSON', 31, 5, [4, 6, 5, 7, 5, 4]),
-        exampleError('example-context', 'ContextLengthExceeded: 140,312 tokens', 12, 9, [1, 2, 3, 2, 2, 2]),
+        exampleError(
+            'example-timeout',
+            'TimeoutError: search_files took longer than 60s',
+            64,
+            3,
+            [8, 12, 10, 9, 14, 11]
+        ),
+        exampleError(
+            'example-json',
+            'ValidationError: share_folder arguments are not valid JSON',
+            31,
+            5,
+            [4, 6, 5, 7, 5, 4]
+        ),
+        exampleError(
+            'example-restore',
+            'ToolError: restore_from_trash found no burrow_plan.pdf',
+            12,
+            9,
+            [1, 2, 3, 2, 2, 2]
+        ),
     ]
 }
 
@@ -74,9 +92,9 @@ export function ErrorsSetupState({ tracesHref, 'data-attr': dataAttr }: ErrorsSe
             title="See which AI calls fail"
             description={
                 <>
-                    Errors show here once your AI events report failed calls. PostHog's SDK wrappers mark a failed LLM
-                    call as an error for you. If you capture events yourself, set <code>$ai_is_error</code> to true and{' '}
-                    <code>$ai_error</code> to the error message.
+                    Your errors show here once your AI events report failed calls. PostHog's SDK wrappers mark a failed
+                    LLM call as an error for you. If you capture events yourself, set <code>$ai_is_error</code> to true
+                    and <code>$ai_error</code> to the error message.
                 </>
             }
             primaryAction={{

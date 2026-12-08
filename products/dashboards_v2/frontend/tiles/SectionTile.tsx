@@ -31,10 +31,12 @@ import {
 import { everyTile } from '../dashboard/document/tileTree'
 import type { OnSectionRows } from '../grid/TileGrid'
 import { ActionContextMenu, hasMenuActions } from '../menu/ActionContextMenu'
+import { AppearanceScope } from '../panels/core/appearance'
 import { ErrorBoundary } from '../panels/core/ErrorBoundary'
 import { shownDescription } from '../panels/core/panelSchema'
 import { PanelMessage } from '../panels/core/PanelView'
 import { DescriptionIcon } from './core/DescriptionIcon'
+import { DescriptionMarkdown } from './core/DescriptionMarkdown'
 import { TapTooltip } from './core/TapTooltip'
 import { TileActions } from './core/TileActions'
 import { showsBorder, tileBackgroundStyle } from './core/tileAppearance'
@@ -123,8 +125,12 @@ export function SectionTile({
                         description={
                             description &&
                             descriptionMode === 'below' && (
-                                <TapTooltip text={description} className="SectionTile__description TileGrid__text">
-                                    {description}
+                                <TapTooltip
+                                    text={description}
+                                    markdown
+                                    className="SectionTile__description TileGrid__text"
+                                >
+                                    <DescriptionMarkdown text={description} disableLinks />
                                 </TapTooltip>
                             )
                         }
@@ -152,7 +158,7 @@ export function SectionTile({
                                         'SectionTile__inline-description TileGrid__text'
                                     )}
                                 >
-                                    {description}
+                                    <DescriptionMarkdown text={description} />
                                 </span>
                             </>
                         )}
@@ -174,14 +180,16 @@ export function SectionTile({
                             }
                         >
                             <SectionBody emptyLabel={panel.tiles.length === 0 ? emptyLabel : null}>
-                                {renderGrid({
-                                    gridId: id,
-                                    tiles: panel.tiles,
-                                    cols: layout.columns,
-                                    width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
-                                    editable,
-                                    onLiveRows,
-                                })}
+                                <AppearanceScope themeId={panel.appearance?.colorTheme}>
+                                    {renderGrid({
+                                        gridId: id,
+                                        tiles: panel.tiles,
+                                        cols: layout.columns,
+                                        width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
+                                        editable,
+                                        onLiveRows,
+                                    })}
+                                </AppearanceScope>
                             </SectionBody>
                         </ErrorBoundary>
                     )}

@@ -52,8 +52,7 @@ tools:
         title: Set clustering config filters
         description: >
             Replace the team's clustering event filters. Pass event_filters as a PostHog property-filter array, or an
-            empty array to clear the filters. Prefer clustering jobs for new trace, generation, or evaluation clustering
-            automation.
+            empty array to clear the filters. Use clustering jobs to automate trace or generation clustering.
     llma-clustering-job-create:
         operation: llm_analytics_clustering_jobs_create
         enabled: true
@@ -66,8 +65,8 @@ tools:
         title: Create clustering job
         description: >
             Create a scheduled AI observability clustering job for the current team. Jobs define the analysis level
-            (trace, generation, or evaluation), event filters that scope included items, and whether the job is enabled.
-            Creating a custom job disables the migration-created default job for the same analysis level.
+            (trace or generation), event filters that scope included items, and whether the job is enabled. Creating a
+            custom job disables the default job for the same analysis level.
     llma-clustering-job-delete:
         operation: llm_analytics_clustering_jobs_destroy
         enabled: true
@@ -80,8 +79,7 @@ tools:
         title: Delete clustering job
         description: >
             Delete a scheduled AI observability clustering job by ID. This removes future scheduled clustering for that
-            job but does not delete historical $ai_trace_clusters, $ai_generation_clusters, or $ai_evaluation_clusters
-            events already emitted by previous runs.
+            job and preserves cluster events already emitted by previous runs.
     llma-clustering-job-get:
         operation: llm_analytics_clustering_jobs_retrieve
         enabled: true
@@ -93,8 +91,8 @@ tools:
             idempotent: true
         title: Get clustering job
         description: >
-            Retrieve a specific clustering job configuration by ID. Returns the job name, analysis level (trace,
-            generation, or evaluation), event filters, enabled status, and timestamps.
+            Retrieve a specific clustering job configuration by ID. Returns the job name, analysis level (trace or
+            generation), event filters, enabled status, and timestamps.
     llma-clustering-job-list:
         operation: llm_analytics_clustering_jobs_list
         enabled: true
@@ -107,9 +105,9 @@ tools:
         title: List clustering jobs
         description: >
             List all clustering job configurations for the current team (max 10 per team). Each job defines an analysis
-            level (trace, generation, or evaluation) and event filters that scope which items are included in clustering
-            runs. To inspect emitted cluster results, use the exploring LLM clusters skill and query the cluster events
-            with execute-sql.
+            level (trace or generation) and event filters that scope which items are included in clustering runs. To
+            inspect emitted cluster results, use the exploring LLM clusters skill and query the cluster events with
+            execute-sql.
     llma-clustering-job-update:
         operation: llm_analytics_clustering_jobs_partial_update
         enabled: true
@@ -122,7 +120,7 @@ tools:
         title: Update clustering job
         description: >
             Partially update a scheduled AI observability clustering job. Use this to rename a job, switch enabled
-            status, adjust event_filters, or change the analysis level (trace, generation, or evaluation).
+            status, adjust event_filters, or change the analysis level (trace or generation).
     llma-dataset-archive:
         operation: datasets_archive
         enabled: true

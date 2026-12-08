@@ -8,6 +8,7 @@ from products.warehouse_sources.sources.sdk import IncrementalField, frozen, inc
 TICKERS_ENDPOINT = "coins_tickers"
 MARKET_CHART_ENDPOINT = "coins_market_chart"
 OHLC_ENDPOINT = "coins_ohlc"
+SUPPLY_BREAKDOWN_ENDPOINT = "coins_supply_breakdown"
 
 # The endpoints that fan out over the configured exchange list.
 EXCHANGE_TICKERS_ENDPOINT = "exchanges_tickers"
@@ -190,6 +191,17 @@ COINGECKO_ENDPOINTS: dict[str, CoinGeckoEndpointConfig] = {
         # `interval` is required here, and `daily` is what the 180-day window above is sized for.
         extra_params={"vs_currency": "usd", "interval": "daily"},
         should_sync_default=False,
+    ),
+    # Circulating and non-circulating supply per coin, with the wallets that hold the non-circulating
+    # supply. One object per coin, so one row per coin per sync. Requires a Pro key on the Analyst
+    # plan or above.
+    SUPPLY_BREAKDOWN_ENDPOINT: CoinGeckoEndpointConfig(
+        name=SUPPLY_BREAKDOWN_ENDPOINT,
+        path="/coins/{id}/supply_breakdown",
+        per_coin=True,
+        primary_keys=["coin_id"],
+        should_sync_default=False,
+        pro_only=True,
     ),
     # Trading pairs listed on each configured exchange, which is the exchange side of the
     # coin-to-exchange lookup that coins_tickers covers from the coin side. Paginated at a fixed 100

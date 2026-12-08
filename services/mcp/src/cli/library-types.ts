@@ -245,7 +245,7 @@ export interface SkillsLibrary {
     read(request: SkillReadRequest): Promise<SkillsResult<SkillReadResult>>
     /** Finds skills whose name, description or files contain the keywords. */
     search(keywords: string): Promise<SkillsResult<SkillSearchResult>>
-    /** The `posthog:instrument-*` skills. Downloads only context-mill, not the product skills. */
+    /** Every `posthog:instrument-*` name that `read` resolves, a skill's own name or an alias of it. */
     instrumentSkills(): Promise<SkillsResult<{ skills: string[]; assets: SkillAssetStatus[] }>>
     /** Every skill `read` serves. Each one can be installed. */
     catalog(): Promise<SkillsResult<{ skills: CatalogSkill[]; assets: SkillAssetStatus[]; release: SkillsRelease }>>

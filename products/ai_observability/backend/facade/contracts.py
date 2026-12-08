@@ -11,8 +11,6 @@ from posthog.enums import LabeledStrEnum
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 
-from ..logic.traces.turn_timing import SLOW_TRACE_S
-
 
 class Contract(BaseModel):
     # Without `json_schema_serialization_defaults_required`, fields with defaults generate as optional in TypeScript.
@@ -537,9 +535,6 @@ class TraceListItem(TraceOverview):
         description="The tools the trace's steps called, each once, in the order first called."
     )
     is_support_trace: bool = Field(description="Whether a support agent ran the trace while impersonating the user.")
-    is_slow: bool = Field(
-        description=f"Whether the trace took at least {SLOW_TRACE_S:g} seconds, by the same rule as the Slow filter."
-    )
     review: TraceReviewStatus | None = Field(
         description="The trace's review and review queue, or null when it has neither that the user may see."
     )
@@ -579,21 +574,13 @@ class TraceListCounts(Contract):
     total: int = Field(description="How many traces the selection holds, ignoring its quick filter.")
     errors: int = Field(description="How many of them have an error.")
     feedback: int = Field(description="How many of them have user feedback.")
-    slow: int = Field(description=f"How many of them took at least {SLOW_TRACE_S:g} seconds.")
-    needs_review: int = Field(
-        description=f"How many of them have an error or took at least {SLOW_TRACE_S:g} seconds, and have no saved "
-        "human review."
-    )
+    needs_review: int = Field(description="How many of them have an error and have no saved human review.")
 
 
 class TraceList(Contract):
     items: list[TraceListItem] = Field(description="A page of traces, newest first.")
     counts: TraceListCounts | None = Field(description="The selection's counts, on the first page only.")
     next_cursor: str | None = Field(description="The cursor of the next page, or null on the last one.")
-    slow_after_ms: int = Field(
-        description="How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the "
-        "`slow` view and its count."
-    )
 
 
 class TracePreviewMissingReason(LabeledStrEnum):
@@ -889,6 +876,8 @@ class TraceExportFile(Contract):
 
 
 AttentionReason = Literal["errored", "silent", "worse"]
+# `any` matches an evaluation with at least one reason.
+AttentionFilter = Literal["any", "errored", "silent", "worse"]
 BucketStatus = Literal["none", "dip", "normal"]
 Interval = Literal["hour", "day"]
 ChangeUnit = Literal["pp", "points"]
@@ -1038,6 +1027,15 @@ class OverviewTotals(Contract):
     sentiment: OverviewSentiment | None
 
 
+class AttentionCounts(Contract):
+    """How many evaluations in the scope need attention, before the attention filter applies."""
+
+    needs_attention: int = Field(description="Evaluations with at least one attention reason.")
+    errored: int
+    silent: int
+    worse: int
+
+
 class OverviewPeriodFields(Contract):
     start: datetime = Field(description="Start of the period, in the project's timezone.")
     end: datetime = Field(description="End of the period, exclusive.")
@@ -1054,21 +1052,28 @@ class EvaluationsOverview(OverviewPeriodFields):
         description="Start of each bucket, in the project's timezone. Every series is aligned with it. The first "
         "bucket can start before `start`."
     )
-    evaluations: list[EvaluationResult]
+    evaluations: list[EvaluationResult] = Field(
+        description="The evaluations in the scope, only those that match the attention filter when one is set."
+    )
     totals: OverviewTotals = Field(
-        description="Totals over every evaluation's results in the period, paused ones included."
+        description="Totals over the listed evaluations' results in the period, paused ones included."
     )
     pass_rate_overview: PassRateOverview
+    attention_counts: AttentionCounts
 
 
 class EvaluationRun(Contract):
     timestamp: datetime
-    outcome: Literal["passed", "failed"] | None = Field(
-        description="Null when the evaluation has no passing rule, or the run was not graded by it."
+    outcome: Literal["passed", "failed", "not_applicable"] | None = Field(
+        description="not_applicable when the evaluator found the run does not apply. Null when the evaluation has no "
+        "passing rule, or the run was not graded by it."
     )
     reasoning: str | None = Field(description="The evaluator's reasoning, cut to about 1,000 characters.")
     target_event_id: str | None = Field(description="The generation the run graded. Null for trace and session runs.")
     trace_id: str | None
+    score: float | None = Field(description="The score a numeric run gave. Null for other runs.")
+    categories: list[str] = Field(description="The category keys a categorical run chose. Empty for other runs.")
+    sentiment: str | None = Field(description="The label a sentiment run gave. Null for other runs.")
 
 
 class EvaluationRuns(Contract):

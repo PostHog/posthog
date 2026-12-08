@@ -108,6 +108,8 @@ class Ticket(Taggable, UUIDTModel):
     # Dynamic attributes set by TicketViewSet._attach_last_message_authors for serialization
     last_message_from: "str | None" = None
     last_message_author_id: "int | None" = None
+    # Dynamic attribute set by TicketViewSet.list for the AI handoffs filter
+    ai_note_preview: "str | None" = None
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
     ticket_number = models.PositiveIntegerField()

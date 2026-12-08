@@ -1,12 +1,17 @@
 import type { DataFrame } from '../../../query/queryTypes'
 import {
     MAX_CATEGORIES,
+    averageValue,
     boxPlotFromFrames,
+    calendarFromFrames,
     categoriesFromFrames,
     flameFromFrames,
     flowsFromFrames,
+    hasNoScatterAxis,
+    latestValue,
     scatterFromFrames,
     slopeFromFrames,
+    splitPrevious,
 } from './frameShapes'
 
 const rows = (labels: string[], values: unknown[]): DataFrame => ({
@@ -39,6 +44,31 @@ describe('frameShapes', () => {
         expect(categoriesFromFrames(frames).map((one) => one.data[0])).toEqual(expected)
     })
 
+    it('sums a calendar by day and hour from day and hour fields or from times, first day of the week on top', () => {
+        const cells: DataFrame = {
+            fields: [
+                { name: 'day', type: 'number', values: [7, 1] },
+                { name: 'hour', type: 'number', values: [9, 23] },
+                { name: 'value', type: 'number', values: [4, 2] },
+            ],
+        }
+        // 2026-11-01 is a Sunday.
+        const times: DataFrame = {
+            fields: [
+                { name: 'time', type: 'time', values: ['2026-11-01T09:00:00Z', '2026-11-08T09:30:00Z'] },
+                { name: 'value', type: 'number', values: [1, 5] },
+            ],
+        }
+
+        const calendar = calendarFromFrames([cells, times], 'monday')
+
+        expect(calendar?.yLabels).toEqual(['Sun', 'Sat', 'Fri', 'Thu', 'Wed', 'Tue', 'Mon'])
+        expect(calendar?.cells[0][9]).toBe(10)
+        expect(calendar?.cells[6][23]).toBe(2)
+        expect(calendarFromFrames([times], 'sunday', 'America/Los_Angeles')?.cells[6][1]).toBe(6)
+        expect(calendarFromFrames([total], 'sunday')).toBeNull()
+    })
+
     it('plots a series over times given as epoch numbers', () => {
         const frame: DataFrame = {
             fields: [
@@ -51,6 +81,19 @@ describe('frameShapes', () => {
             { x: 1000, y: 3 },
             { x: 2000, y: 4 },
         ])
+    })
+
+    it('finds nothing to plot a total against in a scatter chart', () => {
+        const pairs: DataFrame = {
+            fields: [
+                { name: 'x', type: 'number', values: [1] },
+                { name: 'y', type: 'number', values: [2] },
+            ],
+        }
+
+        expect(hasNoScatterAxis([total])).toBe(true)
+        expect(hasNoScatterAxis([series('a', [1])])).toBe(false)
+        expect(hasNoScatterAxis([pairs])).toBe(false)
     })
 
     it('summarizes each frame into interpolated quartiles, and an empty frame into no box', () => {
@@ -121,6 +164,17 @@ describe('frameShapes', () => {
         expect(kept).not.toContain('c1')
     })
 
+    it.each([
+        { reduce: 'latest', read: latestValue, values: [4, 6, null], expected: 6 },
+        { reduce: 'average', read: averageValue, values: [4, 6, null], expected: 10 / 3 },
+        { reduce: 'average', read: averageValue, values: [], expected: null },
+    ])(
+        'reads the $reduce value of the first frame, counting a missing point as 0 in an average',
+        ({ read, values, expected }) => {
+            expect(read([series('a', values), series('b', [100])])).toBe(expected)
+        }
+    )
+
     it('bounds the tree a single long stack builds', () => {
         const root = flameFromFrames([rows(['a;'.repeat(100_000)], [1])])
 
@@ -130,5 +184,25 @@ describe('frameShapes', () => {
         }
         expect(ids.length).toBeLessThanOrEqual(256)
         expect(Math.max(...ids.map((id) => id.length))).toBeLessThan(20)
+    })
+
+    it.each([
+        { case: 'growth', previous: [2, 2], change: 50 },
+        { case: 'a drop', previous: [4, 4], change: -25 },
+        { case: 'a previous total of 0', previous: [0, 0], change: null },
+        { case: 'averages over a longer previous period', previous: [3, 3, 3], summary: 'average' as const, change: 0 },
+    ])('measures the first series against its previous period: $case', ({ previous, summary, change }) => {
+        const result = splitPrevious(
+            [
+                series('a', [3, 3]),
+                series('b', [100, 100]),
+                { ...series('b (previous)', [1, 1]), meta: { previous: true } },
+                { ...series('a (previous)', previous), meta: { previous: true } },
+            ],
+            summary
+        )
+
+        expect(result.current.map((frame) => frame.name)).toEqual(['a', 'b'])
+        expect(result.change).toBe(change)
     })
 })

@@ -58,7 +58,7 @@ class MonitorScanner(BaseScanner, frozen=True):
         return MonitorLlmResponse
 
     def prompt_context(self) -> dict[str, Any]:
-        return {"allow_inconclusive": self.allow_inconclusive}
+        return {**super().prompt_context(), "allow_inconclusive": self.allow_inconclusive}
 
     def validate_semantics(self, output: BaseScannerOutput) -> str | None:
         if isinstance(output, MonitorOutput) and output.verdict == "inconclusive" and not self.allow_inconclusive:

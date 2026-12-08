@@ -23,7 +23,11 @@ from posthog.temporal.common.client import sync_connect
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
-from products.signals.backend.scout_harness.run_gates import check_fleet_gates, check_spend_gates
+from products.signals.backend.scout_harness.run_gates import (
+    check_fleet_gates,
+    check_scout_spend_limit,
+    check_spend_gates,
+)
 from products.signals.backend.scout_harness.skill_loader import SkillNotFoundError
 from products.signals.backend.scout_harness.team_limits import withheld_skills_for_team
 from products.signals.backend.scout_harness.trial_comparison_views import ScoutTrialComparisonMixin
@@ -157,7 +161,11 @@ class ScoutTrialConfigMixin(ScoutTrialComparisonMixin):
     @action(detail=True, methods=["post"], url_path="trial")
     def trial(self, request: ValidatedRequest, **kwargs: str) -> Response:
         config = self._internal_trial_config(request, kwargs.get("id", ""))
-        for rejection in (check_fleet_gates(config.team_id), check_spend_gates(config.team, capture_analytics=False)):
+        for rejection in (
+            check_fleet_gates(config.team_id),
+            check_spend_gates(config.team, capture_analytics=False),
+            check_scout_spend_limit(config),
+        ):
             if rejection is not None:
                 if rejection.kind.value == "throttled":
                     raise exceptions.Throttled(detail=rejection.detail)

@@ -26,6 +26,8 @@ from posthog.models.group.group import Group
 from posthog.models.group_type_mapping import GroupTypeMapping
 from posthog.models.person import Person, PersonDistinctId
 from posthog.models.person.util import (
+    PersonTombstone,
+    _to_tombstone,
     create_person as _ch_create_person,
     create_person_distinct_id as _ch_create_person_distinct_id,
 )
@@ -676,3 +678,10 @@ def remove_cohort_members(cohort: Cohort, persons: list[Person]) -> None:
     """Remove persons from a cohort in the personhog fake."""
     for person in persons:
         _remove_cohort_member_from_fake(cohort.pk, person.pk)
+
+
+def tombstone_person(team_id: int, uuid: uuid.UUID) -> PersonTombstone:
+    """Tombstone a live person in the personhog fake."""
+    from posthog.personhog_client.fake_client import get_active_fake  # noqa: PLC0415
+
+    return _to_tombstone(get_active_fake().tombstone_stored_person(team_id, str(uuid)))

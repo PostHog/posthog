@@ -19,7 +19,8 @@ export function QuillScenesTabs(): JSX.Element {
             <TabsList variant="line">
                 {tabs.map((tab) => (
                     <TabsTrigger key={tab.key} value={tab.key} data-attr={`support-scene-tab-${tab.key}`}>
-                        {tab.label}
+                        <span>{tab.label}</span>
+                        {tab.count ? <span className="text-xs text-secondary tabular-nums">{tab.count}</span> : null}
                     </TabsTrigger>
                 ))}
             </TabsList>
