@@ -327,6 +327,7 @@ const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string | reado
     loadSamples: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
     testRows: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
     runValidate: 'products.autoresearch.autoresearchNewLogic', // Shows why the server refused the model definition
+    loadSeriesBands: 'products.logs.frontend.logsAnomaliesLogic', // The anomalies tab shows why the window was refused
     // Toasts why the source rejected the request, such as a database the user must make reachable
     loadSchemaIncrementalFields: [
         'products.dataWarehouse.schemaSceneLogic',

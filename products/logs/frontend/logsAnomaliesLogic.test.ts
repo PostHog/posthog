@@ -1,5 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { ApiError } from 'lib/api-error'
 
@@ -97,9 +98,10 @@ describe('logsAnomaliesLogic', () => {
         })
     })
 
-    it('shows the backend reason a window was rejected', async () => {
+    it('shows the backend reason a window was rejected, without reporting it', async () => {
         // Without this the banner reads "Non-OK response (status 400)", which leaves the user
         // no way to know their range was too wide.
+        const capture = jest.spyOn(posthog, 'captureException').mockImplementation(() => undefined as any)
         const rejection = new ApiError(undefined, 400, undefined, {
             error: 'The window may span at most 7 days.',
         })
@@ -110,6 +112,7 @@ describe('logsAnomaliesLogic', () => {
         }).toFinishAllListeners()
 
         expect(logic.values.seriesBandsError).toBe('The window may span at most 7 days.')
+        expect(capture).not.toHaveBeenCalled()
     })
 
     it('drops a slow response for a service the user has already left', async () => {
