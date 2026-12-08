@@ -432,12 +432,21 @@ where
             };
             let item = match next {
                 None => {
-                    // The deadline holds until the caller has read every result.
+                    // The worker is done and released. The deadline holds
+                    // until the caller has read every result, and the call
+                    // counts as `ok` only then.
                     return match timeout_at(self.deadline, queue.drained()).await {
-                        Ok(()) => queue.finish(None),
-                        Err(_) => queue.finish(Some(possibly_applied(Status::deadline_exceeded(
-                            "the caller did not read the response before the deadline",
-                        )))),
+                        Ok(()) if queue.lock().caller_gone => self.end("cancelled", false),
+                        Ok(()) => {
+                            self.end("ok", false);
+                            queue.finish(None)
+                        }
+                        Err(_) => {
+                            self.end("deadline_exceeded", false);
+                            queue.finish(Some(possibly_applied(Status::deadline_exceeded(
+                                "the caller did not read the response before the deadline",
+                            ))))
+                        }
                     };
                 }
                 Some(Err(status)) => return queue.finish(Some(status)),
@@ -491,7 +500,8 @@ where
                 Some(Ok(item))
             }
             Ok(None) => {
-                self.end("ok", false);
+                // The call is counted once the caller has read the results.
+                self.release_worker(false);
                 None
             }
             Err(status) => {
@@ -513,13 +523,19 @@ where
         }
     }
 
-    /// End the relay: report to the registry, count the call, and release
-    /// the worker.
-    fn end(&mut self, outcome: &'static str, worker_error: bool) {
+    /// Report the worker's outcome to the registry and release the worker.
+    /// Runs once; later calls do nothing.
+    fn release_worker(&mut self, worker_error: bool) {
         if let Some(upstream) = self.upstream.take() {
             let lease: &Lease = &upstream.lease;
             self.registry.record_outcome(lease.worker(), worker_error);
         }
+    }
+
+    /// End the relay: release the worker if that has not happened, and count
+    /// the call.
+    fn end(&mut self, outcome: &'static str, worker_error: bool) {
+        self.release_worker(worker_error);
         histogram!(RESPONSE_BYTES, "method" => self.call.method.as_str()).record(self.bytes as f64);
         self.call.record(outcome);
     }
@@ -549,7 +565,9 @@ impl FlightService for ConnectorRouter {
         let start = Instant::now();
         let (metadata, _, action) = request.into_parts();
         let header_action = metadata.get(ACTION).and_then(|v| v.to_str().ok());
-        let label = action_label([header_action, Some(action.r#type.as_str())]);
+        // The Flight action type is what the worker runs; the header is the
+        // fallback when the type is not a known action.
+        let label = action_label([Some(action.r#type.as_str()), header_action]);
         let call = CallRecord::new(FlightMethod::DoAction, label, start);
 
         if action.body.len() > self.settings.max_request_bytes {
