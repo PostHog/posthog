@@ -130,6 +130,9 @@ TOO_MANY_LISTS_MESSAGE = (
 CONTACTS_PAGE_SIZE = 1000
 LISTS_PAGE_SIZE = 50
 CONSENT_GROUPS_PAGE_SIZE = 50
+# Bounds the reads an opt-out scan spends finding its place again after contacts it read are deleted in Brevo.
+MAX_ANCHOR_PAGES = 10
+MAX_SCAN_RECOVERIES = 3
 # The opt-out step writes a preference for each contact and group a contact didn't join, so a page of contacts writes
 # up to this many times its size.
 MAX_CONSENT_GROUPS = 100
@@ -608,7 +611,9 @@ def _contacts_at(client: BrevoClient, offset: int) -> _ContactsAt:
 
 def _offset_after(client: BrevoClient, position: int, last_id: str) -> tuple[int, str | None]:
     # A deleted contact only moves later ones back, so the last contact read is somewhere before where it was.
-    while position > 0:
+    for _ in range(MAX_ANCHOR_PAGES):
+        if position <= 0:
+            break
         start = max(position - CONTACTS_PAGE_SIZE, 0)
         for index, contact in enumerate(_contacts_at(client, start).contacts[: position - start]):
             if _contact_id(contact) == last_id:
@@ -623,12 +628,16 @@ def _contact_pages_after(client: BrevoClient, offset: int, last_id: str | None) 
 
     Brevo pages contacts by offset only, and deleting a contact already read moves every later one back. So each page
     starts at the last contact read, to check it's still there."""
+    recoveries = 0
     while True:
         start = offset - 1 if last_id is not None and offset > 0 else offset
         page = _contacts_at(client, start)
         contacts = page.contacts
         if start < offset:
             if not contacts or _contact_id(contacts[0]) != last_id:
+                recoveries += 1
+                if recoveries > MAX_SCAN_RECOVERIES:
+                    raise BrevoAPIError("Brevo's contacts kept changing while PostHog read them. Import again later.")
                 offset, last_id = _offset_after(client, start, last_id or "")
                 continue
             fresh = contacts[1:]
@@ -673,7 +682,9 @@ def _save_opt_outs(
             continue
         if contact.get("emailBlacklisted") is True:
             blocklisted[email] = [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
-        elif groups is not None and (group_ids := _groups_not_joined(contact, groups)):
+        # A blocklisted contact keeps its group opt-outs too, so clearing the global one in PostHog doesn't send them
+        # a group they left.
+        if groups is not None and (group_ids := _groups_not_joined(contact, groups)):
             left[email] = group_ids
             # Without choices there's no proof the contact joined a group, so they're opted out, and the count says so.
             if not isinstance(contact.get("consentGroups"), list):
@@ -693,7 +704,12 @@ def _save_opt_outs(
         category_matches = result.matches
         for email, group_ids in left.items():
             blocklisted[email] = [
-                category_id for group_id in group_ids if (category_id := result.ids_by_key.get(_category_key(group_id)))
+                *blocklisted.get(email, []),
+                *(
+                    category_id
+                    for group_id in group_ids
+                    if (category_id := result.ids_by_key.get(_category_key(group_id)))
+                ),
             ]
     changed = import_opt_outs(context.team_id, blocklisted, context.created_by_id)
     return SavedPage(
@@ -939,6 +955,11 @@ def _campaign_email(campaign: Mapping[str, Any]) -> _Email:
     if campaign.get("abTesting") is True:
         subject = clean_text(campaign.get("subjectA"))
         notes.append("This campaign tests two subjects in Brevo. PostHog imported subject A.")
+    recipients = campaign.get("recipients")
+    if isinstance(recipients, dict) and recipients.get("exclusionLists"):
+        notes.append(
+            "This campaign left out some Brevo lists. Leave out the same people when you send it from PostHog."
+        )
     status = clean_text(campaign.get("status")) or "unknown"
     return _Email(
         key=f"brevo-campaign-{campaign_id}",

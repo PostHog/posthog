@@ -98,13 +98,14 @@ class TestBrevoImport(BaseTest):
         never_joined = {product_updates: "OPTED_OUT", events: "OPTED_OUT"}
         assert self._opt_outs() == {
             "Left@Example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
-            "blocked@example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
+            # A blocklisted contact keeps the group opt-outs too, so clearing the global one sends them no group.
+            "blocked@example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT", **never_joined},
             "Zoe.Unicode@example.com": {product_updates: "OPTED_OUT"},
             "ada@example.com": never_joined,
             "ADA@example.com": never_joined,
             "sms-only@example.com": never_joined,
         }
-        assert run.progress["opt_outs"]["counts"]["no_consent_choices"] == 3
+        assert run.progress["opt_outs"]["counts"]["no_consent_choices"] == 4
         templates = {
             template.key: template for template in MessageTemplate.objects.filter(team_id=self.team.id, deleted=False)
         }
@@ -148,11 +149,14 @@ class TestBrevoImport(BaseTest):
             assert request["query"].get("sort") == (None if request["path"] == "/contacts/consent-groups" else "asc")
 
     def test_choosing_every_campaign_imports_the_sent_one_with_subject_a(self) -> None:
+        self.fake.data["campaigns"][1]["recipients"] = {"listIds": [2], "exclusionLists": [3]}
+
         self._run(["campaigns"], settings={"campaigns": "all"})
 
         sent = MessageTemplate.objects.get(team_id=self.team.id, key="brevo-campaign-32")
         assert sent.content["email"]["subject"] == "Winter sale: A"
         assert "PostHog imported subject A" in sent.description
+        assert "Leave out the same people when you send it from PostHog." in sent.description
 
     def test_a_preheader_keeps_a_safe_value_escaped(self) -> None:
         self.fake.data["campaigns"][0]["previewText"] = "Hi {{ params.NAME | safe }}"
@@ -387,6 +391,19 @@ class TestBrevoImport(BaseTest):
         runs.run_step(self.team.id, run.id, "opt_outs", attempt=2)
 
         assert set(self._opt_outs()) == {contact["email"] for contact in contacts}
+
+    def test_an_opt_out_scan_that_keeps_losing_its_place_stops_instead_of_rereading(self) -> None:
+        contacts = self._blocklisted_contacts(6)
+        self.fake.data["contacts"] = list(contacts)
+        self._crash_on_second_opt_out_page()
+        self._patch("products.messaging.backend.provider_imports.brevo.MAX_SCAN_RECOVERIES", 0)
+        run = runs.start_run(self.team.id, "brevo", ["opt_outs"], API_KEY, self.user.id)
+        with self.assertRaises(ImportProviderUnavailable):
+            runs.run_step(self.team.id, run.id, "opt_outs", attempt=1)
+        del self.fake.data["contacts"][1]
+
+        with self.assertRaisesMessage(ImportProviderUnavailable, "kept changing"):
+            runs.run_step(self.team.id, run.id, "opt_outs", attempt=2)
 
     def test_a_short_page_before_brevos_count_does_not_end_the_opt_out_scan(self) -> None:
         contacts = self._blocklisted_contacts(6)
