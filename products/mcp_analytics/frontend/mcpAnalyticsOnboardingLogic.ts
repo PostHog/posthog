@@ -122,6 +122,7 @@ export interface mcpAnalyticsOnboardingLogicValues {
     firstDataWatch: FirstDataWatch
     isOnboarded: boolean
     onboardingState: MCPOnboardingState | null
+    pastLifetimeGate: boolean
     signals: MCPOnboardingSignals | null
     signalsLoading: boolean
 }
@@ -176,26 +177,22 @@ export const mcpAnalyticsOnboardingLogic = kea<mcpAnalyticsOnboardingLogicType>(
     actions({
         acknowledgeFirstData: (surface: FirstDataSurface) => ({ surface }),
     }),
-    loaders({
+    loaders(({ values }) => ({
         signals: {
             __default: null as MCPOnboardingSignals | null,
             loadSignals: async (_: void, breakpoint): Promise<MCPOnboardingSignals | null> => {
                 const projectUuid = teamLogic.values.currentTeam?.uuid
-                // Force a fresh calculation instead of reading a cached result. The first
-                // events on a new project land a beat after capture returns 200, so a poll
-                // during that gap caches `[0,0]` — and with the default cache TTL the page
-                // would then keep serving that stale "not onboarded" answer for up to a
-                // minute after the data is actually queryable, dulling the "you're connected!"
-                // moment. Forcing keeps the flip near-instant. Polling stops once the first
-                // tool call lands (see loadSignalsSuccess), so this is bounded to onboarding plus
-                // one query per mount, and the query itself is cheap (event-name counts on the sort key).
+                // Force a fresh calculation until the project passes the lifetime gate. The first events on a new
+                // project land a beat after capture returns 200, so a cached `[0,0]` from that gap would hold the
+                // page on "not onboarded". Past the gate the cached answer can't be wrong, since the count only
+                // grows, and a large project skips rescanning its full history on every visit.
                 const response = (await api
                     .query(
                         {
                             kind: NodeKind.HogQLQuery,
                             query: ONBOARDING_SIGNAL_QUERY,
                         },
-                        { refresh: 'force_blocking' }
+                        values.pastLifetimeGate ? undefined : { refresh: 'force_blocking' }
                     )
                     .catch((error: unknown) => {
                         breakpoint()
@@ -221,8 +218,16 @@ export const mcpAnalyticsOnboardingLogic = kea<mcpAnalyticsOnboardingLogicType>(
                 }
             },
         },
-    }),
+    })),
     reducers({
+        pastLifetimeGate: [
+            false,
+            { persist: true, prefix: `${window.POSTHOG_APP_CONTEXT?.current_team?.id}__` },
+            {
+                loadSignalsSuccess: (state, { signals }) =>
+                    state || (signals?.toolCallsTotal ?? 0) >= METRICS_UNLOCK_LIFETIME_CALLS,
+            },
+        ],
         firstDataWatch: [
             'unknown' as FirstDataWatch,
             {
