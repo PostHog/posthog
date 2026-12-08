@@ -17,6 +17,7 @@ export type IntegrationDecryptFailure = {
 export type IntegrationSourceRecord = {
     reference: IntegrationReference
     integration: IntegrationType
+    rowVersion?: number
     /** Epoch milliseconds. The cache does not serve the record after this time. */
     expiresAt?: number
     /** The fields of `sensitive_config` that did not decrypt. Empty when all fields decrypt. */
