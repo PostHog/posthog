@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import requests
 import structlog.testing
@@ -20,6 +20,7 @@ from products.aeo.backend.engines import (
     AICreditsExhausted,
     CitationCheck,
     ClaudeWebSearchEngine,
+    GeminiNoSearchEngine,
     OpenAIWebSearchEngine,
     _SharedBackoff,
     anthropic_truncated_error,
@@ -74,6 +75,10 @@ ANTHROPIC_BODY = {
     ],
 }
 
+GEMINI_BODY = {
+    "content": [{"type": "text", "text": "PostHog and FullStory both record sessions."}],
+    "stop_reason": "end_turn",
+}
 ANTHROPIC_ERROR_RESULT_BODY = {
     "content": [
         {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "q"}},
@@ -392,6 +397,16 @@ OPENAI_SEARCH_TOOLS = [{"type": "web_search"}]
             "openai-no-search",
             None,
         ),
+        (
+            "gemini_no_search",
+            GeminiNoSearchEngine,
+            False,
+            GEMINI_BODY,
+            "/messages",
+            None,
+            "gemini-no-search",
+            None,
+        ),
     ]
 )
 def test_gateway_engines_send_the_search_tool_only_with_search(
@@ -417,7 +432,7 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
         ),
         patch("products.aeo.backend.engines.gateway_post_json", side_effect=fake_post),
     ):
-        engine = engine_class() if search else engine_class(search=False)
+        engine = engine_class(search=False) if engine_class is OpenAIWebSearchEngine and not search else engine_class()
         check = engine.run("best session replay tool", trace_id="t1", custom_properties={})
         web_search_model = engine_class().model
 
@@ -444,7 +459,61 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
 
 @parameterized.expand(
     [
-        ("gateway", True, ["claude-web-search", "openai-web-search", "openai-no-search"]),
+        ("answer_cut_at_the_token_limit_is_kept", {**GEMINI_BODY, "stop_reason": "max_tokens"}, None),
+        ("reply_with_search_evidence", ANTHROPIC_BODY, "unexpected_search"),
+        (
+            "reply_whose_usage_reports_a_search",
+            {**GEMINI_BODY, "usage": {"server_tool_use": {"web_search_requests": 1}}},
+            "unexpected_search",
+        ),
+        ("reply_without_text", {"content": [], "stop_reason": "end_turn"}, "no_answer"),
+    ]
+)
+def test_a_gemini_reply_counts_only_as_a_training_data_answer(
+    _name: str, body: dict[str, Any], error: str | None
+) -> None:
+    with (
+        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY_CONFIG),
+        patch("products.aeo.backend.engines.gateway_post_json", return_value=body),
+    ):
+        check = GeminiNoSearchEngine().run("best session replay tool", trace_id="t1", custom_properties={})
+
+    if error is None:
+        assert check.error is None and check.answer_text
+    else:
+        assert check.error is not None and check.error.startswith(error) and not check.answer_text
+
+
+def test_a_gemini_request_asks_the_gateway_not_to_capture_it() -> None:
+    with (
+        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY_CONFIG),
+        patch("products.aeo.backend.engines.gateway_post_json", return_value=GEMINI_BODY) as post,
+    ):
+        GeminiNoSearchEngine().run("best session replay tool", trace_id="t1", custom_properties={})
+
+    assert post.call_args.args[2]["X-PostHog-Privacy-Mode"] == "true"
+
+
+def test_a_gemini_engine_revoked_while_it_waits_to_retry_sends_nothing_more() -> None:
+    session = Mock()
+    session.post.return_value = Mock(status_code=503, headers={})
+    with patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY_CONFIG):
+        engine = GeminiNoSearchEngine()
+    with (
+        patch.object(engine._sessions, "get", return_value=session),
+        patch("products.aeo.backend.engines.GATEWAY_BACKOFF") as backoff,
+    ):
+        backoff.pause.side_effect = lambda _seconds: engine.revoke()
+
+        check = engine.run("best session replay tool", trace_id="t1", custom_properties={})
+
+    assert session.post.call_count == 1
+    assert check.error == "engine_turned_off: the engine was turned off during the run"
+
+
+@parameterized.expand(
+    [
+        ("gateway", True, ["claude-web-search", "openai-web-search", "openai-no-search", "gemini-no-search"]),
         ("no_gateway", False, []),
     ]
 )

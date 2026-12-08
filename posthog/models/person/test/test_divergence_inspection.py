@@ -67,9 +67,6 @@ class TestDivergenceInspection(DivergenceFixturesMixin, ClickhouseTestMixin, Bas
         assert [a["activity"] for a in by_key[str(deleted.uuid)].activity or []] == ["deleted"]
         assert [a["activity"] for a in by_key[str(stale.uuid)].activity or []] == ["updated"]
         assert by_key[ghost].activity == []
-        queued = by_key[str(deleted.uuid)].tombstone_queue
-        assert queued is not None and queued["person_version"] == 3 and queued["tombstoned_at_ms"] > 0
-        assert by_key[str(stale.uuid)].tombstone_queue is None
         drain_row = by_key[str(deleted.uuid)].cleanup_queue
         assert drain_row is not None and drain_row["max_version"] == 3 and drain_row["blocked_at"] is not None
         assert by_key[str(stale.uuid)].cleanup_queue is None

@@ -14,6 +14,7 @@ from django.db import OperationalError, transaction
 from django.utils import timezone
 
 import pytest_asyncio
+import posthoganalytics
 from asgiref.sync import sync_to_async
 from parameterized import parameterized
 from pydantic import ValidationError
@@ -25,6 +26,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.models.user_integration import UserIntegration
 from posthog.sync import database_sync_to_async
+from posthog.temporal.common.posthog_client import is_expected_activity_failure
 from posthog.temporal.oauth import grants_scratchpad_write
 from posthog.test.cascade_delete import delete_skipping_empty_tables
 
@@ -71,6 +73,7 @@ from products.signals.backend.report_generation.research import (
 )
 from products.signals.backend.report_generation.select_repo import RepoSelectionResult
 from products.signals.backend.report_metrics import REPORT_METRIC_GOAL_FIELDS, ReportMetric
+from products.signals.backend.scout_experiments import ScoutExperimentAssignment
 from products.signals.backend.startup_failure import RESEARCH_STARTUP_FAILURE, research_startup_failure
 from products.signals.backend.supersession import ImplementationResearchContext
 from products.signals.backend.temporal.agentic.report import (
@@ -993,6 +996,7 @@ async def test_select_repository_activity_does_not_raise_with_only_user_integrat
         ("UnknownSandboxError", None, False),
         ("UnknownSandboxError", "GitHub rejected the repository credentials", False),
         ("startup_requires_action", None, False),
+        ("startup_sandbox_required", None, False),
         ("startup_unknown", None, False),
         ("startup_transient", None, True),
         ("startup_unknown_transient_sandbox", None, True),
@@ -1014,12 +1018,16 @@ async def test_run_agentic_report_activity_flags_transient_sandbox_failures(
 
     async def fake_run_multi_turn_research(*args, **kwargs):
         if sandbox_error_type.startswith("startup_"):
-            requires_action = sandbox_error_type == "startup_requires_action"
+            requires_action = sandbox_error_type in {"startup_requires_action", "startup_sandbox_required"}
             raise AgentStartupFailed(
                 failure=AgentStartupFailure(
                     provider="claude",
                     phase="sdk_initialization",
-                    reason="proxy_invalid" if requires_action else None,
+                    reason="sandbox_required_unavailable"
+                    if sandbox_error_type == "startup_sandbox_required"
+                    else "proxy_invalid"
+                    if requires_action
+                    else None,
                     retryability="requires_action"
                     if requires_action
                     else "transient"
@@ -1062,7 +1070,10 @@ async def test_run_agentic_report_activity_flags_transient_sandbox_failures(
         assert error.value.type == (
             RESEARCH_SANDBOX_UNAVAILABLE_ERROR_TYPE if expected_transient else RESEARCH_STARTUP_FAILURE
         )
-        assert error.value.non_retryable is (sandbox_error_type == "startup_requires_action")
+        assert error.value.non_retryable is (
+            sandbox_error_type in {"startup_requires_action", "startup_sandbox_required"}
+        )
+        assert is_expected_activity_failure(error.value) is (sandbox_error_type == "startup_sandbox_required")
         assert research_startup_failure(error.value) is not None
     elif expected_transient:
         assert isinstance(error.value, ApplicationError)
@@ -1572,7 +1583,9 @@ async def test_run_agentic_report_activity_keeps_decisions_a_person_set(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-async def test_run_agentic_report_activity_hands_fleet_steering_to_the_research_session(monkeypatch, ateam):
+async def test_run_agentic_report_activity_hands_steering_and_experiment_arms_to_the_research_session(
+    monkeypatch, ateam
+):
     # Resolving the team's steering and then not passing it to the session is the failure this
     # whole path exists to prevent, and nothing downstream would report it: the run still produces
     # a title, a summary, and both assessments, just without the feedback the team already gave.
@@ -1604,9 +1617,16 @@ async def test_run_agentic_report_activity_hands_fleet_steering_to_the_research_
         fake_run_multi_turn_research,
     )
 
+    real_flag = posthoganalytics.get_feature_flag
     with (
         patch("products.signals.backend.temporal.agentic.report.Heartbeater"),
         patch("products.signals.backend.temporal.agentic.report.posthoganalytics.capture") as mock_capture,
+        patch(
+            "posthoganalytics.get_feature_flag",
+            side_effect=lambda key, *args, **kwargs: (
+                "plain" if key == "scout-report-writing-style" else real_flag(key, *args, **kwargs)
+            ),
+        ),
     ):
         await run_agentic_report_activity(
             RunAgenticReportInput(
@@ -1617,6 +1637,9 @@ async def test_run_agentic_report_activity_hands_fleet_steering_to_the_research_
             )
         )
 
+    assert captured["scout_experiments"].exposed == (
+        ScoutExperimentAssignment(flag_key="scout-report-writing-style", variant="plain", exposed=True),
+    )
     assert "scout-notes-list" in captured["steering_section"]
     steering_events = [
         call.kwargs
