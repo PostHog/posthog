@@ -22,8 +22,16 @@ function kindPicking(value: string | undefined): ReturnType<typeof defineFilter>
     })
 }
 
-function Host({ value, onValueChange }: { value: string | undefined; onValueChange: jest.Mock }): JSX.Element {
-    const [filters, setFilters] = useState<SavedFilter[]>([])
+function Host({
+    value,
+    onBoard,
+    onValueChange,
+}: {
+    value: string | undefined
+    onBoard: SavedFilter[]
+    onValueChange: jest.Mock
+}): JSX.Element {
+    const [filters, setFilters] = useState<SavedFilter[]>(onBoard)
     return (
         <FilterBar
             filters={filters}
@@ -38,12 +46,21 @@ function Host({ value, onValueChange }: { value: string | undefined; onValueChan
 describe('FilterBar', () => {
     afterEach(cleanup)
 
+    const suggested: SavedFilter = { id: 'suggested', type: 'test', config: {} }
+
     it.each([
-        ['applies a value picked with the new filter', 'Chrome', [['added', 'Chrome']], 0],
-        ['opens the new filter to pick a value when none was picked', undefined, [], 1],
-    ])('%s', async (_, value, expectedChanges, openControls) => {
+        ['applies a value picked with the new filter', 'Chrome', [], [['added', 'Chrome']], 0],
+        ['opens the new filter to pick a value when none was picked', undefined, [], [], 1],
+        [
+            'applies a value picked on a field the board already filters on',
+            'Chrome',
+            [suggested],
+            [['suggested', 'Chrome']],
+            0,
+        ],
+    ])('%s', async (_, value, onBoard, expectedChanges, openControls) => {
         const onValueChange = jest.fn()
-        render(<Host value={value} onValueChange={onValueChange} />)
+        render(<Host value={value} onBoard={onBoard} onValueChange={onValueChange} />)
 
         fireEvent.click(screen.getByTestId('dashboard-v2-add-filter'))
         fireEvent.click(await screen.findByTestId('dashboard-v2-add-filter-picker'))

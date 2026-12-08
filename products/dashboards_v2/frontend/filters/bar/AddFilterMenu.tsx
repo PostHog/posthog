@@ -18,7 +18,7 @@ import {
 
 import type { SavedFilter } from '../../dashboard/document/dashboardTypes'
 import type { FilterDefinition } from '../filterDefinition'
-import { type AddFilterOption, hasFilterOn } from '../filterSpec'
+import { type AddFilterOption, findFilterOn, hasFilterOn } from '../filterSpec'
 
 function addable(
     filters: SavedFilter[],
@@ -41,6 +41,7 @@ export function AddFilterMenu({
     kinds,
     onAdd,
     suggested,
+    onPickExisting,
 }: {
     filters: SavedFilter[]
     kinds: FilterDefinition[]
@@ -51,6 +52,8 @@ export function AddFilterMenu({
     onAdd?: (filter: Omit<SavedFilter, 'id'>, value?: unknown) => void
     /** The dashboard's filters with no value yet, which the menu offers before any new one. */
     suggested?: { filters: SavedFilter[]; onPick: (id: string) => void }
+    /** A picker picked a field the dashboard already filters on, so the pick goes to that filter instead of a new one. */
+    onPickExisting?: (id: string, value?: unknown) => void
 }): JSX.Element | null {
     const triggerRef = useRef<HTMLButtonElement>(null)
     const [picking, setPicking] = useState<FilterDefinition | null>(null)
@@ -62,8 +65,6 @@ export function AddFilterMenu({
     if (all.length === 0 && pickers.length === 0 && offered.length === 0) {
         return null
     }
-    const disabledReason = (filter: Omit<SavedFilter, 'id'>): string | undefined =>
-        hasFilterOn(filters, filter, kinds) ? 'Already added' : undefined
     const Picker = picking?.Picker
     return (
         <>
@@ -139,7 +140,10 @@ export function AddFilterMenu({
                             filters={filters}
                             onPick={(filter, value) => {
                                 setPicking(null)
-                                if (!disabledReason(filter)) {
+                                const existing = findFilterOn(filters, filter, kinds)
+                                if (existing) {
+                                    onPickExisting?.(existing.id, value)
+                                } else {
                                     onAdd?.(filter, value)
                                 }
                             }}

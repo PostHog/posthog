@@ -169,6 +169,15 @@ export function FilterBar({
                     setPendingId(id)
                 },
             }}
+            onPickExisting={(id, value) => {
+                setOpen(false)
+                const existing = filters.find((filter) => filter.id === id)
+                if (value === undefined || (existing?.locked && !canChangeLocked)) {
+                    setPendingId(id)
+                } else {
+                    onValueChange(id, value)
+                }
+            }}
         />
     )
 
