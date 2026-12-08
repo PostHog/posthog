@@ -176,17 +176,16 @@ export function createInvocationSanitizer(
     const sealing = Boolean(config.CDP_SEALED_STATE_KEYS?.split(',').some(Boolean))
     const sealer = new EncryptedFields(config.CDP_SEALED_STATE_KEYS ?? '')
 
-    // Only transactional sends carry login codes and reset links, so only they are stored encrypted. The setting is read
-    // at boot rather than from a flag, because a flag that fails to load would store them in plaintext.
+    // Transactional sends and runs with a sensitive step carry login codes and reset links, so only they are stored
+    // encrypted, on every write: intake, requeue and defer. The setting is read at boot rather than from a flag,
+    // because a flag that fails to load would store them in plaintext.
     const seal = (inv: CyclotronJobInvocation): CyclotronJobInvocation =>
-        sealing && inv.state?.event?.event === TRANSACTIONAL_EMAIL_EVENT ? sealInvocation(inv, sealer) : inv
+        sealing && (inv.state?.event?.event === TRANSACTIONAL_EMAIL_EVENT || inv.state?.sensitive === true)
+            ? sealInvocation(inv, sealer)
+            : inv
 
     return {
         seal,
-
-        // A webhook run with a sensitive step carries its secret in the request, so the intake topic gets it sealed too.
-        sealIntakeRun: (inv: CyclotronJobInvocation): CyclotronJobInvocation =>
-            sealing && inv.state?.sensitive === true ? sealInvocation(inv, sealer) : seal(inv),
 
         sanitizeInvocations(invocations: CyclotronJobInvocation[]): CyclotronJobInvocation[] {
             const enabled = integrationRefsRollout.isEnabled()

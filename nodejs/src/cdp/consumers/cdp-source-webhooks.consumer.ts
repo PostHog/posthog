@@ -147,7 +147,7 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             producer: new IntakeProducer(
                 this.outputs,
                 undefined,
-                createInvocationSanitizer(this.config).sealIntakeRun,
+                createInvocationSanitizer(this.config).seal,
                 intakeClusterOf(this.config)
             ),
         })

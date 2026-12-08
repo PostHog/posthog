@@ -34,7 +34,7 @@ const keyLabel = (index: number): string => (index < 0 ? 'none' : `key${index}`)
 
 // A token or signature that no configured key accepts stays as it is, so the job fails closed as it would have.
 function resealJobState(raw: Buffer, job: Job, rings: Rings): { before: string[]; after: string[]; state?: Buffer } {
-    const blob: SerializedJobState = parseJSON(raw.toString('utf-8'))
+    const blob: SerializedJobState & { sealedVariables?: string } = parseJSON(raw.toString('utf-8'))
     const before: string[] = []
 
     let content: SealedContent | undefined
@@ -54,6 +54,16 @@ function resealJobState(raw: Buffer, job: Job, rings: Rings): { before: string[]
         before.push(`sealed:${keyLabel(index)}`)
         for (const [path, value] of content.fields) {
             set(blob, path, value)
+        }
+    }
+
+    // A batch resolver row keeps its variables in a token of its own, bound inside the token, so it moves as is.
+    const token = blob.sealedVariables
+    if (token !== undefined) {
+        const index = rings.sealed.findIndex((key) => key.tryDecrypt(token).ok)
+        before.push(`variables:${keyLabel(index)}`)
+        if (index > 0) {
+            blob.sealedVariables = rings.sealed[0].encrypt(rings.sealed[index].decrypt(token)!)
         }
     }
 

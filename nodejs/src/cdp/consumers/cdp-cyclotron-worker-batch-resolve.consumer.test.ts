@@ -8,18 +8,22 @@ import { Team } from '~/types'
 import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
 import { HOG_FLOW_MASK_EXAMPLES } from '../_tests/examples'
 import { CdpOutput } from '../cdp-services'
+import { openSealedState } from '../services/cyclotron-v2/job-codec'
 import {
     BatchResolverState,
     MAX_RESOLVER_ATTEMPTS,
     deserializeResolverState,
+    sealResolverVariables,
     serializeResolverState,
 } from '../services/hogflows/batch-resolver.types'
 import { AudienceFetchTimeoutError } from '../services/hogflows/hogflow-batch-person-query.service'
+import { createInvocationSanitizer } from '../services/job-queue/shared'
 import {
     HogInvocationResultRow,
     HogInvocationResultsService,
 } from '../services/monitoring/hog-invocation-results.service'
 import { CyclotronJobInvocationHogFlow } from '../types'
+import { EncryptedFields } from '../utils/encryption-utils'
 import {
     CdpCyclotronWorkerBatchResolve,
     buildAccountHogFlowInvocation,
@@ -177,6 +181,11 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             consumer = Object.create(CdpCyclotronWorkerBatchResolve.prototype)
             Object.assign(consumer, {
                 config: { SITE_URL: 'https://us.posthog.com' },
+                seal: createInvocationSanitizer({
+                    CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
+                    CDP_SEALED_STATE_KEYS: '00feed0000feed0000feed0000feed00',
+                    ENCRYPTION_SALT_KEYS: '00beef0000beef0000beef0000beef00',
+                }).seal,
                 deps: { teamManager: { getTeam: jest.fn().mockResolvedValue(team) } },
                 hogFlowManager: { getHogFlowCheckingPrimaryOnMiss: jest.fn().mockResolvedValue(hogFlow) },
                 hogFlowBatchPersonQueryService: {
@@ -370,14 +379,57 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             const { newJobs } = bulkCreateAndCheckIn.mock.calls[0][0]
             expect(newJobs).toHaveLength(2)
             for (const job of newJobs) {
-                const jobState = parseJSON(job.state.toString()).state
+                const stored = parseJSON(job.state.toString())
+                const jobState = stored.state
                 expect(jobState).toMatchObject({
                     firstScheduledAt: expect.any(String),
                     actionStepCount: 0,
                     customerTaskIdempotencyVersion: 1,
                 })
                 expect(jobState.sensitive).toBe(stamp)
+                expect(stored.sealed !== undefined).toBe(sensitive)
             }
+        })
+
+        describe('a batch whose variables are sealed', () => {
+            const KEY = '00feed0000feed0000feed0000feed00'
+            const sealed = (hogFlowId: string): BatchResolverState => ({
+                ...sealResolverVariables(
+                    { ...state, hogFlowId, variables: { code: 'fake-code-1234' } },
+                    new EncryptedFields(KEY)
+                ),
+                hogFlowId: state.hogFlowId,
+            })
+            const processSealedPage = async (readerKey: string, sealedFor = state.hogFlowId): Promise<void> => {
+                ;(consumer as any).config = { SITE_URL: 'https://us.posthog.com', CDP_SEALED_STATE_KEYS: readerKey }
+                await (consumer as any).processOnePage(
+                    { bulkCreateAndCheckIn, reschedule: jest.fn() },
+                    sealed(sealedFor)
+                )
+            }
+
+            it('gives each run the variables its batch sealed, sealed again though the flow has no sensitive step now', async () => {
+                await processSealedPage(KEY)
+
+                const { newJobs } = bulkCreateAndCheckIn.mock.calls[0][0]
+                for (const job of newJobs) {
+                    const stored = parseJSON(job.state.toString())
+                    expect(stored.sealed).toBeDefined()
+                    expect(openSealedState(stored, job, new EncryptedFields(KEY)).state.variables).toEqual({
+                        code: 'fake-code-1234',
+                    })
+                }
+            })
+
+            it.each([
+                ['no key opens them', '00dead0000dead0000dead0000dead00', state.hogFlowId],
+                ['they were sealed for another flow', KEY, 'another-flow'],
+            ])('fails the page and queues no run when %s', async (_, readerKey, sealedFor) => {
+                await expect(processSealedPage(readerKey, sealedFor)).rejects.toThrow(
+                    'Could not open the sealed variables'
+                )
+                expect(bulkCreateAndCheckIn).not.toHaveBeenCalled()
+            })
         })
 
         it('leaves masked runs out of both the triggered count and the invocations list', async () => {
@@ -396,12 +448,22 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             expect(producedRows()).toHaveLength(1)
         })
 
-        it('drops the queued rows and releases the mask claims when the page fails to commit', async () => {
+        it.each([
+            ['the page fails to commit', () => bulkCreateAndCheckIn.mockRejectedValue(new Error('page failed'))],
+            [
+                'sealing a run fails',
+                () => {
+                    ;(consumer as any).seal = () => {
+                        throw new Error('page failed')
+                    }
+                },
+            ],
+        ])('drops the queued rows and releases the mask claims when %s', async (_name, fail) => {
             // The commit is atomic with the cursor advance, so a failure replays the whole page.
             // Rows left queued here would be written twice.
-            bulkCreateAndCheckIn.mockRejectedValue(new Error('postgres is down'))
+            fail()
 
-            await expect(processPage()).rejects.toThrow('postgres is down')
+            await expect(processPage()).rejects.toThrow('page failed')
             await rowsService.flush()
 
             expect(producedRows()).toHaveLength(0)

@@ -527,11 +527,23 @@ describe('transactional send sealing', () => {
             { isEnabled: () => false }
         )
 
-    it.each([
+    const sensitiveRun = (): CyclotronJobInvocation => {
+        const run = send('$pageview')
+        return { ...run, state: { ...run.state!, sensitive: true } }
+    }
+    const runs = [
+        ['a transactional send', () => send('$transactional_email')],
+        ['a workflow run with a sensitive step', sensitiveRun],
+    ] as const
+    const stores = [
         ['the postgres job state', (stored: CyclotronJobInvocation) => invocationToV2JobInit(stored).state!],
         ['the kafka job message', (stored: CyclotronJobInvocation) => JSON.stringify(serializeInvocation(stored))],
-    ])('keeps a transactional send out of %s and reads it back whole', (name, serialize) => {
-        const invocation = send('$transactional_email')
+    ] as const
+
+    it.each(
+        runs.flatMap(([run, makeRun]) => stores.map(([store, serialize]) => [run, store, makeRun, serialize] as const))
+    )('keeps %s out of %s and reads it back whole', (_run, name, makeRun, serialize) => {
+        const invocation = makeRun()
 
         const bytes = serialize(sanitizer(true).sanitizeInvocations([invocation])[0]).toString()
         const read =

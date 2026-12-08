@@ -15,6 +15,7 @@ import {
     BatchResolverState,
     MAX_RESOLVER_ATTEMPTS,
     deserializeResolverState,
+    openResolverVariables,
     serializeResolverState,
 } from '../services/hogflows/batch-resolver.types'
 import {
@@ -24,12 +25,14 @@ import {
 import { hasSensitiveMessageStep } from '../services/hogflows/hogflow-sensitivity'
 import { RealtimeCohortAudienceService } from '../services/hogflows/realtime-cohort-audience.service'
 import { invocationToV2JobInit } from '../services/job-queue/job-queue-postgres-v2'
+import { createInvocationSanitizer } from '../services/job-queue/shared'
 import { CyclotronJobInvocationHogFlow } from '../types'
 import {
     convertAccountBatchHogFlowRequestToHogFunctionInvocationGlobals,
     convertBatchHogFlowRequestToHogFunctionInvocationGlobals,
     logEntry,
 } from '../utils'
+import { EncryptedFields } from '../utils/encryption-utils'
 import { convertToHogFunctionFilterGlobal } from '../utils/hog-function-filtering'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { counterBatchHogFlowTriggerFailed } from './metrics'
@@ -107,9 +110,11 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
     ) {
         super(config, deps)
         this.realtimeCohortAudience = new RealtimeCohortAudienceService(deps.postgres)
+        this.seal = createInvocationSanitizer(config).seal
     }
 
     private realtimeCohortAudience: RealtimeCohortAudienceService
+    private seal: ReturnType<typeof createInvocationSanitizer>['seal']
 
     public override async start(): Promise<void> {
         await super.start()
@@ -553,7 +558,10 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
         const eligibleIds = page.ids.slice(0, remainingBudget)
         const pageTruncated = eligibleIds.length < page.ids.length
 
-        const defaultVariables = mergeDefaultVariables(hogFlow.variables, state.variables)
+        const defaultVariables = mergeDefaultVariables(
+            hogFlow.variables,
+            openResolverVariables(state, new EncryptedFields(this.config.CDP_SEALED_STATE_KEYS ?? ''))
+        )
         const builtInvocations: CyclotronJobInvocationHogFlow[] = eligibleIds.map((id) =>
             isAccountAudience
                 ? buildAccountHogFlowInvocation({
@@ -574,6 +582,10 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                       defaultVariables,
                   })
         )
+        // The batch was sealed for the flow it started on, so an edit that drops the sensitive step must not unseal it.
+        if (state.sealedVariables !== undefined) {
+            builtInvocations.forEach((invocation) => (invocation.state.sensitive = true))
+        }
 
         // Batch-built invocations skip the event-triggered pipeline entirely, so
         // trigger_masking has to be applied here explicitly — otherwise a workflow
@@ -591,8 +603,6 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             this.invocationResultsService.invocationResultsRowsService.queueLifecycleRow(invocation, 'running')
         }
 
-        const children: CyclotronV2JobInit[] = notMasked.map((invocation) => invocationToV2JobInit(invocation))
-
         const newState: BatchResolverState = {
             ...state,
             cursor: page.cursor,
@@ -606,6 +616,10 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
 
         let checkIn: { newJobIds: string[]; cancelRequested?: boolean }
         try {
+            // Sealing throws on a key ring it cannot use, which must release the claims too.
+            const children: CyclotronV2JobInit[] = notMasked.map((invocation) =>
+                invocationToV2JobInit(this.seal(invocation))
+            )
             checkIn = await job.bulkCreateAndCheckIn({
                 newJobs: children,
                 selfDisposition: {
@@ -682,7 +696,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
 
         logger.info(
             '📝',
-            `${this.name} - processed page for batch ${state.batchJobId}: ${children.length} ${isAccountAudience ? 'accounts' : 'persons'} enqueued, ${masked.length} masked (${newState.totalEnqueued} total resolved, ${newState.pagesProcessed} pages)`
+            `${this.name} - processed page for batch ${state.batchJobId}: ${notMasked.length} ${isAccountAudience ? 'accounts' : 'persons'} enqueued, ${masked.length} masked (${newState.totalEnqueued} total resolved, ${newState.pagesProcessed} pages)`
         )
     }
 
