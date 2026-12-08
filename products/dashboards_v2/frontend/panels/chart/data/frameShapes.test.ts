@@ -13,6 +13,7 @@ import {
     scatterFromFrames,
     slopeFromFrames,
     splitPrevious,
+    totalValue,
 } from './frameShapes'
 
 const rows = (labels: string[], values: unknown[]): DataFrame => ({
@@ -169,10 +170,13 @@ describe('frameShapes', () => {
         { reduce: 'latest', read: latestValue, values: [4, 6, null], expected: 6 },
         { reduce: 'average', read: averageValue, values: [4, 6, null], expected: 10 / 3 },
         { reduce: 'average', read: averageValue, values: [], expected: null },
+        { reduce: 'total', read: totalValue, values: [4, 6, null], expected: 10 },
+        { reduce: 'total', read: totalValue, values: [4, 6, null], total: 7, expected: 7 },
     ])(
         'reads the $reduce value of the first frame, counting a missing point as 0 in an average',
-        ({ read, values, expected }) => {
-            expect(read([series('a', values), series('b', [100])])).toBe(expected)
+        ({ read, values, total, expected }) => {
+            const first = total === undefined ? series('a', values) : { ...series('a', values), meta: { total } }
+            expect(read([first, series('b', [100])])).toBe(expected)
         }
     )
 
@@ -233,13 +237,14 @@ describe('frameShapes', () => {
         { case: 'a drop', previous: [4, 4], change: -25 },
         { case: 'a previous total of 0', previous: [0, 0], change: null },
         { case: 'averages over a longer previous period', previous: [3, 3, 3], summary: 'average' as const, change: 0 },
-    ])('measures the first series against its previous period: $case', ({ previous, summary, change }) => {
+        { case: 'range totals that the points overcount', previous: [3, 3], totals: [4, 5], change: -20 },
+    ])('measures the first series against its previous period: $case', ({ previous, summary, totals, change }) => {
         const result = splitPrevious(
             [
-                series('a', [3, 3]),
+                { ...series('a', [3, 3]), meta: { total: totals?.[0] } },
                 series('b', [100, 100]),
                 { ...series('b (previous)', [1, 1]), meta: { previous: true } },
-                { ...series('a (previous)', previous), meta: { previous: true } },
+                { ...series('a (previous)', previous), meta: { previous: true, total: totals?.[1] } },
             ],
             summary
         )

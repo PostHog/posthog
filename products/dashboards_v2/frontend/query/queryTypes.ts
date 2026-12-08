@@ -25,6 +25,11 @@ export type FrameMeta = {
     end?: number | null
     truncated?: boolean
     previous?: boolean
+    /**
+     * The whole range's value, for a metric whose points do not add up to it, such as unique users or an average. Set
+     * on a trends result drawn as a metric.
+     */
+    total?: number | null
 }
 
 /** What a panel asks the host's runner to run. The time range is the panel's own, or the one around it. */
