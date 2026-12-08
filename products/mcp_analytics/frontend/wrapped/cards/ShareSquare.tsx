@@ -23,9 +23,7 @@ export const ShareSquare = forwardRef<HTMLDivElement, { cards: MCPWrappedCardsAp
                 style={{ background: theme.background }}
                 data-attr="mcp-wrapped-share-square"
             >
-                <span className="font-mono text-xs uppercase tracking-wider opacity-80">
-                    MCP analytics recap · by PostHog
-                </span>
+                <span className="font-mono text-xs uppercase tracking-wider opacity-80">MCP recap · by PostHog</span>
                 <h2 className="m-0 line-clamp-2 text-2xl font-semibold leading-tight [overflow-wrap:anywhere]">
                     {projectName} MCP server in&nbsp;{year}
                 </h2>

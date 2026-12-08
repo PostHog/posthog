@@ -805,6 +805,21 @@ LLM_PROMPTS_CACHE_MISS_TTL = int(os.getenv("LLM_PROMPTS_CACHE_MISS_TTL", str(60 
 # staleness when a cache fill races an invalidation (signals stay the fast path).
 LLM_PROMPTS_LABEL_CACHE_TTL = int(os.getenv("LLM_PROMPTS_LABEL_CACHE_TTL", str(60)))  # 1 minute
 
+# Newest first: the first key signs, all keys verify. An empty list preserves the old format.
+CACHE_SIGNING_KEYS: list[str] = get_list(os.getenv("CACHE_SIGNING_KEYS", ""))
+# Enable after every Django deployment has the key and legacy object reads have subsided.
+CACHE_REQUIRE_SIGNED_OBJECTS: bool = get_from_env("CACHE_REQUIRE_SIGNED_OBJECTS", False, type_cast=str_to_bool)
+if CACHE_REQUIRE_SIGNED_OBJECTS and not CACHE_SIGNING_KEYS:
+    raise ImproperlyConfigured("CACHE_REQUIRE_SIGNED_OBJECTS needs at least one key in CACHE_SIGNING_KEYS.")
+CACHE_SIGNING_KEY_MIN_LENGTH = 32
+if any(len(key) < CACHE_SIGNING_KEY_MIN_LENGTH for key in CACHE_SIGNING_KEYS):
+    raise ImproperlyConfigured(
+        f"Every key in CACHE_SIGNING_KEYS needs at least {CACHE_SIGNING_KEY_MIN_LENGTH} characters."
+    )
+
+SIGNED_PICKLE_SERIALIZER = "posthog.caching.signed_pickle_serializer.SignedPickleSerializer"
+CACHE_CLIENT_CLASS = "posthog.caching.refused_value_client.RefusedValueAsMissClient"
+
 CACHES: dict[str, dict[str, Any]] = {
     "default": {
         # IMPORTANT: If any of these settings change, make sure the
@@ -815,8 +830,9 @@ CACHES: dict[str, dict[str, Any]] = {
         # and the rest are replicas
         "LOCATION": REDIS_URL if not REDIS_READER_URL else [REDIS_URL, REDIS_READER_URL],
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }
@@ -1025,8 +1041,9 @@ if FLAGS_REDIS_URL:
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": FLAGS_REDIS_URL,
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }
@@ -1039,8 +1056,9 @@ if AI_GATEWAY_REDIS_URL:
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": AI_GATEWAY_REDIS_URL,
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }
@@ -1052,8 +1070,9 @@ if TASKS_REDIS_URL:
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": TASKS_REDIS_URL,
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }
@@ -1066,9 +1085,10 @@ if QUERY_CACHE_REDIS_CLUSTER_URL:
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": QUERY_CACHE_REDIS_CLUSTER_URL,
         "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CLIENT_CLASS": CACHE_CLIENT_CLASS,
             "CONNECTION_FACTORY": "posthog.caching.redis_cluster_connection_factory.RedisClusterConnectionFactory",
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+            "SERIALIZER": SIGNED_PICKLE_SERIALIZER,
         },
         "KEY_PREFIX": "posthog",
     }
