@@ -4,7 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [("posthog", "1470_user_home_settings_primary_dashboard")]
+    dependencies = [("posthog", "1471_seal_replay_reverse_accessors")]
 
     operations = [
         migrations.AddField(
