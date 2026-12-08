@@ -94,8 +94,7 @@ class DataQualityCheck(
         blank=True,
         db_constraint=False,
         related_name="+",
-        help_text="Who last changed what this check asserts. Automated runs authorize as them, "
-        "falling back to created_by.",
+        help_text="Who last changed what this check asserts. Automated runs authorize as them.",
     )
     owner = models.ForeignKey(
         "posthog.User",

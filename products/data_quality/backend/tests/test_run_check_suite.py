@@ -74,6 +74,7 @@ class TestCheckSuiteActivities(BaseTest):
             "column_name": "customer_id",
             "fingerprint": uuid4().hex,
             "created_by": self.user,
+            "definition_author": self.user,
         }
         return DataQualityCheck.objects.for_team(self.team.id).create(**{**defaults, **kwargs})
 
@@ -218,13 +219,13 @@ class TestCheckSuiteActivities(BaseTest):
     def test_checks_that_run_as_the_same_user_share_one_database(self, _name: str, second_author: bool) -> None:
         other = User.objects.create_and_join(self.organization, "other@posthog.com", None)
         first = self._check(
-            check_type=CheckType.CUSTOM_SQL, column_name="", config={"query": "select 1"}, created_by=self.user
+            check_type=CheckType.CUSTOM_SQL, column_name="", config={"query": "select 1"}, definition_author=self.user
         )
         second = self._check(
             check_type=CheckType.CUSTOM_SQL,
             column_name="",
             config={"query": "select 2"},
-            created_by=other if second_author else self.user,
+            definition_author=other if second_author else self.user,
         )
         prepared = self._prepare(trigger=SuiteRunTrigger.MATERIALIZATION)
         build_database = Database.create_for

@@ -11,9 +11,12 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.printer import prepare_ast_for_printing
 
 from posthog.clickhouse.query_tagging import Feature, Product, QueryTags, get_query_tags
+from posthog.constants import AvailableFeature
+from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.data_catalog.backend.facade.api import upsert_metric
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_quality.backend.facade.enums import (
@@ -27,6 +30,8 @@ from products.data_quality.backend.facade.enums import (
 from products.data_quality.backend.logic.runner import run_check
 from products.data_quality.backend.logic.staged_audit import StagedSubjectOverride
 from products.data_quality.backend.models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
+from products.data_quality.backend.temporal.activities.run_check_batch import _run_batch
+from products.data_quality.backend.temporal.contracts import RunCheckBatchInputs
 from products.warehouse_sources.backend.facade.models import DataWarehouseCredential, DataWarehouseTable
 
 RUNNER_QUERY = "products.data_quality.backend.logic.runner.execute_hogql_query"
@@ -119,14 +124,14 @@ class TestCheckRunner(BaseTest):
         [
             ("manual", SuiteRunTrigger.MANUAL, True, True, False),
             ("manual_missing_initiator", SuiteRunTrigger.MANUAL, False, True, True),
-            ("scheduled_creator", SuiteRunTrigger.SCHEDULED, False, True, False),
+            ("scheduled_author", SuiteRunTrigger.SCHEDULED, False, True, False),
             ("scheduled_missing_author", SuiteRunTrigger.SCHEDULED, False, False, True),
         ]
     )
     def test_metric_run_requires_the_correct_principal(
         self, _name: str, trigger: SuiteRunTrigger, initiator: bool, author: bool, errors: bool
     ) -> None:
-        check = self._metric_check(created_by=self.user if author else None)
+        check = self._metric_check(definition_author=self.user if author else None)
         self.suite_run.trigger = trigger
         self.suite_run.created_by = self.user if initiator else None
         with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
@@ -334,7 +339,7 @@ class TestCheckRunner(BaseTest):
         assert query.call_args.kwargs["bypass_warehouse_access_control"] is expected_bypass
         assert query.call_args.kwargs["user"] == (None if expected_bypass else self.user)
 
-    def _referencing_check(self, check_type: CheckType, created_by, **overrides) -> DataQualityCheck:
+    def _referencing_check(self, check_type: CheckType, author: User | None, **overrides) -> DataQualityCheck:
         # Both types read beyond their declared subject: custom_sql over arbitrary SQL, relationships
         # over a target subject. The relationships target must resolve so the check compiles.
         if check_type == CheckType.RELATIONSHIPS:
@@ -343,10 +348,10 @@ class TestCheckRunner(BaseTest):
             )
             config = {"to_subject_type": SubjectType.VIEW, "to_subject_uuid": str(target.id), "to_column": "id"}
             return self._check(
-                check_type=check_type, column_name="customer_id", config=config, created_by=created_by, **overrides
+                check_type=check_type, column_name="customer_id", config=config, definition_author=author, **overrides
             )
         return self._check(
-            check_type=check_type, column_name="", config={"query": "select 1"}, created_by=created_by, **overrides
+            check_type=check_type, column_name="", config={"query": "select 1"}, definition_author=author, **overrides
         )
 
     @parameterized.expand([("custom_sql", CheckType.CUSTOM_SQL), ("relationships", CheckType.RELATIONSHIPS)])
@@ -357,7 +362,7 @@ class TestCheckRunner(BaseTest):
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.MATERIALIZATION
         )
-        check = self._referencing_check(check_type, created_by=self.user)
+        check = self._referencing_check(check_type, author=self.user)
         with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
             run_check(check, suite_run, self.team)
 
@@ -374,7 +379,7 @@ class TestCheckRunner(BaseTest):
             posthog_table="events",
             subject_name="events",
             column_name="properties.$browser",
-            created_by=self.user,
+            definition_author=self.user,
         )
         with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
             run_check(check, suite_run, self.team)
@@ -415,7 +420,7 @@ class TestCheckRunner(BaseTest):
             check_type=check_type,
             column_name=column_name,
             config={"min": 0} if check_type == CheckType.ROW_COUNT else {},
-            created_by=self.user,
+            definition_author=self.user,
             **subject,
         )
 
@@ -437,7 +442,7 @@ class TestCheckRunner(BaseTest):
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.SCHEDULED
         )
-        check = self._check(created_by=self.user)
+        check = self._check(definition_author=self.user)
 
         with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
             run_check(check, suite_run, self.team)
@@ -451,7 +456,7 @@ class TestCheckRunner(BaseTest):
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.MANUAL
         )
-        check = self._referencing_check(check_type, created_by=self.user)
+        check = self._referencing_check(check_type, author=self.user)
 
         with patch(RUNNER_QUERY) as query:
             outcome = run_check(check, suite_run, self.team)
@@ -470,13 +475,84 @@ class TestCheckRunner(BaseTest):
         check = (
             self._metric_check(created_by=self.user, definition_author=editor)
             if subject_type == "metric"
-            else self._referencing_check(CheckType.CUSTOM_SQL, created_by=self.user, definition_author=editor)
+            else self._referencing_check(CheckType.CUSTOM_SQL, author=editor, created_by=self.user)
         )
 
         with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
             run_check(check, suite_run, self.team)
 
         assert query.call_args.kwargs["user"] == editor
+
+    @parameterized.expand(
+        [
+            ("still_a_member", "", True),
+            ("deleted", "delete", False),
+            ("deactivated", "deactivate", False),
+            ("removed_from_the_organization", "remove_from_organization", False),
+            ("without_project_access", "lose_project_access", False),
+            ("without_query_access", "lose_query_access", False),
+        ]
+    )
+    def test_an_automated_check_runs_only_as_an_author_who_can_still_access_the_project(
+        self, _name: str, change: str, runs: bool
+    ) -> None:
+        author = User.objects.create_and_join(self.organization, "author@posthog.com", None)
+        suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
+            team=self.team, trigger=SuiteRunTrigger.SCHEDULED
+        )
+        check = self._referencing_check(CheckType.CUSTOM_SQL, author=author, created_by=self.user)
+        self._change_author(author, change)
+        check = DataQualityCheck.objects.for_team(self.team.id).select_related("definition_author").get(id=check.id)
+
+        with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
+            outcome = run_check(check, suite_run, self.team)
+
+        assert outcome.status == (CheckRunStatus.PASSED if runs else CheckRunStatus.ERRORED)
+        if runs:
+            assert query.call_args.kwargs["user"] == author
+        else:
+            query.assert_not_called()
+
+    @parameterized.expand(
+        [("error_severity_holds_it", CheckSeverity.ERROR, 1), ("warning_does_not", CheckSeverity.WARN, 0)]
+    )
+    def test_a_staged_audit_counts_a_check_no_author_may_run_as_blocking_the_publish(
+        self, _name: str, severity: CheckSeverity, blocking: int
+    ) -> None:
+        self._materialize_view()
+        suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
+            team=self.team, trigger=SuiteRunTrigger.MATERIALIZATION
+        )
+        check = self._referencing_check(CheckType.CUSTOM_SQL, author=None, severity=severity)
+
+        outcome = _run_batch(
+            RunCheckBatchInputs(
+                team_id=self.team.id,
+                suite_run_id=str(suite_run.id),
+                check_ids=[str(check.id)],
+                staged_queryable_folder=STAGED_FOLDER,
+                staged_saved_query_id=str(self.view.id),
+            )
+        )
+
+        assert (outcome.errored, outcome.failed_blocking) == (1, blocking)
+
+    def _change_author(self, author: User, change: str) -> None:
+        if change == "delete":
+            author.delete()
+        elif change == "deactivate":
+            User.objects.filter(id=author.id).update(is_active=False)
+        elif change == "remove_from_organization":
+            OrganizationMembership.objects.filter(organization=self.organization, user=author).delete()
+        elif change in ("lose_project_access", "lose_query_access"):
+            self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+            self.organization.save(update_fields=["available_product_features"])
+            create_access_control(
+                team_id=self.team.id,
+                resource="project" if change == "lose_project_access" else "query",
+                resource_id=str(self.team.id) if change == "lose_project_access" else None,
+                access_level="none",
+            )
 
     @parameterized.expand(
         [
@@ -620,7 +696,7 @@ class TestCheckRunner(BaseTest):
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.MATERIALIZATION
         )
-        check = self._referencing_check(check_type, created_by=None)
+        check = self._referencing_check(check_type, author=None)
         with patch(RUNNER_QUERY) as query:
             outcome = run_check(check, suite_run, self.team)
 

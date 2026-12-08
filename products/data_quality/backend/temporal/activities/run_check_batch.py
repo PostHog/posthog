@@ -9,8 +9,17 @@ from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.logger import get_logger
 
+from products.authorization.backend.facade import api as authorization
+
 from ...facade.enums import CheckRunStatus, CheckSeverity
-from ...logic.runner import STAGED_FILES_UNREADABLE, record_unrunnable_check, run_check, staged_subject_is_reachable
+from ...logic.runner import (
+    NO_PERSON_TO_RUN_AS,
+    STAGED_FILES_UNREADABLE,
+    CheckOutcome,
+    record_unrunnable_check,
+    run_check,
+    staged_subject_is_reachable,
+)
 from ...logic.staged_audit import StagedSubjectOverride
 from ...models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from ..contracts import BatchOutcome, RunCheckBatchInputs
@@ -38,13 +47,19 @@ def _record_unaudited_batch(
     return BatchOutcome(errored=errored)
 
 
+def _blocks_the_publish(result: CheckOutcome, staged: StagedSubjectOverride | None) -> bool:
+    if result.status is CheckRunStatus.FAILED:
+        return True
+    return staged is not None and result.error == NO_PERSON_TO_RUN_AS
+
+
 def _run_batch(inputs: RunCheckBatchInputs) -> BatchOutcome:
     team = Team.objects.get(id=inputs.team_id)
     suite_run = DataQualitySuiteRun.objects.for_team(inputs.team_id).get(id=inputs.suite_run_id)
     checks = (
         DataQualityCheck.objects.for_team(inputs.team_id)
         .filter(id__in=inputs.check_ids, enabled=True, deleted=False)
-        .select_related("created_by", "definition_author")
+        .select_related("definition_author")
     )
 
     DataQualityCheckRun.objects.for_team(inputs.team_id).filter(
@@ -63,13 +78,14 @@ def _run_batch(inputs: RunCheckBatchInputs) -> BatchOutcome:
 
     counts: Counter[str] = Counter()
     failed_blocking = 0
-    for check in checks:
-        # run_check records a compile or query failure as an errored run rather than raising: one
-        # broken check must not fail the activity and take its whole batch down with it.
-        result = run_check(check, suite_run, team, staged=staged, database_cache=database_cache)
-        counts[result.status] += 1
-        if result.status is CheckRunStatus.FAILED and check.severity == CheckSeverity.ERROR:
-            failed_blocking += 1
+    with authorization.authorization_session():
+        for check in checks:
+            # run_check records a compile or query failure as an errored run rather than raising: one
+            # broken check must not fail the activity and take its whole batch down with it.
+            result = run_check(check, suite_run, team, staged=staged, database_cache=database_cache)
+            counts[result.status] += 1
+            if check.severity == CheckSeverity.ERROR and _blocks_the_publish(result, staged):
+                failed_blocking += 1
 
     LOGGER.info("Ran check batch", suite_run_id=inputs.suite_run_id, checks=len(inputs.check_ids))
     return BatchOutcome(

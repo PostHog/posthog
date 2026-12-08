@@ -31,6 +31,10 @@ from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+
 from ..facade.enums import CheckRunStatus, SubjectStatus, SubjectType, SuiteRunTrigger
 from ..models import DataQualityCheck, DataQualitySuiteRun
 from .compiler import compile_check, related_subject_ref
@@ -49,6 +53,11 @@ FAILING_STATUSES = (CheckRunStatus.FAILED, CheckRunStatus.ERRORED)
 STAGED_FILES_UNREADABLE = "The staged files could not be read, so this data was not audited."
 
 MAX_CACHED_DATABASES = 4
+
+NO_PERSON_TO_RUN_AS = (
+    "This check needs a person with access to this project to run it, and none is recorded. "
+    "Run it yourself, or edit its definition to become its author."
+)
 
 tracer = trace.get_tracer(__name__)
 
@@ -146,9 +155,9 @@ def _authorize(
     - Automated runs (materialization, source sync) have no initiator. A check constrained to only
       its declared subject exposes nothing the definition doesn't already name, so the service
       bypass is safe. A check that reads a further subject has no such guarantee, so it executes as
-      whoever last authored the definition -- the creator only until someone edits it, since after
-      an edit it is the editor who was authorized against what it now reads. With nobody to
-      authorize against, returning ``None`` errors the run rather than bypassing the ACL.
+      whoever last authored the definition, since they were authorized against what it now reads.
+      With no author, or an author who can no longer query the project, returning ``None`` errors
+      the run rather than bypassing the ACL.
     """
     if suite_run.trigger == SuiteRunTrigger.MANUAL:
         if suite_run.created_by is None and _needs_a_principal(check, reads_only_its_subject):
@@ -156,10 +165,26 @@ def _authorize(
         return _Authorization(run_as=suite_run.created_by, bypass=suite_run.created_by is None)
     if not _needs_a_principal(check, reads_only_its_subject):
         return SERVICE_AUTHORIZATION
-    principal = check.definition_author or check.created_by
-    if principal is None:
+    author = check.definition_author
+    if author is None or not _can_still_query_the_project(author, check.team_id):
         return None
-    return _Authorization(run_as=principal, bypass=False)
+    return _Authorization(run_as=author, bypass=False)
+
+
+def _can_still_query_the_project(author: User, team_id: int) -> bool:
+    if not author.is_active:
+        return False
+    subject = Subject(user_id=author.id)
+    return all(
+        authorization.check(
+            [
+                CheckRequest(resource=Resource.project(team_id), action=Action.VIEW, subject=subject),
+                CheckRequest(
+                    resource=Resource(type=ResourceType.QUERY, project_id=team_id), action=Action.VIEW, subject=subject
+                ),
+            ]
+        )
+    )
 
 
 def _needs_a_principal(check: DataQualityCheck, reads_only_its_subject: Callable[[], bool]) -> bool:
@@ -269,7 +294,7 @@ def _execute(
     if authorization is None:
         return CheckOutcome(
             status=CheckRunStatus.ERRORED,
-            error="A check that reads another subject needs an initiator or author to authorize its warehouse access.",
+            error=NO_PERSON_TO_RUN_AS,
         )
 
     related = related_subject_ref(check.check_type, check.config)

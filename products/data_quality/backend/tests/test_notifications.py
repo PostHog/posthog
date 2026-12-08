@@ -72,6 +72,7 @@ class TestDataQualityNotifications(BaseTest):
             "column_name": "customer_id",
             "fingerprint": uuid4().hex,
             "created_by": self.user,
+            "definition_author": self.user,
         }
         return DataQualityCheck.objects.for_team(self.team.id).create(**{**defaults, **kwargs})
 
@@ -148,8 +149,8 @@ class TestDataQualityNotifications(BaseTest):
             self._deny_view_for_member(additional if denied_resource == "additional_table" else self.view, blocked)
         with patch(CREATE_NOTIFICATION) as notifications:
             if denied_resource in ("changed_source", "unknown_source", "nested_cte_source"):
-                check.created_by = self.user
-                DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(created_by=self.user)
+                check.definition_author = self.user
+                DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=self.user)
                 self.suite_run.trigger = SuiteRunTrigger.SCHEDULED
                 self.suite_run.save(update_fields=["trigger"])
 
