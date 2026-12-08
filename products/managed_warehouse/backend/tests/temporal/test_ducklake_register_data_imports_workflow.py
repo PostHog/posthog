@@ -2124,6 +2124,59 @@ def test_should_publish_rejects_in_flight_run_when_projection_revision_changes()
     assert registration_module._should_publish_prepared_generation(inputs) is False
 
 
+@pytest.mark.django_db(transaction=True)
+def test_prepare_and_publish_block_registration_while_mask_rebuild_is_pending() -> None:
+    import asyncio
+
+    from posthog.models import Organization, Team
+
+    org = Organization.objects.create(name="mask-pending-reg-org")
+    team = Team.objects.create(organization=org, name="mask-pending-reg-team")
+    source = ExternalDataSource.objects.create(team=team, source_type="Stripe")
+    table = DataWarehouseTable.objects.create(
+        name="stripe_customer",
+        format="DeltaS3Wrapper",
+        team=team,
+        url_pattern="https://bucket.s3/customer/*",
+        queryable_folder="customer__query_1",
+        external_data_source=source,
+        columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+    )
+    schema = ExternalDataSchema.objects.create(
+        name="Customer",
+        team=team,
+        source=source,
+        table=table,
+        should_sync=True,
+        masked_columns=["email"],
+        sync_type_config={"mask_rebuild_pending": True, "mask_rebuild_generation": 1},
+    )
+
+    prepare_inputs = registration_module.DuckLakeRegisterDataImportsInputs(
+        team_id=team.pk,
+        schema_id=schema.id,
+        job_id="job-pre-mask",
+        prepared_queryable_folder="customer__query_1",
+    )
+    prepared = asyncio.run(registration_module.prepare_ducklake_data_imports_registration_activity(prepare_inputs))
+    assert prepared is None
+
+    # Even if a run somehow captured a revision while mask_rebuild_pending=True, publication must refuse it.
+    pending_revision = registration_module._schema_projection_revision(schema)
+    base = _activity_inputs()
+    publish_inputs = dataclasses.replace(
+        base,
+        team_id=team.pk,
+        metadata=dataclasses.replace(
+            base.metadata,
+            source_schema_id=str(schema.id),
+            prepared_queryable_folder="customer__query_1",
+            projection_revision=pending_revision,
+        ),
+    )
+    assert registration_module._should_publish_prepared_generation(publish_inputs) is False
+
+
 @pytest.mark.parametrize(
     "_name, tables_present, counts_as_published",
     [

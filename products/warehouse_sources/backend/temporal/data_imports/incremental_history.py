@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
     CAPTURE_COLUMNS,
     HISTORY_NAMING,
+    LEGACY_HISTORY_NAMING,
     HistoryNaming,
     companion_resource_name,
     history_columns,
@@ -246,11 +247,14 @@ def registered_history_columns(
     enabled_columns: list[str] | None,
     primary_keys: list[str] | None,
     incremental_field: str | None,
+    *,
+    ph_naming: bool = True,
 ) -> dict[str, _TColumn]:
     """The synced columns plus the history columns. The table keeps an unselected column's past values, so only its
     registration can hide it."""
     synced = filter_dwh_columns_by_enabled_columns(dict(columns), enabled_columns, primary_keys, incremental_field)
-    kept = HISTORY_NAMING.stamped_columns | CAPTURE_COLUMNS
+    naming = HISTORY_NAMING if ph_naming else LEGACY_HISTORY_NAMING
+    kept = naming.stamped_columns | CAPTURE_COLUMNS
     return {name: column for name, column in columns.items() if name in synced or name in kept}
 
 

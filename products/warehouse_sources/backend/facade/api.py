@@ -1316,22 +1316,28 @@ def compute_schema_projection_revision(
 
 
 def schema_projection_revision(team_id: int, schema_id: str | UUID) -> str | None:
-    """Current projection/mask revision digest for a schema, or None if missing."""
+    """Current projection/mask revision digest for a schema, or None if missing or mid mask rebuild."""
     row = (
         _ExternalDataSchema.objects.filter(team_id=team_id, id=schema_id)
-        .values_list("enabled_columns", "table__columns", "sync_type_config")
+        .values_list("table_id", "enabled_columns", "table__columns", "sync_type_config")
         .first()
     )
     if row is None:
         return None
-    enabled_columns, table_columns, sync_type_config = row
+    table_id, enabled_columns, table_columns, sync_type_config = row
     config = sync_type_config if isinstance(sync_type_config, dict) else {}
+    if bool(config.get("mask_rebuild_pending")):
+        return None
+    if table_id is not None:
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        if isinstance(raw_by_table, dict) and bool(raw_by_table.get(str(table_id))):
+            return None
     raw_generation = config.get("mask_rebuild_generation")
     return compute_schema_projection_revision(
         enabled_columns=enabled_columns if isinstance(enabled_columns, list) else None,
         table_column_names=list(table_columns.keys()) if isinstance(table_columns, dict) else (),
         mask_rebuild_generation=raw_generation if isinstance(raw_generation, int) else None,
-        mask_rebuild_pending=bool(config.get("mask_rebuild_pending")),
+        mask_rebuild_pending=False,
     )
 
 

@@ -7698,6 +7698,73 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert "email" not in history_table.hogql_definition().fields
         assert "id" in history_table.hogql_definition().fields
 
+    def test_deselecting_column_on_cdc_both_schema_prunes_and_invalidates_history_table(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        consolidated = DataWarehouseTable.objects.create(
+            name="postgres_profiles",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/profiles/*",
+            queryable_folder="profiles__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_profiles_cdc",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/profiles_cdc/*",
+            queryable_folder="profiles_cdc__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "email": {"clickhouse": "Nullable(String)"},
+                "valid_from": {"clickhouse": "DateTime64(6)"},
+                "valid_to": {"clickhouse": "Nullable(DateTime64(6))"},
+            },
+        )
+        history_table.mark_as_history_table(ph_naming=False)
+        history_table.save(update_fields=["options"])
+
+        schema = ExternalDataSchema.objects.create(
+            name="profiles",
+            team=self.team,
+            source=source,
+            table=consolidated,
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={
+                "cdc_table_mode": "both",
+                "primary_key_columns": ["id"],
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.data_modeling_api.invalidate_materializations_for_warehouse_table"
+        ) as mock_invalidate:
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"enabled_columns": ["id"]},
+            )
+        assert response.status_code == 200, response.json()
+
+        consolidated.refresh_from_db()
+        history_table.refresh_from_db()
+        schema.refresh_from_db()
+        assert list((consolidated.columns or {}).keys()) == ["id"]
+        assert set((history_table.columns or {}).keys()) == {"id", "valid_from", "valid_to"}
+        assert "materialization_invalidated_at" in (schema.sync_type_config or {})
+        invalidated_ids = {call.args[1] for call in mock_invalidate.call_args_list}
+        assert {consolidated.id, history_table.id} <= invalidated_ids
+
     def test_hogql_definition_enforces_current_enabled_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
         table = DataWarehouseTable.objects.create(

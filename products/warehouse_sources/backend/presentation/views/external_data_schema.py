@@ -118,7 +118,6 @@ from products.warehouse_sources.backend.facade.source_management import (
     history_table_name,
     incremental_history_naming_unless_taken,
     incremental_history_refusal,
-    incremental_history_table,
     is_another_schemas_history_table,
     is_history_table_mode,
     is_incremental_history_enabled_for_team,
@@ -2659,29 +2658,36 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
 
             if direct_engine_adapter is not None and should_sync is False and instance.should_sync is True:
                 direct_engine_adapter.hide_table(instance.table)
-        elif enabled_columns_changed and instance.table is not None:
+        elif enabled_columns_changed:
             # Warehouse mode: hide newly-disabled columns from HogQL immediately. Restoration
             # (reset to None or re-enabling a column) is deferred to the next sync — Delta may
             # not contain the column yet, so exposing it now would surface all-NULL queries.
-            tables = [instance.table]
-            # A history table stays queryable after the schema stops writing it, so unselected columns are hidden there too.
-            history_table = incremental_history_table(instance)
-            if history_table is not None and history_table.id != instance.table.id:
+            tables: list[DataWarehouseTable] = []
+            if instance.table is not None:
+                tables.append(instance.table)
+            # A history table (CDC or incremental) stays queryable alongside or after the schema stops writing it,
+            # so unselected columns are pruned and downstream materializations invalidated there too.
+            history_table = registered_history_table(instance)
+            if history_table is not None and all(existing.id != history_table.id for existing in tables):
                 tables.append(history_table)
             for table in tables:
                 current_columns = table.columns or {}
                 # A history table also carries its validity and partition columns, which no source column selects.
-                project = (
-                    registered_history_columns
-                    if history_table is not None and table.id == history_table.id
-                    else _filter_dwh_columns_by_enabled_columns
-                )
-                projected_columns = project(
-                    current_columns,
-                    validated_data["enabled_columns"],
-                    instance.primary_key_columns,
-                    instance.incremental_field,
-                )
+                if history_table is not None and table.id == history_table.id:
+                    projected_columns = registered_history_columns(
+                        current_columns,
+                        validated_data["enabled_columns"],
+                        instance.primary_key_columns,
+                        instance.incremental_field,
+                        ph_naming=table.has_ph_history_naming,
+                    )
+                else:
+                    projected_columns = _filter_dwh_columns_by_enabled_columns(
+                        current_columns,
+                        validated_data["enabled_columns"],
+                        instance.primary_key_columns,
+                        instance.incremental_field,
+                    )
                 if projected_columns != current_columns:
                     table.columns = projected_columns
                     table.save(update_fields=["columns"])

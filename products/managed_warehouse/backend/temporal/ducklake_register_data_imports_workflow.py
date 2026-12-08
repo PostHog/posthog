@@ -534,7 +534,11 @@ async def prepare_ducklake_data_imports_registration_activity(
             id=inputs.schema_id,
             team_id=inputs.team_id,
         )
-        if schema.table is None or schema.table.queryable_folder != inputs.prepared_queryable_folder:
+        if (
+            schema.table is None
+            or schema.table.queryable_folder != inputs.prepared_queryable_folder
+            or _schema_has_pending_mask_rebuild(schema)
+        ):
             timer.set_status("STALE")
             get_ducklake_register_data_imports_stale_metric(
                 team_id=inputs.team_id, schema_id=schema_id, stage="prepare", **_metric_destination(inputs.destination)
@@ -1328,6 +1332,17 @@ def _enforced_declared_columns(schema: ExternalDataSchema) -> list[DeclaredColum
     return [column for column in all_declared if column.name.lower() in allowed]
 
 
+def _schema_has_pending_mask_rebuild(schema: ExternalDataSchema) -> bool:
+    config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+    if bool(config.get("mask_rebuild_pending")):
+        return True
+    if schema.table_id is not None:
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        if isinstance(raw_by_table, dict) and bool(raw_by_table.get(str(schema.table_id))):
+            return True
+    return False
+
+
 def _schema_projection_revision(schema: ExternalDataSchema) -> str:
     from products.warehouse_sources.backend.facade.api import compute_schema_projection_revision
 
@@ -1348,7 +1363,8 @@ def _projection_revision_matches(inputs: DuckLakeRegisterDataImportsActivityInpu
         return True
     from products.warehouse_sources.backend.facade.api import schema_projection_revision
 
-    return schema_projection_revision(inputs.team_id, inputs.metadata.source_schema_id) == expected
+    current = schema_projection_revision(inputs.team_id, inputs.metadata.source_schema_id)
+    return current is not None and current == expected
 
 
 def _should_publish_prepared_generation(inputs: DuckLakeRegisterDataImportsActivityInputs) -> bool:

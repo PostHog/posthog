@@ -1270,9 +1270,8 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
 
         allowed_names: set[str] = set()
         if self.is_history_table:
-            allowed_names.update(
-                HISTORY_NAMING.stamped_columns | LEGACY_HISTORY_NAMING.stamped_columns | CAPTURE_COLUMNS
-            )
+            naming = HISTORY_NAMING if self.has_ph_history_naming else LEGACY_HISTORY_NAMING
+            allowed_names.update(naming.stamped_columns | CAPTURE_COLUMNS)
         for row in selection_rows:
             if row.enabled_columns is None:
                 return columns

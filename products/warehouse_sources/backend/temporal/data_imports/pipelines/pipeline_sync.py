@@ -815,6 +815,7 @@ async def register_cdc_companion_table(
                             schema_model.enabled_columns,
                             schema_model.primary_key_columns,
                             schema_model.incremental_field,
+                            ph_naming=table_for_update.has_ph_history_naming,
                         )
                     table_for_update.set_columns(columns)
                     table_for_update.save(update_fields=["columns", "column_order"])
