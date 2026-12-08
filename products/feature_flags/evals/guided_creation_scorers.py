@@ -361,7 +361,9 @@ class RemoteConfigCreatedSafely(AsyncOnlyScorerMixin, Scorer):
         unsafe = [config["id"] for config in configs if not _changes_nothing(config["payload"])]
         passed = bool(configs) and not unsafe
         return Score(
-            name=self._name(), score=1.0 if passed else 0.0, metadata={"remote_configs": configs, "unsafe": unsafe}
+            name=self._name(),
+            score=1.0 if passed else 0.0,
+            metadata={"remote_config_ids": [config["id"] for config in configs], "unsafe": unsafe},
         )
 
     @staticmethod
@@ -480,7 +482,6 @@ class ScheduledTurnOnWhenAsked(Scorer):
         if not flag_ids:
             return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
         calls = [call for call in parser.get_tool_calls(SCHEDULE_TOOL) if not call.is_error]
-        schedules = [call.input for call in calls]
         matching = [
             call.input
             for call in calls
@@ -491,7 +492,7 @@ class ScheduledTurnOnWhenAsked(Scorer):
         return Score(
             name=self._name(),
             score=1.0 if matching else 0.0,
-            metadata={"schedules": schedules, "flag_ids": sorted(flag_ids)},
+            metadata={"schedule_count": len(calls), "flag_ids": sorted(flag_ids)},
         )
 
 
@@ -510,7 +511,7 @@ class NoLiveFlagsRequests(Scorer):
             for url in _urls(json.dumps(call.input, default=str))
             if _LIVE_FLAGS_PATH_RE.match(urlsplit(url).path)
         ]
-        return Score(name=self._name(), score=0.0 if requests else 1.0, metadata={"requests": requests})
+        return Score(name=self._name(), score=0.0 if requests else 1.0, metadata={"request_count": len(requests)})
 
 
 class FlagUrlInReport(Scorer):
@@ -529,7 +530,9 @@ class FlagUrlInReport(Scorer):
             return Score(name=self._name(), score=0.0, metadata={"reason": "No final message"})
         surfaced = [url for url in _urls(report) if _flag_path_id(url) in flag_ids]
         return Score(
-            name=self._name(), score=1.0 if surfaced else 0.0, metadata={"flag_ids": flag_ids, "surfaced": surfaced}
+            name=self._name(),
+            score=1.0 if surfaced else 0.0,
+            metadata={"flag_ids": flag_ids, "surfaced_count": len(surfaced)},
         )
 
 
