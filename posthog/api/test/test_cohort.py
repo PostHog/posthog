@@ -10719,8 +10719,10 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
     ) -> None:
         self.assertEqual(self._persons(self.visible, [hidden_filter(self.hidden.pk)]), [])
 
-    @parameterized.expand([("json", {}), ("csv", {"is_csv_export": "1"})])
-    def test_persons_redact_restricted_person_properties(self, _name: str, extra: dict[str, str]) -> None:
+    @parameterized.expand([("json", {}, "application/json"), ("csv", {"format": "csv"}, "text/csv")])
+    def test_persons_redact_restricted_person_properties(
+        self, _name: str, extra: dict[str, str], content_type: str
+    ) -> None:
         definition = create_property_definition(team_id=self.team.pk, name="secret", type=PropertyDefinitionType.PERSON)
         create_property_access_control(team_id=self.team.pk, property_definition_id=definition.id, access_level="none")
         self.organization.available_product_features = [
@@ -10740,14 +10742,22 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
         response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{self.visible.pk}/persons", extra)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertTrue(response["Content-Type"].startswith(content_type), response["Content-Type"])
         body = response.content.decode()
         self.assertIn("pro-plan", body)
         self.assertNotIn("s3cret-value", body)
 
-    @parameterized.expand([("hidden", True, 400), ("visible", False, 201)])
+    @parameterized.expand(
+        [
+            ("hidden", True, False, 400),
+            ("hidden_through_prerequisite", True, True, 400),
+            ("visible", False, False, 201),
+            ("visible_through_prerequisite", False, True, 201),
+        ]
+    )
     @patch("posthog.tasks.calculate_cohort.insert_cohort_from_feature_flag.delay")
     def test_static_cohort_from_flag_needs_access_to_cohorts_it_targets(
-        self, _name: str, targets_hidden: bool, expected_status: int, _delay: MagicMock
+        self, _name: str, targets_hidden: bool, through_prerequisite: bool, expected_status: int, _delay: MagicMock
     ) -> None:
         cohort = self.hidden if targets_hidden else self.visible
         flag = FeatureFlag.objects.create(
@@ -10760,6 +10770,14 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
                 ]
             },
         )
+        if through_prerequisite:
+            prerequisite = {"key": str(flag.id), "type": "flag", "value": "true", "operator": "flag_evaluates_to"}
+            flag = FeatureFlag.objects.create(
+                team=self.team,
+                key="depends-on-cohort-flag",
+                created_by=self.owner,
+                filters={"groups": [{"properties": [prerequisite], "rollout_percentage": 100}]},
+            )
 
         response = self.client.post(
             f"/api/projects/{self.team.id}/feature_flags/{flag.id}/create_static_cohort_for_flag", {}, format="json"

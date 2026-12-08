@@ -134,17 +134,19 @@ class _WarehouseCatalog:
             definitions_read_cohorts=self.definitions_read_cohorts,
         )
 
-    def definitions_may_read_cohort_membership(self) -> bool:
+    def definitions_may_read_cohort_membership(self, *, expression_team_id: int) -> bool:
         """Whether a definition that a query reaches without naming it may read cohort membership.
 
-        A saved expression is a field on a table, and a view link is a field that joins a saved view. Neither shows in
-        the query text. The check is conservative: a team with a view link reads every saved view it has.
+        A saved expression is a field on a table, and a view link is a field that joins a table or a saved view. Neither
+        shows in the query text. Either can read a saved view by name, so a team with any of them has every saved view
+        read. `expression_team_id` is the team whose expressions the HogQL database loads, which is the parent of a
+        child team.
         """
         if not self.definitions_read_cohorts:
-            self.definitions_read_cohorts.append(self._look_up_definitions_reading_cohorts())
+            self.definitions_read_cohorts.append(self._look_up_definitions_reading_cohorts(expression_team_id))
         return self.definitions_read_cohorts[0]
 
-    def _look_up_definitions_reading_cohorts(self) -> bool:
+    def _look_up_definitions_reading_cohorts(self, expression_team_id: int) -> bool:
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
         from products.data_tools.backend.facade.models import (  # noqa: PLC0415
             DataWarehouseExpression,
@@ -152,15 +154,18 @@ class _WarehouseCatalog:
         )
 
         active = Q(deleted=False) | Q(deleted__isnull=True)
-        expression_texts = (
+        expression_texts = list(
             DataWarehouseExpression.objects.unscoped()
-            .filter(active, team_id=self.team_id)
+            .filter(active, team_id=expression_team_id)
             .values_list("expression", flat=True)
         )
-        if any(_may_read_cohort_membership(expression) for expression in expression_texts):
-            return True
-        if not DataWarehouseJoin.objects.filter(active, team_id=self.team_id).exists():
+        join_targets = list(
+            DataWarehouseJoin.objects.filter(active, team_id=self.team_id).values_list("joining_table_name", flat=True)
+        )
+        if not expression_texts and not join_targets:
             return False
+        if _may_read_cohort_membership([*expression_texts, *join_targets]):
+            return True
         view_queries = DataWarehouseSavedQuery.objects.filter(active, team_id=self.team_id).values_list(
             "query", flat=True
         )
@@ -343,7 +348,12 @@ def queried_access_controlled_resources(
     )
     if scopes is not None and (
         _may_read_cohort_membership([query, effective_modifiers], team.test_account_filters)
-        or (_catalog is None and _catalog_for_fingerprint(team.pk).definitions_may_read_cohort_membership())
+        or (
+            _catalog is None
+            and _catalog_for_fingerprint(team.pk).definitions_may_read_cohort_membership(
+                expression_team_id=team.parent_team_id or team.pk
+            )
+        )
     ):
         scopes = {*scopes, "cohort"}
     return scopes

@@ -406,6 +406,40 @@ class TestQueriedAccessControlledResources(BaseTest):
         scopes = queried_access_controlled_resources(nested_view_read, self.team)
         assert scopes is not None and "cohort" in scopes
 
+    def test_join_to_membership_table_partitions_on_cohort(self):
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="persons",
+            source_table_key="id",
+            joining_table_name="static_cohort_people",
+            joining_table_key="person_id",
+            field_name="audience",
+        )
+        assert queried_access_controlled_resources(HogQLQuery(query="select id from persons"), self.team) == {"cohort"}
+
+    def test_expression_reading_a_membership_view_partitions_on_cohort(self):
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="audience",
+            query={"kind": "HogQLQuery", "query": "select person_id from static_cohort_people"},
+        )
+        DataWarehouseExpression.objects.unscoped().create(
+            team=self.team,
+            table_name="persons",
+            field_name="audience_size",
+            expression="(select count() from audience)",
+        )
+        assert queried_access_controlled_resources(HogQLQuery(query="select id from persons"), self.team) == {"cohort"}
+
+    def test_child_team_reads_its_parent_teams_expressions(self):
+        from posthog.models import Team
+
+        child = Team.objects.create(organization=self.organization, parent_team=self.team)
+        DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="persons", field_name="in_audience", expression="id IN COHORT 1"
+        )
+        assert queried_access_controlled_resources(HogQLQuery(query="select id from persons"), child) == {"cohort"}
+
     def test_warehouse_view_scope(self):
         DataWarehouseSavedQuery.objects.create(
             team=self.team, name="my_warehouse_view", query={"kind": "HogQLQuery", "query": "select 1 as a"}

@@ -508,14 +508,29 @@ def existing_flag_ids(
 
 
 def cohort_ids_referenced_by_flag(*, project_id: int, flag_key: str) -> frozenset[int]:
-    """The ids of the cohorts that the flag's conditions name directly. Empty when the flag does not exist.
+    """The ids of the cohorts that the flag's conditions name, directly or through its prerequisite flags.
 
-    Raises `ConfigFormatError` when the flag's filters can't be read.
+    Evaluating a flag also evaluates its prerequisites, so their cohorts count. Empty when the flag does not exist.
+    Raises `ConfigFormatError` when the filters of the flag or a prerequisite can't be read.
     """
     flag = FeatureFlag.objects.filter(team__project_id=project_id, key=flag_key, deleted=False).first()
     if flag is None:
         return frozenset()
-    return frozenset(references(decode_config(flag.get_filters()), invalid_cohort_ids="skip").cohort_ids)
+    cohort_ids: set[int] = set()
+    seen_flag_ids = {flag.pk}
+    pending = [flag.get_filters()]
+    while pending:
+        found = references(decode_config(pending.pop()), invalid_cohort_ids="skip", invalid_flag_ids="skip")
+        cohort_ids.update(found.cohort_ids)
+        new_flag_ids = set(found.flag_ids) - seen_flag_ids
+        seen_flag_ids |= new_flag_ids
+        if new_flag_ids:
+            pending.extend(
+                FeatureFlag.objects.filter(team__project_id=project_id, id__in=new_flag_ids).values_list(
+                    "filters", flat=True
+                )
+            )
+    return frozenset(cohort_ids)
 
 
 ROLLING_OUT_FLAGS_SCANNED = 50

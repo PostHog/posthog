@@ -111,7 +111,7 @@ A name that matches only cohorts the user can't read resolves to one of them wit
 Notices never name a cohort the user can't read or give its ID.
 The creator of a cohort keeps access to it, and org admins may query every cohort.
 Unlike system tables, cohort membership fails open: a query with no user (cohort calculation, or a caller that forgets to pass the user), a shared link (`SharedLinkUser`), or a project secret API key (`SyntheticUser`) reads every cohort.
-A static cohort filled from a query runs that query as the cohort's creator. A static cohort filled from a feature flag needs view access to each cohort the flag names.
+A static cohort filled from a query runs that query as the cohort's creator. A static cohort filled from a feature flag needs view access to each cohort that the flag or its prerequisite flags name.
 Another member may save that query only when no access rule changes what it reads for them: no rows are dropped and no system table is read.
 
 **Edge case:** object-level access does not override a resource-level deny in HogQL.
@@ -311,7 +311,7 @@ Two things keep cache hit rates high:
 1. **Feature gate:** if the organization doesn't have `AvailableFeature.ACCESS_CONTROL`, no resource/object restrictions exist, so nothing is added and the cache isn't partitioned by user at all.
 2. **Scoped to queried tables:** `queried_access_controlled_resources()` (`posthog/hogql_queries/access_controlled_resources.py`) parses the query and returns only the access-controlled scopes it actually reads. Tables whose visibility depends on another scoped table add that dependency too. For example, `system.customer_tasks` adds `account` because its row predicate reads `system.accounts`. A plain **events or persons query shares one cache entry across all users**.
 
-A query that may read cohort membership partitions on `cohort`: any string value that mentions a cohort, any actions node (a saved action can filter on a cohort), and enabled test-account filters that mention one. A team whose saved expression mentions a cohort, or whose view links exist and whose saved views mention one, partitions every query on `cohort`, because those definitions don't appear in the query. The scan also walks each HogQL query that a structured query holds.
+A query that may read cohort membership partitions on `cohort`: any string value that mentions a cohort, any actions node (a saved action can filter on a cohort), and enabled test-account filters that mention one. A team with a saved expression or a view link partitions every query on `cohort` when an expression, a link target, or any of its saved views mentions a cohort, because those definitions don't appear in the query. A child team's expressions come from its parent team. The scan also walks each HogQL query that a structured query holds.
 
 Queries containing `matchesInsight` conservatively partition on all access-control scopes.
 Function detection parses HogQL expression fields, including quoted function names, and ignores literal property values and request metadata.
