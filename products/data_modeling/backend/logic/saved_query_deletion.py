@@ -12,6 +12,7 @@ from posthog.models import User
 from posthog.models.activity_logging.activity_log import Detail, Trigger, log_activity
 
 from products.data_modeling.backend.facade.contracts import HasDependentsError, SavedQueryNotFoundError
+from products.data_modeling.backend.facade.deletion_signals import saved_query_deleted
 from products.data_modeling.backend.logic.saved_query_dag_sync import check_saved_query_deletable
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseJoin
@@ -53,6 +54,7 @@ def delete_saved_query(saved_query: DataWarehouseSavedQuery) -> None:
         Q(team_id=saved_query.team_id) & (Q(source_table_name__in=names) | Q(joining_table_name__in=names))
     ).exclude(deleted=True):
         join.soft_delete()
+    saved_query_deleted.send(sender=DataWarehouseSavedQuery, team_id=saved_query.team_id, table_names=names)
 
     saved_query.revert_materialization()
     saved_query.soft_delete()

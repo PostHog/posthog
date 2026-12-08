@@ -1109,32 +1109,6 @@ def _saved_view_names(
     return {found for found in (name, backing_table_name, ".".join(chain) if chain else None) if found}
 
 
-def _unreadable_deleted_view_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
-    """The names a deleted view had, for the deleted views this user may not read."""
-    # Lazy imports keep the Django ORM off this module's import path.
-    from products.authorization.backend.facade import api as authorization_api  # noqa: PLC0415
-    from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
-    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
-    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
-
-    visible = authorization_api.list_objects(
-        resource=Resource(type=ResourceType.WAREHOUSE_VIEW, project_id=team.pk),
-        action=Action.QUERY,
-        subject=Subject(user_id=user_access_control.user.pk),
-        creator_exempt=True,
-    )
-    if not visible.restricts:
-        return set()
-    deleted_views = DataWarehouseSavedQuery.objects.filter(team_id=team.pk, deleted=True).values_list(
-        "id", "deleted_name", "origin", "managed_viewset_id", "table__name", "created_by_id"
-    )
-    names: set[str] = set()
-    for view_id, name, origin, managed_viewset_id, backing_table_name, created_by_id in deleted_views:
-        if name is not None and not visible.allows(str(view_id), created_by_user_id=created_by_id):
-            names |= _saved_view_names(name, origin, managed_viewset_id, backing_table_name)
-    return names
-
-
 def unreadable_warehouse_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
     """Every name a stored join or catalog review can use for a warehouse table or view this user may not read."""
     # Lazy imports keep the Django ORM off this module's import path.
@@ -1156,7 +1130,6 @@ def unreadable_warehouse_names(team: Team, user_access_control: UserAccessContro
     )
     for name, origin, managed_viewset_id, backing_table_name in unreadable_views:
         names |= _saved_view_names(name, origin, managed_viewset_id, backing_table_name)
-    names |= _unreadable_deleted_view_names(team, user_access_control)
 
     table_ids = denied_table_ids(team.pk, user_access_control)
     if not table_ids:

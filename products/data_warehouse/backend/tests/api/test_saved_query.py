@@ -37,6 +37,7 @@ from posthog.models.scoping import team_scope
 from posthog.rate_limit import ModelRenameBurstRateThrottle
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.data_catalog.backend.facade.models import RelationshipProposal
 from products.data_modeling.backend.facade.api import (
     TRINO_INCREMENTAL_SCOPE,
     ModelRenameBlocked,
@@ -1036,6 +1037,18 @@ class TestSavedQuery(APIBaseTest):
             )
             for index, spelling in enumerate((query_name, f"models.{query_name}", "other_view"))
         }
+        proposals = {
+            spelling: RelationshipProposal.objects.for_team(self.team.id).create(
+                team=self.team,
+                source_table_name="events",
+                source_table_key="distinct_id",
+                joining_table_name=spelling,
+                joining_table_key="id",
+                field_name=f"field_{index}",
+                undirected_fingerprint=spelling,
+            )
+            for index, spelling in enumerate((query_name, f"models.{query_name}", "other_view"))
+        }
 
         response = self.client.delete(
             f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query.id}",
@@ -1054,6 +1067,12 @@ class TestSavedQuery(APIBaseTest):
             f"models.{query_name}": not another_view_holds_the_alias,
             "other_view": False,
         }
+        assert {
+            spelling: RelationshipProposal.objects.for_team(self.team.id).filter(id=proposal.id).exists()
+            for spelling, proposal in proposals.items()
+        } == {query_name: False, f"models.{query_name}": another_view_holds_the_alias, "other_view": True}
+        retired_join = self.client.get(f"/api/environments/{self.team.id}/warehouse_view_links/{joins[query_name].id}/")
+        assert retired_join.status_code == 404
 
         delete_activity = ActivityLog.objects.get(
             item_id=str(saved_query.id), scope="DataWarehouseSavedQuery", activity="deleted"

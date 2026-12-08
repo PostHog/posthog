@@ -315,7 +315,8 @@ class ViewLinkViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewset
     def safely_get_queryset(self, queryset: QuerySet[DataWarehouseJoin]) -> QuerySet[DataWarehouseJoin]:
         unreadable = self.unreadable_table_names
         return (
-            queryset.exclude(Q(source_table_name__in=unreadable) | Q(joining_table_name__in=unreadable))
+            queryset.exclude(deleted=True)
+            .exclude(Q(source_table_name__in=unreadable) | Q(joining_table_name__in=unreadable))
             .prefetch_related("created_by")
             .order_by(self.ordering)
         )

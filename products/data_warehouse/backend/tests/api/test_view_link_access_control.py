@@ -60,17 +60,11 @@ class TestViewLinkAccessControl(WarehouseAccessControlTestMixin):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     def _deny_join_target(self, user, target: str) -> str:
-        if target in ("model_alias", "deleted_view", "reused_view_name"):
+        if target == "model_alias":
             view = DataWarehouseSavedQuery.objects.create(
                 team=self.team, name="secret_view", query={"kind": "HogQLQuery", "query": "select 1"}
             )
             self._create_access_control(user, resource="warehouse_view", resource_id=str(view.id), access_level="none")
-            if target != "model_alias":
-                view.soft_delete()
-            if target == "reused_view_name":
-                DataWarehouseSavedQuery.objects.create(
-                    team=self.team, name="secret_view", query={"kind": "HogQLQuery", "query": "select 1"}
-                )
             return "models.secret_view"
         source = None
         if target == "direct_access_table":
@@ -94,9 +88,7 @@ class TestViewLinkAccessControl(WarehouseAccessControlTestMixin):
         self._create_access_control(user, resource="warehouse_table", resource_id=str(table.id), access_level="none")
         return "stripe_customers"
 
-    @parameterized.expand(
-        [("table",), ("model_alias",), ("deleted_view",), ("reused_view_name",), ("direct_access_table",)]
-    )
+    @parameterized.expand([("table",), ("model_alias",), ("direct_access_table",)])
     def test_joins_on_a_target_the_member_cannot_read_are_hidden(self, target: str):
         self._create_access_control(self.viewer_user, access_level="viewer")
         name = self._deny_join_target(self.viewer_user, target)

@@ -7,6 +7,7 @@ join is a demonstrated-working join) before creating exactly one join under a ro
 
 import json
 import hashlib
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Optional
 
 from django.db import (
@@ -304,6 +305,12 @@ def reject_proposal(
         extra={"has_rejection_reason": bool(reason)},
     )
     return proposal
+
+
+def delete_proposals_on_deleted_view(*, team_id: int, table_names: Collection[str], **_: object) -> None:
+    RelationshipProposal.objects.for_team(team_id).filter(
+        Q(source_table_name__in=table_names) | Q(joining_table_name__in=table_names)
+    ).delete()
 
 
 def relationships_for_team(
