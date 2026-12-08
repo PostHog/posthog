@@ -15,12 +15,17 @@ function encodePathSegmentTwice(value: string): string {
     return encode(encode(value))
 }
 
+// URL parsing drops a "." or ".." path segment, so an id made only of dots gets its dots encoded twice too.
+function keepDotSegment(segment: string): string {
+    return segment === '.' || segment === '..' ? segment.replaceAll('.', '%252E') : segment
+}
+
 /** The web session page's path, encoded as urls.aiObservabilitySession encodes it. */
 export function sessionPagePath(sessionId: string, firstSeen: string | undefined): string {
     const segment = sessionId.replace(/[^A-Za-z0-9\-_~.@()!'|:]/gu, (char) =>
         char === ' ' ? '%20' : encodeURIComponent(encodeURIComponent(char))
     )
-    return `/ai-observability/sessions/${segment}${firstSeen ? `?${new URLSearchParams({ timestamp: firstSeen })}` : ''}`
+    return `/ai-observability/sessions/${keepDotSegment(segment)}${firstSeen ? `?${new URLSearchParams({ timestamp: firstSeen })}` : ''}`
 }
 
 /** The web trace page's path, with the timestamp that lets an old trace load. */
@@ -33,5 +38,5 @@ export function tracePagePath(traceId: string, createdAt: string | undefined, no
         query.set('event', nodeId)
     }
     const search = query.toString()
-    return `/ai-observability/traces/${encodePathSegmentTwice(traceId)}${search ? `?${search}` : ''}`
+    return `/ai-observability/traces/${keepDotSegment(encodePathSegmentTwice(traceId))}${search ? `?${search}` : ''}`
 }

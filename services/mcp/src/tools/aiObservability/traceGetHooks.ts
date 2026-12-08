@@ -1,5 +1,5 @@
 import type { ToolHooks } from '@/tools/tool-hooks'
-import { withPostHogUrl } from '@/tools/tool-utils'
+import { fenceAsData, withPostHogUrl } from '@/tools/tool-utils'
 import type { Context } from '@/tools/types'
 
 import type { TraceApi } from 'products/ai_observability/frontend/generated/api.schemas'
@@ -16,9 +16,10 @@ function beforeRequest<T extends TraceGetParams>(_context: Context, params: T): 
 
 async function afterResponse(context: Context, _params: TraceGetParams, result: unknown): Promise<unknown> {
     const trace = result as TraceApi
+    // The description quotes captured messages and step names, which anyone sending events can write.
     return withTextResult(
         await withPostHogUrl(context, trace, tracePagePath(trace.id, trace.createdAt)),
-        describeTrace(trace)
+        fenceAsData(describeTrace(trace), 'trace')
     )
 }
 

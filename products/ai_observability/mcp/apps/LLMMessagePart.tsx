@@ -93,8 +93,8 @@ export function LLMMessagePart({ part, collapseToolCall = false, openLink }: LLM
             return (
                 <span className="flex items-center gap-2 text-xs">
                     <span className="truncate">{part.name ?? part.mediaType}</span>
-                    {/* External media stays a link: the app's CSP blocks embedding it. */}
-                    {part.url && openLink ? (
+                    {/* The app's CSP blocks embedding media, and a host opens only http(s) links. */}
+                    {openLink && part.url && /^https?:\/\//i.test(part.url) ? (
                         <Button variant="link" size="xs" onClick={() => openLink(part.url!)}>
                             Open
                         </Button>

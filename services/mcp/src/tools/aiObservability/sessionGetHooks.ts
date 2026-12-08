@@ -1,5 +1,5 @@
 import type { ToolHooks } from '@/tools/tool-hooks'
-import { withPostHogUrl } from '@/tools/tool-utils'
+import { fenceAsData, withPostHogUrl } from '@/tools/tool-utils'
 import type { Context } from '@/tools/types'
 
 import type {
@@ -101,7 +101,8 @@ async function afterResponse(context: Context, params: SessionGetParams, result:
         nextCursor: page.nextCursor,
     }
     const path = sessionPagePath(sessionId, session?.firstSeen ?? params.timestamp_hint)
-    return withTextResult(await withPostHogUrl(context, data, path), describeSession(data))
+    // The description quotes captured messages, which anyone sending events can write.
+    return withTextResult(await withPostHogUrl(context, data, path), fenceAsData(describeSession(data), 'session'))
 }
 
 export default { beforeRequest, afterResponse } satisfies ToolHooks<SessionGetParams>

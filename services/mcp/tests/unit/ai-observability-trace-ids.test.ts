@@ -22,6 +22,16 @@ describe('tracePagePath', () => {
     })
 })
 
+describe('page paths for dot-only ids', () => {
+    it.each([
+        ['trace', '..', (id: string) => tracePagePath(id, undefined)],
+        ['session', '.', (id: string) => sessionPagePath(id, undefined)],
+    ])('keep the %s id %s once the URL is parsed', (_kind, id, pagePath) => {
+        const path = pagePath(id)
+        expect(new URL(path, 'https://us.posthog.com').pathname).toBe(path)
+    })
+})
+
 describe('sessionPagePath', () => {
     it('encodes characters outside the route charset twice and keeps the rest', () => {
         expect(sessionPagePath('hmac-sha256:v1:ab/c d', '2026-12-01T10:00:00Z')).toBe(
