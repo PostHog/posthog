@@ -168,8 +168,9 @@ def test_unquoted_promql_reference_takes_a_bare_value(_name: str, value: str) ->
     assert substitute_promql("rate($env[5m])", {"env": variable}).text == f"rate({value}[5m])"
 
 
-def test_unquoted_promql_reference_rejects_promql_text() -> None:
-    variable = Variable(values=("up) or vector(1",), is_all=False, all_value=None, options=())
+@parameterized.expand([("expression", "up) or vector(1"), ("subquery_step", "5m:1s")])
+def test_unquoted_promql_reference_rejects_promql_text(_name: str, value: str) -> None:
+    variable = Variable(values=(value,), is_all=False, all_value=None, options=())
     with pytest.raises(ValueError, match="inside a quoted string"):
         substitute_promql("rate($env[5m])", {"env": variable})
 
