@@ -516,7 +516,8 @@ describe('emailTemplaterLogic', () => {
                                 '<a href="{extractRegex(event.properties.text, \'(https://.*)\')}">Found</a>' +
                                 '<p style="color:{person.properties.color}" {person.properties.attrs}>Styled</p>' +
                                 `<p style="{extractRegex(f'color:{person.properties.color}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Old style</p>` +
-                                `<a href="{extractRegex(trim(f'https://{person.properties.slug}.example.com'), '^((?:(?i:https?:|tel:)|#|/)[^\\x22\\x3c\\x3e]*|(?i:mailto:)[^\\x22\\x26\\x3c\\x3e\\x3f]*)$')}">Old link</a>`,
+                                `<a href="{extractRegex(trim(f'https://{person.properties.slug}.example.com'), '^((?:(?i:https?:|tel:)|#|/)[^\\x22\\x3c\\x3e]*|(?i:mailto:)[^\\x22\\x26\\x3c\\x3e\\x3f]*)$')}">Old link</a>` +
+                                '<!--[if mso]><style>/* <span title=" */</style><![endif]--><a title=">" href="https://example.org{event.properties.path}">Open</a>',
                         },
                     },
                 ],
@@ -566,6 +567,9 @@ describe('emailTemplaterLogic', () => {
             expect(saved.html).toContain(`<p style="${checkedStyle}">Old style</p>`)
             expect(saved.html).toContain(
                 `<a href="${checked("https://{extractRegex(toString((person.properties.slug) ?? ''), '^([A-Za-z0-9-]*)$')}.example.com")}">Old link</a>`
+            )
+            expect(saved.html).toContain(
+                `<a title="&gt;" href="${checked("https://example.org{extractRegex(toString((event.properties.path) ?? ''), '^((?:[/?#][^\\x22\\x3c\\x3e]*)?)$')}")}">Open</a>`
             )
             expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
             expect(saved.html).not.toContain('{{')

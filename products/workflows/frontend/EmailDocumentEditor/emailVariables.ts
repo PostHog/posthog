@@ -300,8 +300,10 @@ function writtenExpression(expression: string): string {
     return wrapper ? expression.slice(wrapper[0].length, expression.length - wrapper[1].length) : expression
 }
 
+const RAW_TEXT_ELEMENTS = /^(?:style|script|title|textarea)$/i
+
 /** Reads one start tag from `<` and rewrites the attributes that hold a variable, keeping everything else as written. */
-function checkedTag(html: string, from: number): { text: string; end: number } {
+function checkedTag(html: string, from: number): { text: string; end: number; tagName: string } {
     let text = ''
     let i = from + 1
     while (i < html.length && !/[\s/>]/.test(html[i])) {
@@ -365,7 +367,15 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
         text += '>'
         i++
     }
-    return { text, end: i }
+    return { text, end: i, tagName }
+}
+
+/** Where a comment that starts at `from` ends. Browsers also end one at `--!>`. */
+function commentEnd(html: string, from: number): { close: number; end: number } {
+    const match = /--!?>/g
+    match.lastIndex = from
+    const found = match.exec(html)
+    return found ? { close: found.index, end: found.index + found[0].length } : { close: html.length, end: html.length }
 }
 
 /**
@@ -385,18 +395,29 @@ export function withCheckedHogUrls(html: string): string {
         out += html.slice(i, open)
         const conditional = /^<!--\[if\b[^<>]*\]>/i.exec(html.slice(open, open + 200))
         if (conditional) {
-            // Email apps read the markup inside a conditional comment, so its variables need the same checks.
-            out += conditional[0]
-            i = open + conditional[0].length
+            // Email apps read the markup inside a conditional comment, so its variables need the same checks. Other apps
+            // end the comment at its first `-->`, so the markup inside is checked on its own, and a quote or tag left
+            // open inside can't hide what comes after.
+            const start = open + conditional[0].length
+            const { close } = commentEnd(html, start)
+            out += conditional[0] + withCheckedHogUrls(html.slice(start, close))
+            i = close
         } else if (html.startsWith('<!--', open)) {
-            const close = html.indexOf('-->', open + 2)
-            const end = close === -1 ? html.length : close + 3
+            const { end } = commentEnd(html, open + 2)
             out += html.slice(open, end)
             i = end
         } else if (/[a-z]/i.test(html[open + 1] ?? '')) {
             const tag = checkedTag(html, open)
             out += tag.text
             i = tag.end
+            if (RAW_TEXT_ELEMENTS.test(tag.tagName)) {
+                // Browsers read up to the end tag as text, so a `<` in a style or script can't start a tag whose quote
+                // runs past it. Its contents are still checked, in case an email app reads them as markup.
+                const endTag = new RegExp(`</${tag.tagName}(?=[\\s/>])`, 'i').exec(html.slice(i))
+                const bodyEnd = endTag ? i + endTag.index : html.length
+                out += withCheckedHogUrls(html.slice(i, bodyEnd))
+                i = bodyEnd
+            }
         } else {
             out += '<'
             i = open + 1
