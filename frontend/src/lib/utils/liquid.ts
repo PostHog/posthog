@@ -83,7 +83,10 @@ const currencyFormatter = (first: unknown, second: unknown): Intl.NumberFormat |
     let formatter = currencyFormatters.get(key)
     if (formatter === undefined) {
         try {
-            formatter = new Intl.NumberFormat(format[0], { style: 'currency', currency: format[1] })
+            formatter = new Intl.NumberFormat(format[0], {
+                style: 'currency',
+                currency: format[1],
+            })
         } catch {
             formatter = null
         }
@@ -176,6 +179,11 @@ class UnsubscribeUrlTag extends Tag {
 }
 
 class UnsupportedPartialTag extends Tag {
+    constructor(token: TagToken, remainTokens: TopLevelToken[], liquid: Liquid) {
+        super(token, remainTokens, liquid)
+        throw new Error(`liquid tag ${token.name} is not supported`)
+    }
+
     *render(): Generator<unknown, void, unknown> {
         throw new Error(`liquid tag ${this.token.name} is not supported`)
     }
@@ -333,13 +341,19 @@ export class LiquidRenderer {
     // while the template runs, so checking them against the context would wrongly report them missing.
     private static readonly LOOP_GLOBALS = ['forloop', 'tablerowloop']
 
-    private static outputsOf(templates: unknown[]): { outputs: Output[]; locals: Set<string> } {
+    private static outputsOf(templates: unknown[]): {
+        outputs: Output[]
+        locals: Set<string>
+    } {
         const found: Output[] = []
         const locals = new Set<string>(this.LOOP_GLOBALS)
         const visit = (nodes: unknown[]): void => {
             for (const node of nodes) {
                 if (node instanceof Tag) {
-                    const { key, variable } = node as unknown as { key?: unknown; variable?: unknown }
+                    const { key, variable } = node as unknown as {
+                        key?: unknown
+                        variable?: unknown
+                    }
                     for (const name of [key, variable]) {
                         if (typeof name === 'string') {
                             locals.add(name)
@@ -361,7 +375,10 @@ export class LiquidRenderer {
             }
         }
         visit(templates)
-        return { outputs: found.sort((a, b) => (a.token as any).begin - (b.token as any).begin), locals }
+        return {
+            outputs: found.sort((a, b) => (a.token as any).begin - (b.token as any).begin),
+            locals,
+        }
     }
 
     /**
@@ -386,7 +403,11 @@ export class LiquidRenderer {
         const { outputs, locals } = this.outputsOf(this.liquid.parse(decoded))
         // Each output costs a lookup outside the render budget, so past the worker's tag limit nothing is marked.
         for (const node of outputs.length > MARKED_OUTPUT_LIMIT ? [] : outputs) {
-            const { begin, end, content } = node.token as unknown as { begin: number; end: number; content: string }
+            const { begin, end, content } = node.token as unknown as {
+                begin: number
+                end: number
+                content: string
+            }
             const expression = content.trim()
             const root = expression.split(/[.[\s]/)[0]
             if (!VARIABLE_PATH.test(expression) || locals.has(root) || this.resolvesDecoded(expression, context)) {

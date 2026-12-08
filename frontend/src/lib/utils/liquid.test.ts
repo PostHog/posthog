@@ -1,7 +1,9 @@
 import { LiquidRenderer } from './liquid'
 
 describe('LiquidRenderer', () => {
-    const context = { person: { properties: { first_name: 'Ada', company: null } } }
+    const context = {
+        person: { properties: { first_name: 'Ada', company: null } },
+    }
 
     // Unlayer stores `>` as `&gt;`, so a renderer that skips the decode step compares the
     // literal entity and silently takes the wrong branch.
@@ -32,13 +34,19 @@ describe('LiquidRenderer', () => {
     })
 
     it('formats money with the currency filter, like the worker does at send time', () => {
-        expect(LiquidRenderer.render('{{ amount | currency: "USD" }}', { amount: 1234.5 })).toBe('$1,234.50')
+        expect(
+            LiquidRenderer.render('{{ amount | currency: "USD" }}', {
+                amount: 1234.5,
+            })
+        ).toBe('$1,234.50')
     })
 
     it.each(['{% unsubscribe_url %}', '{%- unsubscribe_url -%}'])(
         'renders the Customer.io tag %s like the unsubscribe_url variable',
         (tag) => {
-            const unsubscribe = { unsubscribe_url: 'https://example.com/preferences?token=abc&team=1' }
+            const unsubscribe = {
+                unsubscribe_url: 'https://example.com/preferences?token=abc&team=1',
+            }
             expect(LiquidRenderer.render(`<a href="${tag}">x</a>`, unsubscribe)).toBe(
                 LiquidRenderer.render('<a href="{{ unsubscribe_url }}">x</a>', unsubscribe)
             )
@@ -71,13 +79,26 @@ describe('LiquidRenderer', () => {
             for (const target of ['dynamic_name', 'prefix-{{ dynamic_name }}', "'{{ dynamic_name }}'"]) {
                 let errorMessage = ''
                 try {
-                    LiquidRenderer.render(`{% ${tag} ${target} %}`, { ...context, dynamic_name: marker })
+                    LiquidRenderer.render(`{% ${tag} ${target} %}`, {
+                        ...context,
+                        dynamic_name: marker,
+                    })
                 } catch (error) {
                     errorMessage = error instanceof Error ? error.message : String(error)
                 }
                 expect(errorMessage).toContain(`liquid tag ${tag} is not supported`)
                 expect(errorMessage).not.toContain(marker)
             }
+        }
+    )
+
+    it.each(['include', 'render', 'layout'])(
+        'rejects unsupported %s during parse-only editor validation before render',
+        (tag) => {
+            expect(() => LiquidRenderer.parse(`{% ${tag} 'header' %}`)).toThrow(`liquid tag ${tag} is not supported`)
+            expect(() => LiquidRenderer.parse(`{% ${tag} prefix-{{ unclosed %}`)).toThrow(
+                `liquid tag ${tag} is not supported`
+            )
         }
     )
 })
