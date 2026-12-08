@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.http.response import HttpResponseBase
 from django.utils.timezone import now
 
@@ -101,7 +101,7 @@ def create_export_asset_async(
     return asset
 
 
-def _session_recording_exports(team_id: int):
+def _session_recording_exports(team_id: int) -> QuerySet[ExportedAsset]:
     return (
         ExportedAsset.objects.filter(team_id=team_id)
         .filter(export_context__has_key="session_recording_id")
