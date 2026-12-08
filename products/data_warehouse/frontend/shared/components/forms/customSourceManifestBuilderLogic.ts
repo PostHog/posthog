@@ -156,7 +156,7 @@ export interface customSourceManifestBuilderLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         manifestJson: (manifestState: ManifestState) => string
         authSecrets: (manifestState: ManifestState) => AuthSecrets
-        savedManifestJson: (initialManifestJson: string | undefined) => string | null
+        savedManifestJson: (arg: any) => string | null
         manifestChanged: (manifestJson: string, savedManifestJson: string | null) => boolean
         credentialsRequired: (
             manifestChanged: boolean,
