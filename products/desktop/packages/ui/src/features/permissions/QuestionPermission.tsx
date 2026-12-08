@@ -260,7 +260,7 @@ export function QuestionPermission({
 
     const questionSteps = allQuestions.map((q, i) => ({
       label: q.header ?? `Question ${i + 1}`,
-      completed: q.completed ?? isQuestionAnswered(stepAnswers, i),
+      completed: q.completed || isQuestionAnswered(stepAnswers, i),
     }));
 
     return [...questionSteps, { label: "Submit", completed: false }];
@@ -294,6 +294,7 @@ export function QuestionPermission({
 
   return (
     <ActionSelector
+      key={`${toolCallId}:${activeStep}`}
       title={
         showTitle ? (isOnSubmitStep ? "Review your answers" : headerText) : ""
       }
