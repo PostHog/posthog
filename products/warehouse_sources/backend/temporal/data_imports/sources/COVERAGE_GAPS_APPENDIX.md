@@ -3579,7 +3579,7 @@ Note: `/custom_field_schema/{object_type}/` was skipped while ticking the custom
 
 ## Cloudbeds — **thin**
 
-Today (9): `guests`, `hotels`, `rate_plans`, `reservations`, `reservations_with_rate_details`, `room_types`, `rooms`, `transactions`, `users`
+Today (14): `guests`, `hotels`, `house_accounts`, `item_categories`, `items`, `rate_plans`, `reservations`, `reservations_with_rate_details`, `room_types`, `rooms`, `sources`, `taxes_and_fees`, `transactions`, `users`
 
 Diffed against: <https://hotels.cloudbeds.com/api/docs/index.html>
 
@@ -3587,10 +3587,10 @@ Diffed against: <https://hotels.cloudbeds.com/api/docs/index.html>
 - [x] `getReservationsWithRateDetails (or getReservationRoomDetails)` — Per-room, per-night rate line items behind a reservation; reservations today are header-only (high) — added as `reservations_with_rate_details`. `getReservationRoomDetails` is a single-record lookup keyed by `subReservationID` and returns a subset of the `rooms` array the list method already carries, so it was not added.
 - [ ] `getDashboard` — Cloudbeds' headline property metrics (occupancy, ADR, RevPAR) precomputed per date (high). Not added: the method returns a single unkeyed object of current-day counters (`roomsOccupied`, `percentageOccupied`, `arrivals`, `departures`, `inHouse`) with no ADR or RevPAR, and neither a date nor a property ID in the payload, so there is nothing to key a table on.
 - [x] `getUsers` — Staff lookup resolving the user IDs stamped on transactions and reservation changes (high) — added as `users`. `data` is an object keyed by property ID, so rows are exploded out of the map with the property ID copied in.
-- [ ] `getSources` — Booking source / channel lookup that resolves the source ID on reservations - the key channel-mix dimension (medium)
-- [ ] `getItems and getItemCategories` — Sellable item catalog behind transaction line items, so ancillary revenue can be categorized (medium)
-- [ ] `getTaxesAndFees and getRoomsFeesAndTaxes` — Tax and fee definitions needed to split gross transaction amounts into net revenue vs tax (medium)
-- [ ] `getHouseAccountList` — House accounts carry non-reservation folio activity that transactions alone cannot attribute (medium)
+- [x] `getSources` — Booking source / channel lookup that resolves the source ID on reservations - the key channel-mix dimension (medium) — added as `sources`, keyed by `propertyID` and `sourceID` because the docs do not say a source ID is unique across properties.
+- [x] `getItems and getItemCategories` — Sellable item catalog behind transaction line items, so ancillary revenue can be categorized (medium) — added as `items` and `item_categories`.
+- [x] `getTaxesAndFees and getRoomsFeesAndTaxes` — Tax and fee definitions needed to split gross transaction amounts into net revenue vs tax (medium) — added `getTaxesAndFees` as `taxes_and_fees`, with deleted and expired versions included, because editing a tax or fee gives it a new ID. `getRoomsFeesAndTaxes` was not added: it is a checkout quote that needs a stay window, a room total and a room count, not a list of definitions.
+- [x] `getHouseAccountList` — House accounts carry non-reservation folio activity that transactions alone cannot attribute (medium) — added as `house_accounts`. The method lists active house accounts only.
 - [ ] `getReservationAssignments` — Which physical room a reservation occupied and when - links reservations to the rooms table over time (medium)
 - [ ] `getGroups, getRoomBlocks, getAllotmentBlocks` — Group bookings and blocked inventory, a major revenue segment invisible in individual reservations (medium)
 - [ ] `getGuestsByStatus` — Arrival / departure / in-house state per guest, the basis of daily operational and pace reporting (medium)
