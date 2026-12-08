@@ -72,17 +72,17 @@ tools:
             created. A failed call does not use them up. The credential must be stored for the same source_type you pass
             here, or the call fails with 'credential_source_type_mismatch'. When reusing an OAuth integration directly,
             call 'external-data-sources-wizard' with the source_type. Build the payload using the source's OAuth field
-            name, any authentication selector for the OAuth option, and any other required fields such as the account
-            to sync. For Stripe, pass {"auth_method": "oauth", "stripe_integration_id": 123}. For RedditAds, pass
+            name, any authentication selector for the OAuth option, and any other required fields such as the account to
+            sync. For Stripe, pass {"auth_method": "oauth", "stripe_integration_id": 123}. For RedditAds, pass
             {"reddit_integration_id": 123, "account_id": "t2_example"}. GoogleAds requires both
             'google_ads_integration_id' and 'customer_id'. Every 400 response carries a 'message' with the fix and, for
             most causes, a stable 'code' such as 'credential_expired', 'credential_not_found', 'invalid_config',
             'credential_validation_failed', 'duplicate_source' or 'no_tables_found'. When the code is
-            'credential_expired', ask the user to open a new
-            connect link. NOTE: this enables EVERY discovered table — ideal for small fixed schemas (Stripe, Zendesk)
-            but on a large production database (a Postgres/MySQL/BigQuery/Snowflake with many tables) it syncs them all,
-            which can be costly and noisy. When the user wants only specific tables, or non-default sync types per
-            table, use 'external-data-sources-create' instead.
+            'credential_expired', ask the user to open a new connect link. NOTE: this enables EVERY discovered table —
+            ideal for small fixed schemas (Stripe, Zendesk) but on a large production database (a
+            Postgres/MySQL/BigQuery/Snowflake with many tables) it syncs them all, which can be costly and noisy. When
+            the user wants only specific tables, or non-default sync types per table, use 'external-data-sources-create'
+            instead.
         exclude_params:
             - client_secret
             - account_id
