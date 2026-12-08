@@ -275,6 +275,11 @@ pub struct FlagEvaluationState {
     /// present index means the fetch ran and its map is authoritative, so an empty map means
     /// the group genuinely has no properties (no `posthog_group` row).
     group_properties: HashMap<GroupTypeIndex, HashMap<String, Value>>,
+    /// Account custom property values keyed by property definition id, for each account group
+    /// type whose account fetch ran for this evaluation. The key set has the same meaning as in
+    /// `group_properties`: a missing index means the fetch never ran, and an empty map means the
+    /// account has no values (or there is no account for the group key).
+    account_properties: HashMap<GroupTypeIndex, HashMap<String, Value>>,
     /// Cohorts for the current request, shared via `Arc` either from the
     /// preloaded hypercache slice or wrapped from a `CohortCacheManager`
     /// fetch.
@@ -359,6 +364,22 @@ impl FlagEvaluationState {
     /// key in the resolved property map carries no information — see `group_properties`.
     pub(crate) fn group_properties_pending(&self, group_type_index: GroupTypeIndex) -> bool {
         !self.group_properties.contains_key(&group_type_index)
+    }
+
+    /// Record the result of the account fetch for this group type. Call it with an empty map
+    /// when the fetch found no account, because an empty map is an authoritative "no values".
+    /// Do not call it when the fetch fails, because `is_not_set` would then match.
+    pub fn set_account_properties(
+        &mut self,
+        group_type_index: GroupTypeIndex,
+        properties: HashMap<String, Value>,
+    ) {
+        self.account_properties.insert(group_type_index, properties);
+    }
+
+    /// True when the account fetch never ran for this group type. See `account_properties`.
+    pub(crate) fn account_properties_pending(&self, group_type_index: GroupTypeIndex) -> bool {
+        !self.account_properties.contains_key(&group_type_index)
     }
 
     pub fn set_cohort_matches(&mut self, matches: HashMap<CohortId, bool>) {
@@ -447,6 +468,7 @@ static EMPTY_PROPERTY_MAP: std::sync::LazyLock<HashMap<String, Value>> =
 pub(crate) struct PropertyContext<'a> {
     pub person_properties: Option<&'a HashMap<String, Value>>,
     pub group_properties: &'a HashMap<GroupTypeIndex, HashMap<String, Value>>,
+    pub account_properties: &'a HashMap<GroupTypeIndex, HashMap<String, Value>>,
     pub aggregation: Option<GroupTypeIndex>,
     pub request_has_group_context: bool,
 }
@@ -467,6 +489,10 @@ impl PropertyContext<'_> {
             PropertyType::Group => filter
                 .group_filter_index(self.aggregation)
                 .and_then(|idx| self.group_properties.get(&idx))
+                .unwrap_or(&*EMPTY_PROPERTY_MAP),
+            PropertyType::AccountCustomProperty => filter
+                .account_filter_index(self.aggregation)
+                .and_then(|idx| self.account_properties.get(&idx))
                 .unwrap_or(&*EMPTY_PROPERTY_MAP),
             PropertyType::Cohort | PropertyType::Flag => match self.aggregation {
                 Some(gti) => self
@@ -2176,6 +2202,7 @@ impl FeatureFlagMatcher {
             let property_context = PropertyContext {
                 person_properties: cached_person_properties.as_ref(),
                 group_properties: &cached_group_properties,
+                account_properties: &self.flag_evaluation_state.account_properties,
                 aggregation,
                 request_has_group_context,
             };
@@ -2728,6 +2755,14 @@ impl FeatureFlagMatcher {
         filter: &PropertyFilter,
         property_context: &PropertyContext,
     ) -> bool {
+        if filter.prop_type == PropertyType::AccountCustomProperty {
+            // Without an index the filter sits in a person-aggregated condition, which has no
+            // account. The map is then always empty, so fail closed to stop negative operators
+            // and `is_not_set` from matching.
+            return filter
+                .account_filter_index(property_context.aggregation)
+                .is_none_or(|gti| self.flag_evaluation_state.account_properties_pending(gti));
+        }
         if filter.prop_type != PropertyType::Group {
             let known_absent = filter.prop_type == PropertyType::Person
                 && self.known_absent.person.contains(&filter.key);
@@ -2791,6 +2826,7 @@ impl FeatureFlagMatcher {
     ) -> (bool, HashSet<i32>) {
         let mut needs_person = false;
         let mut group_types = HashSet::new();
+        let mut reads_account = false;
 
         if let Some(props) = &condition.properties {
             for prop in props {
@@ -2810,6 +2846,8 @@ impl FeatureFlagMatcher {
                             group_types.insert(gti);
                         }
                     }
+                    // Account filters read the account fetch, not person or group properties.
+                    PropertyType::AccountCustomProperty => reads_account = true,
                     // Cohort and Flag filters are handled by the guard above, but
                     // listing them explicitly ensures a compile error if a new
                     // PropertyType variant is added.
@@ -2820,8 +2858,9 @@ impl FeatureFlagMatcher {
 
         // For legacy flags where all filters lack explicit types but the condition
         // is group-aggregated, ensure the aggregation index is included. Similarly,
-        // person-aggregated legacy conditions need person properties loaded.
-        if group_types.is_empty() && !needs_person {
+        // person-aggregated legacy conditions need person properties loaded. A condition with an
+        // account filter has explicit types, so it skips this fallback.
+        if group_types.is_empty() && !needs_person && !reads_account {
             match effective_aggregation {
                 Some(gti) => {
                     group_types.insert(gti);

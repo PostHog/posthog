@@ -16,7 +16,7 @@ use crate::metrics::consts::{
     COHORT_UNSUPPORTED_FILTER_COUNTER, FLAG_COHORT_STAMP_POLICY_DIVERGENCE_COUNTER,
 };
 use crate::properties::property_matching::{match_property, PropertyMatchingContext};
-use crate::properties::property_models::OperatorType;
+use crate::properties::property_models::{OperatorType, PropertyType};
 use crate::utils::graph_utils::{DependencyGraph, DependencyProvider, DependencyType};
 use crate::{api::errors::FlagError, properties::property_models::PropertyFilter};
 use common_database::PostgresReader;
@@ -384,6 +384,14 @@ fn evaluate_cohort_item(
             depth + 1,
             matching_context,
         ),
+        // A cohort holds only person properties, so an account filter has no value to read. It
+        // stays a non-match, like an unsupported leaf, because the person map would let
+        // `is_not_set` and the negative operators match every person.
+        CohortValuesItem::Filter(filter)
+            if filter.prop_type == PropertyType::AccountCustomProperty =>
+        {
+            Ok(Some(false))
+        }
         CohortValuesItem::Filter(filter) => {
             evaluate_cohort_filter(filter, target_properties, cohort_matches, matching_context)
         }
@@ -1690,6 +1698,23 @@ mod tests {
 
         assert!(cohort.extract_dependencies().unwrap().is_empty());
         assert_eq!(evaluate_for_user(1, &[cohort]), Some(true));
+    }
+
+    #[test]
+    fn test_account_filter_in_a_cohort_never_matches() {
+        let cohort = create_dynamic_cohort_with_filters(
+            40,
+            json!({"properties": {"type": "AND", "values": [
+                {"key": "0190d1b6-4b9c-7c3e-9d2f-1a2b3c4d5e6f", "type": "account_custom_property",
+                 "operator": "is_not_set"}
+            ]}}),
+        );
+
+        let result =
+            evaluate_dynamic_cohorts(40, &HashMap::new(), &[cohort], &HashMap::new(), Tz::UTC)
+                .unwrap();
+
+        assert!(!result);
     }
 
     /// A `behavioral` filter leaf — unresolvable from person/group properties, so it

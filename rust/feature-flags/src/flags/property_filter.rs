@@ -69,10 +69,24 @@ impl PropertyFilter {
         self.group_type_index.or(effective_aggregation)
     }
 
+    /// The group type index of the account that an account filter reads. The account is the
+    /// group that the condition aggregates by, so this is the condition's effective aggregation
+    /// index. `None` for non-account filters, and for account filters in a person-aggregated
+    /// condition.
+    pub fn account_filter_index(
+        &self,
+        effective_aggregation: Option<GroupTypeIndex>,
+    ) -> Option<GroupTypeIndex> {
+        if self.prop_type != PropertyType::AccountCustomProperty {
+            return None;
+        }
+        effective_aggregation
+    }
+
     /// Returns true if the filter requires DB properties to be evaluated.
     ///
     /// This is true if the filter key is not in the person property overrides, but only for non
-    /// cohort and non flag filters.
+    /// cohort, non flag and non account filters. An account filter reads its own fetch.
     ///
     /// The overrides hold person properties, so they can only satisfy a filter that reads the
     /// person property map. A group filter reads its own group's property map, which no person
@@ -86,7 +100,11 @@ impl PropertyFilter {
     /// `false`, skip the DB fetch, and let the filter fall through to operator defaults — silently
     /// bypassing the real persons-table value.
     pub fn requires_db_property(&self, person_property_overrides: &HashMap<String, Value>) -> bool {
-        if self.is_cohort() || self.depends_on_feature_flag() {
+        // Account filters read the account fetch. Person and group prep load nothing for them.
+        if self.is_cohort()
+            || self.depends_on_feature_flag()
+            || self.prop_type == PropertyType::AccountCustomProperty
+        {
             return false;
         }
         if self.prop_type == PropertyType::Group {

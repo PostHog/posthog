@@ -1966,6 +1966,7 @@ mod tests {
         let ctx = PropertyContext {
             person_properties: Some(&empty_person),
             group_properties: &empty_groups,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: false,
         };
@@ -2019,6 +2020,7 @@ mod tests {
         let ctx = PropertyContext {
             person_properties: Some(&empty_person),
             group_properties: &empty_groups,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: false,
         };
@@ -2106,6 +2108,7 @@ mod tests {
         let ctx = PropertyContext {
             person_properties: Some(&person_properties),
             group_properties: &empty_groups,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: false,
         };
@@ -2137,6 +2140,7 @@ mod tests {
         let ctx2 = PropertyContext {
             person_properties: Some(&mismatched_properties),
             group_properties: &empty_groups,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: false,
         };
@@ -2163,6 +2167,7 @@ mod tests {
         let ctx3 = PropertyContext {
             person_properties: Some(&person_properties),
             group_properties: &empty_groups,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: false,
         };
@@ -2171,6 +2176,93 @@ mod tests {
             .unwrap();
         assert!(!is_match);
         assert_eq!(reason, FeatureFlagMatchReason::NoConditionMatch);
+    }
+
+    #[rstest::rstest]
+    #[case::fetched_value_matches(Some(1), Some(1), Some(json!("pro")), OperatorType::Exact, true)]
+    #[case::fetched_account_without_value_is_not_set(
+        Some(1),
+        Some(1),
+        None,
+        OperatorType::IsNotSet,
+        true
+    )]
+    #[case::fetch_never_ran_fails_closed(Some(1), None, None, OperatorType::IsNotSet, false)]
+    #[case::fetch_for_another_group_type_fails_closed(
+        Some(1),
+        Some(2),
+        None,
+        OperatorType::IsNotSet,
+        false
+    )]
+    #[case::person_aggregation_fails_closed(None, Some(1), None, OperatorType::IsNotSet, false)]
+    #[tokio::test]
+    async fn test_is_condition_match_account_filter_trusts_only_a_fetched_account(
+        #[case] aggregation: Option<i32>,
+        #[case] fetched_index: Option<i32>,
+        #[case] stored_value: Option<serde_json::Value>,
+        #[case] operator: OperatorType,
+        #[case] expected_match: bool,
+    ) {
+        let context = TestContext::new(None).await;
+        let cohort_cache = Arc::new(CohortCacheManager::new(
+            context.non_persons_reader.clone(),
+            None,
+            None,
+        ));
+        let flag = mock!(FeatureFlag);
+        let definition_id = "0193c2a4-0000-7000-8000-000000000001";
+
+        let condition = FlagPropertyGroup {
+            variant: None,
+            properties: Some(vec![PropertyFilter {
+                key: definition_id.to_string(),
+                value: Some(json!("pro")),
+                operator: Some(operator),
+                prop_type: PropertyType::AccountCustomProperty,
+                group_type_index: None,
+                negation: None,
+                compiled_regex: None,
+                extra: Default::default(),
+            }]),
+            rollout_percentage: Some(100.0),
+            ..Default::default()
+        };
+
+        let mut matcher = FeatureFlagMatcher::new(
+            "test_user".to_string(),
+            None,
+            1,
+            context.create_postgres_router(),
+            cohort_cache,
+            empty_group_type_cache(),
+            None,
+        );
+        let account_values: HashMap<String, serde_json::Value> = stored_value
+            .into_iter()
+            .map(|value| (definition_id.to_string(), value))
+            .collect();
+        let mut account_properties = HashMap::new();
+        if let Some(index) = fetched_index {
+            matcher
+                .flag_evaluation_state
+                .set_account_properties(index, account_values.clone());
+            account_properties.insert(index, account_values);
+        }
+
+        let empty_person = HashMap::new();
+        let empty_groups = HashMap::new();
+        let ctx = PropertyContext {
+            person_properties: Some(&empty_person),
+            group_properties: &empty_groups,
+            account_properties: &account_properties,
+            aggregation,
+            request_has_group_context: true,
+        };
+        let (is_match, _) = matcher
+            .is_condition_match(&flag, &condition, &ctx, None, &None)
+            .unwrap();
+        assert_eq!(is_match, expected_match);
     }
 
     /// Regression test: when person-property DB prep never ran (`PersonPropertyState::Pending`,
@@ -2222,6 +2314,7 @@ mod tests {
         let ctx = PropertyContext {
             person_properties: Some(&empty_person),
             group_properties: &empty_groups,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: false,
         };
@@ -2282,6 +2375,7 @@ mod tests {
         let ctx = PropertyContext {
             person_properties: Some(&overridden_person),
             group_properties: &empty_groups,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: false,
         };
@@ -2450,6 +2544,7 @@ mod tests {
         let ctx = PropertyContext {
             person_properties: None,
             group_properties: &group_properties,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: with_group_key,
         };
@@ -2896,6 +2991,7 @@ mod tests {
         let ctx = PropertyContext {
             person_properties: Some(&empty_person),
             group_properties: &empty_groups,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: false,
         };
@@ -3348,6 +3444,7 @@ mod tests {
         let ctx = PropertyContext {
             person_properties: Some(&empty_person),
             group_properties: &empty_groups,
+            account_properties: &HashMap::new(),
             aggregation: None,
             request_has_group_context: false,
         };
@@ -12801,6 +12898,7 @@ mod tests {
             let ctx = PropertyContext {
                 person_properties: Some(&person_props),
                 group_properties: &group_props,
+                account_properties: &HashMap::new(),
                 aggregation: None,
                 request_has_group_context: false,
             };
@@ -12814,6 +12912,7 @@ mod tests {
             let ctx = PropertyContext {
                 person_properties: None,
                 group_properties: &group_props,
+                account_properties: &HashMap::new(),
                 aggregation: None,
                 request_has_group_context: false,
             };
@@ -12831,6 +12930,7 @@ mod tests {
             let ctx = PropertyContext {
                 person_properties: Some(&person_props),
                 group_properties: &group_props,
+                account_properties: &HashMap::new(),
                 aggregation: Some(1),
                 request_has_group_context: false,
             };
@@ -12846,6 +12946,7 @@ mod tests {
             let ctx = PropertyContext {
                 person_properties: None,
                 group_properties: &group_props,
+                account_properties: &HashMap::new(),
                 aggregation: Some(1),
                 request_has_group_context: false,
             };
@@ -12860,11 +12961,34 @@ mod tests {
             let ctx = PropertyContext {
                 person_properties: None,
                 group_properties: &group_props,
+                account_properties: &HashMap::new(),
                 aggregation: None,
                 request_has_group_context: false,
             };
             let result = ctx.resolve_for_filter(&group_filter("size", None));
             assert!(result.is_empty());
+        }
+
+        #[test]
+        fn test_account_filter_reads_only_the_account_map_of_the_aggregation() {
+            let person_props = HashMap::from([("plan".to_string(), json!("person"))]);
+            let group_props =
+                HashMap::from([(1, HashMap::from([("plan".to_string(), json!("group"))]))]);
+            let account_props =
+                HashMap::from([(1, HashMap::from([("plan".to_string(), json!("account"))]))]);
+            let ctx = PropertyContext {
+                person_properties: Some(&person_props),
+                group_properties: &group_props,
+                account_properties: &account_props,
+                aggregation: Some(1),
+                request_has_group_context: true,
+            };
+            let filter = PropertyFilter {
+                prop_type: PropertyType::AccountCustomProperty,
+                ..person_filter("plan")
+            };
+            let result = ctx.resolve_for_filter(&filter);
+            assert_eq!(result.get("plan"), Some(&json!("account")));
         }
     }
 

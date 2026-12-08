@@ -66,6 +66,10 @@ pub enum PropertyType {
     // A flag property is compared to another flag evaluation result
     #[serde(rename = "flag")]
     Flag,
+    // A customer analytics account custom property. The key is the property definition id. The
+    // account is the group that the condition aggregates by.
+    #[serde(rename = "account_custom_property")]
+    AccountCustomProperty,
 }
 
 /// Regex backtrack limit to prevent ReDoS attacks.

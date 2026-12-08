@@ -852,6 +852,9 @@ impl FlagDetails {
                         crate::properties::property_models::PropertyType::Group => "group",
                         crate::properties::property_models::PropertyType::Cohort => "cohort",
                         crate::properties::property_models::PropertyType::Flag => "flag",
+                        crate::properties::property_models::PropertyType::AccountCustomProperty => {
+                            "account_custom_property"
+                        }
                     }
                     .to_string();
 
@@ -1011,6 +1014,12 @@ impl FlagDetails {
                         crate::properties::property_models::PropertyType::Group => {
                             let gti = property.group_type_index.or(effective_aggregation);
                             gti.and_then(|idx| group_property_values.and_then(|m| m.get(&idx)))
+                        }
+                        // This analysis does not receive the account values, so an account
+                        // filter takes the condition-level result. Reading the person map
+                        // instead would report a same-named person property as the account's.
+                        crate::properties::property_models::PropertyType::AccountCustomProperty => {
+                            None
                         }
                         _ => property_values,
                     };
