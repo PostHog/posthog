@@ -15,11 +15,11 @@ The worker has no database, Redis, Kafka, ClickHouse or Temporal access, and it 
 
 Each call is an Arrow Flight `DoAction`:
 
-- The action type is a `ConnectorAction` value, for example `source.validate_credentials`.
-- The body is an encoded `ActionRequest` (JSON, at most 1 MiB).
-- The one result is an encoded `ActionResponse` (JSON, at most 16 MiB).
+- The action type is a `ConnectorAction` value, for example `source.validate`.
+- The body is an encoded `ActionRequest` (JSON, at most 1 MiB), with the typed args model of the action.
+- The one result is an encoded `ActionResponse` (JSON, at most 16 MiB), with the typed result model of the action or an error.
 
-The contract is `products/warehouse_sources/backend/connector_gateway/contract.py`.
+The contract is the package `products/warehouse_sources/backend/connector_gateway/contract/`. `table.py` holds `ACTIONS`.
 The worker imports it only through `products/warehouse_sources/backend/facade/connector_gateway.py`.
 
 The worker checks each call in this order:
@@ -27,17 +27,21 @@ The worker checks each call in this order:
 1. The body size. pyarrow does not expose gRPC's receive size limit, and Arrow sets it to unlimited, so gRPC has already buffered the message at this point. The router enforces `MAX_REQUEST_BYTES` before it forwards a call, and the deployment must let only the router reach the Flight port.
 2. The worker is not draining.
 3. The `authorization: Bearer <token>` header holds a valid scoped service token, and the token's body hash matches the body.
-4. The body decodes with the contract.
+4. The body decodes with the contract: size, then version, then action, then the action's models.
 5. The token's team, action and request id match the body.
-6. The action type, the `x-connector-action` header and the body name the same action. When the `x-request-id` header is present, it matches the body.
+6. The action type matches the body, and `check_routing_headers` accepts the `x-connector-action`, `x-request-id` and `x-connector-idempotent` headers.
 7. A handler exists for the action.
 8. A call slot is free, and the worker did not start draining. The slot is held until the response is encoded.
 9. The deadline has not passed when the handler would start.
 
-A failure before the handler runs returns an error with `retry_safe: true`.
-A failure in the handler returns `source_error` (the handler raised `ActionFailed`) or `internal` (any other exception), with `retry_safe: false`.
-An `internal` error carries the exception type and a fixed message, because the exception text can hold config values.
-The worker never logs a request body, a response body or a config value.
+A failure before the handler runs returns a `TransportError` with `retry_safe: true`.
+A handler returns the action's result model. Its failures map like this:
+
+- `ClassifiedSourceError(SourceError)`: the `SourceError` it holds.
+- `TokenRefreshRequired`: a `TokenRefreshError`, so Django refreshes the token and sends the call again.
+- Any other exception: a `SourceError` with code `unexpected`, the exception type and a fixed message, because the exception text can hold config values.
+- A result model of another action, or a response over 16 MiB: a `TransportError` of kind `internal`.
+  The worker never logs a request body, a response body or a config value.
 
 ### Deadline
 
@@ -55,10 +59,22 @@ Django reads the same variable into the `CONNECTOR_GATEWAY_JWT_SECRETS` setting.
 
 ### Transport
 
-Calls carry resolved credentials, so the Flight listener serves TLS only.
-Set `CONNECTOR_GATEWAY_TLS_CERT_FILE` and `CONNECTOR_GATEWAY_TLS_KEY_FILE` (cert-manager provides them in the deployment).
-Set `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` as well to require a client certificate signed by that CA (mutual TLS).
-Without TLS files, the worker does not start, unless `CONNECTOR_GATEWAY_INSECURE_DEV=1` and `DEBUG=1` are both set for a local run.
+The default deployment serves plaintext gRPC inside the cluster.
+In-cluster TLS is deferred to an infra-wide review.
+Until then, two controls protect the hop:
+
+- Network policies let only the router pods reach the worker, and only web-django reach the router.
+- Every call carries a signed, short-lived token for that one request, which the router and the worker both check.
+
+TLS is optional and needs only config:
+
+- Set `CONNECTOR_GATEWAY_TLS_CERT_FILE` and `CONNECTOR_GATEWAY_TLS_KEY_FILE` to serve TLS.
+- Set `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` as well to require a client certificate signed by that CA (mutual TLS).
+- A certificate without a key, a key without a certificate, or a client CA without both is a startup error.
+
+The transport changes nothing else.
+The worker refuses to start without `CONNECTOR_GATEWAY_JWT_SECRETS`, and every call goes through the same token, body and header checks and the same capacity limits.
+The startup log line and the `connector_gateway_worker_transport_tls` gauge (1 for TLS, 0 for plaintext) show which transport the listener uses.
 
 ### Django settings
 
@@ -68,54 +84,20 @@ So a pod that inherits a shared environment still cannot reach those stores thro
 
 ## Layout
 
-| Path                                    | What it holds                                                              |
-| --------------------------------------- | -------------------------------------------------------------------------- |
-| `worker/server.py`                      | The Flight server and `main()`                                             |
-| `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ActionFailed` types |
-| `worker/actions/source.py`              | The handler of the `source.*` actions                                      |
-| `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                          |
-| `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`             |
-| `worker/state.py`                       | Readiness, draining and the call slots                                     |
-| `worker/settings.py`                    | The worker's runtime config, read from the environment                     |
-| `worker/metrics.py`                     | The Prometheus metrics                                                     |
-| `posthog/settings/connector_gateway.py` | The Django settings, used where a handler needs Django                     |
+| Path                                    | What it holds                                                                       |
+| --------------------------------------- | ----------------------------------------------------------------------------------- |
+| `worker/server.py`                      | The Flight server and `main()`                                                      |
+| `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ClassifiedSourceError` types |
+| `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                                   |
+| `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`                      |
+| `worker/state.py`                       | Readiness, draining and the call slots                                              |
+| `worker/settings.py`                    | The worker's runtime config, read from the environment                              |
+| `worker/metrics.py`                     | The Prometheus metrics                                                              |
+| `posthog/settings/connector_gateway.py` | The Django settings, used where a handler needs Django                              |
 
 The Flight process stays light: it does not set up Django or import sources.
 `InlineDispatcher` runs handlers in the Flight process, for tests and local runs.
 `main()` uses it with the empty registry until the forkserver dispatcher replaces it.
-
-## Source actions
-
-`worker/actions/source.py` registers one handler for the nine `source.*` actions.
-It calls `run_source_action` in `products/warehouse_sources/backend/connector_gateway/source_actions.py`, which rebuilds the source from the request, runs one method of it and encodes the result.
-Each action reads these `args` (`connector_gateway/source_args.py`), which are the keyword arguments of the source method:
-
-| Action                            | Args                                                                                       | Result                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
-| `source.validate_credentials`     | `schema_name`, `api_version`, `source_id`, `owner_user_id`, `access_method`, `require_ssl` | `{valid, message}`                                      |
-| `source.get_schemas`              | `names`, `force_refresh`, `api_version`                                                    | list of schemas                                         |
-| `source.describe_pinned_schema`   | `name`, `schema_metadata`                                                                  | a schema, or `null`                                     |
-| `source.get_endpoint_permissions` | `endpoints`, `api_version`                                                                 | `{endpoint: reason or null}`                            |
-| `source.get_connection_metadata`  | `require_ssl`                                                                              | an object, or `null`                                    |
-| `source.host_checks`              | `host`, `using_ssh_tunnel`, `port`, `source_type`, `check_ssh_tunnel`                      | `{ssh_tunnel, host}`, each `{valid, message}` or `null` |
-| `source.list_oauth_accounts`      | `integration_id`, `search`                                                                 | list of accounts                                        |
-| `source.list_credential_accounts` | `api_version`                                                                              | list of accounts                                        |
-| `source.preview_resource`         | `resource_name`, `max_rows`, `owner_user_id`                                               | `{rows, row_count, columns, error}`                     |
-
-The config is `request.config.job_inputs`, parsed with `source.parse_config`, so the web process sends `source.serialize_config(config)`.
-An absent `api_version` arg means the pin in `request.config.api_version`.
-`access_method` runs `validate_credentials_for_access_method`, which only Postgres and MySQL have.
-The decoders in `connector_gateway/codecs.py` turn each result back into the type that the source method returns.
-
-A call runs one source method at a time in each process, because the integration rows and the team facts are process globals.
-`source.list_oauth_accounts` parses no config, and `args.integration_id` must be one of `request.config.integrations`.
-A Custom source with OAuth2 secrets or an integration id is refused for `source.validate_credentials` and `source.preview_resource`, which need its database row.
-A result that does not fit in a response is reduced: a Custom preview that is too large comes back with an `error` text.
-GitHub account listing reads the repository cache in the database, so it stays in the web process.
-
-A failure keeps the class path of the exception in `exception_type` and its text in `message`.
-`TokenRefreshRequired` (also when it wraps another exception) is `token_refresh_required`, a host guard rejection is `host_not_allowed`, and a call that reads the database is `internal`.
-Other exceptions are `source_error`, and `expected` is true when the text matches `get_non_retryable_errors()`.
 
 ## Run it locally
 
@@ -123,7 +105,6 @@ From the repo root:
 
 ```bash
 CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt \
-CONNECTOR_GATEWAY_INSECURE_DEV=1 DEBUG=1 \
 PYTHONPATH=.:services/connector-gateway \
 python -m worker.server
 ```
@@ -149,22 +130,23 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 | `CONNECTOR_GATEWAY_TLS_CERT_FILE`      | none      | The listener's PEM certificate chain. Required unless the dev flag is set.    |
 | `CONNECTOR_GATEWAY_TLS_KEY_FILE`       | none      | The listener's PEM private key. Required with the certificate.                |
 | `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` | none      | When set, require a client certificate signed by this CA.                     |
-| `CONNECTOR_GATEWAY_INSECURE_DEV`       | off       | Serve plaintext for a local run. Refused unless `DEBUG` is on.                |
+| `CONNECTOR_GATEWAY_INSECURE_DEV`       | off       | A local-run flag. Off in every deployment. Refused unless `DEBUG` is on.      |
 
 ## Ports
 
-| Port   | Protocol              | Serves                                                                      |
-| ------ | --------------------- | --------------------------------------------------------------------------- |
-| `8815` | Arrow Flight over TLS | Connector calls and the `health` action                                     |
-| `8001` | HTTP                  | `/_liveness`, `/_readiness` (503 at startup and while draining), `/metrics` |
+| Port   | Protocol                                                 | Serves                                                                      |
+| ------ | -------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `8815` | Arrow Flight (plaintext by default, TLS when configured) | Connector calls and the `health` action                                     |
+| `8001` | HTTP                                                     | `/_liveness`, `/_readiness` (503 at startup and while draining), `/metrics` |
 
 ## Metrics
 
-- `connector_gateway_action_total{action,source_type,outcome}`: calls. `outcome` is `ok` or a `GatewayErrorKind`.
+- `connector_gateway_action_total{action,source_type,outcome}`: calls. `outcome` is `ok`, a `TransportErrorKind`, `source_error` or `token_refresh`.
 - `connector_gateway_action_duration_seconds{action,outcome}`: call duration.
 - `connector_gateway_in_flight`: calls that run now.
 - `connector_gateway_capacity`: calls that can run at the same time.
 - `connector_gateway_busy_total`: calls refused because every slot was in use.
+- `connector_gateway_worker_transport_tls`: 1 when the Flight listener serves TLS, 0 for plaintext.
 
 ## Image
 
