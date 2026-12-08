@@ -78,11 +78,15 @@ export function execHogAsync(code: any[] | VMState, options?: ExecOptions): Prom
 const MAX_EXPANDED_REGEX_SIZE = 10_000
 
 /**
- * An upper bound on how many units RE2JS expands a pattern to. Character classes count as one unit and are skipped
- * at the first unescaped `]`, which never ends later than the real class does, so no repeat inside a pattern can
- * escape the count.
+ * An upper bound on how many units RE2JS expands a pattern to. A group counts two units for its capture even when
+ * it is empty, and a character class counts its source length, because RE2JS parses and sorts every range in it.
+ * A class is skipped at the first unescaped `]`, which never ends later than the real class does, so no repeat
+ * inside a pattern can escape the count.
  */
 export function expandedRegexSize(pattern: string): number {
+    if (pattern.length > MAX_EXPANDED_REGEX_SIZE) {
+        return pattern.length
+    }
     // Each level holds the size of an open group so far and the size of the last unit a repeat would apply to.
     const levels: { total: number; last: number }[] = [{ total: 0, last: 0 }]
     let i = 0
@@ -95,7 +99,7 @@ export function expandedRegexSize(pattern: string): number {
             continue
         }
         if (char === ')' && levels.length > 1) {
-            const group = levels.pop()!.total
+            const group = levels.pop()!.total + 2
             const parent = levels[levels.length - 1]
             parent.total += group
             parent.last = group
@@ -132,19 +136,23 @@ export function expandedRegexSize(pattern: string): number {
             while (end < pattern.length && pattern[end] !== ']') {
                 end += pattern[end] === '\\' ? 2 : 1
             }
+            level.total += end + 1 - i
+            level.last = end + 1 - i
             i = end + 1
-        } else {
-            i += char === '\\' ? 2 : 1
+            continue
         }
+        i += char === '\\' ? 2 : 1
         level.total += 1
         level.last = 1
     }
-    return levels.reduce((sum, level) => sum + level.total, 0)
+    return levels.reduce((sum, level) => sum + level.total + 2, -2)
 }
 
-// A formatting rule matches the same pattern once per table cell.
+// A formatting rule matches the same pattern once per table cell. The cache is bounded by the summed size of its
+// patterns, because a compiled pattern near the size limit holds about a megabyte.
 const compiledRegexes = new Map<string, RE2JS>()
-const MAX_COMPILED_REGEXES = 100
+const MAX_CACHED_REGEX_SIZE = 5 * MAX_EXPANDED_REGEX_SIZE
+let cachedRegexSize = 0
 
 function compileRegex(regex: string): RE2JS {
     const cached = compiledRegexes.get(regex)
@@ -152,16 +160,19 @@ function compileRegex(regex: string): RE2JS {
         return cached
     }
     const { regex: newRegex, insensitive, multiline, dotall } = gatherRegExModifiers(regex, 's')
-    if (expandedRegexSize(newRegex) > MAX_EXPANDED_REGEX_SIZE) {
+    const size = expandedRegexSize(newRegex)
+    if (size > MAX_EXPANDED_REGEX_SIZE) {
         throw new Error('Regular expression is too large')
     }
     const flags =
         (insensitive ? RE2JS.CASE_INSENSITIVE : 0) | (multiline ? RE2JS.MULTILINE : 0) | (dotall ? RE2JS.DOTALL : 0)
     const compiled = RE2JS.compile(newRegex, flags)
-    if (compiledRegexes.size >= MAX_COMPILED_REGEXES) {
+    if (cachedRegexSize + size > MAX_CACHED_REGEX_SIZE) {
         compiledRegexes.clear()
+        cachedRegexSize = 0
     }
     compiledRegexes.set(regex, compiled)
+    cachedRegexSize += size
     return compiled
 }
 

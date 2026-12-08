@@ -532,12 +532,14 @@ describe('conditional formatting bytecode', () => {
     })
 
     it.each([
-        ['a small pattern', 'a{3}', 'aaa', true],
-        ['a pattern that expands past the size limit', '(a{100}){200}', 'a'.repeat(20_000), false],
-    ])('colors a match rule with %s only when the pattern is within the limit', (_name, pattern, value, colored) => {
-        // return match(value, input)
-        const bytecode = ['_H', 1, 32, 'value', 1, 1, 32, 'input', 1, 1, 2, 'match', 2, 38]
-        expect(colors([rule('not_a_template', bytecode, pattern)], value, 'STRING')).toBe(colored)
+        ['a small pattern', 'a{3}', true],
+        ['a pattern that expands past the size limit', '(a{100}){200}', false],
+        ['empty groups inside repeats', '((()a){100}){100}', false],
+        ['a character class past the size limit', '[' + 'b'.repeat(20_000) + 'a]', false],
+    ])('runs a match rule with %s only when the pattern is within the limit', (_name, pattern, colored) => {
+        // return match(value, input) or true, so the cell is colored whenever the pattern compiles
+        const bytecode = ['_H', 1, 32, 'value', 1, 1, 32, 'input', 1, 1, 2, 'match', 2, 29, 4, 2, 38]
+        expect(colors([rule('not_a_template', bytecode, pattern)], 'a', 'STRING')).toBe(colored)
     })
 
     it.each([
