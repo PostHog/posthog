@@ -25,6 +25,9 @@ from products.tasks.backend.temporal.process_task.activities.agent_egress import
     renew_agent_egress,
 )
 
+RENEWAL_INTERVAL = timedelta(seconds=10)
+HEARTBEAT_TIMEOUT = timedelta(seconds=10)
+
 
 @workflow.defn(name="agent-egress-probe")
 class AgentEgressProbeWorkflow(PostHogWorkflow):
@@ -38,7 +41,8 @@ class AgentEgressProbeWorkflow(PostHogWorkflow):
             remaining = None if expires_at is None else expires_at - workflow.now().timestamp()
             if remaining is not None and remaining <= 0:
                 return
-            await workflow.sleep(10 if remaining is None else min(10, remaining))
+            interval = RENEWAL_INTERVAL.total_seconds()
+            await workflow.sleep(interval if remaining is None else min(interval, remaining))
             if expires_at is not None and workflow.now().timestamp() >= expires_at:
                 return
             await workflow.execute_activity(
@@ -57,7 +61,7 @@ class AgentEgressProbeWorkflow(PostHogWorkflow):
                     probe_agent_egress,
                     input,
                     schedule_to_close_timeout=timedelta(minutes=3),
-                    heartbeat_timeout=timedelta(seconds=10),
+                    heartbeat_timeout=HEARTBEAT_TIMEOUT,
                     retry_policy=RetryPolicy(maximum_attempts=2, non_retryable_error_types=["ValueError"]),
                 )
             )
@@ -81,7 +85,7 @@ class AgentEgressProbeWorkflow(PostHogWorkflow):
                 execution,
                 schedule_to_close_timeout=timedelta(minutes=3),
                 start_to_close_timeout=timedelta(seconds=60) if recoverable else None,
-                heartbeat_timeout=timedelta(seconds=10) if recoverable else None,
+                heartbeat_timeout=HEARTBEAT_TIMEOUT if recoverable else None,
                 retry_policy=RetryPolicy(maximum_attempts=3, non_retryable_error_types=["ValueError"])
                 if recoverable
                 else RetryPolicy(maximum_attempts=1),
@@ -95,7 +99,7 @@ class AgentEgressProbeWorkflow(PostHogWorkflow):
                     execution,
                     start_to_close_timeout=timedelta(minutes=3),
                     schedule_to_close_timeout=timedelta(minutes=3),
-                    heartbeat_timeout=timedelta(seconds=10),
+                    heartbeat_timeout=HEARTBEAT_TIMEOUT,
                     retry_policy=RetryPolicy(maximum_attempts=3, non_retryable_error_types=["ValueError"]),
                 )
                 tasks.append(publication)

@@ -22,6 +22,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 from posthog.temporal.common.heartbeat import Heartbeater
 
 from products.tasks.backend.logic.services.agent_egress import AGENT_EGRESS_LEASE_DURATION
+from products.tasks.backend.temporal import agent_egress
 from products.tasks.backend.temporal.agent_egress import AgentEgressProbeWorkflow
 from products.tasks.backend.temporal.process_task.activities.agent_egress import (
     AgentEgressCleanupInput,
@@ -55,6 +56,15 @@ Outcome = Literal[
     "run_completed",
     "run_failed",
 ]
+
+
+@pytest.fixture
+def time_scale(monkeypatch: pytest.MonkeyPatch) -> float:
+    # Time skipping pauses while a fake activity is open, so the workflow's timers run on the wall clock.
+    scale = 0.2
+    monkeypatch.setattr(agent_egress, "RENEWAL_INTERVAL", agent_egress.RENEWAL_INTERVAL * scale)
+    monkeypatch.setattr(agent_egress, "HEARTBEAT_TIMEOUT", agent_egress.HEARTBEAT_TIMEOUT * scale)
+    return scale
 
 
 class EgressActivities:
@@ -154,7 +164,8 @@ class EgressActivities:
         "authority_lost",
     ],
 )
-async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(outcome: str) -> None:
+async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(outcome: str, time_scale: float) -> None:
+    lease_duration = AGENT_EGRESS_LEASE_DURATION * time_scale
     activities = EgressActivities("completed", cleanup_fails=False)
     publishing = asyncio.Event()
     release_publication = asyncio.Event()
@@ -166,7 +177,7 @@ async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(ou
     @activity.defn(name="prepare_agent_egress")
     async def prepare(input: AgentEgressExecutionInput) -> AgentEgressPrepared:
         nonlocal lease_expires_at, first_lease_expires_at
-        lease_expires_at = (await environment.get_current_time() + AGENT_EGRESS_LEASE_DURATION).timestamp()
+        lease_expires_at = (await environment.get_current_time() + lease_duration).timestamp()
         first_lease_expires_at = lease_expires_at
         return replace(await activities.prepare(input), publish_git_read_grant=True)
 
@@ -176,7 +187,7 @@ async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(ou
         now = (await environment.get_current_time()).timestamp()
         assert now < lease_expires_at
         await activities.renew(input)
-        lease_expires_at = now + AGENT_EGRESS_LEASE_DURATION.total_seconds()
+        lease_expires_at = now + lease_duration.total_seconds()
 
     @activity.defn(name="initialize_agent_egress_git_grant")
     async def publish(input: AgentEgressExecutionInput) -> None:
@@ -230,7 +241,7 @@ async def test_delayed_git_publication_keeps_lease_live_and_obeys_termination(ou
             assert not activities.probing.is_set()
             if outcome == "slow_publication":
                 for _ in range(10):
-                    await environment.sleep(7)
+                    await environment.sleep(7 * time_scale)
                 release_publication.set()
             if outcome in (
                 "completed",
@@ -536,7 +547,7 @@ async def test_enrollment_outlives_diagnostics(
 )
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 async def test_workflow_cleans_up_its_execution(
-    outcome: Outcome, cleanup_fails: bool, caplog: pytest.LogCaptureFixture
+    outcome: Outcome, cleanup_fails: bool, caplog: pytest.LogCaptureFixture, time_scale: float
 ) -> None:
     caplog.set_level(logging.INFO, logger="temporalio.workflow")
     caplog.set_level(logging.INFO, logger="temporalio.activity")
@@ -561,13 +572,13 @@ async def test_workflow_cleans_up_its_execution(
             try:
                 if outcome == "prepare_timeout":
                     await asyncio.wait_for(activities.preparing.wait(), timeout=15)
-                    await environment.sleep(11)
+                    await environment.sleep(11 * time_scale)
                 if outcome != "prepare_failed":
                     await asyncio.wait_for(activities.probing.wait(), timeout=15)
                 if outcome == "cancelled":
                     await handle.cancel()
                 elif outcome in ("renewal_failed", "renewal_retry", "run_cancelled", "run_completed", "run_failed"):
-                    await environment.sleep(11)
+                    await environment.sleep(11 * time_scale)
                 if outcome in ("run_completed", "run_failed", "run_cancelled") and (
                     not cleanup_fails or outcome != "run_completed"
                 ):
