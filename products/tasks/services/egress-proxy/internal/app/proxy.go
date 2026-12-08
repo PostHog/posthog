@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/PostHog/posthog/products/tasks/services/egress-proxy/internal/githubread"
 	"github.com/PostHog/posthog/products/tasks/services/egress-proxy/internal/gitread"
 	"github.com/PostHog/posthog/products/tasks/services/egress-proxy/internal/identity"
 	"github.com/PostHog/posthog/products/tasks/services/egress-proxy/internal/registry"
@@ -18,12 +19,14 @@ import (
 )
 
 type proxyState struct {
-	verifier      *identity.Verifier
-	tls           *tls.Config
-	transport     *http.Transport
-	git           *gitread.Adapter
-	gitTransports []*http.Transport
-	expirations   map[string]time.Time
+	verifier        *identity.Verifier
+	tls             *tls.Config
+	transport       *http.Transport
+	git             *gitread.Adapter
+	gitTransports   []*http.Transport
+	github          *githubread.Client
+	githubTransport *http.Transport
+	expirations     map[string]time.Time
 }
 
 func (s *proxyState) close() {
@@ -31,19 +34,23 @@ func (s *proxyState) close() {
 	for _, transport := range s.gitTransports {
 		transport.CloseIdleConnections()
 	}
+	if s.githubTransport != nil {
+		s.githubTransport.CloseIdleConnections()
+	}
 }
 
 type Proxy struct {
-	config    ProxyConfig
-	state     atomic.Pointer[proxyState]
-	audit     *telemetry.Audit
-	metrics   *telemetry.Metrics
-	limits    *requestLimits
-	gitLimits *gitTransferLimits
+	config       ProxyConfig
+	state        atomic.Pointer[proxyState]
+	audit        *telemetry.Audit
+	metrics      *telemetry.Metrics
+	limits       *requestLimits
+	gitLimits    *gitTransferLimits
+	githubLimits *githubReadLimits
 }
 
 func NewProxy(config ProxyConfig, audit *telemetry.Audit, metrics *telemetry.Metrics) (*Proxy, error) {
-	p := &Proxy{config: config, audit: audit, metrics: metrics, limits: newRequestLimits(config.CacheEntries), gitLimits: newGitTransferLimits()}
+	p := &Proxy{config: config, audit: audit, metrics: metrics, limits: newRequestLimits(config.CacheEntries), gitLimits: newGitTransferLimits(), githubLimits: newGitHubReadLimits()}
 	if err := p.Reload(); err != nil {
 		return nil, err
 	}
@@ -125,6 +132,13 @@ func (p *Proxy) Reload() error {
 			return err
 		}
 	}
+	if p.config.GitHubRead != nil {
+		state.github, state.githubTransport, err = newGitHubRead(*p.config.GitHubRead, p.config.RegistryRegion, p.config.requestTimeout(), expirations)
+		if err != nil {
+			state.close()
+			return err
+		}
+	}
 	if old := p.state.Swap(state); old != nil {
 		old.close()
 	}
@@ -194,6 +208,7 @@ func (p *Proxy) authorize(r *http.Request) (identity.Authorization, error) {
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	gitRoute := p.config.GitRead != nil && strings.HasPrefix(r.URL.Path, "/v1/git/")
+	githubRoute := p.config.GitHubRead != nil && strings.HasPrefix(r.URL.Path, "/v1/github/")
 	budget := p.config.requestTimeout()
 	if gitRoute {
 		budget = p.config.GitRead.requestTimeout()
@@ -229,7 +244,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	record, ok := p.audit.TryReserve()
 	if !ok {
 		p.metrics.Request("audit_unavailable", time.Since(started))
-		if gitRoute {
+		if gitRoute || githubRoute {
 			rejectGit(w, r, http.StatusServiceUnavailable)
 		} else {
 			http.Error(w, "audit unavailable", http.StatusServiceUnavailable)
@@ -260,6 +275,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if err == nil {
 		event.TeamID, event.RunID, event.ExecutionID = registration.TeamID, registration.RunID, registration.ExecutionID
 		event.ActorID, event.ActorEpoch = registration.ActorID, registration.ActorEpoch
+		if githubRoute {
+			admitted = true
+			p.serveGitHub(w, r, state.github, registration, record, &event)
+			return
+		}
 		if gitRoute {
 			admitted = true
 			release, allowed := p.gitLimits.admit(registration.Registration)
@@ -298,7 +318,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="agent-egress"`)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if gitRoute {
+	if gitRoute || githubRoute {
 		rejectGit(w, r, event.Status)
 		return
 	}

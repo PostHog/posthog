@@ -689,9 +689,50 @@ API credentials are revalidated on publication and cannot be passed as Git trans
 After preparing the result and checking the connection, a short transaction locks the task, then the run, matching task completion's lock order. It rechecks the actor, API scope and task deletion, then reads the current grant version and lease. Credential and lease expiry are checked against the clock after that final read. Withdrawal or rotation committed before that release decision discards the result. An already-authorized response cannot be recalled after release. No lock spans GitHub I/O, and no broader token is substituted.
 Explicit request authentication prevents ambient `.netrc` credentials from replacing the grant token. A response hook rejects redirects before Requests can buffer their bodies.
 
-The proxy API route and sandbox client remain unimplemented. Deployment still needs a private TLS path for this endpoint and the executor's outbound network policy.
+The proxy API route is optional. Deployment still needs a private TLS path for this endpoint, the executor's outbound network policy and a sandbox client.
 Before enabling it, deploy the dedicated private listener, verify its network isolation, and prove that public ingress cannot reach it. No current deployment or sandbox client uses this entrypoint.
 Deploy the new cleanup code everywhere before enabling API grant publication; older workers only clear Git credentials.
+
+### GitHub API proxy route
+
+```text
+Guest POST /v1/github/read + run capability
+  -> isolated relay -> mTLS regional proxy
+  -> signed request over private TLS -> dedicated Django executor
+  -> shared GitHub budget -> GitHub with the stored API credential
+```
+
+The proxy authenticates the run, limits concurrency and records admission and completion.
+The Django executor owns API credential injection, current permissions, shared GitHub budgets and result filtering.
+Keeping those checks beside the upstream request avoids a second permission and quota implementation in Go.
+Workers still mint and refresh API credentials. The sandbox receives none of them.
+Git clone/fetch continues to use the separate Go adapter.
+
+Set `github_read` in the proxy configuration to enable the route:
+
+```json
+{
+  "github_read": {
+    "executor_url": "https://github-executor.example.com",
+    "signing_key_file": "/run/egress/github-executor-keys",
+    "ca_file": "/run/egress/github-executor-ca.pem",
+    "request_timeout_seconds": 15
+  }
+}
+```
+
+The signing file contains the dedicated executor keys, comma-separated and newest first, matching `AGENT_EGRESS_GITHUB_JWT_SECRETS`.
+The executor URL must be a fixed HTTPS origin with an explicit CA bundle. The client verifies its certificate, ignores ambient HTTP proxies and refuses redirects.
+Reload replaces the signing key and CA while keeping active concurrency limits.
+
+Only JSON `pull_request_get` and `pull_request_list` requests are accepted, with the fields described above.
+The proxy replaces guest authentication with a service JWT bound to the exact request bytes, team, run, execution, repository and operation.
+Guest cookies and other headers never reach the executor. Responses are capped at 2 MiB; upstream error bodies and headers are discarded except for a bounded numeric `Retry-After`.
+
+Each replica admits at most four API requests, with one per team, from upload through response delivery.
+Uploads are capped at 4 KiB and three seconds. The executor request timeout must be shorter than the proxy request timeout and at most 30 seconds; capability and lease expiry can shorten it further.
+Cancellation closes the executor request. Before returning a result, the proxy verifies run authority again within the registry cache's existing lease bound.
+Omitting `github_read` leaves the route disabled. These process-level tests do not establish deployment isolation or cloud performance.
 
 ## Registration and time
 

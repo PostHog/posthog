@@ -2,6 +2,7 @@ import json
 import hashlib
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 from typing import TypedDict
 from uuid import UUID, uuid4
 
@@ -12,7 +13,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.db import connection
 from django.db.models import QuerySet
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 import jwt
@@ -44,6 +45,7 @@ from products.tasks.backend.logic.services.agent_egress_github import (
     GitHubApiReadCredential,
     GitHubReadOperation,
 )
+from products.tasks.backend.logic.services.agent_egress_github_read import GitHubReadRequest, GitHubReadResult
 from products.tasks.backend.models import AgentEgressRegistration, Channel, ChannelMembership, Task, TaskRun
 from products.tasks.backend.presentation.views.agent_egress_github import (
     AGENT_EGRESS_GITHUB_PURPOSE,
@@ -53,6 +55,35 @@ from products.tasks.backend.presentation.views.agent_egress_github import (
 
 KEY = "synthetic-github-executor-key-0000000000"
 ROOT = "https://api.github.com/repos/example/repo"
+
+
+class TestAgentEgressGitHubExecutorContract(SimpleTestCase):
+    def test_go_requests_and_python_results_share_the_wire_contract(self) -> None:
+        contract = json.loads(
+            (
+                Path(__file__).parents[2] / "services/egress-proxy/internal/githubread/testdata/executor-contract.json"
+            ).read_text()
+        )
+        registration = contract["registration"]
+        with (
+            override_settings(AGENT_EGRESS_GITHUB_JWT_SECRETS=[contract["key"]]),
+            time_machine.travel(contract["issued"], tick=False),
+        ):
+            for entry in contract["cases"]:
+                with self.subTest(operation=entry["result"]["operation"]):
+                    request = GitHubReadRequest.model_validate_json(entry["request"])
+                    claims = AGENT_EGRESS_GITHUB_PURPOSE.verify(entry["token"])
+                    self.assertEqual(claims["aud"], AGENT_EGRESS_GITHUB_PURPOSE.audience.value)
+                    self.assertEqual(claims["team_id"], registration["team_id"])
+                    self.assertEqual(claims["sub"], registration["run_id"])
+                    self.assertEqual(claims["execution_id"], registration["execution_id"])
+                    self.assertEqual(claims["region"], contract["region"])
+                    self.assertEqual(claims["operation"], request.operation.value)
+                    self.assertEqual(claims["repository"], request.repository)
+                    self.assertEqual(claims["body_sha256"], hashlib.sha256(entry["request"].encode()).hexdigest())
+                    self.assertEqual(claims["exp"] - claims["iat"], 30)
+                    result = GitHubReadResult.model_validate(entry["result"])
+                    self.assertEqual(result.model_dump(mode="json"), entry["result"])
 
 
 class EgressScope(TypedDict):

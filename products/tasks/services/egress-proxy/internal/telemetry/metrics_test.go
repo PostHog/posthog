@@ -15,6 +15,8 @@ func TestMetricsBoundLabelsAndSeparateFailures(t *testing.T) {
 	metrics.Request("denied", time.Second)
 	metrics.Request("unavailable", time.Second)
 	metrics.Request("upstream_unavailable", time.Second)
+	metrics.Request("timeout", time.Second)
+	metrics.Request("canceled", time.Second)
 	metrics.Request("interrupted", time.Second)
 	metrics.Request("run-secret-example", time.Second)
 	metrics.RelayFailure("connect")
@@ -28,6 +30,10 @@ func TestMetricsBoundLabelsAndSeparateFailures(t *testing.T) {
 		`egress_requests_total{outcome="denied"} 1`,
 		`egress_requests_total{outcome="unavailable"} 1`,
 		`egress_requests_total{outcome="upstream_unavailable"} 1`,
+		`egress_requests_total{outcome="timeout"} 1`,
+		`egress_requests_total{outcome="canceled"} 1`,
+		`egress_request_duration_seconds_count{outcome="timeout"} 1`,
+		`egress_request_duration_seconds_count{outcome="canceled"} 1`,
 		`egress_requests_total{outcome="interrupted"} 1`,
 		`egress_request_duration_seconds_count{outcome="upstream_unavailable"} 1`,
 		`egress_request_duration_seconds_count{outcome="interrupted"} 1`,
