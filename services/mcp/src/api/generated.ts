@@ -58994,6 +58994,18 @@ export namespace Schemas {
       project_key?: string;
     }
 
+    /**
+     * * `issue` - Issue
+     * * `pull_request` - Pull request
+     */
+    export type ExternalResourceTypeEnum = typeof ExternalResourceTypeEnum[keyof typeof ExternalResourceTypeEnum];
+
+
+    export const ExternalResourceTypeEnum = {
+      Issue: 'issue',
+      PullRequest: 'pull_request',
+    } as const;
+
     export interface ExternalIssueIdentifiers {
       /**
          * GitHub only: the repository name, without the owner.
@@ -59001,10 +59013,15 @@ export namespace Schemas {
          */
       repository?: string;
       /**
-         * GitHub only: the issue number.
+         * GitHub only: the number of the issue or pull request.
          * @minimum 1
          */
       number?: number;
+      /** GitHub only: 'pull_request' when the number is a pull request. Leave it out for an issue.
+       *
+       * * `issue` - Issue
+       * * `pull_request` - Pull request */
+      resource_type?: ExternalResourceTypeEnum;
       /**
          * GitLab only: the issue's number in the project (iid).
          * @minimum 1
@@ -59037,6 +59054,38 @@ export namespace Schemas {
       /** Matching issues, best match first. */
       results: ExternalIssueSearchResult[];
     }
+
+    /**
+     * * `open` - Open
+     * * `in_progress` - In progress
+     * * `done` - Done
+     * * `canceled` - Canceled
+     */
+    export type ExternalIssueStatusCategoryEnum = typeof ExternalIssueStatusCategoryEnum[keyof typeof ExternalIssueStatusCategoryEnum];
+
+
+    export const ExternalIssueStatusCategoryEnum = {
+      Open: 'open',
+      InProgress: 'in_progress',
+      Done: 'done',
+      Canceled: 'canceled',
+    } as const;
+
+    /**
+     * * `open` - Open
+     * * `draft` - Draft
+     * * `merged` - Merged
+     * * `closed` - Closed
+     */
+    export type ExternalPullRequestStateEnum = typeof ExternalPullRequestStateEnum[keyof typeof ExternalPullRequestStateEnum];
+
+
+    export const ExternalPullRequestStateEnum = {
+      Open: 'open',
+      Draft: 'draft',
+      Merged: 'merged',
+      Closed: 'closed',
+    } as const;
 
     export type ExternalQueryErrorCode = typeof ExternalQueryErrorCode[keyof typeof ExternalQueryErrorCode];
 
@@ -74965,6 +75014,22 @@ export namespace Schemas {
       created_at: string | null;
       /** @nullable */
       last_modified_at: string | null;
+    }
+
+    export interface LinkedPullRequest {
+      /** The identifier of the pull request or merge request in the tracker, such as 'repo#124' or '!124'. */
+      external_id: string;
+      /** The title of the pull request or merge request. */
+      title: string;
+      /** Link to the pull request or merge request in the tracker. */
+      url: string;
+      /** Where the pull request or merge request is: open, draft, merged, or closed without a merge.
+       *
+       * * `open` - Open
+       * * `draft` - Draft
+       * * `merged` - Merged
+       * * `closed` - Closed */
+      state: ExternalPullRequestStateEnum;
     }
 
     /**
@@ -136567,7 +136632,7 @@ export namespace Schemas {
       integration_id: number;
       /** Create a new issue with these fields. Send either new_issue or existing_issue, not both. */
       new_issue?: ExternalIssueCreateConfig;
-      /** Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
+      /** Link an issue or a GitHub pull request that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
       existing_issue?: ExternalIssueIdentifiers;
       /**
          * With existing_issue: the issue title to show on the ticket.
@@ -136579,6 +136644,22 @@ export namespace Schemas {
     export interface TicketExternalReferenceError {
       /** Why the request failed. */
       detail: string;
+    }
+
+    export interface TicketExternalReferenceStatus {
+      /** UUID of the link between the ticket and the issue. */
+      reference_id: string;
+      /** Where the issue is in its workflow, in terms that are the same for every tracker: open (not started), in_progress, done, or canceled (closed without being done).
+       *
+       * * `open` - Open
+       * * `in_progress` - In progress
+       * * `done` - Done
+       * * `canceled` - Canceled */
+      category: ExternalIssueStatusCategoryEnum;
+      /** The tracker's own name for the status, such as 'Open', 'In review' or 'Closed as not planned'. For a linked GitHub pull request: 'Draft', 'Open', 'Review required', 'Changes requested', 'Approved', 'Merged' or 'Closed'. */
+      label: string;
+      /** GitHub and GitLab only: the pull requests or merge requests linked to close the issue. Empty for the other trackers and for a linked pull request. */
+      pull_requests: LinkedPullRequest[];
     }
 
     export interface TicketFullEmail {

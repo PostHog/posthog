@@ -8,6 +8,7 @@ from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from posthog.models.integration import Assignee, AssigneeLookupFailed, Integration, LinearIntegration
+from posthog.models.integration.linear import LinearIssueState
 
 
 class TestLinearIntegrationModel(BaseTest):
@@ -182,3 +183,25 @@ class TestLinearIntegrationModel(BaseTest):
         with patch.object(linear, "query", return_value={"errors": [{"message": "forbidden"}]}):
             with self.assertRaises(AssigneeLookupFailed):
                 linear.list_assignees("team-id")
+
+    def test_issue_states_reads_all_issues_in_one_request_and_skips_the_ones_linear_does_not_return(self):
+        linear = LinearIntegration(self.create_integration())
+        body = {
+            "data": {"issues": {"nodes": [{"identifier": "ENG-7", "state": {"name": "In review", "type": "started"}}]}}
+        }
+        with patch("posthog.models.integration.linear.requests.post") as mock_post:
+            mock_post.return_value.status_code = 200
+            mock_post.return_value.json.return_value = body
+            states = linear.issue_states(["ENG-7", "OPS-12"])
+
+        assert states == {"ENG-7": LinearIssueState(name="In review", type="started")}
+        assert mock_post.call_count == 1
+        assert mock_post.call_args.kwargs["json"]["variables"] == {
+            "filter": {
+                "or": [
+                    {"team": {"key": {"eq": "ENG"}}, "number": {"eq": 7}},
+                    {"team": {"key": {"eq": "OPS"}}, "number": {"eq": 12}},
+                ]
+            },
+            "first": 2,
+        }

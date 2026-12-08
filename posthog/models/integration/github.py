@@ -3,11 +3,11 @@
 import re
 import time
 import base64
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from django.core.cache import cache
 from django.db import transaction
@@ -15,6 +15,7 @@ from django.db import transaction
 import requests
 import structlog
 
+from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubRateLimitError, github_request
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.transport.transport import EgressBudgetExhausted
@@ -47,6 +48,58 @@ _GITHUB_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 GITHUB_ASSIGNEES_CACHE_TTL_SECONDS = 5 * 60
 
 GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+
+# Reads at most five pull requests per issue. An issue rarely has more, and each one adds nodes to the query.
+_STATE_FRAGMENTS = """
+fragment IssueState on Issue {
+    state
+    stateReason
+    closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {
+        nodes { number title url state isDraft repository { name } }
+    }
+}
+fragment PullRequestState on PullRequest {
+    state
+    isDraft
+    reviewDecision
+}
+"""
+
+
+_ISSUE_STATES: dict[str, Literal["open", "closed"]] = {"OPEN": "open", "CLOSED": "closed"}
+_PULL_REQUEST_STATES: dict[str, Literal["open", "closed", "merged"]] = {
+    "OPEN": "open",
+    "CLOSED": "closed",
+    "MERGED": "merged",
+}
+
+
+@frozen
+class GitHubLinkedPullRequest:
+    repository: str
+    number: int
+    title: str
+    url: str
+    state: Literal["open", "closed", "merged"]
+    is_draft: bool
+
+
+@frozen
+class GitHubIssueState:
+    state: Literal["open", "closed"]
+    # GitHub's reason for the state in lowercase, such as "completed", "not_planned" or "duplicate".
+    state_reason: str | None
+    pull_requests: tuple[GitHubLinkedPullRequest, ...]
+
+
+@frozen
+class GitHubPullRequestState:
+    state: Literal["open", "closed", "merged"]
+    is_draft: bool
+    # GitHub's review decision in lowercase: "approved", "changes_requested" or "review_required".
+    # None when the repository requires no review and nobody reviewed.
+    review_decision: str | None
+
 
 # Upper bound on the diff text we return, to keep a pathological diff (generated/vendored
 # files) from bloating the JSON response and worker memory. ~1 MB of text.
@@ -562,7 +615,23 @@ class GitHubIntegration(GitHubIntegrationBase):
                 return "none"
         return body.get("permission") or "none"
 
-    def _get_issue_by_number(self, repo_path: str, repository_name: str, issue_number: int) -> dict[str, Any] | None:
+    @staticmethod
+    def _issue_search_result(issue: dict[str, Any], repository_name: str, number: int) -> dict[str, Any]:
+        # Matches the shape GitHubIntegration.create_issue stores. A pull request also carries the
+        # resource type, which external_issue_url reads to build a pull request link.
+        external_context: dict[str, Any] = {"repository": repository_name, "number": number}
+        if issue.get("pull_request"):
+            external_context["resource_type"] = "pull_request"
+        return {
+            "id": str(number),
+            "title": issue.get("title") or f"#{number}",
+            "url": issue.get("html_url") or "",
+            "external_context": external_context,
+        }
+
+    def _get_issue_by_number(
+        self, repo_path: str, repository_name: str, issue_number: int, *, include_pull_requests: bool
+    ) -> dict[str, Any] | None:
         response = self.api_request(
             "GET",
             f"/repos/{repo_path}/issues/{issue_number}",
@@ -577,17 +646,19 @@ class GitHubIntegration(GitHubIntegrationBase):
             return None
 
         issue = response.json()
-        if issue.get("pull_request"):
+        # The issues endpoint also answers for the number of a pull request.
+        if issue.get("pull_request") and not include_pull_requests:
             return None
-        return {
-            "id": str(issue_number),
-            "title": issue.get("title") or f"#{issue_number}",
-            "url": issue.get("html_url") or "",
-            "external_context": {"repository": repository_name, "number": issue_number},
-        }
+        return self._issue_search_result(issue, repository_name, issue_number)
 
-    def search_issues(self, repository: str, query: str, *, limit: int = 25) -> list[dict[str, Any]]:
-        """Search existing GitHub issues in a repository for the link-existing flow."""
+    def search_issues(
+        self, repository: str, query: str, *, limit: int = 25, include_pull_requests: bool = False
+    ) -> list[dict[str, Any]]:
+        """Search existing GitHub issues in a repository for the link-existing flow.
+
+        With `include_pull_requests`, pull requests are results too. Their `external_context` carries
+        `resource_type: "pull_request"`.
+        """
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
         if not _is_safe_github_repo_path(repo_path):
             raise GitHubIntegrationError(f"GitHubIntegration: invalid repository path {repo_path!r}")
@@ -598,7 +669,12 @@ class GitHubIntegration(GitHubIntegrationBase):
 
         issue_number_match = re.fullmatch(r"#?([1-9][0-9]{0,9})", query.strip())
         if issue_number_match:
-            issue = self._get_issue_by_number(repo_path, repository_name, int(issue_number_match.group(1)))
+            issue = self._get_issue_by_number(
+                repo_path,
+                repository_name,
+                int(issue_number_match.group(1)),
+                include_pull_requests=include_pull_requests,
+            )
             if issue:
                 return [issue]
 
@@ -606,7 +682,10 @@ class GitHubIntegration(GitHubIntegrationBase):
         # is matched literally instead of rewriting the query, which would fill the result page
         # with foreign matches and hide valid ones.
         search_term = query.replace("\\", " ").replace('"', " ").strip()
-        q = f'repo:{repo_path} "{search_term}" in:title type:issue' if search_term else f"repo:{repo_path} type:issue"
+        # Without a type qualifier GitHub matches issues and pull requests.
+        q = f'repo:{repo_path} "{search_term}" in:title' if search_term else f"repo:{repo_path}"
+        if not include_pull_requests:
+            q += " type:issue"
 
         response = self.api_request(
             "GET",
@@ -626,23 +705,120 @@ class GitHubIntegration(GitHubIntegrationBase):
             if number is None:
                 continue
             # The issues search API returns pull requests too; those aren't linkable issues.
-            if issue.get("pull_request"):
+            if issue.get("pull_request") and not include_pull_requests:
                 continue
             # Search-syntax operators in the user's query (e.g. "foo OR bar") can escape the
             # repo: qualifier, so drop anything that isn't actually from the chosen repository.
             repository_url = issue.get("repository_url") or ""
             if not repository_url.lower().endswith(f"/repos/{repo_path.lower()}"):
                 continue
-            results.append(
-                {
-                    "id": str(number),
-                    "title": issue.get("title") or f"#{number}",
-                    "url": issue.get("html_url") or "",
-                    # Matches the shape GitHubIntegration.create_issue stores.
-                    "external_context": {"repository": repository_name, "number": number},
-                }
-            )
+            results.append(self._issue_search_result(issue, repository_name, number))
         return results
+
+    @staticmethod
+    def _linked_pull_requests(issue: dict[str, Any]) -> tuple[GitHubLinkedPullRequest, ...]:
+        connection = issue.get("closedByPullRequestsReferences")
+        nodes = connection.get("nodes") if isinstance(connection, dict) else None
+        pull_requests: list[GitHubLinkedPullRequest] = []
+        for node in nodes or []:
+            # GitHub answers null for a pull request the installation cannot read.
+            if not isinstance(node, dict):
+                continue
+            state = _PULL_REQUEST_STATES.get(str(node.get("state")))
+            repository = node.get("repository")
+            number, url = node.get("number"), node.get("url")
+            if state is None or not isinstance(number, int) or not isinstance(url, str):
+                continue
+            pull_requests.append(
+                GitHubLinkedPullRequest(
+                    repository=str(repository.get("name") or "") if isinstance(repository, dict) else "",
+                    number=number,
+                    title=str(node.get("title") or f"#{number}"),
+                    url=url,
+                    state=state,
+                    is_draft=bool(node.get("isDraft")),
+                )
+            )
+        return tuple(pull_requests)
+
+    def issue_and_pull_request_states(
+        self, numbers: Sequence[tuple[str, int]]
+    ) -> dict[tuple[str, int], GitHubIssueState | GitHubPullRequestState]:
+        """The state of each issue or pull request, keyed by (repository, number).
+
+        An issue also carries the pull requests linked to close it. `repository` is the bare name of a
+        repository in the integration's account. One GraphQL request reads every number. A number that
+        GitHub does not return is absent from the result: it was deleted or transferred, or the
+        installation cannot read the repository. Raises GitHubIntegrationError when the request fails.
+        """
+        wanted = list(dict.fromkeys(numbers))
+        if not wanted:
+            return {}
+
+        # The repository names and numbers travel as variables, so none of them is part of the query text.
+        variables: dict[str, str | int] = {"owner": self.organization()}
+        declarations = ["$owner: String!"]
+        selections: list[str] = []
+        for index, (repository, number) in enumerate(wanted):
+            variables[f"r{index}"] = repository
+            variables[f"n{index}"] = number
+            declarations.append(f"$r{index}: String!, $n{index}: Int!")
+            selections.append(
+                f"i{index}: repository(owner: $owner, name: $r{index}) {{ "
+                f"issueOrPullRequest(number: $n{index}) {{ __typename ...IssueState ...PullRequestState }} }}"
+            )
+        query = f"query IssueStates({', '.join(declarations)}) {{ {' '.join(selections)} }}{_STATE_FRAGMENTS}"
+
+        response = self.api_request(
+            "POST",
+            "/graphql",
+            endpoint="/graphql:issueStates",
+            json_body={"query": query, "variables": variables},
+            # The query only reads, so a repeat after a transient failure is safe.
+            retry_transient=True,
+        )
+        if response.status_code != 200:
+            raise GitHubIntegrationError(
+                f"GitHubIntegration: failed to read issue states: {response.text[:300]}",
+                status_code=response.status_code,
+            )
+        body = response.json()
+        data = body.get("data") if isinstance(body, dict) else None
+        # GitHub reports a missing number as an error next to a null alias, so errors alone do not fail
+        # the read. An answer without data means the whole query was refused.
+        if not isinstance(data, dict):
+            raise GitHubIntegrationError("GitHubIntegration: failed to read issue states: the answer has no data")
+
+        states: dict[tuple[str, int], GitHubIssueState | GitHubPullRequestState] = {}
+        for index, key in enumerate(wanted):
+            repository_node = data.get(f"i{index}")
+            node = repository_node.get("issueOrPullRequest") if isinstance(repository_node, dict) else None
+            state = self._issue_or_pull_request_state(node) if isinstance(node, dict) else None
+            if state is not None:
+                states[key] = state
+        return states
+
+    @classmethod
+    def _issue_or_pull_request_state(cls, node: dict[str, Any]) -> GitHubIssueState | GitHubPullRequestState | None:
+        if node.get("__typename") == "PullRequest":
+            pull_request_state = _PULL_REQUEST_STATES.get(str(node.get("state")))
+            if pull_request_state is None:
+                return None
+            review_decision = node.get("reviewDecision")
+            return GitHubPullRequestState(
+                state=pull_request_state,
+                is_draft=bool(node.get("isDraft")),
+                review_decision=review_decision.lower() if isinstance(review_decision, str) else None,
+            )
+        issue_state = _ISSUE_STATES.get(str(node.get("state")))
+        if issue_state is None:
+            return None
+        state_reason = node.get("stateReason")
+        return GitHubIssueState(
+            state=issue_state,
+            state_reason=state_reason.lower() if isinstance(state_reason, str) else None,
+            pull_requests=cls._linked_pull_requests(node),
+        )
 
     def create_branch(self, repository: str, branch_name: str, base_branch: str | None = None) -> dict[str, Any]:
         """Create a new branch from a base branch."""

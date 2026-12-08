@@ -159,6 +159,56 @@ class TestGitLabIntegrationModel:
 
     @patch("requests.request")
     @patch("posthog.models.integration.gitlab.is_url_allowed", return_value=(True, None))
+    def test_issue_states_and_closing_merge_requests(self, _mock_is_url_allowed, mock_get):
+        from posthog.models.integration import GitLabIntegration
+        from posthog.models.integration.gitlab import GitLabClosingMergeRequest, GitLabIssueState
+
+        integration = MagicMock(
+            kind="gitlab",
+            config={"hostname": "https://gitlab.com", "project_id": 1},
+            sensitive_config={"access_token": "token123"},
+        )
+        issues = MagicMock(status_code=200)
+        issues.json.return_value = [
+            {"iid": 42, "state": "opened", "merge_requests_count": 1},
+            {"iid": 43, "state": "closed", "merge_requests_count": 0},
+        ]
+        merge_requests = MagicMock(status_code=200)
+        merge_requests.json.return_value = [
+            {
+                "iid": 9,
+                "title": "Draft: Fix checkout",
+                "web_url": "https://gitlab.com/acme/app/-/merge_requests/9",
+                "state": "opened",
+                "draft": True,
+            }
+        ]
+        mock_get.side_effect = [issues, merge_requests]
+        gitlab = GitLabIntegration(integration)
+
+        states = gitlab.issue_states([43, 42, 44])
+        closing = gitlab.issue_closing_merge_requests(42)
+
+        assert states == {
+            42: GitLabIssueState(state="opened", merge_requests_count=1),
+            43: GitLabIssueState(state="closed", merge_requests_count=0),
+        }
+        assert closing == [
+            GitLabClosingMergeRequest(
+                iid=9,
+                title="Draft: Fix checkout",
+                web_url="https://gitlab.com/acme/app/-/merge_requests/9",
+                state="opened",
+                draft=True,
+            )
+        ]
+        issues_call, merge_requests_call = mock_get.call_args_list
+        assert issues_call.args[1] == "https://gitlab.com/api/v4/projects/1/issues"
+        assert issues_call.kwargs["params"] == {"iids[]": [42, 43, 44], "per_page": 100}
+        assert merge_requests_call.args[1] == "https://gitlab.com/api/v4/projects/1/issues/42/closed_by"
+
+    @patch("requests.request")
+    @patch("posthog.models.integration.gitlab.is_url_allowed", return_value=(True, None))
     def test_search_issues_falls_back_to_title_search_when_issue_id_is_not_found(self, _mock_is_url_allowed, mock_get):
         from posthog.models.integration import GitLabIntegration
 

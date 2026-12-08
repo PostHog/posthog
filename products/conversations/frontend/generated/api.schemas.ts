@@ -1181,6 +1181,17 @@ export interface ExternalIssueCreateConfigApi {
     project_key?: string
 }
 
+/**
+ * * `issue` - Issue
+ * * `pull_request` - Pull request
+ */
+export type ExternalResourceTypeEnumApi = (typeof ExternalResourceTypeEnumApi)[keyof typeof ExternalResourceTypeEnumApi]
+
+export const ExternalResourceTypeEnumApi = {
+    Issue: 'issue',
+    PullRequest: 'pull_request',
+} as const
+
 export interface ExternalIssueIdentifiersApi {
     /**
      * GitHub only: the repository name, without the owner.
@@ -1188,10 +1199,15 @@ export interface ExternalIssueIdentifiersApi {
      */
     repository?: string
     /**
-     * GitHub only: the issue number.
+     * GitHub only: the number of the issue or pull request.
      * @minimum 1
      */
     number?: number
+    /** GitHub only: 'pull_request' when the number is a pull request. Leave it out for an issue.
+     *
+     * * `issue` - Issue
+     * * `pull_request` - Pull request */
+    resource_type?: ExternalResourceTypeEnumApi
     /**
      * GitLab only: the issue's number in the project (iid).
      * @minimum 1
@@ -1214,7 +1230,7 @@ export interface TicketExternalReferenceCreateRequestApi {
     integration_id: number
     /** Create a new issue with these fields. Send either new_issue or existing_issue, not both. */
     new_issue?: ExternalIssueCreateConfigApi
-    /** Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
+    /** Link an issue or a GitHub pull request that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
     existing_issue?: ExternalIssueIdentifiersApi
     /**
      * With existing_issue: the issue title to show on the ticket.
@@ -1226,6 +1242,70 @@ export interface TicketExternalReferenceCreateRequestApi {
 export interface TicketExternalReferenceErrorApi {
     /** Why the request failed. */
     detail: string
+}
+
+/**
+ * * `open` - Open
+ * * `in_progress` - In progress
+ * * `done` - Done
+ * * `canceled` - Canceled
+ */
+export type ExternalIssueStatusCategoryEnumApi =
+    (typeof ExternalIssueStatusCategoryEnumApi)[keyof typeof ExternalIssueStatusCategoryEnumApi]
+
+export const ExternalIssueStatusCategoryEnumApi = {
+    Open: 'open',
+    InProgress: 'in_progress',
+    Done: 'done',
+    Canceled: 'canceled',
+} as const
+
+/**
+ * * `open` - Open
+ * * `draft` - Draft
+ * * `merged` - Merged
+ * * `closed` - Closed
+ */
+export type ExternalPullRequestStateEnumApi =
+    (typeof ExternalPullRequestStateEnumApi)[keyof typeof ExternalPullRequestStateEnumApi]
+
+export const ExternalPullRequestStateEnumApi = {
+    Open: 'open',
+    Draft: 'draft',
+    Merged: 'merged',
+    Closed: 'closed',
+} as const
+
+export interface LinkedPullRequestApi {
+    /** The identifier of the pull request or merge request in the tracker, such as 'repo#124' or '!124'. */
+    external_id: string
+    /** The title of the pull request or merge request. */
+    title: string
+    /** Link to the pull request or merge request in the tracker. */
+    url: string
+    /** Where the pull request or merge request is: open, draft, merged, or closed without a merge.
+     *
+     * * `open` - Open
+     * * `draft` - Draft
+     * * `merged` - Merged
+     * * `closed` - Closed */
+    state: ExternalPullRequestStateEnumApi
+}
+
+export interface TicketExternalReferenceStatusApi {
+    /** UUID of the link between the ticket and the issue. */
+    reference_id: string
+    /** Where the issue is in its workflow, in terms that are the same for every tracker: open (not started), in_progress, done, or canceled (closed without being done).
+     *
+     * * `open` - Open
+     * * `in_progress` - In progress
+     * * `done` - Done
+     * * `canceled` - Canceled */
+    category: ExternalIssueStatusCategoryEnumApi
+    /** The tracker's own name for the status, such as 'Open', 'In review' or 'Closed as not planned'. For a linked GitHub pull request: 'Draft', 'Open', 'Review required', 'Changes requested', 'Approved', 'Merged' or 'Closed'. */
+    label: string
+    /** GitHub and GitLab only: the pull requests or merge requests linked to close the issue. Empty for the other trackers and for a linked pull request. */
+    pull_requests: LinkedPullRequestApi[]
 }
 
 /**

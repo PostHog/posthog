@@ -16,14 +16,19 @@ export interface ExternalIssueSelectProps {
 }
 
 function displayId(result: ExternalIssueSearchResultApi, kind: IssueTrackerKind): string {
-    return (kind === 'github' || kind === 'gitlab') && !result.id.startsWith('#') ? `#${result.id}` : result.id
+    const id = (kind === 'github' || kind === 'gitlab') && !result.id.startsWith('#') ? `#${result.id}` : result.id
+    // A GitHub search mixes issues and pull requests, and their numbers look the same.
+    return result.external_context.resource_type === 'pull_request' ? `Pull request ${id}` : id
 }
 
 function resultKey(result: ExternalIssueSearchResultApi): string {
     return result.url || result.id
 }
 
-/** Searches one integration for an issue to link. Works as a LemonField child: value and onChange carry the picked issue. */
+/**
+ * Searches one integration for an issue to link. A GitHub search also finds pull requests.
+ * Works as a LemonField child: value and onChange carry the picked result.
+ */
 export function ExternalIssueSelect({ integrationId, kind, value, onChange }: ExternalIssueSelectProps): JSX.Element {
     const requiresRepository = kind === 'github'
     const logic = externalIssueSearchLogic({ integrationId, requiresRepository })

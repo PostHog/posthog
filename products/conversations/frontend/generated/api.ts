@@ -61,6 +61,7 @@ import type {
     TicketAttachmentApi,
     TicketExternalReferenceApi,
     TicketExternalReferenceCreateRequestApi,
+    TicketExternalReferenceStatusApi,
     TicketFullEmailApi,
     TicketMacroApi,
     TicketMessageApi,
@@ -822,7 +823,9 @@ export const getConversationsTicketsExternalReferencesCreateUrl = (projectId: st
 }
 
 /**
- * Create a new issue in a tracker and link it to the ticket, or link an issue that already exists.
+ * Create a new issue in a tracker and link it to the ticket, or link one that already exists.
+ *
+ * An existing GitHub pull request can be linked the same way as an issue.
  *
  * A new issue gets a link back to the ticket. Customer messages are not copied into the issue.
  */
@@ -861,6 +864,31 @@ export const conversationsTicketsExternalReferencesDestroy = async (
         ...options,
         method: 'DELETE',
     })
+}
+
+export const getConversationsTicketsExternalReferencesStatusesListUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/statuses/`
+}
+
+/**
+ * Read the current status of the issues and pull requests linked to a ticket from their trackers.
+ *
+ * A linked issue is left out when its integration is disconnected or not available to the caller,
+ * when the tracker no longer has the issue, or when the tracker does not answer. Statuses can be
+ * up to a minute old.
+ */
+export const conversationsTicketsExternalReferencesStatusesList = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<TicketExternalReferenceStatusApi[]> => {
+    return apiMutator<TicketExternalReferenceStatusApi[]>(
+        getConversationsTicketsExternalReferencesStatusesListUrl(projectId, id),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getConversationsTicketsMessagesListUrl = (
@@ -1172,6 +1200,8 @@ export const getConversationsTicketsExternalIssueSearchRetrieveUrl = (
 
 /**
  * Search a GitHub, GitLab, Linear or Jira integration for issues to link to a ticket.
+ *
+ * A GitHub search also returns pull requests.
  */
 export const conversationsTicketsExternalIssueSearchRetrieve = async (
     projectId: string,

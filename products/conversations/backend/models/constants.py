@@ -55,6 +55,29 @@ class Priority(models.TextChoices):
     CRITICAL = "critical", "Critical"
 
 
+class ExternalIssueStatusCategory(models.TextChoices):
+    """Where a linked tracker issue is in its workflow, in terms every tracker maps to."""
+
+    OPEN = "open", "Open"
+    IN_PROGRESS = "in_progress", "In progress"
+    DONE = "done", "Done"
+    CANCELED = "canceled", "Canceled"
+
+
+class ExternalResourceType(models.TextChoices):
+    """What a link to a tracker points at. Only GitHub links can point at a pull request."""
+
+    ISSUE = "issue", "Issue"
+    PULL_REQUEST = "pull_request", "Pull request"
+
+
+class ExternalPullRequestState(models.TextChoices):
+    OPEN = "open", "Open"
+    DRAFT = "draft", "Draft"
+    MERGED = "merged", "Merged"
+    CLOSED = "closed", "Closed"
+
+
 class TicketMessageType(models.TextChoices):
     CUSTOMER_MESSAGE = "customer_message", "Customer message"
     SENT_REPLY = "sent_reply", "Sent reply"
