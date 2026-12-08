@@ -9,6 +9,8 @@ from products.warehouse_sources.sources.browserbase.source import BrowserbaseSou
 from products.warehouse_sources.sources.sdk import RESTClientRetryableError
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
 
+_REPLAY_PAGE = {"pageId": "0", "url": "/v1/sessions/sess/replays/0", "startTimeMs": 0, "endTimeMs": 121382}
+
 
 def _driver(api_key: str = "bb_key") -> SourceDriver:
     return SourceDriver(BrowserbaseSource(), BrowserbaseSourceConfig(api_key=api_key))
@@ -101,14 +103,15 @@ class TestCursorPagination:
 
 
 class TestOffsetPagination:
-    def test_follows_offset_until_total_is_reached(self) -> None:
-        # Without the offset paginator a sync silently stops after the first 100 functions.
-        page = [{"id": f"fn_{i}"} for i in range(100)]
+    @parameterized.expand([("functions",), ("function_builds",)])
+    def test_follows_offset_until_total_is_reached(self, endpoint: str) -> None:
+        # Without the offset paginator a sync silently stops after the first 100 rows.
+        page = [{"id": f"row_{i}"} for i in range(100)]
         result = _driver().run(
-            "functions",
+            endpoint,
             [
                 ScriptedResponse(json={"data": page, "total": 101}),
-                ScriptedResponse(json={"data": [{"id": "fn_100"}], "total": 101}),
+                ScriptedResponse(json={"data": [{"id": "row_100"}], "total": 101}),
             ],
         )
 
@@ -156,25 +159,67 @@ class TestFanout:
 
     @parameterized.expand(
         [
-            ("session_logs", None, {"pageId": 1, "method": "Page.navigate", "timestamp": 1}),
-            ("downloads", "downloads", {"id": "download_1", "createdAt": "2026-01-01T00:00:00Z"}),
+            ("session_logs", None, {"pageId": 1, "method": "Page.navigate", "timestamp": 1}, 410),
+            ("downloads", "downloads", {"id": "download_1", "createdAt": "2026-01-01T00:00:00Z"}, 410),
+            ("session_replay_pages", "pages", _REPLAY_PAGE, 410),
+            # An unrecorded session, or one past recording retention, answers 404 "Replay not found".
+            ("session_replay_pages", "pages", _REPLAY_PAGE, 404),
         ]
     )
-    def test_session_fanout_skips_expired_sessions(
-        self, endpoint: str, data_selector: str | None, row: dict[str, Any]
+    def test_session_fanout_skips_sessions_without_data(
+        self, endpoint: str, data_selector: str | None, row: dict[str, Any], status: int
     ) -> None:
+        body: Any = {data_selector: [dict(row)], "total": 1} if data_selector else [dict(row)]
         result = _driver().run(
             endpoint,
             [
-                ScriptedResponse(json=[{"id": "sess_1"}, {"id": "sess_expired"}, {"id": "sess_2"}]),
-                ScriptedResponse(json={data_selector: [dict(row)], "total": 1} if data_selector else [dict(row)]),
-                ScriptedResponse(status=410, body=b"Gone"),
-                ScriptedResponse(json={data_selector: [dict(row)], "total": 1} if data_selector else [dict(row)]),
+                ScriptedResponse(json=[{"id": "sess_1"}, {"id": "sess_missing"}, {"id": "sess_2"}]),
+                ScriptedResponse(json=body),
+                ScriptedResponse(status=status, json={"message": "Not available"}),
+                ScriptedResponse(json=body),
             ],
         )
 
         assert result.raised is None
         assert result.rows == [{**row, "sessionId": "sess_1"}, {**row, "sessionId": "sess_2"}]
+
+    def test_session_replay_pages_request_each_session_replay(self) -> None:
+        result = _driver().run(
+            "session_replay_pages",
+            [
+                ScriptedResponse(json=[{"id": "sess_1"}]),
+                ScriptedResponse(json={"pages": [dict(_REPLAY_PAGE)], "pageCount": 1}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{**_REPLAY_PAGE, "sessionId": "sess_1"}]
+        assert result.paths[1] == "/v1/sessions/sess_1/replays"
+
+    def test_function_build_logs_bind_the_build_id_and_skip_expired_builds(self) -> None:
+        # Log lines carry no id, so without the build id copied down two builds' identical lines
+        # would merge into one row.
+        log_line = {"message": "Bundling entrypoint", "timestamp": 1767225600000}
+        result = _driver().run(
+            "function_build_logs",
+            [
+                ScriptedResponse(
+                    json={"data": [{"id": "build_1"}, {"id": "build_old"}, {"id": "build_2"}], "total": 3}
+                ),
+                ScriptedResponse(json={"logs": [dict(log_line)], "total": 1}),
+                ScriptedResponse(status=404, json={"message": "Build not found"}),
+                ScriptedResponse(json={"logs": [dict(log_line)], "total": 1}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{**log_line, "buildId": "build_1"}, {**log_line, "buildId": "build_2"}]
+        assert result.paths == [
+            "/v1/functions/builds",
+            "/v1/functions/builds/build_1/logs",
+            "/v1/functions/builds/build_old/logs",
+            "/v1/functions/builds/build_2/logs",
+        ]
 
     def test_agent_run_messages_fetch_every_message_of_each_run(self) -> None:
         # Without `all`, the API returns only the first 20 messages of a run. Message ids are only
@@ -252,12 +297,15 @@ class TestBrowserbaseSource:
             ("downloads", ["sessionId", "id"], "createdAt"),
             ("functions", ["id"], "createdAt"),
             ("function_invocations", ["id"], "createdAt"),
+            ("session_replay_pages", ["sessionId", "pageId"], None),
+            ("function_builds", ["id"], "createdAt"),
+            ("function_build_logs", ["buildId", "timestamp", "message"], None),
         ]
     )
     def test_source_response_shape(self, endpoint: str, primary_keys: list[str], partition_key: str | None) -> None:
         if endpoint in {"agents", "agent_runs", "agent_run_messages"}:
             body: Any = {"data": [], "nextCursor": None}
-        elif endpoint in {"functions", "function_invocations"}:
+        elif endpoint in {"functions", "function_invocations", "function_builds", "function_build_logs"}:
             body = {"data": [], "total": 0}
         else:
             body = []
