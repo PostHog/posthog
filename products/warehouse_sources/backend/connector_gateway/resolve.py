@@ -9,6 +9,7 @@ again one time.
 
 import copy
 from collections.abc import Collection, Mapping
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -96,19 +97,6 @@ def resolve_source_config(source: ExternalDataSource, *, action: ConnectorAction
     )
 
 
-def snapshot_integrations(
-    team_id: int, integration_ids: Collection[int], *, action: ConnectorAction
-) -> list[IntegrationSnapshot]:
-    """Snapshots of the integration rows a call names directly, such as the integration of a destination test.
-
-    A row that does not exist gets no snapshot, as in `resolve_config`.
-    """
-    ids = list(dict.fromkeys(integration_ids))
-    records = IntegrationManager.any.get_many(team_id, ids)
-    expires_within_seconds = ACTIONS[action].timeout_seconds + REFRESH_MARGIN_SECONDS
-    return [_snapshot(_refreshed_if_expiring(records[id], expires_within_seconds)) for id in ids if id in records]
-
-
 def refresh_integrations(
     team_id: int, config: ResolvedConfig, *, integration_ids: Collection[int] | None = None
 ) -> ResolvedConfig:
@@ -133,12 +121,7 @@ def refresh_integrations(
         if _stored_access_token(record) == (snapshot.sensitive_config.get("access_token") or ""):
             record = OauthIntegration(record).refresh_access_token()
         snapshots.append(_snapshot(record))
-    return ResolvedConfig(
-        source_type=config.source_type,
-        job_inputs=config.job_inputs,
-        integrations=snapshots,
-        api_version=config.api_version,
-    )
+    return replace(config, integrations=snapshots)
 
 
 def _managed_warehouse_endpoint(organization_id: str, source_type: str | None) -> ManagedWarehouseEndpoint | None:

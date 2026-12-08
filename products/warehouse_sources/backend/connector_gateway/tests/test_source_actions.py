@@ -27,7 +27,12 @@ from products.warehouse_sources.backend.connector_gateway.contract import (
     TeamContext,
     TokenRefreshRequired,
 )
-from products.warehouse_sources.backend.connector_gateway.source_actions import SourceActionResult, run_source_action
+from products.warehouse_sources.backend.connector_gateway.source_actions import (
+    MAX_PREVIEW_BYTES,
+    PREVIEW_TOO_LARGE_MESSAGE,
+    SourceActionResult,
+    run_source_action,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccount,
 )
@@ -35,6 +40,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.mix
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.custom.preview_result import PreviewResult
+from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 SOURCE_TYPE = "GatewayFake"
 SOURCE_ACTIONS = [action for action in ConnectorAction if str(action).startswith("source.")]
@@ -357,20 +363,6 @@ def test_a_source_without_the_method_raises_not_implemented_for_the_web_process_
     assert (error.kind, error.exception_type) == (GatewayErrorKind.SOURCE_ERROR, "builtins.NotImplementedError")
 
 
-class _ConfigWithRequiredFields(FakeSource):
-    def parse_config(self, job_inputs: dict[str, Any]) -> SimpleNamespace:
-        raise TypeError("Cannot build the config: missing required field(s) ['account_id']")
-
-
-def test_listing_oauth_accounts_needs_no_source_config(registered_source: Callable[[Any], None]) -> None:
-    registered_source(_ConfigWithRequiredFields())
-
-    response = _call(ConnectorAction.SOURCE_LIST_OAUTH_ACCOUNTS, {"integration_id": 4, "search": "acme"})
-
-    assert response.failure is None
-    assert decode_accounts(response.result) == [IntegrationAccount(value="4", display_name="acme", badges=("Active",))]
-
-
 def test_a_source_without_connection_metadata_returns_none(registered_source: Callable[[Any], None]) -> None:
     registered_source(BareSource())
 
@@ -488,3 +480,57 @@ def test_a_request_the_worker_cannot_serve_is_a_bad_request(
 
     assert response.failure is not None
     assert response.failure.kind == GatewayErrorKind.BAD_REQUEST
+
+
+def test_the_account_list_needs_no_parsed_config(registered_source: Callable[[Any], None]) -> None:
+    class NoConfigYet(FakeSource):
+        def parse_config(self, job_inputs: dict[str, Any]) -> SimpleNamespace:
+            raise ValueError("instagram_account_id is required")
+
+    registered_source(NoConfigYet())
+
+    listed = _call(ConnectorAction.SOURCE_LIST_OAUTH_ACCOUNTS, {"integration_id": 4})
+    discovered = _call(ConnectorAction.SOURCE_GET_SCHEMAS, {})
+
+    assert listed.failure is None
+    assert discovered.failure is not None and discovered.failure.kind == GatewayErrorKind.BAD_REQUEST
+
+
+@pytest.mark.parametrize(
+    ("action", "args", "refused"),
+    [
+        pytest.param(ConnectorAction.SOURCE_VALIDATE_CREDENTIALS, {}, True, id="validation_adopts_the_secrets"),
+        pytest.param(ConnectorAction.SOURCE_PREVIEW_RESOURCE, {"resource_name": "users"}, True, id="preview"),
+        pytest.param(ConnectorAction.SOURCE_GET_SCHEMAS, {}, False, id="schema_discovery_reads_no_row"),
+    ],
+)
+def test_a_custom_source_with_an_oauth2_pointer_is_refused_only_where_the_row_is_needed(
+    registered_source: Callable[[Any], None], action: ConnectorAction, args: dict[str, Any], refused: bool
+) -> None:
+    custom = FakeSource()
+    custom.source_type = ExternalDataSourceType.CUSTOM
+    registered_source(custom)
+
+    response = _call(action, args, auth_oauth2_integration_id="3f2c")
+
+    assert (response.failure is not None) is refused
+    if refused:
+        assert response.failure is not None and response.failure.kind == GatewayErrorKind.BAD_REQUEST
+
+
+def test_a_preview_over_the_response_limit_returns_a_message_instead_of_the_rows(
+    registered_source: Callable[[Any], None],
+) -> None:
+    class HugePreview(FakeSource):
+        def preview_resource(self, *args: Any, **kwargs: Any) -> PreviewResult:
+            rows = [{"blob": "x" * MAX_PREVIEW_BYTES}]
+            return PreviewResult(rows=rows, row_count=1, columns=[{"name": "blob", "type": "string"}], error=None)
+
+    registered_source(HugePreview())
+
+    response = _call(ConnectorAction.SOURCE_PREVIEW_RESOURCE, {"resource_name": "users"})
+
+    assert response.failure is None
+    assert decode_preview_result(response.result) == PreviewResult(
+        rows=[], row_count=0, columns=[], error=PREVIEW_TOO_LARGE_MESSAGE
+    )

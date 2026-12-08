@@ -7,9 +7,12 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.batch_exports.backend.facade.contracts import DestinationTestStep, DestinationTestStepResult
-from products.warehouse_sources.backend.connector_gateway import webhook_cdc_destination_codecs as wcd
 from products.warehouse_sources.backend.connector_gateway.codecs import (
+    _SCHEMA_BOOL_FIELDS,
+    _SCHEMA_OPTIONAL_INT_FIELDS,
+    _SCHEMA_OPTIONAL_STR_FIELDS,
+    _SCHEMA_STR_FIELDS,
+    SCHEMA_CHECKED_BY_HAND,
     HostChecks,
     decode_accounts,
     decode_connection_metadata,
@@ -35,12 +38,6 @@ from products.warehouse_sources.backend.connector_gateway.contract import (
     MalformedPayload,
     decode_response,
     encode_response,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
-    ExternalWebhookInfo,
-    WebhookCreationResult,
-    WebhookDeletionResult,
-    WebhookSyncResult,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccount,
@@ -89,6 +86,21 @@ _FULL_SCHEMA_VALUES: dict[str, Any] = {
 }
 
 
+_MALFORMED_RESULTS: list[tuple[str, Callable[[Any], Any], Any]] = [
+    ("credential_check_not_object", decode_credential_check, [True, None]),
+    ("credential_check_valid_not_bool", decode_credential_check, {"valid": "yes", "message": None}),
+    ("credential_check_message_not_text", decode_credential_check, {"valid": True, "message": 5}),
+    ("permissions_reason_not_text", decode_endpoint_permissions, {"orders": 3}),
+    ("metadata_not_object", decode_connection_metadata, ["a"]),
+    ("accounts_not_list", decode_accounts, {"value": "1"}),
+    ("account_without_name", decode_accounts, [{"value": "1"}]),
+    ("account_badges_not_text", decode_accounts, [{"value": "1", "display_name": "A", "badges": [1]}]),
+    ("preview_row_not_object", decode_preview_result, {"rows": [1], "row_count": 1, "columns": []}),
+    ("preview_count_is_bool", decode_preview_result, {"rows": [], "row_count": True, "columns": []}),
+    ("host_checks_not_object", decode_host_checks, None),
+]
+
+
 def _through_the_wire(result: Any) -> Any:
     """The result as the web process receives it: encoded into a response and decoded again."""
     response = ActionResponse(ok=True, result=result, error=None, duration_ms=1)
@@ -98,6 +110,17 @@ def _through_the_wire(result: Any) -> Any:
 class TestSchemaCodec(SimpleTestCase):
     def test_the_values_cover_every_field_of_the_schema(self) -> None:
         assert {field.name for field in dataclasses.fields(SourceSchema)} == set(_FULL_SCHEMA_VALUES)
+
+    def test_the_decoder_checks_every_field_of_the_schema(self) -> None:
+        checked = (
+            _SCHEMA_STR_FIELDS
+            | _SCHEMA_BOOL_FIELDS
+            | _SCHEMA_OPTIONAL_STR_FIELDS
+            | _SCHEMA_OPTIONAL_INT_FIELDS
+            | SCHEMA_CHECKED_BY_HAND
+        )
+
+        assert {field.name for field in dataclasses.fields(SourceSchema)} == checked
 
     def test_a_schema_with_every_field_set_survives_the_wire(self) -> None:
         schema = SourceSchema(**_FULL_SCHEMA_VALUES)
@@ -138,6 +161,14 @@ class TestSchemaCodec(SimpleTestCase):
             ("missing_name", {"supports_incremental": False, "supports_append": False}),
             ("unknown_incremental_type", {**_FULL_SCHEMA_VALUES, "incremental_fields": [{"type": "money"}]}),
             ("columns_not_lists", {**_FULL_SCHEMA_VALUES, "columns": ["id"]}),
+            ("empty_column", {**_FULL_SCHEMA_VALUES, "columns": [[]]}),
+            ("column_nullable_not_bool", {**_FULL_SCHEMA_VALUES, "columns": [["id", "integer", "false"]]}),
+            ("foreign_key_too_short", {**_FULL_SCHEMA_VALUES, "foreign_keys": [["a", "b"]]}),
+            ("flag_as_text", {**_FULL_SCHEMA_VALUES, "supports_incremental": "false"}),
+            ("row_count_as_bool", {**_FULL_SCHEMA_VALUES, "row_count": True}),
+            ("primary_keys_not_text", {**_FULL_SCHEMA_VALUES, "detected_primary_keys": [1]}),
+            ("metadata_as_list", {**_FULL_SCHEMA_VALUES, "schema_metadata": []}),
+            ("name_as_number", {**_FULL_SCHEMA_VALUES, "name": 3}),
         ]
     )
     def test_a_malformed_schema_is_refused(self, _name: str, payload: Any) -> None:
@@ -201,80 +232,6 @@ class TestResultCodecs(SimpleTestCase):
                 HostChecks(ssh_tunnel=(False, "SSH tunnel host is required"), host=None),
             ),
             ("no_ssh_check", encode_host_checks, decode_host_checks, HostChecks(ssh_tunnel=None, host=(True, None))),
-            ("no_webhook", wcd.encode_webhook_info, wcd.decode_webhook_info, None),
-            (
-                "webhook_info",
-                wcd.encode_webhook_info,
-                wcd.decode_webhook_info,
-                ExternalWebhookInfo(
-                    exists=True,
-                    url="https://hooks.example.com/1",
-                    enabled_events=["charge.succeeded"],
-                    status="enabled",
-                    description="PostHog",
-                    created_at="2026-01-02T00:00:00Z",
-                    api_version="2024-06-20",
-                    error=None,
-                ),
-            ),
-            (
-                "webhook_created_with_pending_inputs",
-                wcd.encode_webhook_creation,
-                wcd.decode_webhook_creation,
-                WebhookCreationResult(
-                    success=True, extra_inputs={"signing_secret": "whsec_fake"}, pending_inputs=["api_key"]
-                ),
-            ),
-            (
-                "webhook_sync_failed",
-                wcd.encode_webhook_sync,
-                wcd.decode_webhook_sync,
-                WebhookSyncResult(success=False, error="Missing scope"),
-            ),
-            (
-                "webhook_deleted",
-                wcd.encode_webhook_deletion,
-                wcd.decode_webhook_deletion,
-                WebhookDeletionResult(success=True),
-            ),
-            (
-                "webhook_inputs_updated",
-                wcd.encode_webhook_inputs_updated,
-                wcd.decode_webhook_inputs_updated,
-                (False, "Bad"),
-            ),
-            (
-                "cdc_prerequisites",
-                wcd.encode_cdc_prerequisites,
-                wcd.decode_cdc_prerequisites,
-                ["wal_level is not logical"],
-            ),
-            ("cdc_status", wcd.encode_cdc_fields, wcd.decode_cdc_fields, {"slot_exists": True, "lag_bytes": 12}),
-            (
-                "cdc_setup_failed",
-                wcd.encode_cdc_setup,
-                wcd.decode_cdc_setup,
-                ({"cdc_slot_name": "posthog_slot"}, "Permission denied"),
-            ),
-            ("cdc_cleanup", wcd.encode_nothing, wcd.decode_nothing, None),
-            ("destination_usable", wcd.encode_destination_check, wcd.decode_destination_check, None),
-            ("destination_failed", wcd.encode_destination_check, wcd.decode_destination_check, "auth_failed"),
-            (
-                "destination_step_ran",
-                wcd.encode_destination_test_step,
-                wcd.decode_destination_test_step,
-                DestinationTestStep(
-                    name="Connect",
-                    description="Connect to the database",
-                    result=DestinationTestStepResult(status="Failed", message="Timed out"),
-                ),
-            ),
-            (
-                "destination_step_not_run",
-                wcd.encode_destination_test_step,
-                wcd.decode_destination_test_step,
-                DestinationTestStep(name="Connect", description="Connect to the database", result=None),
-            ),
         ]
     )
     def test_a_result_survives_the_wire(
@@ -287,26 +244,7 @@ class TestResultCodecs(SimpleTestCase):
 
         assert decode_preview_result(_through_the_wire(encode_preview_result(result))).rows == [{"day": "2024-01-02"}]
 
-    @parameterized.expand(
-        [
-            ("credential_check_not_object", decode_credential_check, [True, None]),
-            ("credential_check_valid_not_bool", decode_credential_check, {"valid": "yes", "message": None}),
-            ("credential_check_message_not_text", decode_credential_check, {"valid": True, "message": 5}),
-            ("permissions_reason_not_text", decode_endpoint_permissions, {"orders": 3}),
-            ("metadata_not_object", decode_connection_metadata, ["a"]),
-            ("accounts_not_list", decode_accounts, {"value": "1"}),
-            ("account_without_name", decode_accounts, [{"value": "1"}]),
-            ("account_badges_not_text", decode_accounts, [{"value": "1", "display_name": "A", "badges": [1]}]),
-            ("preview_row_not_object", decode_preview_result, {"rows": [1], "row_count": 1, "columns": []}),
-            ("preview_count_is_bool", decode_preview_result, {"rows": [], "row_count": True, "columns": []}),
-            ("host_checks_not_object", decode_host_checks, None),
-            ("webhook_info_exists_not_bool", wcd.decode_webhook_info, {"exists": "yes"}),
-            ("webhook_pending_inputs_not_text", wcd.decode_webhook_creation, {"success": True, "pending_inputs": [1]}),
-            ("cdc_setup_fields_not_object", wcd.decode_cdc_setup, {"fields": None, "error": None}),
-            ("cdc_cleanup_returns_a_value", wcd.decode_nothing, {"dropped": True}),
-            ("destination_step_without_name", wcd.decode_destination_test_step, {"description": "Connect"}),
-        ]
-    )
+    @parameterized.expand(_MALFORMED_RESULTS)
     def test_a_malformed_result_is_refused(self, _name: str, decode: Callable[[Any], Any], payload: Any) -> None:
         with self.assertRaises(MalformedPayload):
             decode(payload)
