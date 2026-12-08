@@ -1,7 +1,7 @@
 from functools import cached_property
 from typing import Optional, cast
 
-from django.db.models import Q, QuerySet
+from django.db.models import QuerySet
 
 from clickhouse_driver.errors import ServerException
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
@@ -10,7 +10,7 @@ from rest_framework import filters, response, serializers, status, viewsets
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database, unreadable_warehouse_names
+from posthog.hogql.database.database import Database, UnreadableWarehouseNames, unreadable_warehouse_names
 from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE
 from posthog.hogql.database.models import LazyJoin
 from posthog.hogql.database.utils import get_join_field_chain
@@ -63,7 +63,7 @@ class ViewLinkValidationMixin:
         unreadable = self.context["view"].unreadable_table_names  # type: ignore[attr-defined]
         database = self._database(self.context["team_id"])  # type: ignore[attr-defined]
         for table_name in table_names:
-            if table_name in unreadable or not database.has_table(table_name):
+            if table_name in unreadable.names or not database.has_table(table_name):
                 raise serializers.ValidationError({"non_field_errors": [f"Invalid table: {table_name}"]})
 
     def get_table_name(self, table_name: str) -> str:
@@ -309,13 +309,12 @@ class ViewLinkViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewset
         return self.serializer_classes.get(self.action, self.serializer_classes["default"])
 
     @cached_property
-    def unreadable_table_names(self) -> set[str]:
+    def unreadable_table_names(self) -> UnreadableWarehouseNames:
         return unreadable_warehouse_names(self.team, self.user_access_control)
 
     def safely_get_queryset(self, queryset: QuerySet[DataWarehouseJoin]) -> QuerySet[DataWarehouseJoin]:
-        unreadable = self.unreadable_table_names
         return (
-            queryset.exclude(Q(source_table_name__in=unreadable) | Q(joining_table_name__in=unreadable))
+            queryset.exclude(self.unreadable_table_names.hidden_records())
             .prefetch_related("created_by")
             .order_by(self.ordering)
         )

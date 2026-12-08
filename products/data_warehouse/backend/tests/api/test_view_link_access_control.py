@@ -1,4 +1,5 @@
 import uuid
+from datetime import timedelta
 
 import pytest
 
@@ -106,9 +107,15 @@ class TestViewLinkAccessControl(WarehouseAccessControlTestMixin):
         self.assertEqual([row["id"] for row in listed.json()["results"]], [str(readable.id)])
         self.assertEqual(retrieved.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_a_readable_view_that_reuses_a_deleted_view_name_keeps_its_joins(self):
+    def test_a_readable_view_that_reuses_a_deleted_view_name_shows_only_its_own_joins(self):
         self._create_access_control(self.viewer_user, access_level="viewer")
         name = self._deny_join_target(self.viewer_user, "deleted_view")
+        join_on_the_deleted_view = DataWarehouseJoin.objects.create(
+            team=self.team, **{**self._join_payload(), "joining_table_name": name, "field_name": "old"}
+        )
+        DataWarehouseJoin.objects.filter(id=join_on_the_deleted_view.id).update(
+            created_at=join_on_the_deleted_view.created_at - timedelta(days=1)
+        )
         DataWarehouseSavedQuery.objects.create(
             team=self.team, name="secret_view", query={"kind": "HogQLQuery", "query": "select 1"}
         )
@@ -116,8 +123,10 @@ class TestViewLinkAccessControl(WarehouseAccessControlTestMixin):
         self.client.force_login(self.viewer_user)
 
         listed = self.client.get(self._list_url())
+        retrieved = self.client.get(f"{self._list_url()}{join_on_the_deleted_view.id}/")
 
         self.assertEqual([row["id"] for row in listed.json()["results"]], [str(join.id)])
+        self.assertEqual(retrieved.status_code, status.HTTP_404_NOT_FOUND)
 
     @parameterized.expand(
         [("create", "denied"), ("retarget", "denied"), ("validate", "denied"), ("retarget", "missing")]

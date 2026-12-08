@@ -1135,7 +1135,20 @@ def _unreadable_deleted_view_names(team: Team, user_access_control: UserAccessCo
     return names
 
 
-def unreadable_warehouse_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
+@frozen
+class UnreadableWarehouseNames:
+    names: frozenset[str]
+    reused_since: Mapping[str, datetime]
+
+    def hidden_records(self) -> Q:
+        """Matches the joins and catalog proposals this user may not read."""
+        hidden = Q(source_table_name__in=self.names) | Q(joining_table_name__in=self.names)
+        for name, reused_at in self.reused_since.items():
+            hidden |= (Q(source_table_name=name) | Q(joining_table_name=name)) & Q(created_at__lt=reused_at)
+        return hidden
+
+
+def unreadable_warehouse_names(team: Team, user_access_control: UserAccessControl) -> UnreadableWarehouseNames:
     """Every name a stored join or catalog review can use for a warehouse table or view this user may not read."""
     # Lazy imports keep the Django ORM off this module's import path.
     from products.data_modeling.backend.facade.api import allowed_saved_query_ids  # noqa: PLC0415
@@ -1152,25 +1165,28 @@ def unreadable_warehouse_names(team: Team, user_access_control: UserAccessContro
     live_views = (
         DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
         .exclude(deleted=True)
-        .values_list("id", "name", "origin", "managed_viewset_id", "table__name")
+        .values_list("id", "name", "origin", "managed_viewset_id", "table__name", "created_at")
     )
-    readable_view_names: set[str] = set()
-    for view_id, name, origin, managed_viewset_id, backing_table_name in live_views:
+    readable_view_created_at: dict[str, datetime] = {}
+    for view_id, name, origin, managed_viewset_id, backing_table_name, created_at in live_views:
         view_names = _saved_view_names(name, origin, managed_viewset_id, backing_table_name)
         if view_id in readable_view_ids:
-            readable_view_names |= view_names
+            readable_view_created_at |= dict.fromkeys(view_names, created_at)
         else:
             names |= view_names
-    names |= _unreadable_deleted_view_names(team, user_access_control) - readable_view_names
+    deleted_view_names = _unreadable_deleted_view_names(team, user_access_control)
+    names |= deleted_view_names - readable_view_created_at.keys()
+    reused_since = {
+        name: readable_view_created_at[name] for name in deleted_view_names & readable_view_created_at.keys()
+    }
 
     table_ids = denied_table_ids(team.pk, user_access_control)
-    if not table_ids:
-        return names
-    queryable_keys = all_queryable_table_keys(team.pk)
-    direct_access_keys = [queryable_keys[table_id] for table_id in table_ids & direct_access_table_ids(team.pk)]
-    for keys in [*direct_access_keys, *deleted_table_keys(team.pk, table_ids).values()]:
-        names.update((keys.row_name, keys.queryable_key))
-    return names
+    if table_ids:
+        queryable_keys = all_queryable_table_keys(team.pk)
+        direct_access_keys = [queryable_keys[table_id] for table_id in table_ids & direct_access_table_ids(team.pk)]
+        for keys in [*direct_access_keys, *deleted_table_keys(team.pk, table_ids).values()]:
+            names.update((keys.row_name, keys.queryable_key))
+    return UnreadableWarehouseNames(names=frozenset(names), reused_since=reused_since)
 
 
 class Database(BaseModel):
