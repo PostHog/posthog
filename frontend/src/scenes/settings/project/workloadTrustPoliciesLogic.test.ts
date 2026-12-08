@@ -24,29 +24,77 @@ describe('workloadTrustPoliciesLogic', () => {
         }).toMatchValues({ subjectLookup: null })
     })
 
-    it('selects a service account created from the policy form', async () => {
+    describe('creating a service account from the policy form', () => {
+        beforeEach(() => {
+            useMocks({
+                post: {
+                    '/api/organizations/:organization_id/service_accounts/': {
+                        id: 'new-account',
+                        name: 'Deploys',
+                        is_active: true,
+                    },
+                },
+            })
+        })
+
+        it('blocks saving until the account exists, then selects it', async () => {
+            const logic = workloadTrustPoliciesLogic()
+            logic.mount()
+            logic.actions.setEditingPolicyId('new')
+            logic.actions.setNewServiceAccountName('Deploys')
+            expect(logic.values.editingPolicyValidationErrors.service_account_id).toBeTruthy()
+
+            await expectLogic(logic, () => {
+                logic.actions.createServiceAccount()
+            })
+                .toDispatchActions(['createServiceAccountSuccess', 'setNewServiceAccountName'])
+                .toMatchValues({ newServiceAccountName: null })
+
+            expect(logic.values.editingPolicy.service_account_id).toEqual('new-account')
+            expect(logic.values.editingPolicyValidationErrors.service_account_id).toBeFalsy()
+            expect(logic.values.serviceAccounts?.map((account) => account.id)).toContain('new-account')
+        })
+
+        it('leaves a form opened during creation alone', async () => {
+            const logic = workloadTrustPoliciesLogic()
+            logic.mount()
+            logic.actions.setEditingPolicyId('new')
+            logic.actions.setNewServiceAccountName('Deploys')
+
+            await expectLogic(logic, () => {
+                logic.actions.createServiceAccount()
+                logic.actions.setEditingPolicyId(null)
+                logic.actions.setEditingPolicyId('new')
+            }).toDispatchActions(['createServiceAccountSuccess'])
+
+            expect(logic.values.editingPolicy.service_account_id).toBeNull()
+        })
+    })
+
+    it('lists active service accounts from every page', async () => {
         useMocks({
-            post: {
-                '/api/organizations/:organization_id/service_accounts/': {
-                    id: 'new-account',
-                    name: 'Deploys',
-                    is_active: true,
+            get: {
+                '/api/organizations/:organization_id/service_accounts/': ({ request }) => {
+                    const offset = Number(new URL(request.url).searchParams.get('offset') ?? 0)
+                    const account = (id: string, is_active: boolean): Record<string, unknown> => ({
+                        id,
+                        name: id,
+                        is_active,
+                    })
+                    return offset === 0
+                        ? [200, { results: [account('first', true), account('off', false)], next: 'next-page' }]
+                        : [200, { results: [account('second', true)], next: null }]
                 },
             },
         })
         const logic = workloadTrustPoliciesLogic()
         logic.mount()
-        logic.actions.setEditingPolicyId('new')
-        logic.actions.setNewServiceAccountName('Deploys')
 
         await expectLogic(logic, () => {
-            logic.actions.createServiceAccount()
-        })
-            .toDispatchActions(['createServiceAccountSuccess', 'setNewServiceAccountName'])
-            .toMatchValues({ newServiceAccountName: null })
+            logic.actions.loadServiceAccounts()
+        }).toDispatchActions(['loadServiceAccountsSuccess'])
 
-        expect(logic.values.editingPolicy.service_account_id).toEqual('new-account')
-        expect(logic.values.serviceAccounts?.map((account) => account.id)).toContain('new-account')
+        expect(logic.values.serviceAccounts?.map((account) => account.id)).toEqual(['first', 'second'])
     })
 
     const form: WorkloadTrustPolicyFormValues = {

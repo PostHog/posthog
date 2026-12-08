@@ -444,18 +444,28 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
         serviceAccounts: [
             null as ServiceAccountApi[] | null,
             {
-                loadServiceAccounts: async () => {
-                    const page = await serviceAccountsList(values.currentOrganizationId, {
-                        limit: SERVICE_ACCOUNTS_PAGE_SIZE,
-                    })
-                    return page.results.filter((account) => account.is_active)
+                loadServiceAccounts: async (_, breakpoint) => {
+                    const accounts: ServiceAccountApi[] = []
+                    let hasNextPage = true
+                    while (hasNextPage) {
+                        const page = await serviceAccountsList(values.currentOrganizationId, {
+                            limit: SERVICE_ACCOUNTS_PAGE_SIZE,
+                            offset: accounts.length,
+                        })
+                        breakpoint()
+                        accounts.push(...page.results)
+                        hasNextPage = !!page.next && page.results.length > 0
+                    }
+                    return accounts.filter((account) => account.is_active)
                 },
                 createServiceAccount: async () => {
+                    const openedForm = cache.openedForms
                     try {
                         const created = await serviceAccountsCreate(values.currentOrganizationId, {
                             name: (values.newServiceAccountName ?? '').trim(),
                         })
                         cache.createdServiceAccountId = created.id
+                        cache.createdForForm = openedForm
                         posthog.capture('workload trust policy service account created')
                         return [created, ...(values.serviceAccounts ?? [])]
                     } catch (error) {
@@ -515,6 +525,8 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
             defaults: EMPTY_FORM,
             errors: ({ name, subject_name, subject, conditions, scopes }) => ({
                 name: !name ? 'Give the policy a name' : undefined,
+                service_account_id:
+                    values.newServiceAccountName !== null ? 'Create the service account or cancel' : undefined,
                 subject_name: !subject_name ? `${values.claimLabels.subjectName} is required` : undefined,
                 subject: !subject ? `${values.claimLabels.subject} is required` : undefined,
                 conditions: (conditionsFromRows(values.conditionRows, values.editingProvider).conflict ??
@@ -628,6 +640,8 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
             }
         },
         setEditingPolicyId: ({ id }) => {
+            // Counts form openings, so an account created for one form never lands in a later one.
+            cache.openedForms = (cache.openedForms ?? 0) + 1
             if (id === null) {
                 return
             }
@@ -667,8 +681,10 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
             }
         },
         createServiceAccountSuccess: () => {
-            actions.setEditingPolicyValue('service_account_id', cache.createdServiceAccountId)
-            actions.setNewServiceAccountName(null)
+            if (values.editingPolicyId !== null && cache.createdForForm === cache.openedForms) {
+                actions.setEditingPolicyValue('service_account_id', cache.createdServiceAccountId)
+                actions.setNewServiceAccountName(null)
+            }
         },
         lookUpSubjectFailure: () => {
             posthog.capture('workload trust policy subject looked up', { found: false })
