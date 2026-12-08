@@ -45,7 +45,7 @@ class EstimateBudget:
 
     # A pathological filter must not be able to hang the caller.
     max_execution_seconds: int
-    # ONLINE for request paths, since DEFAULT sends API-key callers such as MCP agents offline, where these budgets time out.
+    # ONLINE for the preview, since DEFAULT sends API-key callers such as MCP agents offline, where its budget times out.
     workload: Workload
     # Scanning a slice and extrapolating: a 30-day scan of event-filtered queries reads billions of rows.
     scan_window_days: int
@@ -69,7 +69,7 @@ BATCH_ESTIMATE_BUDGET = EstimateBudget(max_execution_seconds=30, workload=Worklo
 # A save blocks the request, so it gets a tighter clock and fails soft. It still writes the persisted
 # number, so the window stays a whole week.
 SAVE_ESTIMATE_BUDGET = EstimateBudget(
-    max_execution_seconds=10, workload=Workload.ONLINE, scan_window_days=7, sampled_only=True
+    max_execution_seconds=10, workload=Workload.DEFAULT, scan_window_days=7, sampled_only=True
 )
 # The editor's cost preview and Max both re-estimate freely and neither result is persisted, so where
 # sampling is unavailable they take an order-of-magnitude answer from a shorter window.
