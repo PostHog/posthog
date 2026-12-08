@@ -45,12 +45,15 @@ _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # any character RFC 6265 allows. A `'` before a space, punctuation, a field name or the end closes a quoted log string.
 # A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
 _COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|(?:\"[^\"\s;,\\]*+\"|\\\"[^\"\s;,\\]*+\\\")(?=[A-Za-z0-9_.-]*+(?:[;,]|\Z|\s(?!\s*+[:=])))|\\?\"(?=[^\s;,\"'\\]))"
-_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?!(?:(?<=\"')|(?<=[\s=:]\[REDACTED\]'))[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+[ \t]*+:|[\s,;:)\]}]|\Z|[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:\s))*+"
-_QUOTED_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?!(?:(?<=\"')|(?<=[\s=:]\[REDACTED\]'))[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+[ \t]*+:|[\s,;:)\]}]|\Z|[^\s\w;,\"']{1,8}+[A-Za-z][\w.-]{0,47}+:|[A-Za-z][\w.-]{0,47}+:\s))*+"
+_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z|[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:\s))*+"
+_QUOTED_COOKIE_UNQUOTED = (
+    r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z|[^\s\w;,\"']{1,8}+[A-Za-z][\w.-]{0,47}+:|[A-Za-z][\w.-]{0,47}+:\s))*+"
+)
 _COOKIE_REST, _QUOTED_COOKIE_REST = (
     re.compile(rf"(?:(?<==){_COOKIE_QUOTED})?+{u}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{u})*+")
     for u in (_COOKIE_UNQUOTED, _QUOTED_COOKIE_UNQUOTED)
 )
+_QUOTE_FIELD = re.compile(r"(?:\"|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,\"']{0,8}+([A-Za-z][\w.-]{0,47}+)[ \t]*+:")
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
@@ -132,7 +135,7 @@ def _redact_assignments(text: str) -> str:
             )
             quoted = before == "'" and after != "'"
             rest = (_QUOTED_COOKIE_REST if quoted else _COOKIE_REST).match(text, value.end())
-            scanned = rest.end() if rest else value.end()
+            scanned = _credential_after_quote(text, position, rest.end() if rest else value.end())
             pair_start = _open_pair_start(text, position, scanned) if position >= rewound_end else None
             end = scanned if pair_start is None else pair_start
             if end < scanned:
@@ -169,6 +172,15 @@ def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
     if separator < 0:
         return value_start
     return value_start + len(text[value_start:separator].rstrip("; \t"))
+
+
+def _credential_after_quote(text: str, start: int, end: int) -> int:
+    for field in _QUOTE_FIELD.finditer(text, start, min(len(text), end + 128)):
+        if field.start(1) >= end:
+            break
+        if is_credential_name(field[2]):
+            return field.start(1)
+    return end
 
 
 def _starts_credential_field(value: str) -> bool:

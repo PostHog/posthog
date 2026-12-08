@@ -329,10 +329,14 @@ fn assignment(
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
         // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-        let scanned = cookie_pairs_end(
+        let scanned = credential_after_quote(
             text,
-            end,
-            text[..name.start()].ends_with('\'') && !text[name.end()..].starts_with('\''),
+            value_start,
+            cookie_pairs_end(
+                text,
+                end,
+                text[..name.start()].ends_with('\'') && !text[name.end()..].starts_with('\''),
+            ),
         );
         end = if value_start >= *rewound_end {
             open_pair_start(text, value_start, scanned).unwrap_or(scanned)
@@ -457,21 +461,14 @@ fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
     let mut chars = text[from..].char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
         let closes_quote = ch == '\''
-            && ((text[..from + offset].ends_with('"')
-                || text[..from + offset]
-                    .strip_suffix(REDACTED)
-                    .is_some_and(|before| {
-                        before.ends_with(|c: char| c.is_whitespace() || matches!(c, '=' | ':'))
-                    }))
-                && starts_field_name(&text.as_bytes()[from + offset + 1..], 0, true)
-                || chars.peek().is_none_or(|&(_, after)| {
-                    after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
-                })
-                || starts_field_name(
-                    &text.as_bytes()[from + offset + 1..],
-                    if quoted { 1 } else { 9 },
-                    false,
-                ));
+            && (chars.peek().is_none_or(|&(_, after)| {
+                after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
+            }) || field_name(
+                &text.as_bytes()[from + offset + 1..],
+                if quoted { 1 } else { 9 },
+                false,
+            )
+            .is_some());
         if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
             return from + offset;
         }
@@ -479,7 +476,7 @@ fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
     text.len()
 }
 
-fn starts_field_name(rest: &[u8], unspaced_lead: usize, spaced_colon: bool) -> bool {
+fn field_name(rest: &[u8], unspaced_lead: usize, spaced_colon: bool) -> Option<(usize, usize)> {
     let lead = rest
         .iter()
         .take(9)
@@ -491,7 +488,7 @@ fn starts_field_name(rest: &[u8], unspaced_lead: usize, spaced_colon: bool) -> b
         })
         .unwrap_or(9);
     if lead > 8 || !rest.get(lead).is_some_and(u8::is_ascii_alphabetic) {
-        return false;
+        return None;
     }
     let name = rest[lead..]
         .iter()
@@ -507,9 +504,26 @@ fn starts_field_name(rest: &[u8], unspaced_lead: usize, spaced_colon: bool) -> b
         0
     };
     let colon = lead + name + gap;
-    name < 49
+    (name < 49
         && rest.get(colon) == Some(&b':')
-        && (lead >= unspaced_lead || rest.get(colon + 1).is_some_and(u8::is_ascii_whitespace))
+        && (lead >= unspaced_lead || rest.get(colon + 1).is_some_and(u8::is_ascii_whitespace)))
+    .then_some((lead, lead + name))
+}
+
+fn credential_after_quote(text: &str, from: usize, to: usize) -> usize {
+    let bytes = text.as_bytes();
+    (from..to)
+        .find(|&at| {
+            bytes[at] == b'\''
+                && (text[..at].ends_with('"')
+                    || text[..at].strip_suffix(REDACTED).is_some_and(|before| {
+                        before.ends_with(|c: char| c.is_whitespace() || matches!(c, '=' | ':'))
+                    }))
+                && field_name(&bytes[at + 1..], 0, true).is_some_and(|(start, end)| {
+                    is_credential_name(&text[at + 1 + start..at + 1 + end])
+                })
+        })
+        .unwrap_or(to)
 }
 
 // A quote that never closes, as in a cut header, counts as part of the value.

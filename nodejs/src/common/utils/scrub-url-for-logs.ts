@@ -77,8 +77,8 @@ const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
 // any character RFC 6265 allows. A `'` before a space, punctuation, a field name or the end closes a quoted log string.
-const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?!(?:(?<="')|(?<=[\s=:]\[REDACTED\]'))[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}[ \t]*:|[\s,;:)\]}]|$|[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:\s))*`
-const QUOTED_COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?!(?:(?<="')|(?<=[\s=:]\[REDACTED\]'))[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}[ \t]*:|[\s,;:)\]}]|$|[^\s\w;,"']{1,8}[A-Za-z][\w.-]{0,47}:|[A-Za-z][\w.-]{0,47}:\s))*`
+const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:\s))*`
+const QUOTED_COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{1,8}[A-Za-z][\w.-]{0,47}:|[A-Za-z][\w.-]{0,47}:\s))*`
 // A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
 const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")(?=[A-Za-z0-9_.-]*(?:[;,]|$|\s(?!\s*[:=])))|\\?"(?=[^\s;,"'\\]))`
 const cookieRest = (unquoted: string): RegExp =>
@@ -172,6 +172,24 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
     return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
+const QUOTE_FIELD = /(?:"|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,"']{0,8}([A-Za-z][\w.-]{0,47})[ \t]*:/g
+
+const credentialAfterQuote = (text: string, start: number, end: number): number => {
+    const base = Math.max(0, start - 1)
+    const window = text.slice(base, end + 128)
+    QUOTE_FIELD.lastIndex = start - base
+    for (let field = QUOTE_FIELD.exec(window); field; field = QUOTE_FIELD.exec(window)) {
+        const quote = base + field.index + field[0].indexOf("'")
+        if (quote >= end) {
+            break
+        }
+        if (isCredentialName(field[2])) {
+            return quote
+        }
+    }
+    return end
+}
+
 const cookieEnd = (
     text: string,
     valueStart: number,
@@ -182,7 +200,7 @@ const cookieEnd = (
     const rest = quoted ? QUOTED_COOKIE_REST : COOKIE_REST
     rest.lastIndex = from
     rest.test(text)
-    const end = rest.lastIndex
+    const end = credentialAfterQuote(text, valueStart, rest.lastIndex)
     return [(rewind ? openPairStart(text, valueStart, end) : null) ?? end, end]
 }
 
