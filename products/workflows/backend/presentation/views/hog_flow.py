@@ -9269,14 +9269,14 @@ class HogFlowViewSet(
             serializer.is_valid(raise_exception=True)
             actions = self._edit_state().actions
             self._require_replay_vision_caller_access(request, actions)
-            # Scheduling an A/B broadcast starts the experiment of its one send.
-            _refuse_launch_without_experiment_access({"request": request}, self.team, cast(list[dict], actions))
             try:
                 schedule = create_schedule(
                     team_id=self.team_id,
                     hog_flow_id=hog_flow.id,
                     fields=serializer.validated_data,
                     user_id=cast(User, request.user).id,
+                    # Scheduling an A/B broadcast starts the experiment of its one send.
+                    experiment_refusal=_experiment_access_refusal({"request": request}, self.team),
                 )
             except BroadcastLocked:
                 raise SentBroadcastLockedError()
@@ -9323,7 +9323,6 @@ class HogFlowViewSet(
         actions = self._edit_state().actions
         if "variables" in serializer.validated_data:
             self._require_replay_vision_caller_access(request, actions)
-        _refuse_launch_without_experiment_access({"request": request}, self.team, cast(list[dict], actions))
         previous = schedule
         try:
             schedule = update_schedule(
@@ -9332,6 +9331,7 @@ class HogFlowViewSet(
                 schedule_id=schedule.id,
                 fields=serializer.validated_data,
                 user_id=cast(User, request.user).id,
+                experiment_refusal=_experiment_access_refusal({"request": request}, self.team),
             )
         except BroadcastLocked:
             raise SentBroadcastLockedError()

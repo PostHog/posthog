@@ -121,7 +121,9 @@ def _is_ab_test_broadcast(hog_flow: HogFlow) -> bool:
     )
 
 
-def _schedule_ab_test(hog_flow: HogFlow, rrule: str, user_id: int, current: dict | None) -> dict | None:
+def _schedule_ab_test(
+    hog_flow: HogFlow, rrule: str, user_id: int, current: dict | None, experiment_refusal: str | None
+) -> dict | None:
     """Each A/B broadcast send needs its own experiment, so only a one-time schedule can carry one."""
     if not _is_ab_test_broadcast(hog_flow):
         return None
@@ -133,6 +135,7 @@ def _schedule_ab_test(hog_flow: HogFlow, rrule: str, user_id: int, current: dict
     ab_test = start_broadcast_ab_test(
         team_id=hog_flow.team_id,
         user_id=user_id,
+        experiment_refusal=experiment_refusal,
         workflow_id=str(hog_flow.id),
         workflow_name=hog_flow.name or "Broadcast",
         actions=hog_flow.actions,
@@ -142,24 +145,40 @@ def _schedule_ab_test(hog_flow: HogFlow, rrule: str, user_id: int, current: dict
     return None if ab_test is None else {**ab_test, "batch_job_id": batch_job_id}
 
 
-def create_schedule(*, team_id: int, hog_flow_id: UUID, fields: Mapping[str, Any], user_id: int) -> WorkflowSchedule:
-    """Raises BroadcastLocked for a broadcast that already sent and has no send still to come."""
+def create_schedule(
+    *,
+    team_id: int,
+    hog_flow_id: UUID,
+    fields: Mapping[str, Any],
+    user_id: int,
+    experiment_refusal: str | None = None,
+) -> WorkflowSchedule:
+    """Raises BroadcastLocked for a broadcast that already sent and has no send still to come.
+    `experiment_refusal` says why the caller may not start an A/B test's experiment."""
     values = {key: value for key, value in fields.items() if key in WRITABLE_SCHEDULE_FIELDS}
     with transaction.atomic():
         hog_flow = _refuse_schedule_on_sent_broadcast(team_id, hog_flow_id)
-        ab_test = _schedule_ab_test(hog_flow, values.get("rrule", ""), user_id, None)
+        ab_test = _schedule_ab_test(hog_flow, values.get("rrule", ""), user_id, None, experiment_refusal)
         schedule = HogFlowSchedule.objects.create(team_id=team_id, hog_flow_id=hog_flow_id, ab_test=ab_test, **values)
     return _to_schedule(schedule)
 
 
 def update_schedule(
-    *, team_id: int, hog_flow_id: UUID, schedule_id: UUID, fields: Mapping[str, Any], user_id: int
+    *,
+    team_id: int,
+    hog_flow_id: UUID,
+    schedule_id: UUID,
+    fields: Mapping[str, Any],
+    user_id: int,
+    experiment_refusal: str | None = None,
 ) -> WorkflowSchedule:
     """Raises BroadcastLocked for a broadcast that already sent and has no send still to come."""
     with transaction.atomic():
         hog_flow = _refuse_schedule_on_sent_broadcast(team_id, hog_flow_id)
         schedule = _get_schedule_row(team_id, hog_flow_id, schedule_id)
-        schedule.ab_test = _schedule_ab_test(hog_flow, fields.get("rrule", schedule.rrule), user_id, schedule.ab_test)
+        schedule.ab_test = _schedule_ab_test(
+            hog_flow, fields.get("rrule", schedule.rrule), user_id, schedule.ab_test, experiment_refusal
+        )
         if any(field in fields for field in ("rrule", "starts_at", "timezone")):
             # Force the scheduler to recalculate the next occurrence on its next poll
             schedule.next_run_at = None
@@ -414,6 +433,9 @@ def process_due_schedules() -> ProcessedSchedules:
                         .exists()
                     )
                     if still_active:
+                        if "ab_test" in batch_job_params:
+                            # Only a dispatch that queued nothing comes back due, so its reserved run is unsent.
+                            HogFlowBatchJob.objects.filter(id=batch_job_params["id"], team_id=schedule.team_id).delete()
                         try:
                             HogFlowBatchJob.objects.create(
                                 **batch_job_params,

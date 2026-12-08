@@ -7,6 +7,8 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from rest_framework.exceptions import ValidationError
+
 from posthog.api.tagged_item import current_tag_names, replace_tags_on_object, set_tags_on_object
 from posthog.models.tag import tagify
 
@@ -30,8 +32,8 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
     exit_condition_that_runs,
 )
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
-from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES
-from products.workflows.backend.services.ab_tests import launch_ab_tests, published_ab_test_configs
+from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES, HogFlowSchedule
+from products.workflows.backend.services.ab_tests import AB_TEST_ACTION_TYPE, launch_ab_tests, published_ab_test_configs
 from products.workflows.backend.services.action_redirects import compute_action_redirects
 from products.workflows.backend.services.batch_jobs import broadcast_is_locked, rate_limit_change_unpaces_batch
 from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
@@ -205,6 +207,7 @@ def _save_live(
         edges=data.get("edges", instance.edges),
         previous=(instance.actions, instance.edges),
     )
+    _refuse_ab_test_change_with_scheduled_send(instance, data.get("actions", instance.actions))
     if "actions" in data:
         data["encrypted_inputs"] = strip_secrets_from_content(
             data, template_cache=template_cache if template_cache is not None else {}
@@ -237,6 +240,24 @@ TRANSACTIONAL_STEP_TYPES: dict[str, str] = {
     HogFlow.OriginProduct.TRANSACTIONAL_EMAILS: "function_email",
     HogFlow.OriginProduct.TRANSACTIONAL_PUSH: "function_push",
 }
+
+
+def _ab_test_configs(actions: object) -> list:
+    return [action.get("config") for action in actions or [] if action.get("type") == AB_TEST_ACTION_TYPE]
+
+
+def _refuse_ab_test_change_with_scheduled_send(instance: HogFlow, actions: object) -> None:
+    # A scheduled A/B send started its experiment from the test as it stood then, and dispatches with it.
+    if _ab_test_configs(actions) == _ab_test_configs(instance.actions):
+        return
+    if (
+        HogFlowSchedule.objects.filter(team_id=instance.team_id, hog_flow_id=instance.id, ab_test__isnull=False)
+        .exclude(status=HogFlowSchedule.Status.COMPLETED)
+        .exists()
+    ):
+        raise ValidationError(
+            {"actions": "Delete the scheduled send before you change its A/B test, then schedule it again."}
+        )
 
 
 def _fallback_click_tracking(live_configs: list[dict[str, Any]]) -> bool | None:
