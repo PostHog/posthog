@@ -70,6 +70,8 @@ class ConnectorGatewayClient:
     def __init__(self, url: str, *, tls_ca_file: str = "") -> None:
         # A `grpc+tls://` URL verifies the router's certificate against the CA in `tls_ca_file`, or against the
         # system roots when it is empty. There is no certificate pinning and no option to skip the check.
+        # The web pods set HTTP(S)_PROXY to the egress proxy, and gRPC honours it by default, but the router is an
+        # in-cluster service that the call must reach directly.
         self.url = url
         self.tls_ca_file = tls_ca_file
         options: dict[str, Any] = {}
@@ -80,6 +82,7 @@ class ConnectorGatewayClient:
             generic_options=[
                 ("grpc.max_send_message_length", MAX_REQUEST_BYTES + _FRAME_MARGIN_BYTES),
                 ("grpc.max_receive_message_length", MAX_RESPONSE_BYTES + _FRAME_MARGIN_BYTES),
+                ("grpc.enable_http_proxy", 0),
             ],
             **options,
         )

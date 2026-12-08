@@ -1,3 +1,4 @@
+import os
 import sys
 import socket
 import tempfile
@@ -19,6 +20,7 @@ from parameterized import parameterized
 from products.warehouse_sources.backend.connector_gateway import client as client_module
 from products.warehouse_sources.backend.connector_gateway.codecs import encode_schemas
 from products.warehouse_sources.backend.connector_gateway.contract import (
+    ACTIONS,
     HEADER_IDEMPOTENT,
     ActionRequest,
     ConnectorAction,
@@ -26,6 +28,7 @@ from products.warehouse_sources.backend.connector_gateway.contract import (
     GatewayErrorKind,
     IntegrationSnapshot,
     ResolvedConfig,
+    TeamContext,
 )
 from products.warehouse_sources.backend.connector_gateway.executor import LocalExecutor, get_executor
 from products.warehouse_sources.backend.connector_gateway.remote_executor import (
@@ -130,6 +133,17 @@ def _flags(*, enabled: bool, mutations: bool) -> Callable[..., bool]:
         return {CONNECTOR_GATEWAY_FLAG: enabled, CONNECTOR_GATEWAY_MUTATIONS_FLAG: mutations}[flag]
 
     return check
+
+
+def _get_schemas_request() -> ActionRequest:
+    return ActionRequest(
+        request_id="proxy-check",
+        action=ConnectorAction.SOURCE_GET_SCHEMAS,
+        team=TeamContext(team_id=7, organization_id="org-1", region="us", managed_warehouse_target=None),
+        config=ResolvedConfig(source_type="Postgres", job_inputs={}, integrations=[], api_version=None),
+        args={},
+        deadline_seconds=ACTIONS[ConnectorAction.SOURCE_GET_SCHEMAS].timeout_seconds,
+    )
 
 
 def _postgres_config() -> Any:
@@ -293,6 +307,25 @@ class TestClientCache(SimpleTestCase):
                 after = client_module.get_client()
 
         assert after is not before
+
+
+class TestClientProxy(SimpleTestCase):
+    def test_the_router_call_ignores_the_egress_proxy_variables(self) -> None:
+        handler: Handler = lambda request, deadline: encode_schemas(_schemas("direct"))
+        proxy_variables = {name: "" for name in os.environ if "proxy" in name.lower()}
+        dead_proxy = f"http://127.0.0.1:{_unused_port()}"
+
+        with (
+            _gateway({ConnectorAction.SOURCE_GET_SCHEMAS: handler}),
+            patch.dict(
+                os.environ,
+                {**proxy_variables, "grpc_proxy": dead_proxy, "https_proxy": dead_proxy, "http_proxy": dead_proxy},
+            ),
+        ):
+            response = client_module.get_client().call(_get_schemas_request())
+
+        assert response.error is None
+        assert response.result == encode_schemas(_schemas("direct"))
 
 
 class TestRemoteExecutor(BaseTest):
