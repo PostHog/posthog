@@ -43,8 +43,10 @@ _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
 # any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
-# A quoted value can hold spaces and Django's octal escapes, as in `"Acme\054 Inc."`.
-_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"|\\\"[^\"\\;,\r\n]*+\\\"|\\?\"(?=[^\s;,\"'\\]))"
+# A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
+_COOKIE_QUOTED = (
+    r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"|\\\"[^\"\\;,\r\n]*+\\\"|\\?\"(?=[^\s;,\"'\\]))"
+)
 _COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z))*+"
 _COOKIE_REST = re.compile(
     rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
