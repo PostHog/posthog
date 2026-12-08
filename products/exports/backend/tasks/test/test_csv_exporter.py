@@ -476,18 +476,19 @@ class TestCSVExporter(APIBaseTest):
                 scopes=["export:write", "query:read"],
                 scoped_teams=[self.team.id],
             ).id
+        export_context = {
+            "source": {
+                "kind": "HogQLQuery",
+                "query": "select 1",
+                "connectionId": str(source.id),
+                "sendRawQuery": True,
+            }
+        }
         exported_asset = ExportedAsset.objects.create(
             team=self.team,
             created_by=self.user,
             export_format=ExportedAsset.ExportFormat.CSV,
-            export_context={
-                "source": {
-                    "kind": "HogQLQuery",
-                    "query": "select 1",
-                    "connectionId": str(source.id),
-                    "sendRawQuery": True,
-                }
-            },
+            export_context=export_context,
             source_authentication=source_authentication,
             source_credential_id=source_credential_id,
         )
@@ -497,7 +498,7 @@ class TestCSVExporter(APIBaseTest):
             tags_context(access_method=None, browser_session=None),
             pytest.raises(ExposedHogQLError, match="browser session"),
         ):
-            list(csv_exporter.get_from_query(exported_asset, 10, exported_asset.export_context))
+            list(csv_exporter.get_from_query(exported_asset, 10, export_context))
 
         mock_execute_hogql_query.assert_not_called()
 
