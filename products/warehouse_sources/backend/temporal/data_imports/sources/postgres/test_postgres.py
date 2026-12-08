@@ -5446,7 +5446,6 @@ class TestCheckKeysetPagePlan:
                 True,
                 2500000,
             ),
-            # A partitioned parent seeks through a merge of each child's key index, already in key order.
             (
                 "Limit  (cost=0.57..72.17 rows=300)\n  ->  Merge Append  (cost=0.57..242.84 rows=2500000)\n"
                 "        Sort Key: sb.id, sb.created_at\n"
@@ -9265,7 +9264,6 @@ class TestGetPrimaryKeys:
         [
             ("PRIMARY KEY (id, created_at)", [], ["id", "created_at"]),
             ("PRIMARY KEY (id, created_at) INCLUDE (note)", [], ["id", "created_at"]),
-            # `ALTER TABLE ONLY` leaves the parent key invalid until each child index is attached.
             ("", ["ALTER TABLE ONLY {t} ADD PRIMARY KEY (created_at, id)"], None),
             (
                 "",

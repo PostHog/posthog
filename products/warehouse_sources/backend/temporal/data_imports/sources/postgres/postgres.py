@@ -2915,8 +2915,7 @@ def _check_keyset_page_plan(cursor: psycopg.Cursor, query: sql.Composed, logger:
     try:
         with client_side_deadline(cursor.connection, EXPLAIN_CLIENT_DEADLINE_SECONDS):
             cursor.execute(sql.SQL("EXPLAIN {}").format(query))
-        # A `Merge Append` over a partitioned parent's key indexes prints a `Sort Key:` line but sorts
-        # nothing, so the key lines are dropped and only plan nodes are matched.
+        # A `Merge Append` over a partitioned parent's key indexes prints a `Sort Key:` line but sorts nothing.
         plan = "\n".join(
             line
             for row in cursor.fetchall()
@@ -3184,10 +3183,8 @@ def resolve_postgres_keyset(
     if not primary_keys:
         return PostgresKeyset(reason="no_primary_key")
     if is_partitioned and parent_primary_key != primary_keys:
-        # A key found only on the children is unique only within each child, so a seek across children
-        # can skip rows. A valid key declared on the parent must hold every partition key column, so
-        # Postgres keeps it unique across all children. The parent seeks only on exactly that key, read
-        # after `primary_keys`, so an INCLUDE column or a key changed between the two reads cannot seek.
+        # A children-only key is unique only within each child, so a seek can skip rows. A valid parent key
+        # holds every partition key column, so Postgres keeps it unique across all children.
         return PostgresKeyset(reason="partitioned_parent")
     if used_id_pk_fallback and not (
         not has_duplicate_primary_keys and all(_column_is_not_null(full_table, key) for key in primary_keys)
@@ -4358,7 +4355,6 @@ def postgres_source(
         # reason stay measurable.
         logger.info(f"Postgres keyset resume unavailable: reason={keyset.reason}")
     if is_partitioned and keyset.columns is not None:
-        # Each page merges every child's key index, so page cost grows with the child count.
         logger.info(f"Partitioned parent reads by keyset seek: child_partitions={len(child_partitions)}")
 
     # Every full load over a seekable key pages by keyset, which lets a drained worker resume rather

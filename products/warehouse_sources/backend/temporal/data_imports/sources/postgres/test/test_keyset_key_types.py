@@ -65,11 +65,8 @@ def test_uuid_key_can_checkpoint_and_text_key_cannot(columns, primary_keys, chec
     "is_partitioned,primary_keys,parent_primary_key,seek_columns",
     [
         (True, ["id", "created_at"], ["id", "created_at"], ["id", "created_at"]),
-        # The key came from the children only, so it is unique only within each child.
         (True, ["id", "created_at"], None, None),
-        # `_get_primary_keys` reads INCLUDE columns too, and `note` is no part of the enforced key.
         (True, ["id", "created_at", "note"], ["id", "created_at"], None),
-        # The parent key changed between the two catalog reads.
         (True, ["id"], ["id", "created_at"], None),
         (False, ["id", "created_at"], None, ["id", "created_at"]),
     ],
