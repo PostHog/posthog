@@ -104,7 +104,7 @@ export function TicketLinkedIssuesPanel({ ticket }: TicketLinkedIssuesPanelProps
                                         <Link
                                             to={reference.url}
                                             target="_blank"
-                                            className="flex-1 min-w-0 truncate text-xs"
+                                            className="ph-no-capture flex-1 min-w-0 truncate text-xs"
                                             title={reference.title || reference.external_id}
                                             data-attr="ticket-linked-issue"
                                             onClick={() => {

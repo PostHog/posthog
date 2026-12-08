@@ -262,7 +262,7 @@ class LinearIntegration:
             if isinstance(node.get("identifier"), str) and isinstance((node.get("state") or {}).get("type"), str)
         }
 
-    def issue_states(self, identifiers: Sequence[str]) -> dict[str, LinearIssueState]:
+    def issue_states(self, identifiers: Sequence[str], *, timeout: float = 10) -> dict[str, LinearIssueState]:
         """The workflow state of each issue, with the name the workspace gave it, keyed by identifier.
 
         An identifier that Linear does not return is absent from the result, for the reasons
@@ -279,7 +279,7 @@ class LinearIntegration:
             }
         }
         """
-        body = self._read(states_query, variables={"filter": {"or": filters}, "first": len(filters)})
+        body = self._read(states_query, variables={"filter": {"or": filters}, "first": len(filters)}, timeout=timeout)
         nodes = common.dot_get(body, "data.issues.nodes")
         if body.get("errors") or not isinstance(nodes, list):
             raise LinearIntegrationError("Failed to read the Linear issue states")
@@ -349,13 +349,13 @@ class LinearIntegration:
         state_type = nodes[0].get("type") if nodes else None
         return state_type if isinstance(state_type, str) else None
 
-    def _read(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    def _read(self, query: str, variables: dict[str, Any], *, timeout: float = 10) -> dict[str, Any]:
         """`query`, but a rate-limited answer raises LinearRateLimitedError with the time until Linear resets."""
         response = requests.post(
             "https://api.linear.app/graphql",
             headers={"Authorization": f"Bearer {self.integration.sensitive_config['access_token']}"},
             json={"query": query, "variables": variables},
-            timeout=10,
+            timeout=timeout,
         )
         body = response.json()
         error_codes = {

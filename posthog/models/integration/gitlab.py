@@ -23,10 +23,11 @@ from .auth_types import effective_auth_type
 
 
 class GitLabIntegrationError(Exception):
-    def __init__(self, message: str, *, transient: bool = False) -> None:
+    def __init__(self, message: str, *, transient: bool = False, status_code: int | None = None) -> None:
         super().__init__(message)
         # A 429 or 5xx from GitLab, which a retry can get past.
         self.transient = transient
+        self.status_code = status_code
 
 
 class GitLabOverwriteNotAllowed(Exception):
@@ -460,7 +461,7 @@ class GitLabIntegration:
 
         return self._issue_results(issues)
 
-    def issue_states(self, issue_iids: Sequence[int]) -> dict[int, GitLabIssueState]:
+    def issue_states(self, issue_iids: Sequence[int], *, timeout: float = 10) -> dict[int, GitLabIssueState]:
         """The state of each issue in the connected project, keyed by iid, read in one request.
 
         An issue that GitLab does not return is absent from the result. Raises GitLabIntegrationError.
@@ -478,9 +479,13 @@ class GitLabIntegration:
             self._access_token(),
             endpoint="/api/v4/projects/{id}/issues",
             params={"iids[]": wanted, "per_page": 100},
+            timeout=timeout,
         )
         if response.status_code != 200:
-            raise GitLabIntegrationError(f"GitLabIntegration: failed to read issue states: {response.text[:300]}")
+            raise GitLabIntegrationError(
+                f"GitLabIntegration: failed to read issue states (HTTP {response.status_code})",
+                status_code=response.status_code,
+            )
         issues = self._json(response)
         states: dict[int, GitLabIssueState] = {}
         for issue in issues if isinstance(issues, list) else []:
@@ -490,7 +495,7 @@ class GitLabIntegration:
                 states[iid] = GitLabIssueState(state=state, merge_requests_count=count if isinstance(count, int) else 0)
         return states
 
-    def issue_closing_merge_requests(self, issue_iid: int) -> list[GitLabClosingMergeRequest]:
+    def issue_closing_merge_requests(self, issue_iid: int, *, timeout: float = 10) -> list[GitLabClosingMergeRequest]:
         """The merge requests that close the issue when they merge. Raises GitLabIntegrationError."""
         hostname = self.integration.config.get("hostname")
         project_id = self.integration.config.get("project_id")
@@ -500,12 +505,14 @@ class GitLabIntegration:
             f"projects/{project_id}/issues/{issue_iid}/closed_by",
             self._access_token(),
             endpoint="/api/v4/projects/{id}/issues/{iid}/closed_by",
+            timeout=timeout,
         )
         if response.status_code == 404:
             return []
         if response.status_code != 200:
             raise GitLabIntegrationError(
-                f"GitLabIntegration: failed to read the merge requests of an issue: {response.text[:300]}"
+                f"GitLabIntegration: failed to read the merge requests of an issue (HTTP {response.status_code})",
+                status_code=response.status_code,
             )
         merge_requests = self._json(response)
         results: list[GitLabClosingMergeRequest] = []

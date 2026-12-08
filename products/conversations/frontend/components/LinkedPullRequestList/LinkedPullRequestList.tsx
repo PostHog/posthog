@@ -15,7 +15,7 @@ export interface LinkedPullRequestListProps {
 /** The pull requests or merge requests that close one linked issue, each with its state. */
 export function LinkedPullRequestList({ provider, pullRequests }: LinkedPullRequestListProps): JSX.Element {
     return (
-        <ul className="flex flex-col gap-1">
+        <ul className="ph-no-capture flex flex-col gap-1">
             {pullRequests.map((pullRequest) => (
                 <li key={pullRequest.url} className="flex items-center gap-2 min-w-0 text-xs">
                     <IconPullRequest className="shrink-0 text-muted-alt" />

@@ -2,6 +2,7 @@
 
 import re
 import time
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any, NoReturn
 
@@ -336,36 +337,49 @@ class JiraIntegration:
         if response.status_code != 204:
             raise ValidationError(f"Failed to close Jira issue {issue_key} (status {response.status_code})")
 
-    def issue_status(self, issue_key: str) -> JiraIssueStatus | None:
-        """The workflow status of an issue. None when Jira has no such issue, or the token cannot read it.
+    def issue_statuses(self, issue_keys: Sequence[str], *, timeout: float = 10) -> dict[str, JiraIssueStatus]:
+        """The workflow status of each issue, keyed by the key that was asked for, read in one request.
 
-        Raises ValidationError when the request fails.
+        A key that Jira does not return is absent from the result: Jira has no such issue, the token cannot
+        read it, or the issue moved to another project and answers under its new key. Raises ValidationError
+        when the request fails.
         """
+        # Jira rejects a bulk fetch of more than 100 issues.
+        wanted = list(dict.fromkeys(issue_keys))[:100]
+        if not wanted:
+            return {}
         cloud_id = self.cloud_id()
         if not cloud_id:
             raise ValidationError("Jira integration missing cloud_id - the integration may not be properly configured")
 
         self._ensure_token_valid()
 
-        response = requests.get(
-            f"https://api.atlassian.com/ex/jira/{cloud_id}/rest/api/3/issue/{issue_key}",
+        response = requests.post(
+            f"https://api.atlassian.com/ex/jira/{cloud_id}/rest/api/3/issue/bulkfetch",
             headers={
                 "Authorization": f"Bearer {self.integration.sensitive_config['access_token']}",
                 "Accept": "application/json",
             },
-            params={"fields": "status"},
-            timeout=10,
+            json={"issueIdsOrKeys": wanted, "fields": ["status"]},
+            timeout=timeout,
         )
-        if response.status_code == 404:
-            return None
         if response.status_code != 200:
-            raise ValidationError(f"Failed to read Jira issue {issue_key} (status {response.status_code})")
-        status = common.dot_get(response.json(), "fields.status")
-        name = status.get("name") if isinstance(status, dict) else None
-        category_key = common.dot_get(status, "statusCategory.key") if isinstance(status, dict) else None
-        if not isinstance(name, str) or not isinstance(category_key, str):
-            return None
-        return JiraIssueStatus(name=name, category_key=category_key)
+            raise ValidationError(f"Failed to read Jira issue statuses (status {response.status_code})")
+        body = response.json()
+        issues = body.get("issues") if isinstance(body, dict) else None
+        # Jira matches a key in any letter case and answers with its own spelling of it.
+        asked_keys = {key.upper(): key for key in wanted}
+        statuses: dict[str, JiraIssueStatus] = {}
+        for issue in issues if isinstance(issues, list) else []:
+            if not isinstance(issue, dict):
+                continue
+            key = asked_keys.get(str(issue.get("key")).upper())
+            status = common.dot_get(issue, "fields.status")
+            name = status.get("name") if isinstance(status, dict) else None
+            category_key = common.dot_get(status, "statusCategory.key") if isinstance(status, dict) else None
+            if key is not None and isinstance(name, str) and isinstance(category_key, str):
+                statuses[key] = JiraIssueStatus(name=name, category_key=category_key)
+        return statuses
 
     def search_issues(self, query: str, *, limit: int = 25) -> list[dict[str, Any]]:
         """Search existing Jira issues for the link-existing flow.

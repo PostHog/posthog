@@ -1,10 +1,13 @@
 """Read the current status of the tracker issues linked to support tickets."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from time import monotonic
 
 from django.core.cache import cache
 
+import requests
 import structlog
+from pydantic import TypeAdapter, ValidationError
 
 from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
@@ -21,14 +24,14 @@ from products.conversations.backend.models.constants import ExternalIssueStatusC
 
 logger = structlog.get_logger(__name__)
 
-# A change to the fields of ExternalIssueStatus must change this prefix, because entries written
-# by the old code would otherwise be read as the new shape until they expire.
 _CACHE_PREFIX = "conversations:external_issue_status:v1"
 # Every open of a ticket reads the statuses, and each read spends tracker quota that other PostHog
 # features share. A short TTL lets a person who reopens a ticket see the same answer without a new call.
 _CACHE_TTL_SECONDS = 60
-# Jira and GitLab need one request per issue here, so a ticket with many links reads only the newest.
-_MAX_JIRA_LOOKUPS = 10
+_READ_BUDGET_SECONDS = 10.0
+# Shorter than the read budget, so a tracker that does not answer leaves time for the others.
+_REQUEST_TIMEOUT_SECONDS = 4.0
+# GitLab needs one request per issue for its merge requests, so a ticket with many links reads only the newest.
 _MAX_GITLAB_MERGE_REQUEST_LOOKUPS = 5
 
 _GITHUB_CLOSED_LABELS = {"not_planned": "Closed as not planned", "duplicate": "Closed as duplicate"}
@@ -63,6 +66,29 @@ class ExternalIssueStatus:
     # The tracker's own name for the status, such as "In review".
     label: str
     pull_requests: tuple[LinkedPullRequest, ...] = ()
+
+
+@frozen
+class _CacheEntry:
+    # None when the tracker answered and has no such issue. Without that record, every read of a
+    # ticket would ask the tracker again for a link to an issue that is gone.
+    status: ExternalIssueStatus | None
+
+
+# Entries are JSON text. The Django cache pickles a typed object, and .agents/security.md keeps those
+# out of the cache, because a read would then build whatever object the stored bytes name.
+_CACHE_ENTRY = TypeAdapter(_CacheEntry)
+
+
+class _ReadBudgetSpent(Exception):
+    pass
+
+
+def _request_timeout(deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise _ReadBudgetSpent
+    return min(_REQUEST_TIMEOUT_SECONDS, remaining)
 
 
 def _pull_request_state(*, merged: bool, closed: bool, draft: bool) -> ExternalPullRequestState:
@@ -145,14 +171,14 @@ def jira_issue_status(status: JiraIssueStatus) -> ExternalIssueStatus:
 
 
 _StatusReader = Callable[
-    [IntegrationRecord, Sequence[TicketExternalReference]],
-    Iterator[tuple[TicketExternalReference, ExternalIssueStatus]],
+    [IntegrationRecord, Sequence[TicketExternalReference], float],
+    Iterator[tuple[TicketExternalReference, ExternalIssueStatus | None]],
 ]
 
 
 def _read_github(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
-) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus]]:
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], deadline: float
+) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus | None]]:
     issues: list[tuple[TicketExternalReference, tuple[str, int]]] = []
     for reference in references:
         repository, number = reference.external_context.get("repository"), reference.external_context.get("number")
@@ -161,69 +187,79 @@ def _read_github(
             issues.append((reference, (repository, number)))
     # A person looks at the ticket while this runs, so the read is not background work.
     github = GitHubIntegration(integration, source="conversations", priority=Priority.NORMAL)
-    states = github.issue_and_pull_request_states([issue for _, issue in issues])
+    states = github.issue_and_pull_request_states([issue for _, issue in issues], timeout=_request_timeout(deadline))
     for reference, issue in issues:
         state = states.get(issue)
         if isinstance(state, GitHubPullRequestState):
             yield reference, github_pull_request_status(state)
-        elif state is not None:
-            yield reference, github_issue_status(state)
+        else:
+            yield reference, github_issue_status(state) if state is not None else None
 
 
 def _read_gitlab(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
-) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus]]:
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], deadline: float
+) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus | None]]:
     issues = [
         (reference, reference.external_context["issue_id"])
         for reference in references
         if isinstance(reference.external_context.get("issue_id"), int)
     ]
     gitlab = GitLabIntegration(integration)
-    states = gitlab.issue_states([issue_iid for _, issue_iid in issues])
+    states = gitlab.issue_states([issue_iid for _, issue_iid in issues], timeout=_request_timeout(deadline))
     lookups_left = _MAX_GITLAB_MERGE_REQUEST_LOOKUPS
     # Newest link first, so the lookups go to the issues most likely to still be in progress.
     for reference, issue_iid in reversed(issues):
         state = states.get(issue_iid)
         if state is None:
+            yield reference, None
             continue
         merge_requests: list[GitLabClosingMergeRequest] = []
         if state.merge_requests_count and lookups_left:
             lookups_left -= 1
             try:
-                merge_requests = gitlab.issue_closing_merge_requests(issue_iid)
-            except GitLabIntegrationError as e:
+                merge_requests = gitlab.issue_closing_merge_requests(issue_iid, timeout=_request_timeout(deadline))
+            except (GitLabIntegrationError, requests.RequestException, _ReadBudgetSpent) as e:
                 # A token that reads issues can lack access to merge requests. The issue status is
                 # still correct, so the read continues without them and stops asking.
-                logger.warning("conversations_gitlab_merge_requests_failed", error=str(e))
+                logger.warning(
+                    "conversations_gitlab_merge_requests_failed",
+                    error_type=type(e).__name__,
+                    status_code=getattr(e, "status_code", None),
+                )
                 lookups_left = 0
         yield reference, gitlab_issue_status(state, merge_requests)
 
 
 def _read_linear(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
-) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus]]:
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], deadline: float
+) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus | None]]:
     issues = [
         (reference, reference.external_context["id"])
         for reference in references
         if isinstance(reference.external_context.get("id"), str)
     ]
-    states = LinearIntegration(integration).issue_states([identifier for _, identifier in issues])
+    states = LinearIntegration(integration).issue_states(
+        [identifier for _, identifier in issues], timeout=_request_timeout(deadline)
+    )
     for reference, identifier in issues:
-        if identifier in states:
-            yield reference, linear_issue_status(states[identifier])
+        state = states.get(identifier)
+        yield reference, linear_issue_status(state) if state is not None else None
 
 
 def _read_jira(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
-) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus]]:
-    jira = JiraIntegration(integration)
-    for reference in references[-_MAX_JIRA_LOOKUPS:]:
-        issue_key = reference.external_context.get("key")
-        if not isinstance(issue_key, str):
-            continue
-        status = jira.issue_status(issue_key)
-        if status is not None:
-            yield reference, jira_issue_status(status)
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], deadline: float
+) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus | None]]:
+    issues = [
+        (reference, reference.external_context["key"])
+        for reference in references
+        if isinstance(reference.external_context.get("key"), str)
+    ]
+    statuses = JiraIntegration(integration).issue_statuses(
+        [issue_key for _, issue_key in issues], timeout=_request_timeout(deadline)
+    )
+    for reference, issue_key in issues:
+        status = statuses.get(issue_key)
+        yield reference, jira_issue_status(status) if status is not None else None
 
 
 _READERS: dict[str, _StatusReader] = {
@@ -238,18 +274,33 @@ def _cache_key(reference_id: str) -> str:
     return f"{_CACHE_PREFIX}:{reference_id}"
 
 
+def _cached_entry(value: object) -> _CacheEntry | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return _CACHE_ENTRY.validate_json(value)
+    except ValidationError:
+        return None
+
+
 def _read_from_tracker(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
-) -> dict[str, ExternalIssueStatus]:
-    statuses: dict[str, ExternalIssueStatus] = {}
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], deadline: float
+) -> dict[str, ExternalIssueStatus | None]:
+    statuses: dict[str, ExternalIssueStatus | None] = {}
     try:
         # The statuses read before a failure are kept, because the reader yields them one by one.
-        for reference, status in _READERS[integration.kind](integration, references):
+        for reference, status in _READERS[integration.kind](integration, references, deadline):
             statuses[str(reference.id)] = status
-    except EgressBudgetExhausted:
+    except (EgressBudgetExhausted, _ReadBudgetSpent):
         pass
     except Exception as e:
-        logger.warning("conversations_external_issue_status_failed", kind=integration.kind, error=str(e))
+        # The message of a tracker error can quote the tracker's answer, which is customer data.
+        logger.warning(
+            "conversations_external_issue_status_failed",
+            kind=integration.kind,
+            error_type=type(e).__name__,
+            status_code=getattr(e, "status_code", None),
+        )
     return statuses
 
 
@@ -261,6 +312,9 @@ def external_issue_statuses(
     `integrations` holds the integrations the caller may read, keyed by integration reference. A link has
     no entry when its integration is not among them, when the tracker has no such issue any more, or when
     the tracker did not answer. A tracker that fails never fails the read of the other trackers.
+
+    The trackers are read in turn and share one time budget. A tracker whose turn comes after the budget
+    is spent is not asked, and its links have no entry until the next read.
     """
     readable: list[tuple[TicketExternalReference, IntegrationRecord]] = []
     for reference in references:
@@ -272,18 +326,22 @@ def external_issue_statuses(
     statuses: dict[str, ExternalIssueStatus] = {}
     missing: dict[str, list[TicketExternalReference]] = {}
     for reference, integration in readable:
-        status = cached.get(_cache_key(str(reference.id)))
-        if isinstance(status, ExternalIssueStatus):
-            statuses[str(reference.id)] = status
-        else:
+        entry = _cached_entry(cached.get(_cache_key(str(reference.id))))
+        if entry is None:
             missing.setdefault(integration.reference, []).append(reference)
+        elif entry.status is not None:
+            statuses[str(reference.id)] = entry.status
 
+    deadline = monotonic() + _READ_BUDGET_SECONDS
     for integration_reference, group in missing.items():
-        fetched = _read_from_tracker(integrations[integration_reference], group)
+        fetched = _read_from_tracker(integrations[integration_reference], group, deadline)
         if fetched:
             cache.set_many(
-                {_cache_key(reference_id): status for reference_id, status in fetched.items()},
+                {
+                    _cache_key(reference_id): _CACHE_ENTRY.dump_json(_CacheEntry(status=status)).decode()
+                    for reference_id, status in fetched.items()
+                },
                 timeout=_CACHE_TTL_SECONDS,
             )
-            statuses.update(fetched)
+            statuses.update({reference_id: status for reference_id, status in fetched.items() if status is not None})
     return statuses

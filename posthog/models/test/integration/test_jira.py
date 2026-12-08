@@ -278,24 +278,21 @@ class TestJiraIntegrationModel:
         assert JiraIntegration(integration).list_assignees("ENG", " ad ") == [Assignee(id="a1", name="Ada")]
         assert mock_get.call_args.kwargs["params"] == {"project": "ENG", "maxResults": "100", "query": "ad"}
 
-    @parameterized.expand(
-        [
-            (
-                "found",
-                200,
-                {"fields": {"status": {"name": "In review", "statusCategory": {"key": "indeterminate"}}}},
-                JiraIssueStatus(name="In review", category_key="indeterminate"),
-            ),
-            ("deleted_or_hidden", 404, {"errorMessages": ["Issue does not exist or you do not have permission"]}, None),
-        ]
-    )
-    @patch("posthog.models.integration.jira.requests.get")
-    def test_issue_status(self, _name, status_code, body, expected, mock_get):
-        mock_get.return_value.status_code = status_code
-        mock_get.return_value.json.return_value = body
+    @patch("posthog.models.integration.jira.requests.post")
+    def test_issue_statuses_reads_all_issues_in_one_request_and_skips_the_ones_jira_does_not_return(self, mock_post):
+        mock_post.return_value.status_code = 200
+        mock_post.return_value.json.return_value = {
+            "issues": [
+                {
+                    "key": "ENG-7",
+                    "fields": {"status": {"name": "In review", "statusCategory": {"key": "indeterminate"}}},
+                }
+            ],
+            "issueErrors": [],
+        }
 
-        status = JiraIntegration(self.integration()).issue_status("ENG-7")
+        statuses = JiraIntegration(self.integration()).issue_statuses(["eng-7", "OPS-12"])
 
-        assert status == expected
-        assert mock_get.call_args.args[0] == "https://api.atlassian.com/ex/jira/cloud-id/rest/api/3/issue/ENG-7"
-        assert mock_get.call_args.kwargs["params"] == {"fields": "status"}
+        assert statuses == {"eng-7": JiraIssueStatus(name="In review", category_key="indeterminate")}
+        assert mock_post.call_args.args[0] == "https://api.atlassian.com/ex/jira/cloud-id/rest/api/3/issue/bulkfetch"
+        assert mock_post.call_args.kwargs["json"] == {"issueIdsOrKeys": ["eng-7", "OPS-12"], "fields": ["status"]}

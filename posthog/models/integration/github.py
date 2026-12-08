@@ -739,7 +739,7 @@ class GitHubIntegration(GitHubIntegrationBase):
         return tuple(pull_requests)
 
     def issue_and_pull_request_states(
-        self, numbers: Sequence[tuple[str, int]]
+        self, numbers: Sequence[tuple[str, int]], *, timeout: float = 10
     ) -> dict[tuple[str, int], GitHubIssueState | GitHubPullRequestState]:
         """The state of each issue or pull request, keyed by (repository, number).
 
@@ -766,25 +766,9 @@ class GitHubIntegration(GitHubIntegrationBase):
             )
         query = f"query IssueStates({', '.join(declarations)}) {{ {' '.join(selections)} }}{_STATE_FRAGMENTS}"
 
-        response = self.api_request(
-            "POST",
-            "/graphql",
-            endpoint="/graphql:issueStates",
-            json_body={"query": query, "variables": variables},
-            # The query only reads, so a repeat after a transient failure is safe.
-            retry_transient=True,
-        )
-        if response.status_code != 200:
-            raise GitHubIntegrationError(
-                f"GitHubIntegration: failed to read issue states: {response.text[:300]}",
-                status_code=response.status_code,
-            )
-        body = response.json()
-        data = body.get("data") if isinstance(body, dict) else None
-        # GitHub reports a missing number as an error next to a null alias, so errors alone do not fail
-        # the read. An answer without data means the whole query was refused.
-        if not isinstance(data, dict):
-            raise GitHubIntegrationError("GitHubIntegration: failed to read issue states: the answer has no data")
+        # GitHub reports a missing number as an error next to a null alias. _gh_graphql returns the data
+        # of such an answer, and it repeats the query when the answer holds only transient errors.
+        data = self._gh_graphql(query, variables, endpoint="/graphql:issueStates", timeout=timeout)
 
         states: dict[tuple[str, int], GitHubIssueState | GitHubPullRequestState] = {}
         for index, key in enumerate(wanted):

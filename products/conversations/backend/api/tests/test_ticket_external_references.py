@@ -1,8 +1,12 @@
+import json
 from typing import Any
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
+
+import requests
 from parameterized import parameterized
 
 from posthog.models.github_integration_base import GitHubIntegrationBase
@@ -214,7 +218,7 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
 
     def test_statuses_read_every_github_link_in_one_request_and_reuse_the_answer(self) -> None:
         open_issue = self._link({"repository": "web", "number": 42}).json()
-        self._link({"repository": "web", "number": 43})
+        missing_issue = self._link({"repository": "web", "number": 43}).json()
         pull_request = self._link({"repository": "web", "number": 44, "resource_type": "pull_request"}).json()
         assert pull_request["url"] == "https://github.com/acme/web/pull/44"
         sent_to_github: list[dict[str, Any]] = []
@@ -292,8 +296,8 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
             },
         ]
         assert second.json() == first.json()
-        # The second read asks GitHub only for the issue that had no answer to reuse.
-        assert [(request["method"], request["path"]) for request in sent_to_github] == [("POST", "/graphql")] * 2
+        # The second read reuses every answer, including the answer that GitHub has no issue 43.
+        assert [(request["method"], request["path"]) for request in sent_to_github] == [("POST", "/graphql")]
         assert sent_to_github[0]["variables"] == {
             "owner": "acme",
             "r0": "web",
@@ -303,7 +307,26 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
             "r2": "web",
             "n2": 44,
         }
-        assert sent_to_github[1]["variables"] == {"owner": "acme", "r0": "web", "n0": 43}
+        cached_miss = cache.get(f"conversations:external_issue_status:v1:{missing_issue['id']}")
+        assert json.loads(cached_miss) == {"status": None}
+
+    def test_statuses_repeat_a_github_read_that_answers_with_a_transient_graphql_error(self) -> None:
+        issue = self._link({"repository": "web", "number": 42}).json()
+        answers: list[dict[str, Any]] = [
+            {"data": None, "errors": [{"type": "SERVICE_UNAVAILABLE", "message": "Try again later"}]},
+            {"data": {"i0": {"issueOrPullRequest": {"__typename": "Issue", "state": "CLOSED", "stateReason": None}}}},
+        ]
+
+        def fake_github(_self: GitHubIntegrationBase, method: str, path: str, **kwargs: Any) -> MagicMock:
+            answer = answers.pop(0)
+            return MagicMock(status_code=200, json=lambda: answer)
+
+        with patch.object(GitHubIntegrationBase, "api_request", fake_github):
+            response = self.client.get(f"{self._url()}statuses/")
+
+        assert response.json() == [
+            {"reference_id": issue["id"], "category": "done", "label": "Closed", "pull_requests": []}
+        ]
 
     @patch(
         "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
@@ -331,8 +354,16 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         assert response.json() == []
         assert sent_to_github == []
 
+    @parameterized.expand(
+        [
+            ("forbidden", None),
+            ("no_answer_in_time", requests.ConnectTimeout("GitLab did not answer")),
+        ]
+    )
     @patch("posthog.models.integration.gitlab.is_url_allowed", return_value=(True, None))
-    def test_statuses_survive_a_failing_tracker_and_unreadable_merge_requests(self, _is_url_allowed: MagicMock) -> None:
+    def test_statuses_survive_a_failing_tracker_and_unreadable_merge_requests(
+        self, _name: str, merge_requests_error: Exception | None, _is_url_allowed: MagicMock
+    ) -> None:
         gitlab = Integration.objects.create(
             team=self.team,
             kind="gitlab",
@@ -345,6 +376,8 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
 
         def fake_gitlab(method: str, hostname: str, path: str, access_token: str, **kwargs: Any) -> MagicMock:
             if path.endswith("/closed_by"):
+                if merge_requests_error is not None:
+                    raise merge_requests_error
                 return MagicMock(status_code=403, text="insufficient_scope")
             return MagicMock(status_code=200, json=lambda: [{"iid": 7, "state": "closed", "merge_requests_count": 2}])
 
@@ -358,3 +391,44 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         assert response.json() == [
             {"reference_id": gitlab_issue["id"], "category": "done", "label": "Closed", "pull_requests": []}
         ]
+
+    @patch("posthog.models.integration.gitlab.is_url_allowed", return_value=(True, None))
+    def test_statuses_stop_asking_trackers_when_the_read_runs_out_of_time(self, _is_url_allowed: MagicMock) -> None:
+        gitlab = Integration.objects.create(
+            team=self.team,
+            kind="gitlab",
+            integration_id="gitlab-1",
+            config={"hostname": "https://gitlab.com", "project_id": 1, "path_with_namespace": "acme/app"},
+            sensitive_config={"access_token": "token"},
+        )
+        github_issue = self._link({"repository": "web", "number": 42}).json()
+        gitlab_issue = self._link({"issue_id": 7}, integration_id=gitlab.id).json()
+        clock = [1000.0]
+        allowed_seconds: list[tuple[str, float]] = []
+
+        def fake_github(_self: GitHubIntegrationBase, method: str, path: str, **kwargs: Any) -> MagicMock:
+            allowed_seconds.append(("github", kwargs["timeout"]))
+            clock[0] += 7
+            answer = {"data": {"i0": {"issueOrPullRequest": {"__typename": "Issue", "state": "OPEN"}}}}
+            return MagicMock(status_code=200, json=lambda: answer)
+
+        def fake_gitlab(method: str, hostname: str, path: str, access_token: str, **kwargs: Any) -> MagicMock:
+            allowed_seconds.append((path.rsplit("/", 1)[-1], kwargs["timeout"]))
+            clock[0] += 4
+            return MagicMock(status_code=200, json=lambda: [{"iid": 7, "state": "closed", "merge_requests_count": 2}])
+
+        with (
+            patch(
+                "products.conversations.backend.services.external_issue_status.monotonic",
+                side_effect=lambda: clock[0],
+            ),
+            patch.object(GitHubIntegrationBase, "api_request", fake_github),
+            patch.object(GitLabIntegration, "_request", side_effect=fake_gitlab),
+        ):
+            response = self.client.get(f"{self._url()}statuses/")
+
+        assert response.json() == [
+            {"reference_id": github_issue["id"], "category": "open", "label": "Open", "pull_requests": []},
+            {"reference_id": gitlab_issue["id"], "category": "done", "label": "Closed", "pull_requests": []},
+        ]
+        assert allowed_seconds == [("github", 4.0), ("issues", 3.0)]
