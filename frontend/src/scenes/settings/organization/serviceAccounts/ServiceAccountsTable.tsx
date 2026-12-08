@@ -13,12 +13,14 @@ import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 
 import { CreateServiceAccountModal } from './CreateServiceAccountModal'
 import { QuillServiceAccountsTable } from './QuillServiceAccountsTable'
+import { RenameServiceAccountModal } from './RenameServiceAccountModal'
 import { ServiceAccountsLogicProps, serviceAccountsLogic } from './serviceAccountsLogic'
+import { accountStatusAction, confirmAccountStatusChange } from './serviceAccountStatus'
 
 export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Element {
     const logic = serviceAccountsLogic(props)
     const { accounts, filteredAccounts, accountsLoading, loadFailed, search } = useValues(logic)
-    const { loadAccounts, setSearch, setCreating } = useActions(logic)
+    const { loadAccounts, setSearch, setCreating, startRename } = useActions(logic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     if (todayRailNav) {
@@ -94,9 +96,25 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                                     placement="bottom-end"
                                     items={[
                                         {
-                                            label: 'Manage service account',
+                                            label: 'Manage credentials',
                                             to: urls.serviceAccount(account.id),
                                             'data-attr': 'service-account-manage',
+                                        },
+                                        {
+                                            label: 'Rename',
+                                            'data-attr': 'service-account-rename',
+                                            onClick: () => startRename(account),
+                                        },
+                                        {
+                                            label: accountStatusAction(account),
+                                            'data-attr': account.is_active
+                                                ? 'service-account-disable'
+                                                : 'service-account-enable',
+                                            status: account.is_active ? 'danger' : undefined,
+                                            onClick: () =>
+                                                confirmAccountStatusChange(props.organizationId, account, () =>
+                                                    loadAccounts()
+                                                ),
                                         },
                                     ]}
                                 >
@@ -114,6 +132,7 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                 />
             )}
             <CreateServiceAccountModal {...props} />
+            <RenameServiceAccountModal {...props} />
         </div>
     )
 }

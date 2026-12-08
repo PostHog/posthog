@@ -12,6 +12,7 @@ export interface VMState {
     bytecode?: any[]
     /** Stack of the VM */
     stack: any[]
+    stackLength?: number
     /** Values hoisted from the stack */
     upvalues: HogUpValue[]
     /** Call stack of the VM */
