@@ -19,7 +19,7 @@ from posthog.models import User
 from posthog.models.scoping.manager import resolve_effective_team_id
 
 from products.authorization.backend.facade.contracts import Subject
-from products.warehouse_sources.backend.facade.catalog_hints import SourceTable, listed_source_tables
+from products.warehouse_sources.backend.facade.catalog_hints import SourceTable, TooManyTables, listed_source_tables
 
 from ..facade.enums import JoinCandidateOrigin, JoinCandidateStatus, JoinCandidateTargetKind
 from ..models import JoinCandidate
@@ -214,7 +214,10 @@ def save_join_candidates(
     for candidate in candidates:
         if candidate.target_kind == JoinCandidateTargetKind.TABLE and candidate.target_source_id is not None:
             names[candidate.target_source_id].add(candidate.target_table_name)
-    tables = listed_source_tables(team_id, names, subject=subject)
+    try:
+        tables = listed_source_tables(team_id, names, subject=subject)
+    except TooManyTables as error:
+        raise TooManyJoinCandidates(str(error)) from error
     if source_id not in tables:
         raise SourceNotFound()
     resolved = _resolve_batch(candidates, source_id, tables)
