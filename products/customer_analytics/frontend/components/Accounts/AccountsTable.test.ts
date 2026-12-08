@@ -32,24 +32,23 @@ describe('getAccountsTableSearchEmptyState', () => {
         values: [],
     }
 
-    it.each<[string, AccountsTableQuery]>([
-        ['the default search', searchQuery],
-        [
-            'a churned-at is not set filter',
-            {
-                ...searchQuery,
-                filters: [
-                    ...searchQuery.filters,
-                    { ...churnedFilter, operator: AccountsTableAccountFieldOperator.IsNotSet },
-                ],
-            },
-        ],
-    ])('offers the churn filter for %s', (_, query) => {
-        expect(getAccountsTableSearchEmptyState(query)).toEqual({
+    it('offers the churn filter for the default search', () => {
+        expect(getAccountsTableSearchEmptyState(searchQuery)).toEqual({
             emptyStateHeading: 'No accounts match your search with these filters',
             emptyStateDetail:
                 'Churned accounts are hidden by default. To search them, add the “Churned at” filter and choose “is set”.',
         })
+    })
+
+    const churnExclusion = { ...churnedFilter, operator: AccountsTableAccountFieldOperator.IsNotSet }
+
+    it.each<[string, AccountsTableQuery]>([
+        ['a global filter', { ...searchQuery, filters: [...searchQuery.filters, churnExclusion] }],
+        ['a filter group', { ...searchQuery, filterGroups: [[churnExclusion]] }],
+    ])('suggests changing the existing churn exclusion in %s', (_, query) => {
+        expect(getAccountsTableSearchEmptyState(query)?.emptyStateDetail).toBe(
+            'Change the “Churned at” filter to “is set” to search churned accounts.'
+        )
     })
 
     it.each<[string, AccountsTableQuery]>([

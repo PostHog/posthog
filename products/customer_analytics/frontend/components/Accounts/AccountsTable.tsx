@@ -907,20 +907,32 @@ export function getAccountsTableSearchEmptyState(query: AccountsTableQuery | nul
         return null
     }
 
-    const hasLifecycleInclusionFilter = [...query.filters, ...(query.filterGroups ?? []).flat()].some(
+    const accountFieldFilters = [...query.filters, ...(query.filterGroups ?? []).flat()].filter(
+        (filter) => filter.kind === 'account_field'
+    )
+    const hasLifecycleInclusionFilter = accountFieldFilters.some(
         (filter) =>
-            filter.kind === 'account_field' &&
             (filter.field === AccountsTableAccountField.ChurnedAt ||
                 filter.field === AccountsTableAccountField.IgnoredAt) &&
             filter.operator !== AccountsTableAccountFieldOperator.IsNotSet
     )
+    const hasChurnExclusion = accountFieldFilters.some(
+        (filter) =>
+            filter.field === AccountsTableAccountField.ChurnedAt &&
+            filter.operator === AccountsTableAccountFieldOperator.IsNotSet
+    )
+
+    let emptyStateDetail =
+        'Churned accounts are hidden by default. To search them, add the “Churned at” filter and choose “is set”.'
+    if (query.includeChurned || hasLifecycleInclusionFilter) {
+        emptyStateDetail = 'Try a different search or adjust your filters.'
+    } else if (hasChurnExclusion) {
+        emptyStateDetail = 'Change the “Churned at” filter to “is set” to search churned accounts.'
+    }
 
     return {
         emptyStateHeading: 'No accounts match your search with these filters',
-        emptyStateDetail:
-            query.includeChurned || hasLifecycleInclusionFilter
-                ? 'Try a different search or adjust your filters.'
-                : 'Churned accounts are hidden by default. To search them, add the “Churned at” filter and choose “is set”.',
+        emptyStateDetail,
     }
 }
 
