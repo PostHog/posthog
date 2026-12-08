@@ -492,30 +492,17 @@ class TestScoutSlackDelivery(BaseTest):
             for element in block["elements"]
         } == {"View report"}
 
-    @parameterized.expand(
-        [
-            ("first_post_had_the_invite", 0, False, True),
-            ("first_post_had_none", 1, False, False),
-            # Rows written before the flag existed came from posts that all carried the invite.
-            ("row_written_before_the_flag", 1, True, True),
-        ]
-    )
-    def test_report_updated_in_place_keeps_the_invite_it_was_first_posted_with(
-        self, _name: str, report_index: int, clear_stored_flag: bool, expect_invite: bool
-    ) -> None:
+    def test_report_updated_in_place_drops_the_invite_its_first_post_had(self) -> None:
         emission = self._make_emission()
-        reports = [
-            SignalReport.objects.create(
-                team=self.team, status=SignalReport.Status.READY, title=f"Report {index}", summary="First draft."
-            )
-            for index in range(2)
-        ]
+        report = SignalReport.objects.create(
+            team=self.team, status=SignalReport.Status.READY, title="Report", summary="First draft."
+        )
         integration = Integration.objects.create(
             team=self.team, kind=Integration.IntegrationKind.SLACK, integration_id="T_SCOUTS"
         )
         fake_client = self._counting_slack_client()
 
-        def deliver(report: SignalReport) -> None:
+        def deliver() -> None:
             deliver_scout_slack_output.run(
                 self.team.id,
                 "report",
@@ -528,23 +515,18 @@ class TestScoutSlackDelivery(BaseTest):
 
         with patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack_integration:
             slack_integration.return_value.client = fake_client
-            for report in reports:
-                deliver(report)
-            if clear_stored_flag:
-                SignalReportSlackThread.objects.for_team(self.team.id).filter(report=reports[report_index]).update(
-                    has_reply_invite=None
-                )
-            # A lapsed invite window must not change a message that is already in the channel.
+            deliver()
+            # A lapsed invite window must not put the invite on a message that is already in the channel.
             get_client().flushdb()
-            edited = reports[report_index]
-            edited.summary = "Edited draft."
-            edited.save()
-            deliver(edited)
+            report.summary = "Edited draft."
+            report.save()
+            deliver()
 
-        assert fake_client.chat_postMessage.call_count == 2
+        assert fake_client.chat_postMessage.call_count == 1
+        assert self._has_reply_invite(fake_client.chat_postMessage.call_args.kwargs["blocks"])
         update = fake_client.chat_update.call_args.kwargs
         assert "Edited draft." in update["blocks"][2]["text"]
-        assert self._has_reply_invite(update["blocks"]) is expect_invite
+        assert not self._has_reply_invite(update["blocks"])
 
     def test_note_only_edit_delivers_the_note_instead_of_the_report(self) -> None:
         # Without the edit_note branch a note-only edit re-posts the full report message, which is
