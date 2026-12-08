@@ -39,6 +39,8 @@ const initResult = posthog.init(
         capture_heatmaps: false,
         capture_dead_clicks: false,
         capture_performance: false,
+        // The page URL can still hold the toolbar's OAuth callback fragment, which carries an authorization code.
+        disable_capture_url_hashes: true,
         // The logs extension wraps the global console when remote config enables console capture,
         // and a local config cannot turn that off. Leave it out so the host page's console stays its own.
         __extensionClasses: { logs: undefined },
