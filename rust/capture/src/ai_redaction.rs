@@ -224,7 +224,7 @@ fn redact_matches(raw: &str, mut replace: impl FnMut(usize, usize)) {
         }
         return;
     }
-    let decoded: Vec<_> = ascii_units(raw).map(|(_, b)| b).collect();
+    let decoded = decode_ascii_escapes(raw);
     let mut offsets = ascii_units(raw).enumerate().peekable();
     let mut raw_offset = |at| {
         while offsets.next_if(|(i, _)| *i < at).is_some() {}
@@ -235,8 +235,34 @@ fn redact_matches(raw: &str, mut replace: impl FnMut(usize, usize)) {
     }
 }
 
+fn decode_ascii_escapes(mut raw: &str) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(raw.len());
+    while let Some((plain, escape)) = raw.split_once('\\') {
+        decoded.extend_from_slice(plain.as_bytes());
+        let Some((width, byte)) = ascii_escape(escape) else {
+            return decoded;
+        };
+        decoded.push(byte);
+        raw = &escape[width..];
+    }
+    decoded.extend_from_slice(raw.as_bytes());
+    decoded
+}
+
 // The detectors use only ASCII. Other escapes delimit credentials, including lone
 // UTF-16 surrogates that are valid in raw event properties but cannot form a Rust str.
+fn ascii_escape(after_backslash: &str) -> Option<(usize, u8)> {
+    Some(match after_backslash.as_bytes().first()? {
+        b'u' => (
+            5,
+            u8::from_str_radix(after_backslash.get(1..5)?, 16).unwrap_or(0),
+        ),
+        b'/' => (1, b'/'),
+        b't' => (1, b'\t'),
+        _ => (1, 0),
+    })
+}
+
 fn ascii_units(raw: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
     let bytes = raw.as_bytes();
     let mut pos = 0;
@@ -245,18 +271,9 @@ fn ascii_units(raw: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
         let mut byte = *bytes.get(pos)?;
         pos += 1;
         if byte == b'\\' {
-            byte = *bytes.get(pos)?;
-            pos += 1;
-            byte = match byte {
-                b'u' => {
-                    let hex = raw.get(pos..pos + 4)?;
-                    pos += 4;
-                    u8::from_str_radix(hex, 16).unwrap_or(0)
-                }
-                b'/' => b'/',
-                b't' => b'\t',
-                _ => 0,
-            };
+            let (width, decoded) = ascii_escape(&raw[pos..])?;
+            pos += width;
+            byte = decoded;
         }
         Some((start, byte))
     })
@@ -327,6 +344,14 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn preserves_text_and_escapes_around_multiple_matches() {
+        let fixture = r#"{"properties":{"$ai_output":"\tété \"red\" TOKEN\nTOKEN\/雪\t"}}"#;
+        let mut data = fixture.replace("TOKEN", &format!("gsk_{}", "EXAMPLE".repeat(4)));
+        redact_event_data("$ai_generation", &mut data);
+        assert_eq!(data, fixture.replace("TOKEN", "[REDACTED]"));
     }
 
     #[test]
