@@ -398,7 +398,8 @@ _SSH_TUNNEL_CONNECTION_FIELDS = ("enabled", "host", "port")
 # repoints the source at a different server, so preserved credentials must not be
 # reused without re-entry (e.g. ServiceNow's `instance_url` could otherwise be swapped
 # to an attacker host that then receives the stored API key / password — VERIA-311).
-_CONNECTION_TARGET_FIELDS = ("host", "instance_url")
+# `port` counts too: a new port on the same host name can be a server the editor runs.
+_CONNECTION_TARGET_FIELDS = ("host", "port", "instance_url")
 
 
 def _coerce_connection_target(value: Any) -> str:

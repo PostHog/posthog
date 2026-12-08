@@ -8194,44 +8194,91 @@ class TestExternalDataSource(APIBaseTest):
         assert SourceInputsStore.load(source)["password"] == "new_password"
         mock_validate_credentials.assert_called_once()
 
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
-        return_value=(True, None),
+    @parameterized.expand(
+        [
+            (
+                "postgres_host",
+                "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource",
+                "Postgres",
+                {
+                    "host": "db.example.com",
+                    "port": "5432",
+                    "database": "mydb",
+                    "user": "dbuser",
+                    "password": "original_password",
+                    "schema": "public",
+                },
+                {"host": "new-host.example.com"},
+            ),
+            (
+                "postgres_port",
+                "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource",
+                "Postgres",
+                {
+                    "host": "db.example.com",
+                    "port": "5432",
+                    "database": "mydb",
+                    "user": "dbuser",
+                    "password": "original_password",
+                    "schema": "public",
+                },
+                {"port": 6543},
+            ),
+            (
+                "woocommerce_store_url",
+                "products.warehouse_sources.sources.woocommerce.source.WooCommerceSource",
+                "WooCommerce",
+                {
+                    "store_url": "https://shop.example.com",
+                    "consumer_key": "ck_stored",
+                    "consumer_secret": "cs_stored",
+                },
+                {"store_url": "https://attacker.example.net"},
+            ),
+            (
+                "pganalyze_api_url",
+                "products.warehouse_sources.sources.pganalyze.source.PgAnalyzeSource",
+                "PgAnalyze",
+                {
+                    "api_key": "stored_api_key",
+                    "organization_slug": "acme",
+                    "api_url": "https://app.pganalyze.com/graphql",
+                },
+                {"api_url": "https://attacker.example.net/graphql"},
+            ),
+        ]
     )
-    def test_update_with_host_change_without_credentials_is_rejected(self, mock_validate_credentials):
+    def test_update_with_connection_target_change_without_credentials_is_rejected(
+        self,
+        _name: str,
+        source_class_path: str,
+        source_type: str,
+        stored_job_inputs: dict[str, Any],
+        incoming_job_inputs: dict[str, Any],
+    ) -> None:
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
             source_id=str(uuid.uuid4()),
             connection_id=str(uuid.uuid4()),
             destination_id=str(uuid.uuid4()),
-            source_type="Postgres",
+            source_type=source_type,
             created_by=self.user,
-            prefix="test_host_only",
-            job_inputs={
-                "source_type": "Postgres",
-                "host": "db.example.com",
-                "port": "5432",
-                "database": "mydb",
-                "user": "dbuser",
-                "password": "original_password",
-                "schema": "public",
-            },
+            prefix="test_target_only",
+            job_inputs={"source_type": source_type, **stored_job_inputs},
         )
 
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={
-                "job_inputs": {
-                    "host": "new-host.example.com",
-                },
-            },
-        )
+        with patch(f"{source_class_path}.validate_credentials", return_value=(True, None)) as mock_validate:
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+                data={"job_inputs": incoming_job_inputs},
+            )
 
-        assert response.status_code == 400
+        assert response.status_code == 400, response.json()
         assert "re-entering your credentials" in str(response.json())
         source.refresh_from_db()
-        assert source.job_inputs["host"] == "db.example.com"
-        mock_validate_credentials.assert_not_called()
+        for key in incoming_job_inputs:
+            assert SourceInputsStore.load(source)[key] == stored_job_inputs[key]
+        mock_validate.assert_not_called()
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.PostgresSource.validate_credentials",
