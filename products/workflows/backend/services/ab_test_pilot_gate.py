@@ -18,8 +18,8 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
-from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
-from products.workflows.backend.services.audience_v2 import get_person_audience_count_v2
+from products.workflows.backend.services.batch_audience import EMAIL_DEDUPE_KEY
+from products.workflows.backend.services.blast_radius import get_audience_size
 
 PILOT_MIN_OUTCOMES_PER_ARM: Final = 100
 _RECENT_DAYS: Final = 30
@@ -28,48 +28,64 @@ _RECENT_DAYS: Final = 30
 def pilot_expected_outcomes(
     team: Team, *, audience_filters: dict, series: dict[str, Any], per_send: bool, deadline_hours: int, user: User
 ) -> int:
-    """One 10% arm's size times the share of recent broadcast recipients who reached the outcome within the deadline.
-    `per_send` counts only outcomes of the same broadcast, as a link click is."""
-    arm_size = get_person_audience_count_v2(team, audience_filters, user=user).affected // 10
-    return int(arm_size * _recent_broadcast_rate(team, series, per_send, deadline_hours))
+    """One 10% arm of the send's audience, after its email dedupe and cap, times the share of recent broadcast sends
+    whose recipient reached the outcome within the deadline. `per_send` counts only outcomes of the same broadcast,
+    as a link click is."""
+    size = get_audience_size(
+        team_id=team.id,
+        filters=audience_filters,
+        group_type_index=None,
+        dedupe_key=EMAIL_DEDUPE_KEY,
+        sends_email=True,
+        user=user,
+    )
+    arm_size = min(size.affected, size.limit) // 10
+    sent, hits = _recent_broadcast_outcomes(team, series, per_send, deadline_hours)
+    return arm_size * hits // sent if sent else 0
 
 
-def _recent_broadcast_rate(team: Team, series: dict[str, Any], per_send: bool, deadline_hours: int) -> float:
-    since = timezone.now() - timedelta(days=_RECENT_DAYS)
+def _recent_broadcast_outcomes(
+    team: Team, series: dict[str, Any], per_send: bool, deadline_hours: int
+) -> tuple[int, int]:
+    """Recent broadcast sends whose window has closed, and how many of them reached the outcome in it."""
+    now = timezone.now()
+    since = now - timedelta(days=_RECENT_DAYS)
     broadcast_ids = [
         str(hog_flow_id)
-        for hog_flow_id in HogFlowBatchJob.objects.filter(
-            team_id=team.id, created_at__gte=since, hog_flow__origin_product=HogFlow.OriginProduct.BROADCASTS
-        )
-        .values_list("hog_flow_id", flat=True)
-        .distinct()
+        for hog_flow_id in HogFlow.objects.filter(
+            team_id=team.id, origin_product=HogFlow.OriginProduct.BROADCASTS
+        ).values_list("id", flat=True)
     ]
     if not broadcast_ids:
-        return 0.0
+        return 0, 0
     query = parse_select(
         """
         SELECT count(), countIf(hit) FROM (
-            SELECT s.person_id, s.workflow_id,
+            SELECT s.uuid AS send,
                 max(o.timestamp >= s.sent_at AND o.timestamp <= s.sent_at + toIntervalHour({hours})
                     AND ({any_send} OR o.workflow_id = s.workflow_id)) AS hit
             FROM (
-                SELECT person_id, properties.$workflow_id AS workflow_id, min(timestamp) AS sent_at
+                SELECT uuid, person_id, properties.$workflow_id AS workflow_id, timestamp AS sent_at
                 FROM events
-                WHERE event = '$workflows_email_sent' AND timestamp >= {since} AND properties.$workflow_id IN {ids}
-                GROUP BY person_id, workflow_id
+                WHERE event = '$workflows_email_sent' AND timestamp >= {since} AND timestamp <= {closed}
+                    AND properties.$workflow_id IN {ids}
             ) AS s
             LEFT JOIN (
                 SELECT person_id, properties.$workflow_id AS workflow_id, timestamp
                 FROM events
-                WHERE {outcome} AND timestamp >= {since}
+                WHERE {outcome} AND timestamp >= {since} AND person_id IN (
+                    SELECT person_id FROM events
+                    WHERE event = '$workflows_email_sent' AND timestamp >= {since} AND properties.$workflow_id IN {ids}
+                )
             ) AS o ON s.person_id = o.person_id
-            GROUP BY s.person_id, s.workflow_id
+            GROUP BY send
         )
         """,
         placeholders={
             "hours": ast.Constant(value=deadline_hours),
             "any_send": ast.Constant(value=not per_send),
             "since": ast.Constant(value=since),
+            "closed": ast.Constant(value=now - timedelta(hours=deadline_hours)),
             "ids": ast.Tuple(exprs=[ast.Constant(value=hog_flow_id) for hog_flow_id in broadcast_ids]),
             "outcome": _outcome_expr(team, series),
         },
@@ -77,14 +93,14 @@ def _recent_broadcast_rate(team: Team, series: dict[str, Any], per_send: bool, d
     with tags_context(product=ProductKey.WORKFLOWS, feature=Feature.QUERY):
         # The sender waits on this estimate before the send starts.
         rows = execute_hogql_query(query=query, team=team, workload=Workload.ONLINE).results or []
-    sent, hits = (int(rows[0][0]), int(rows[0][1])) if rows else (0, 0)
-    return hits / sent if sent else 0.0
+    return (int(rows[0][0]), int(rows[0][1])) if rows else (0, 0)
 
 
 def _outcome_expr(team: Team, series: dict[str, Any]) -> ast.Expr:
     matches: list[ast.Expr] = [property_to_expr(series.get("properties") or [], team)]
     if series.get("kind") == "ActionsNode":
-        matches.append(ast.Call(name="matchesAction", args=[ast.Constant(value=series.get("id"))]))
+        # matchesAction reads a string as an action's name, and a goal stores its action's id.
+        matches.append(ast.Call(name="matchesAction", args=[ast.Constant(value=int(series["id"]))]))
     elif series.get("event"):
         matches.append(
             ast.CompareOperation(
