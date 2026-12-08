@@ -3,11 +3,37 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from products.warehouse_sources.backend.facade.connector_gateway import ConnectorAction, GatewayErrorKind
+from products.warehouse_sources.backend.facade.connector_gateway import (
+    AccountKind,
+    ActionArgs,
+    ActionRequest,
+    ActionResult,
+    ConnectionMetadataArgs,
+    ConnectionMetadataResult,
+    ConnectorAction,
+    DescribeSchemaArgs,
+    DescribeSchemaResult,
+    DiscoverSchemasArgs,
+    DiscoverSchemasResult,
+    EndpointPermissionsArgs,
+    EndpointPermissionsResult,
+    ListAccountsArgs,
+    ListAccountsResult,
+    PreviewResourceArgs,
+    PreviewResourceResult,
+    ResolvedConfig,
+    SourceError,
+    SourceErrorCode,
+    TeamContext,
+    TokenRefreshError,
+    TokenRefreshRequired,
+    ValidateArgs,
+    ValidateResult,
+    build_request,
+)
 
 from ..actions import (
     REGISTRY,
@@ -16,44 +42,67 @@ from ..actions import (
 )
 from ..actions.source import SOURCE_ACTIONS
 from ..dispatch import InlineDispatcher
-from .conftest import build_request
 
 DEADLINE = Deadline(expires_at=float("inf"), is_cancelled=lambda: False)
 
+RESULTS: dict[ConnectorAction, ActionResult] = {
+    ConnectorAction.SOURCE_VALIDATE: ValidateResult(valid=True),
+    ConnectorAction.SOURCE_DISCOVER_SCHEMAS: DiscoverSchemasResult(schemas=[]),
+    ConnectorAction.SOURCE_DESCRIBE_SCHEMA: DescribeSchemaResult(source_schema=None),
+    ConnectorAction.SOURCE_GET_ENDPOINT_PERMISSIONS: EndpointPermissionsResult(permissions={}),
+    ConnectorAction.SOURCE_GET_CONNECTION_METADATA: ConnectionMetadataResult(metadata=None),
+    ConnectorAction.SOURCE_LIST_ACCOUNTS: ListAccountsResult(accounts=[]),
+    ConnectorAction.SOURCE_PREVIEW_RESOURCE: PreviewResourceResult(rows=[], row_count=0, columns=[]),
+}
+
+
+ARGS: dict[ConnectorAction, ActionArgs] = {
+    ConnectorAction.SOURCE_VALIDATE: ValidateArgs(),
+    ConnectorAction.SOURCE_DISCOVER_SCHEMAS: DiscoverSchemasArgs(),
+    ConnectorAction.SOURCE_DESCRIBE_SCHEMA: DescribeSchemaArgs(name="orders", schema_metadata={}),
+    ConnectorAction.SOURCE_GET_ENDPOINT_PERMISSIONS: EndpointPermissionsArgs(endpoints=["orders"]),
+    ConnectorAction.SOURCE_GET_CONNECTION_METADATA: ConnectionMetadataArgs(),
+    ConnectorAction.SOURCE_LIST_ACCOUNTS: ListAccountsArgs(kind=AccountKind.OAUTH, integration_id=4),
+    ConnectorAction.SOURCE_PREVIEW_RESOURCE: PreviewResourceArgs(resource_name="users"),
+}
+
+
+def request_of(action: ConnectorAction) -> ActionRequest:
+    return build_request(
+        action=action,
+        args=ARGS[action],
+        request_id="req-1",
+        team=TeamContext(team_id=7, organization_id="org-1", region="us"),
+        config=ResolvedConfig(source_type="Postgres", job_inputs={"host": "db.example.com"}),
+    )
+
 
 @dataclass(frozen=True, kw_only=True)
-class SourceActionFailure:
-    kind: GatewayErrorKind
-    message: str
-    expected: bool
-    exception_type: str | None
-    enum_code: str | None
+class Outcome:
+    """The shape of the product's `SourceActionOutcome`, which loads Django and every source class."""
 
-
-@dataclass(frozen=True, kw_only=True)
-class SourceActionResult:
-    result: Any
-    failure: SourceActionFailure | None
+    result: ActionResult | None
+    error: SourceError | None
 
 
 @pytest.fixture
-def product_outcome(monkeypatch: pytest.MonkeyPatch) -> Callable[[SourceActionResult], None]:
-    """Stands in for the product's `run_source_action`, which loads Django and every source class.
+def product_outcome(monkeypatch: pytest.MonkeyPatch) -> Callable[[Outcome | Exception], None]:
+    """Stands in for the product call. The product's tests run the real one, so this suite imports only the contract."""
 
-    The product's tests run the real one. Here the handler gets a fixed outcome, so this suite imports only
-    the contract, as the CI step that runs it expects.
-    """
+    def install(outcome: Outcome | Exception) -> None:
+        def run(request: object) -> Outcome:
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
 
-    def install(outcome: SourceActionResult) -> None:
-        monkeypatch.setattr(source_handler, "run_source_action", lambda request: outcome)
+        monkeypatch.setattr(source_handler, "run_in_product", run)
 
     return install
 
 
 def test_every_source_action_has_a_handler() -> None:
-    assert SOURCE_ACTIONS == [action for action in ConnectorAction if str(action).startswith("source.")]
+    assert set(SOURCE_ACTIONS) == set(RESULTS)
     assert set(SOURCE_ACTIONS) <= set(REGISTRY.actions())
-    assert len(SOURCE_ACTIONS) == 9
 
 
 def test_the_flight_process_registers_the_handlers_without_loading_django_or_the_sources() -> None:
@@ -77,92 +126,78 @@ def test_the_flight_process_registers_the_handlers_without_loading_django_or_the
 
 @pytest.mark.parametrize("action", SOURCE_ACTIONS)
 def test_a_result_of_the_product_becomes_the_result_of_the_response(
-    product_outcome: Callable[[SourceActionResult], None], action: ConnectorAction
+    product_outcome: Callable[[Outcome | Exception], None], action: ConnectorAction
 ) -> None:
-    product_outcome(SourceActionResult(result={"seen": str(action)}, failure=None))
+    product_outcome(Outcome(result=RESULTS[action], error=None))
 
-    response = InlineDispatcher(REGISTRY).dispatch(build_request(action=action, deadline_seconds=5), DEADLINE)
+    response = InlineDispatcher(REGISTRY).dispatch(request_of(action), DEADLINE)
 
     assert response.ok
-    assert response.result == {"seen": str(action)}
+    assert response.result == RESULTS[action]
 
 
 @pytest.mark.parametrize(
-    ("failure", "retry_safe"),
+    "error",
     [
         pytest.param(
-            SourceActionFailure(
-                kind=GatewayErrorKind.SOURCE_ERROR,
-                message="password authentication failed",
-                expected=True,
-                exception_type="psycopg.OperationalError",
-                enum_code=None,
+            SourceError(
+                code=SourceErrorCode.INVALID_CREDENTIALS,
+                user_message="Could not authenticate with the source. Check the connection credentials.",
+                retryable=False,
+                http_status=400,
+                detail="password authentication failed for user x",
             ),
-            False,
-            id="source_error",
+            id="invalid_credentials",
         ),
         pytest.param(
-            SourceActionFailure(
-                kind=GatewayErrorKind.TOKEN_REFRESH_REQUIRED,
-                message="Integration 5 needs an access token refresh",
-                expected=True,
-                exception_type="TokenRefreshRequired",
-                enum_code=None,
+            SourceError(
+                code=SourceErrorCode.TEMPORARY_HOST_RESOLUTION,
+                user_message="Could not resolve the source host right now. Try again in a moment.",
+                retryable=True,
+                http_status=400,
             ),
-            False,
-            id="token_refresh",
+            id="retryable",
         ),
         pytest.param(
-            SourceActionFailure(
-                kind=GatewayErrorKind.HOST_NOT_ALLOWED,
-                message="host resolves to a private address",
-                expected=True,
-                exception_type="HostNotAllowedError",
-                enum_code="host_not_allowed",
+            SourceError(
+                code=SourceErrorCode.SCHEMA_DISCOVERY_FAILED,
+                user_message="Could not fetch schemas from source.",
+                retryable=True,
+                http_status=400,
+                expected=False,
             ),
-            False,
-            id="host_not_allowed",
+            id="not_expected",
         ),
     ],
 )
-def test_a_failure_of_the_product_becomes_the_error_of_the_response(
-    product_outcome: Callable[[SourceActionResult], None], failure: SourceActionFailure, retry_safe: bool
+def test_a_classified_error_of_the_product_reaches_the_response_as_it_is(
+    product_outcome: Callable[[Outcome | Exception], None], error: SourceError
 ) -> None:
-    product_outcome(SourceActionResult(result=None, failure=failure))
+    product_outcome(Outcome(result=None, error=error))
 
-    response = InlineDispatcher(REGISTRY).dispatch(
-        build_request(action=ConnectorAction.SOURCE_GET_SCHEMAS, deadline_seconds=5), DEADLINE
-    )
+    response = InlineDispatcher(REGISTRY).dispatch(request_of(ConnectorAction.SOURCE_VALIDATE), DEADLINE)
 
-    error: Any = response.error
-    assert not response.ok and error is not None
-    assert (error.kind, error.message, error.expected, error.exception_type, error.enum_code) == (
-        failure.kind,
-        failure.message,
-        failure.expected,
-        failure.exception_type,
-        failure.enum_code,
-    )
-    assert error.retry_safe is retry_safe
+    assert not response.ok
+    assert response.error == error
 
 
-@pytest.mark.parametrize(
-    ("deadline", "runs"),
-    [
-        pytest.param(Deadline(expires_at=0.0, is_cancelled=lambda: False), False, id="expired"),
-        pytest.param(Deadline(expires_at=float("inf"), is_cancelled=lambda: True), False, id="cancelled"),
-        pytest.param(DEADLINE, True, id="open"),
-    ],
-)
-def test_a_call_whose_deadline_has_passed_does_not_start_the_source(
-    product_outcome: Callable[[SourceActionResult], None], deadline: Deadline, runs: bool
+def test_a_refresh_request_of_a_connector_reaches_the_response(
+    product_outcome: Callable[[Outcome | Exception], None],
 ) -> None:
-    product_outcome(SourceActionResult(result={"ran": True}, failure=None))
+    product_outcome(TokenRefreshRequired(5))
 
-    response = InlineDispatcher(REGISTRY).dispatch(
-        build_request(action=ConnectorAction.SOURCE_GET_SCHEMAS, deadline_seconds=5), deadline
-    )
+    response = InlineDispatcher(REGISTRY).dispatch(request_of(ConnectorAction.SOURCE_VALIDATE), DEADLINE)
 
-    assert response.ok is runs
-    if not runs:
-        assert response.error is not None and response.error.kind == GatewayErrorKind.TIMEOUT
+    assert response.error == TokenRefreshError(integration_id=5)
+
+
+def test_an_unclassified_exception_becomes_the_unexpected_code_without_its_text(
+    product_outcome: Callable[[Outcome | Exception], None],
+) -> None:
+    product_outcome(RuntimeError("password=hunter2"))
+
+    response = InlineDispatcher(REGISTRY).dispatch(request_of(ConnectorAction.SOURCE_VALIDATE), DEADLINE)
+
+    assert isinstance(response.error, SourceError)
+    assert response.error.code == SourceErrorCode.UNEXPECTED
+    assert "hunter2" not in response.error.model_dump_json()

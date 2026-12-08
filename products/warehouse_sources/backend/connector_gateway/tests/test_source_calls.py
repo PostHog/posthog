@@ -13,34 +13,31 @@ from botocore.exceptions import ClientError
 from parameterized import parameterized
 
 from posthog.integrations import IntegrationManager
-from posthog.temporal.common.errors import NonReportableError
 
 from products.warehouse_sources.backend.connector_gateway.contract import (
     ActionRequest,
     ConnectorAction,
-    GatewayErrorKind,
     IntegrationSnapshot,
     ManagedWarehouseEndpoint,
     ResolvedConfig,
+    SourceError,
+    SourceErrorCode,
     TeamContext,
     TokenRefreshRequired,
+    ValidateArgs,
+    build_request,
 )
 from products.warehouse_sources.backend.connector_gateway.snapshot_backend import UnsupportedSnapshotOperation
 from products.warehouse_sources.backend.connector_gateway.source_calls import (
     CUSTOM_OAUTH2_UNSUPPORTED_MESSAGE,
     SourceCallFailed,
-    classify_error,
     source_call,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.aws_auth import resolve_aws_credentials
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.gateway_context import (
     current_gateway_context,
 )
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import (
-    HostNotAllowedError,
-    TemporaryHostResolutionError,
-    resolve_safe_host,
-)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import resolve_safe_host
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
@@ -49,6 +46,16 @@ FAKE_SOURCE_TYPE = "GatewayFake"
 TENANT_HOST = "acme.dw.us.postwh.com"
 INGRESS_ADDRESS = "10.1.0.1"
 MANAGED_SETTINGS = {"CLOUD_DEPLOYMENT": "US", "MANAGED_WAREHOUSE_INGRESS_IPS": INGRESS_ADDRESS}
+
+
+class BrokenConfigSource:
+    source_type = "BadConfig"
+
+    def parse_config(self, job_inputs: dict[str, Any]) -> SimpleNamespace:
+        raise ValueError(f"host {job_inputs['host']!r} is not text")
+
+    def get_non_retryable_errors(self) -> dict[str, str | None]:
+        return {}
 
 
 class FakeSource:
@@ -76,23 +83,14 @@ def _request(**overrides: Any) -> ActionRequest:
         "managed_warehouse_target": None,
     }
     team_values.update(overrides.pop("team", {}))
-    return ActionRequest(
+    return build_request(
+        action=ConnectorAction.SOURCE_VALIDATE,
+        args=ValidateArgs(),
         request_id="req-1",
-        action=ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
         team=TeamContext(**team_values),
         config=ResolvedConfig(**config_values),
-        args={},
         deadline_seconds=10,
-        **overrides,
     )
-
-
-def _chained(
-    outer: Exception, *, cause: BaseException | None = None, context: BaseException | None = None
-) -> Exception:
-    outer.__cause__ = cause
-    outer.__context__ = context
-    return outer
 
 
 class TestSourceCall(SimpleTestCase):
@@ -131,19 +129,25 @@ class TestSourceCall(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("unknown_source_type", {"source_type": "NotASource"}, "Unknown source type"),
-            ("config_that_does_not_parse", {"job_inputs": 5}, "argument after ** must be a mapping"),
+            ("unknown_source_type", {"source_type": "NotASource"}, "Unknown source type: NotASource"),
+            (
+                "config_that_does_not_parse",
+                {"job_inputs": {"host": 1}, "source_type": "BadConfig"},
+                "Invalid source config.",
+            ),
         ]
     )
-    def test_a_request_that_cannot_build_its_source_is_a_bad_request(
+    def test_a_request_that_cannot_build_its_source_is_invalid_input(
         self, _name: str, config: dict[str, Any], message: str
     ) -> None:
+        self.enterContext(patch.dict(SourceRegistry._sources, {"BadConfig": BrokenConfigSource()}))
+
         with self.assertRaises(SourceCallFailed) as raised, source_call(_request(config=config)):
             pass
 
-        assert raised.exception.kind == GatewayErrorKind.BAD_REQUEST
-        assert message in raised.exception.message
-        assert raised.exception.exception_type is not None
+        error = raised.exception.error
+        assert (error.code, error.user_message, error.http_status) == (SourceErrorCode.INVALID_INPUT, message, 400)
+        assert error.exception_type is not None
 
     @parameterized.expand(
         [
@@ -164,15 +168,19 @@ class TestSourceCall(SimpleTestCase):
         if refused:
             with self.assertRaises(SourceCallFailed) as raised, source_call(request, guard_custom_oauth2=guard):
                 pass
-            assert raised.exception.kind == GatewayErrorKind.BAD_REQUEST
-            assert raised.exception.message == CUSTOM_OAUTH2_UNSUPPORTED_MESSAGE
+            error = raised.exception.error
+            assert (error.code, error.user_message) == (
+                SourceErrorCode.NOT_SUPPORTED,
+                CUSTOM_OAUTH2_UNSUPPORTED_MESSAGE,
+            )
         else:
             with source_call(request, guard_custom_oauth2=guard) as call:
                 assert call.config.host == "x"
 
     def test_a_call_that_takes_no_config_does_not_parse_one(self) -> None:
         # The account picker runs before the config holds the account id that some sources require.
-        request = _request(config={"job_inputs": 5})
+        self.enterContext(patch.dict(SourceRegistry._sources, {"BadConfig": BrokenConfigSource()}))
+        request = _request(config={"source_type": "BadConfig"})
 
         with source_call(request, parse_config=False) as call:
             assert call.config is None
@@ -220,7 +228,7 @@ class TestSourceCall(SimpleTestCase):
         )
 
         with (
-            self.assertRaises(SourceCallFailed) as raised,
+            self.assertRaises(TokenRefreshRequired) as raised,
             source_call(_request(config={"integrations": [expired]})),
         ):
             try:
@@ -230,16 +238,55 @@ class TestSourceCall(SimpleTestCase):
             if raises:
                 raise ValueError("could not validate the credentials")
 
-        assert raised.exception.kind == GatewayErrorKind.TOKEN_REFRESH_REQUIRED
+        assert raised.exception.integration_id == 11
 
-    def test_an_exception_of_the_source_leaves_the_block_as_a_classified_failure(self) -> None:
-        with self.assertRaises(SourceCallFailed) as raised, source_call(_request()):
-            raise ValueError("password authentication failed for user x")
+    def test_an_exception_that_a_classifier_names_leaves_the_block_as_its_source_error(self) -> None:
+        named = SourceError(
+            code=SourceErrorCode.INVALID_INPUT, user_message="Fix the manifest.", retryable=False, http_status=400
+        )
 
-        assert raised.exception.kind == GatewayErrorKind.SOURCE_ERROR
-        assert raised.exception.exception_type == "builtins.ValueError"
-        assert raised.exception.message == "password authentication failed for user x"
-        assert raised.exception.expected is True
+        with (
+            self.assertRaises(SourceCallFailed) as raised,
+            source_call(_request(), classifier=lambda error, source: named),
+        ):
+            raise ValueError("raw text")
+
+        assert raised.exception.error == named
+
+    def test_an_exception_that_no_rule_names_propagates_for_the_dispatcher(self) -> None:
+        with self.assertRaises(ValueError), source_call(_request(), classifier=lambda error, source: None):
+            raise ValueError("raw text")
+
+    @parameterized.expand(
+        [
+            ("the_dummy_database", ImproperlyConfigured("settings.DATABASES is improperly configured")),
+            ("a_write_to_the_integration_rows", UnsupportedSnapshotOperation("cannot run create on integration rows")),
+        ]
+    )
+    def test_a_call_that_needs_a_store_the_worker_lacks_is_never_classified(self, _name: str, error: Exception) -> None:
+        wrapper = RuntimeError("could not validate")
+        wrapper.__cause__ = error
+
+        with (
+            self.assertRaises(RuntimeError),
+            source_call(_request(), classifier=lambda raised, source: self.fail("classified")),
+        ):
+            raise wrapper
+
+    def test_a_token_refresh_in_the_exception_chain_wins_over_the_classifier(self) -> None:
+        try:
+            raise TokenRefreshRequired(5)
+        except TokenRefreshRequired as refresh:
+            wrapper = RuntimeError("the vendor call failed")
+            wrapper.__cause__ = refresh
+
+        with (
+            self.assertRaises(TokenRefreshRequired) as raised,
+            source_call(_request(), classifier=lambda error, source: None),
+        ):
+            raise wrapper
+
+        assert raised.exception.integration_id == 5
 
     @parameterized.expand(
         [
@@ -349,82 +396,3 @@ class TestAwsRoleInTheWorker(SimpleTestCase):
         assert credentials.access_key == "ASIACUSTOMER"
         customer_call = client.return_value.assume_role.call_args_list[2].kwargs
         assert customer_call["ExternalId"] == "posthog-organization-sent-by-django"
-
-
-class TestClassifyError(SimpleTestCase):
-    def _classify(self, error: Exception) -> SourceCallFailed:
-        return classify_error(error, FakeSource())  # type: ignore[arg-type]
-
-    @parameterized.expand(
-        [
-            ("direct", TokenRefreshRequired(5)),
-            ("as_the_cause", _chained(RuntimeError("wrapper"), cause=TokenRefreshRequired(5))),
-            ("as_the_context", _chained(RuntimeError("wrapper"), context=TokenRefreshRequired(5))),
-            (
-                "two_wrappers_deep",
-                _chained(ValueError("outer"), cause=_chained(OSError("inner"), cause=TokenRefreshRequired(5))),
-            ),
-        ]
-    )
-    def test_a_token_refresh_is_found_through_wrapping_exceptions(self, _name: str, error: Exception) -> None:
-        failure = self._classify(error)
-
-        assert failure.kind == GatewayErrorKind.TOKEN_REFRESH_REQUIRED
-        assert failure.exception_type == (
-            "products.warehouse_sources.backend.connector_gateway.contract.TokenRefreshRequired"
-        )
-        assert failure.message == "Integration 5 needs an access token refresh"
-
-    @parameterized.expand(
-        [
-            ("direct", HostNotAllowedError("host resolves to a private address")),
-            ("wrapped", _chained(RuntimeError("could not connect"), cause=HostNotAllowedError("private address"))),
-        ]
-    )
-    def test_a_rejected_host_is_host_not_allowed(self, _name: str, error: Exception) -> None:
-        failure = self._classify(error)
-
-        assert failure.kind == GatewayErrorKind.HOST_NOT_ALLOWED
-        assert failure.expected is True
-        assert failure.exception_type.endswith(".HostNotAllowedError")  # type: ignore[union-attr]
-
-    def test_a_host_lookup_that_failed_stays_a_source_error_so_that_it_retries(self) -> None:
-        failure = self._classify(TemporaryHostResolutionError("db.example.com"))
-
-        assert failure.kind == GatewayErrorKind.SOURCE_ERROR
-        assert failure.exception_type.endswith(".TemporaryHostResolutionError")  # type: ignore[union-attr]
-
-    @parameterized.expand(
-        [
-            ("orm_on_the_dummy_database", ImproperlyConfigured("settings.DATABASES is improperly configured")),
-            ("snapshot_write", UnsupportedSnapshotOperation("cannot run create on integration rows")),
-        ]
-    )
-    def test_a_call_that_needs_a_database_is_an_internal_error_that_says_so(self, _name: str, error: Exception) -> None:
-        failure = self._classify(error)
-
-        assert failure.kind == GatewayErrorKind.INTERNAL
-        assert failure.expected is False
-        assert "has no database" in failure.message
-        assert str(error) in failure.message
-
-    @parameterized.expand(
-        [
-            ("not_implemented", NotImplementedError("Source does not support listing OAuth accounts"), False),
-            ("matches_the_non_retryable_map", RuntimeError("FATAL: Password Authentication Failed"), True),
-            ("unmatched", RuntimeError("connection reset by peer"), False),
-            ("non_reportable", NonReportableError("customer problem"), True),
-        ]
-    )
-    def test_a_source_error_keeps_its_class_and_text_and_is_expected_only_when_it_is_known(
-        self, _name: str, error: Exception, expected: bool
-    ) -> None:
-        failure = self._classify(error)
-
-        assert failure.kind == GatewayErrorKind.SOURCE_ERROR
-        assert failure.message == str(error)
-        assert failure.expected is expected
-        assert failure.exception_type == f"{type(error).__module__}.{type(error).__qualname__}"
-
-    def test_an_exception_without_text_still_has_a_message(self) -> None:
-        assert self._classify(KeyError()).message == "KeyError"

@@ -88,6 +88,7 @@ So a pod that inherits a shared environment still cannot reach those stores thro
 | --------------------------------------- | ----------------------------------------------------------------------------------- |
 | `worker/server.py`                      | The Flight server and `main()`                                                      |
 | `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ClassifiedSourceError` types |
+| `worker/actions/source.py`              | The handler of the `source.*` actions                                               |
 | `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                                   |
 | `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`                      |
 | `worker/state.py`                       | Readiness, draining and the call slots                                              |
@@ -98,6 +99,48 @@ So a pod that inherits a shared environment still cannot reach those stores thro
 The Flight process stays light: it does not set up Django or import sources.
 `InlineDispatcher` runs handlers in the Flight process, for tests and local runs.
 `main()` uses it with the empty registry until the forkserver dispatcher replaces it.
+
+## Source actions
+
+`worker/actions/source.py` registers one handler for the seven `source.*` actions.
+It calls `run_source_action` in `products/warehouse_sources/backend/connector_gateway/source_actions.py`, which rebuilds the source from the request, runs one method of it and answers with the result model of the action (`contract/actions/source.py`).
+
+| Action                            | Source method                                                                            | Result model                                             |
+| --------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `source.validate`                 | `validate_credentials`, or `validate_credentials_for_access_method` with `access_method` | `ValidateResult` (`valid`, `message`, `unreachable`)     |
+| `source.discover_schemas`         | `get_schemas`                                                                            | `DiscoverSchemasResult`                                  |
+| `source.describe_schema`          | `describe_pinned_schema`                                                                 | `DescribeSchemaResult`                                   |
+| `source.get_endpoint_permissions` | `get_endpoint_permissions`                                                               | `EndpointPermissionsResult`                              |
+| `source.get_connection_metadata`  | `get_connection_metadata`, or none                                                       | `ConnectionMetadataResult` (`metadata` is null for none) |
+| `source.list_accounts`            | `get_oauth_accounts` (`kind=oauth`), `get_credential_accounts` (`kind=credential`)       | `ListAccountsResult`                                     |
+| `source.preview_resource`         | `preview_resource`                                                                       | `PreviewResourceResult`                                  |
+
+The config is `request.config.job_inputs`, parsed with `source.parse_config`, so the web process sends `source.serialize_config(config)`.
+Every call gets its `api_version` from `request.config.api_version`.
+`source.list_accounts` with `kind=oauth` parses no config, and its `integration_id` must be one of `request.config.integrations`.
+`connector_gateway/source_models.py` converts what a source returns to the result models, and back for the web process.
+
+A call runs one source method at a time in each process, because the integration rows and the team facts are process globals.
+A Custom source with OAuth2 secrets or an integration id is refused for `source.validate` and `source.preview_resource`, which need its database row.
+A Custom preview that does not fit in a response comes back with an `error` text.
+GitHub account listing reads the repository cache in the database, so it stays in the web process.
+
+### Errors
+
+The worker classifies a failure, so the web process never matches on driver text (`connector_gateway/classification.py`).
+`user_message` and `http_status` are what the web views show for the same failure today, and the raw exception text is only in `detail`.
+
+| Action                                                                                              | Failure                                                 | Code                                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source.validate`                                                                                   | Any exception                                           | `invalid_credentials`, or `unsupported_credential_character` for a `UnicodeEncodeError`                                                                                                                                                                 |
+| `source.discover_schemas`, `describe_schema`, `get_endpoint_permissions`, `get_connection_metadata` | `NotImplementedError`                                   | `source_unavailable`                                                                                                                                                                                                                                    |
+| The same four                                                                                       | The message of `classify_refresh_schemas_error`         | `connection_timeout`, `connection_failed`, `host_resolution_failed`, `host_unreachable`, `invalid_credentials`, `permission_denied`, `ssl_required`, `ssh_tunnel_failed`, `host_not_allowed`, `temporary_host_resolution`, or `schema_discovery_failed` |
+| `source.list_accounts`                                                                              | `NotImplementedError`, `IntegrationAccountListingError` | `not_supported`, `account_listing_failed`                                                                                                                                                                                                               |
+| `source.preview_resource`                                                                           | `NotImplementedError`, `ValueError`                     | `not_supported`, `invalid_input`                                                                                                                                                                                                                        |
+| Any                                                                                                 | A config that does not parse, an unknown type           | `invalid_input`                                                                                                                                                                                                                                         |
+
+A token refresh that a connector asks for is a `TokenRefreshError`, also when the source catches the exception.
+Any other exception, and any call that needs a store the worker lacks, is `unexpected`.
 
 ## Run it locally
 
