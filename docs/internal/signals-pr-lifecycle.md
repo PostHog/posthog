@@ -352,6 +352,7 @@ The first onboarding entry of a project without GitHub code access captures `$ex
 Pilot activation stores `activation_mode: github_optional` in the existing onboarding draft and completes through the existing activation API. It leaves `autostart_enabled` false regardless of pricing flags. Completed pilot activation also admits the project to scout discovery and dispatch while the flag is enabled, respecting fleet exclusions, withheld skills, permissions, and budgets. Fleet admission uses loaded local flag definitions and retries admission on later ticks when definitions are unavailable. Enabling the flag alone never creates scouts or enables sources. Already-active projects keep their settings.
 
 Quick setup activates an eligible project in pilot mode whether or not GitHub is connected.
+Pilot activation from a child environment requires task editor access to the parent project. Scoped credentials also need `task:write` because activation turns off the parent's automatic implementation.
 The guided steps use pilot mode only while GitHub is not connected.
 Their final step then keeps Connect GitHub as the main action and offers Activate without GitHub as the secondary one.
 Activate without GitHub opens a dialog that shows why Self-driving asks for GitHub access and offers to connect GitHub, and the project activates only after the person confirms there.

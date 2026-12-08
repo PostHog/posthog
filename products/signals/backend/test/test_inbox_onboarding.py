@@ -441,6 +441,38 @@ class TestInboxOnboarding(APIBaseTest):
             assert not config.onboarding.get("completed_at")
             launch.assert_not_called()
 
+    @parameterized.expand([("with_task_scope", ["task:write"], 200), ("without_task_scope", [], 403)])
+    def test_child_pilot_requires_task_scope_to_turn_off_parent_implementation(
+        self, _name: str, task_scopes: list[str], expected: int
+    ) -> None:
+        child = Team.objects.create(organization=self.organization, parent_team=self.team)
+        SignalSourceConfig.objects.create(
+            team=child, source_product="error_tracking", source_type="issue_created", enabled=True
+        )
+        parent_config = SignalTeamConfig.objects.get(team=self.team)
+        parent_config.autostart_enabled = True
+        parent_config.save(update_fields=["autostart_enabled"])
+        self.draft.update(activation_mode="github_optional", setup_mode="guided")
+        raw = self.create_personal_api_key_with_scopes(
+            ["inbox:write", "signal_scout:write", "llm_skill:write", *task_scopes]
+        )
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw}")
+
+        with (
+            patch("products.signals.backend.github_optional.ResearchAccessPolicy.enabled", return_value=True),
+            patch("products.signals.backend.tasks.launch_inbox_onboarding_job.delay"),
+        ):
+            response = self.client.post(
+                f"/api/projects/{child.id}/signals/onboarding/complete/", self.draft, format="json"
+            )
+
+        assert response.status_code == expected, response.data
+        if expected == 403:
+            assert "task:write" in response.data["detail"]
+        parent_config.refresh_from_db()
+        assert parent_config.autostart_enabled is (expected == 403)
+
     def test_completed_quick_activation_checks_scout_write_access_before_retrying_jobs(self) -> None:
         self.draft["suggestions"] = [self.suggestion]
         config = SignalTeamConfig.objects.get(team=self.team)

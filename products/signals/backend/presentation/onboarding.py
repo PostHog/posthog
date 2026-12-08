@@ -298,12 +298,13 @@ class InboxOnboardingViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         if any(source["source_product"] == "signals_scout" for source in serializer.validated_data["sources"]):
             self._check_scout_access(request)
-        if serializer.validated_data["automatic_implementation"] and not credential_may_start_tasks(request):
+        has_task_write_scope = credential_may_start_tasks(request)
+        if serializer.validated_data["automatic_implementation"] and not has_task_write_scope:
             raise InsufficientScope(
                 ["task:write"], detail="Turning on automatic implementation requires the task:write scope."
             )
         try:
-            return Response(self._service().complete(dict(serializer.data)))
+            return Response(self._service().complete(dict(serializer.data), has_task_write_scope=has_task_write_scope))
         except InboxOnboardingPermissionError as error:
             raise PermissionDenied(str(error)) from error
         except InboxOnboardingValidationError as error:

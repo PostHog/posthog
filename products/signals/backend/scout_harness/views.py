@@ -3263,12 +3263,13 @@ def create_scout_for_source(
     should go through `create_scout_with_generated_slug`, which derives one and handles the
     collision case this function cannot see.
     """
-    if not authorization.check(
-        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
-        action=Action.EDIT,
-        subject=Subject(user_id=user.pk),
-    ):
-        raise exceptions.PermissionDenied("Creating a scout requires editor access to skills.")
+    with authorization.authorization_session(fresh=True):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+            action=Action.EDIT,
+            subject=Subject(user_id=user.pk),
+        ):
+            raise exceptions.PermissionDenied("Creating a scout requires editor access to skills.")
 
     _assert_scout_tool_selection_access(request=request, team=team, data=config_options)
 

@@ -6,13 +6,15 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
-from posthog.models.organization import Organization
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.models import SignalScoutConfig
@@ -116,6 +118,33 @@ class TestSignalScoutCreateAPI(APIBaseTest):
             "slack": {**payload["config"]["output_destinations"]["slack"], "thread_reports": True}
         }
         assert response.json()["config"]["description"] == payload["description"]
+
+    def test_create_denies_skill_editor_access_revoked_during_validation(self) -> None:
+        self.organization.available_product_features = [
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        user = User.objects.create_and_join(self.organization, "scout-editor@example.com", None)
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=user)
+        grant = AccessControl.objects.create(
+            team=self.team, resource="llm_skill", organization_member=membership, access_level="editor"
+        )
+        self.client.force_login(user)
+        payload = {**self._payload(), "config": {"enabled": False}}
+        validate = SignalScoutCreateSerializer.validate
+
+        def revoke_after_validation(serializer, attrs):
+            validated = validate(serializer, attrs)
+            AccessControl.objects.filter(pk=grant.pk).update(access_level="none")
+            return validated
+
+        with patch.object(SignalScoutCreateSerializer, "validate", revoke_after_validation):
+            response = self.client.post(self._url(), payload, format="json")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.data
+        assert not LLMSkill.objects.filter(team=self.team, name=payload["name"]).exists()
+        assert not SignalScoutConfig.objects.filter(team=self.team, skill_name=payload["name"]).exists()
 
     def test_create_stores_normalized_tags_from_the_config_block(self) -> None:
         # Tagging at authoring time is the point — a scout the agent creates should land in the

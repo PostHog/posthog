@@ -220,7 +220,7 @@ class InboxOnboarding:
                 config.save(update_fields=["onboarding", "updated_at"])
         return self._state(config, pilot_enabled=pilot)
 
-    def complete(self, draft: dict[str, Any]) -> dict[str, Any]:
+    def complete(self, draft: dict[str, Any], *, has_task_write_scope: bool) -> dict[str, Any]:
         # Activation enqueues scout jobs after commit, so the scout write check has to pass before anything is saved.
         self.authorize_scouts(True)
         config = get_or_create_team_extension(self.team, SignalTeamConfig)
@@ -229,15 +229,8 @@ class InboxOnboarding:
             return self._state(config)
 
         pilot = self._validate_pilot(draft)
-        if pilot and self.team.parent_team_id:
-            if not authorization.check(
-                resource=Resource(type=ResourceType.TASK, project_id=self.team.parent_team_id),
-                action=Action.EDIT,
-                subject=Subject(user_id=self.user.pk),
-            ):
-                raise InboxOnboardingPermissionError(
-                    "Activating this pilot requires task editor access on the parent project."
-                )
+        if pilot and self.team.parent_team_id and not has_task_write_scope:
+            raise InboxOnboardingPermissionError("Updating automatic implementation requires the task:write scope.")
         quick = is_quick_setup({"draft": draft})
         if pilot and quick:
             if not any(
@@ -302,6 +295,15 @@ class InboxOnboarding:
             if not state.get("completed_at"):
                 self.authorize_scouts(True)
                 if pilot and (parent_team := self.team.parent_team) is not None:
+                    with authorization.authorization_session(fresh=True):
+                        if not authorization.check(
+                            resource=Resource(type=ResourceType.TASK, project_id=parent_team.pk),
+                            action=Action.EDIT,
+                            subject=Subject(user_id=user.pk),
+                        ):
+                            raise InboxOnboardingPermissionError(
+                                "Activating this pilot requires task editor access on the parent project."
+                            )
                     parent_config = get_or_create_team_extension(parent_team, SignalTeamConfig)
                     SignalTeamConfig.objects.filter(pk=parent_config.pk, team_id=scout_team_id).update(
                         autostart_enabled=False, updated_at=timezone.now()
