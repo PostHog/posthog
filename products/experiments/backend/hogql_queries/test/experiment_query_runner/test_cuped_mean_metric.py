@@ -67,6 +67,8 @@ class TestExperimentMeanMetricCuped(ExperimentQueryRunnerBaseTest):
         self,
         conversion_window: int | None = None,
         conversion_window_unit: FunnelConversionWindowTimeUnit | None = None,
+        lower_bound_percentile: float | None = None,
+        upper_bound_percentile: float | None = None,
     ) -> ExperimentMeanMetric:
         return ExperimentMeanMetric(
             source=EventsNode(
@@ -76,6 +78,8 @@ class TestExperimentMeanMetricCuped(ExperimentQueryRunnerBaseTest):
             ),
             conversion_window=conversion_window,
             conversion_window_unit=conversion_window_unit,
+            lower_bound_percentile=lower_bound_percentile,
+            upper_bound_percentile=upper_bound_percentile,
         )
 
     def _run_metric(self, experiment, metric: ExperimentMeanMetric) -> ExperimentQueryResponse:
@@ -139,8 +143,22 @@ class TestExperimentMeanMetricCuped(ExperimentQueryRunnerBaseTest):
         self.assertIsNone(result.baseline.covariate_sum)
         self.assertIsNone(result.variant_results[0].covariate_sum)
 
+    @parameterized.expand(
+        [
+            ("without_outlier_handling", None, None, (30, 110), (70, 390)),
+            # The bounds 20 and 30 cap the post-exposure values. The covariate keeps its raw values.
+            ("with_outlier_handling", 0.25, 0.5, (40, 140), (60, 330)),
+        ]
+    )
     @time_machine.travel("2020-01-15T12:00:00Z", tick=False)
-    def test_cuped_mean_metric_collects_covariate_columns(self):
+    def test_cuped_mean_metric_collects_covariate_columns(
+        self,
+        _name: str,
+        lower_bound_percentile: float | None,
+        upper_bound_percentile: float | None,
+        expected_control: tuple[float, float],
+        expected_test: tuple[float, float],
+    ) -> None:
         feature_flag = self.create_feature_flag()
         experiment = self.create_experiment(
             feature_flag=feature_flag,
@@ -163,22 +181,23 @@ class TestExperimentMeanMetricCuped(ExperimentQueryRunnerBaseTest):
 
         flush_persons_and_events()
 
-        result = self._run_metric(experiment, self._build_sum_metric())
+        metric = self._build_sum_metric(
+            lower_bound_percentile=lower_bound_percentile, upper_bound_percentile=upper_bound_percentile
+        )
+        result = self._run_metric(experiment, metric)
 
         assert result.baseline is not None
         assert result.variant_results is not None
         control_variant = result.baseline
         test_variant = result.variant_results[0]
 
-        self.assertEqual(control_variant.sum, 30)
+        self.assertEqual((control_variant.sum, control_variant.covariate_sum_product), expected_control)
         self.assertEqual(control_variant.covariate_sum, 7)
         self.assertEqual(control_variant.covariate_sum_squares, 25)
-        self.assertEqual(control_variant.covariate_sum_product, 110)
 
-        self.assertEqual(test_variant.sum, 70)
+        self.assertEqual((test_variant.sum, test_variant.covariate_sum_product), expected_test)
         self.assertEqual(test_variant.covariate_sum, 11)
         self.assertEqual(test_variant.covariate_sum_squares, 61)
-        self.assertEqual(test_variant.covariate_sum_product, 390)
 
     @time_machine.travel("2020-01-15T12:00:00Z", tick=False)
     def test_cuped_uses_pre_exposure_window_relative_to_first_exposure(self):

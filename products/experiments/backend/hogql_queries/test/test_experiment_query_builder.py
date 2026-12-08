@@ -433,3 +433,30 @@ class TestExperimentQueryBuilderSnapshots(BaseTest, QueryMatchingTest):
             assert read_sql.rstrip().endswith("SETTINGS load_balancing='random'")
         outer_settings = printed.rsplit("SETTINGS", 1)[1]
         assert "load_balancing='in_order'" in outer_settings
+
+    @parameterized.expand(
+        [
+            param("without_breakdown"),
+            param("with_breakdown", breakdowns=BROWSER),
+        ],
+        name_func=lambda func, _num, p: f"{func.__name__}_{p.args[0]}",
+    )
+    @time_machine.travel(NOW, tick=False)
+    def test_winsorized_mean_reads_entity_metrics_once(
+        self, _name: str, breakdowns: list[Breakdown] | None = None
+    ) -> None:
+        metric = ExperimentMeanMetric(
+            source=PURCHASE, lower_bound_percentile=0.05, upper_bound_percentile=0.95, **SEVEN_DAYS
+        )
+        builder = self._builder(
+            metric,
+            breakdowns=breakdowns,
+            matured=False,
+            cuped=False,
+            activation=False,
+            entity_key="person_id",
+            multiple_variant_handling=MultipleVariantHandling.EXCLUDE,
+        )
+        printed = builder.build_query(ExperimentPrecomputationContext()).to_hogql()
+
+        assert len(re.findall(r"\b(?:FROM|JOIN) entity_metrics\b", printed)) == 1

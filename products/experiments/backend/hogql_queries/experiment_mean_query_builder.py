@@ -6,6 +6,7 @@ from posthog.hogql import ast
 from posthog.hogql.parser import parse_expr, parse_select
 
 from products.experiments.backend.hogql_queries.base_query_utils import (
+    WINSORIZATION_BOUNDS_WINDOW,
     is_session_property_metric,
     validate_session_property,
     winsorization_bound_expr,
@@ -20,6 +21,18 @@ from products.experiments.backend.hogql_queries.metric_source_precompute import 
 
 if TYPE_CHECKING:
     from products.experiments.backend.hogql_queries.experiment_query_builder import ExperimentQueryBuilder
+
+
+def _window_bound_expr(level: float | None, fallback: str, *, ignore_zeros: bool = False) -> ast.Expr:
+    """The outlier bound at the percentile `level` of entity_metrics.value over the bounds window. Without a level,
+    the bound is the `fallback` aggregate (min or max), so the clamp leaves that side of the values unchanged."""
+    if level is not None:
+        return winsorization_bound_expr(
+            level, "entity_metrics.value", ignore_zeros=ignore_zeros, window=WINSORIZATION_BOUNDS_WINDOW
+        )
+    return ast.WindowFunction(
+        name=fallback, exprs=[ast.Field(chain=["entity_metrics", "value"])], over_identifier=WINSORIZATION_BOUNDS_WINDOW
+    )
 
 
 class MeanQueryBuilder:
@@ -352,25 +365,20 @@ class MeanQueryBuilder:
         """
         Clamps each entity's value to percentile-based bounds to limit the
         effect of outliers.
+
+        The bounds are window aggregates over entity_metrics. ClickHouse inlines
+        a CTE at each reference, so a separate bounds CTE that reads
+        entity_metrics would scan the exposures and the metric events twice.
         """
         assert isinstance(self._b.metric, ExperimentMeanMetric)
-
-        if self._b.metric.lower_bound_percentile is not None:
-            lower_bound_expr = winsorization_bound_expr(self._b.metric.lower_bound_percentile, "entity_metrics.value")
-        else:
-            lower_bound_expr = parse_expr("min(entity_metrics.value)")
-
-        if self._b.metric.upper_bound_percentile is not None:
-            upper_bound_expr = winsorization_bound_expr(
-                self._b.metric.upper_bound_percentile,
-                "entity_metrics.value",
-                ignore_zeros=bool(getattr(self._b.metric, "ignore_zeros", False)),
-            )
-        else:
-            upper_bound_expr = parse_expr("max(entity_metrics.value)")
+        metric = self._b.metric
 
         common_ctes = self.get_mean_query_common_ctes()
         placeholders = self.get_mean_query_common_placeholders()
+        placeholders["lower_bound"] = _window_bound_expr(metric.lower_bound_percentile, "min")
+        placeholders["upper_bound"] = _window_bound_expr(
+            metric.upper_bound_percentile, "max", ignore_zeros=bool(metric.ignore_zeros)
+        )
         winsorized_cuped_select = (
             """,
                     entity_metrics.covariate_value AS covariate_value"""
@@ -386,31 +394,19 @@ class MeanQueryBuilder:
             else ""
         )
 
-        placeholders["lower_bound"] = lower_bound_expr
-        placeholders["upper_bound"] = upper_bound_expr
-
         query = parse_select(
             f"""
             WITH {common_ctes},
-
-            percentiles AS (
-                SELECT
-                    {{lower_bound}} AS lower_bound,
-                    {{upper_bound}} AS upper_bound
-                    -- breakdown columns added programmatically below
-                FROM entity_metrics
-                -- GROUP BY added programmatically below if breakdowns exist
-            ),
 
             winsorized_entity_metrics AS (
                 SELECT
                     entity_metrics.entity_id AS entity_id,
                     entity_metrics.variant AS variant,
-                    least(greatest(percentiles.lower_bound, entity_metrics.value), percentiles.upper_bound) AS value{winsorized_cuped_select}
+                    least(greatest({{lower_bound}}, entity_metrics.value), {{upper_bound}}) AS value{winsorized_cuped_select}
                     -- breakdown columns added programmatically below
                 FROM entity_metrics
-                CROSS JOIN percentiles
-                -- JOIN conditions added programmatically below if breakdowns exist
+                WINDOW {WINSORIZATION_BOUNDS_WINDOW} AS ()
+                -- PARTITION BY breakdown columns added programmatically below
             )
 
             SELECT

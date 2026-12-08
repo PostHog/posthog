@@ -605,14 +605,13 @@ class TestExperimentBreakdown(ExperimentQueryRunnerBaseTest):
 
     @time_machine.travel("2020-01-01T12:00:00Z", tick=False)
     @snapshot_clickhouse_queries
-    def test_mean_metric_with_winsorization_and_breakdown(self):
+    def test_mean_metric_with_winsorization_and_breakdown(self) -> None:
         """Test that winsorization computes per-breakdown percentiles, not global percentiles"""
         feature_flag = self.create_feature_flag()
         experiment = self.create_experiment(feature_flag=feature_flag)
         experiment.stats_config = {"method": "frequentist"}
         experiment.save()
 
-        # Use winsorization with p5 and p95 bounds
         metric = ExperimentMeanMetric(
             source=EventsNode(
                 event="purchase",
@@ -620,8 +619,8 @@ class TestExperimentBreakdown(ExperimentQueryRunnerBaseTest):
                 math_property="amount",
             ),
             breakdownFilter=BreakdownFilter(breakdowns=[Breakdown(property="$browser")]),
-            lower_bound_percentile=0.05,
-            upper_bound_percentile=0.95,
+            lower_bound_percentile=0.25,
+            upper_bound_percentile=0.75,
         )
 
         experiment_query = ExperimentQuery(
@@ -635,83 +634,52 @@ class TestExperimentBreakdown(ExperimentQueryRunnerBaseTest):
 
         feature_flag_property = f"$feature/{feature_flag.key}"
 
-        # Control group - Chrome users have low values, Safari users have high values
-        # This tests that percentiles are computed per-breakdown, not globally
-        for i in range(4):
-            browser = "Chrome" if i < 2 else "Safari"
-            _create_person(distinct_ids=[f"user_control_{i}"], team_id=self.team.pk)
-            _create_event(
-                team=self.team,
-                event="$feature_flag_called",
-                distinct_id=f"user_control_{i}",
-                timestamp="2020-01-02T12:00:00Z",
-                properties={
-                    feature_flag_property: "control",
-                    "$feature_flag_response": "control",
-                    "$feature_flag": feature_flag.key,
-                    "$browser": browser,
-                },
-            )
-            _create_event(
-                team=self.team,
-                event="purchase",
-                distinct_id=f"user_control_{i}",
-                timestamp="2020-01-02T12:01:00Z",
-                properties={
-                    feature_flag_property: "control",
-                    # Chrome: values 10, 20; Safari: values 100, 200
-                    # If percentiles were computed globally, Safari values would be capped at Chrome's p95
-                    "amount": 10 + (i * 10) if browser == "Chrome" else 100 + (i - 2) * 100,
-                    "$browser": browser,
-                },
-            )
-
-        # Test group - similar pattern
-        for i in range(4):
-            browser = "Chrome" if i < 2 else "Safari"
-            _create_person(distinct_ids=[f"user_test_{i}"], team_id=self.team.pk)
-            _create_event(
-                team=self.team,
-                event="$feature_flag_called",
-                distinct_id=f"user_test_{i}",
-                timestamp="2020-01-02T12:00:00Z",
-                properties={
-                    feature_flag_property: "test",
-                    "$feature_flag_response": "test",
-                    "$feature_flag": feature_flag.key,
-                    "$browser": browser,
-                },
-            )
-            _create_event(
-                team=self.team,
-                event="purchase",
-                distinct_id=f"user_test_{i}",
-                timestamp="2020-01-02T12:01:00Z",
-                properties={
-                    feature_flag_property: "test",
-                    "amount": 15 + (i * 10) if browser == "Chrome" else 110 + (i - 2) * 100,
-                    "$browser": browser,
-                },
-            )
+        # Pooled across variants, the bounds are 3 and 7 for Chrome and 103 and 107 for Safari.
+        # Bounds pooled across both browsers would be 5 and 105.
+        amounts_by_group = {
+            ("control", "Chrome"): [1, 3, 5, 7],
+            ("test", "Chrome"): [2, 4, 6, 8],
+            ("control", "Safari"): [101, 103, 105, 107],
+            ("test", "Safari"): [102, 104, 106, 108],
+        }
+        for (variant, browser), amounts in amounts_by_group.items():
+            for i, amount in enumerate(amounts):
+                distinct_id = f"user_{variant}_{browser}_{i}"
+                _create_person(distinct_ids=[distinct_id], team_id=self.team.pk)
+                _create_event(
+                    team=self.team,
+                    event="$feature_flag_called",
+                    distinct_id=distinct_id,
+                    timestamp="2020-01-02T12:00:00Z",
+                    properties={
+                        feature_flag_property: variant,
+                        "$feature_flag_response": variant,
+                        "$feature_flag": feature_flag.key,
+                        "$browser": browser,
+                    },
+                )
+                _create_event(
+                    team=self.team,
+                    event="purchase",
+                    distinct_id=distinct_id,
+                    timestamp="2020-01-02T12:01:00Z",
+                    properties={feature_flag_property: variant, "amount": amount, "$browser": browser},
+                )
 
         flush_persons_and_events()
 
         query_runner = ExperimentQueryRunner(query=experiment_query, team=self.team)
         result = cast(ExperimentQueryResponse, query_runner.calculate())
 
-        # Verify breakdown structure exists
-
-        self.assertIsNotNone(result.breakdown_results)
         assert result.breakdown_results is not None
-        self.assertEqual(len(result.breakdown_results), 2)
-
-        # Verify each breakdown has stats
-        # The key validation is that Safari's high values aren't capped at Chrome's percentiles
-        for breakdown_result in result.breakdown_results:
-            self.assertIn(breakdown_result.breakdown_value, [["Chrome"], ["Safari"]])
-            self.assertIsNotNone(breakdown_result.baseline)
-            self.assertIsNotNone(breakdown_result.variants)
-            self.assertGreater(len(breakdown_result.variants), 0)
+        sums_by_browser = {
+            tuple(breakdown_result.breakdown_value): (
+                breakdown_result.baseline.sum,
+                [variant_result.sum for variant_result in breakdown_result.variants],
+            )
+            for breakdown_result in result.breakdown_results
+        }
+        self.assertEqual(sums_by_browser, {("Chrome",): (18, [20]), ("Safari",): (418, [420])})
 
     @time_machine.travel("2020-01-01T12:00:00Z", tick=False)
     @snapshot_clickhouse_queries
