@@ -1,8 +1,10 @@
+import { BLOCKED_LINK_MARKER } from './link-tags'
 import { OpeningTag, asciiLowerCase, readOpeningTag } from './opening-tag'
 
 export type HrefAnchor = {
     html: string
-    href: string
+    /** Null for a link the send path blocked. It still counts toward link positions. */
+    href: string | null
 }
 
 const COMMENT_START = /<!--(?!\[if\b[^<>]*\]>)/iy
@@ -31,10 +33,22 @@ const trackableHref = (tag: OpeningTag): string | null =>
     tag.attributes.findLast(({ name, value }) => name === 'href' && value !== null && !JAVASCRIPT_SCHEME.test(value))
         ?.value ?? null
 
-export const replaceHrefAnchors = (html: string, replace: (anchor: HrefAnchor) => string): string => {
-    const pieces: string[] = []
-    let copiedUpTo = 0
-    let open: { start: number; href: string } | null = null
+export type ScannedTag = {
+    name: string
+    isEndTag: boolean
+    /** Index of the tag's `<`. */
+    position: number
+    attributesStart: number
+    tag: OpeningTag
+    foreignDepth: number
+}
+
+/**
+ * Yields each tag the way an HTML parser reads the email: it skips comments (but not Outlook's conditional ones),
+ * declarations, CDATA in SVG and MathML, and the text of raw-text elements such as `<style>`. Attributes are read only
+ * for the tags `collect` names, so a large body does not hold every attribute of every tag.
+ */
+export function* scanTags(html: string, collect: (name: string) => boolean): Generator<ScannedTag> {
     let commentsCanClose = true
     let quotesCanClose = true
     let cdataCanClose = true
@@ -72,9 +86,9 @@ export const replaceHrefAnchors = (html: string, replace: (anchor: HrefAnchor) =
         }
         const name = asciiLowerCase(tagName[2])
         const isEndTag = tagName[1] === '/'
-        const isAnchor = name === 'a'
+        const collectAttributes = collect(name)
         const attributesStart = TAG_NAME.lastIndex
-        let tag = quotesCanClose ? readOpeningTag(html, attributesStart, isAnchor) : null
+        let tag = quotesCanClose ? readOpeningTag(html, attributesStart, collectAttributes) : null
         if (!tag || tag.end === -1) {
             quotesCanClose = false
             const cut = html.indexOf('>', attributesStart)
@@ -84,7 +98,7 @@ export const replaceHrefAnchors = (html: string, replace: (anchor: HrefAnchor) =
             const { attributes, selfClosing } = readOpeningTag(
                 html.slice(position, cut + 1),
                 attributesStart - position,
-                isAnchor
+                collectAttributes
             )
             tag = {
                 selfClosing,
@@ -101,16 +115,26 @@ export const replaceHrefAnchors = (html: string, replace: (anchor: HrefAnchor) =
         if (FOREIGN_ELEMENTS.includes(name) && !tag.selfClosing) {
             foreignDepth = isEndTag ? Math.max(0, foreignDepth - 1) : foreignDepth + 1
         }
+        yield { name, isEndTag, position, attributesStart, tag, foreignDepth }
         if (!isEndTag && foreignDepth === 0 && RAW_TEXT_ELEMENTS.includes(name)) {
             const end = rawTextEnd(name, tag.end + 1)
             position = end === -1 ? tag.end + 1 : end
             continue
         }
-        if (isAnchor && foreignDepth > 0 && tag.selfClosing) {
-            position = tag.end + 1
+        position = tag.end + 1
+    }
+}
+
+export const replaceHrefAnchors = (html: string, replace: (anchor: HrefAnchor) => string): string => {
+    const pieces: string[] = []
+    let copiedUpTo = 0
+    let open: { start: number; href: string | null } | null = null
+
+    for (const { name, isEndTag, position, tag, foreignDepth } of scanTags(html, (name) => name === 'a')) {
+        if (name !== 'a' || (foreignDepth > 0 && tag.selfClosing)) {
             continue
         }
-        if (isAnchor && open) {
+        if (open) {
             const end = isEndTag ? tag.end + 1 : position
             pieces.push(
                 html.slice(copiedUpTo, open.start),
@@ -119,11 +143,11 @@ export const replaceHrefAnchors = (html: string, replace: (anchor: HrefAnchor) =
             copiedUpTo = end
             open = null
         }
-        if (isAnchor && !isEndTag) {
+        if (!isEndTag) {
             const href = trackableHref(tag)
-            open = href === null ? null : { start: position, href }
+            const blocked = href === null && tag.attributes.some(({ name }) => name === BLOCKED_LINK_MARKER)
+            open = href === null && !blocked ? null : { start: position, href }
         }
-        position = tag.end + 1
     }
     if (open) {
         pieces.push(html.slice(copiedUpTo, open.start), replace({ html: html.slice(open.start), href: open.href }))

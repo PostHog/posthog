@@ -1,6 +1,9 @@
 import { CyclotronJobInvocationHogFunction } from '~/cdp/types'
 
-import { addTrackingToEmail } from '../email-tracking.service'
+import { addTrackingToEmail, decodeHtmlEntitiesInHref } from '../email-tracking.service'
+import { scanTags } from './href-anchors'
+import { BLOCKED_LINK_MARKER } from './link-tags'
+import { readOpeningTagOrCut } from './opening-tag'
 import { maybeAddPreheaderToEmail } from './preheader'
 import { EmailTrackingCodeSigner } from './tracking-code'
 import {
@@ -44,7 +47,60 @@ export const utmTagsFor = (
     )
 }
 
-export const tagEmailLinks = (html: string, utm: UtmTagging | null, runTag: WorkflowRunTag | null): string => {
+const SCRIPT_SCHEMES = ['javascript:', 'vbscript:', 'data:']
+
+// Only these tags open a link when clicked: anchors, image map areas, and Outlook's VML shapes such as its buttons.
+const canLink = (name: string): boolean => name === 'a' || name === 'area' || name.startsWith('v:')
+
+// Reads the scheme the way a browser does: it trims control characters and spaces, and drops tabs and newlines.
+const hasScriptScheme = (href: string): boolean => {
+    const url = decodeHtmlEntitiesInHref(href).replace(/[\t\n\r]/g, '')
+    let start = 0
+    while (start < url.length && url.charCodeAt(start) <= 0x20) {
+        start++
+    }
+    const scheme = url.slice(start, start + 'javascript:'.length).toLowerCase()
+    return SCRIPT_SCHEMES.some((blocked) => scheme.startsWith(blocked))
+}
+
+/**
+ * A Liquid link takes its scheme from the recipient's data, which the editor can't check when the email is saved.
+ * This replaces any link that would run script or open a `data:` page, and leaves web, `mailto:`, `tel:` and app
+ * links as written.
+ */
+export const removeScriptLinks = (html: string): string => {
+    const nextHref = /href/gi
+    let hrefAt = nextHref.exec(html)?.index ?? -1
+    if (hrefAt === -1) {
+        return html
+    }
+    let output = ''
+    let cursor = 0
+    // Attributes are read only for a tag whose text holds `href`, so a long email allocates nothing per tag.
+    for (const { name, isEndTag, position, attributesStart, tag } of scanTags(html, () => false)) {
+        if (hrefAt < position) {
+            nextHref.lastIndex = position
+            hrefAt = nextHref.exec(html)?.index ?? -1
+            if (hrefAt === -1) {
+                break
+            }
+        }
+        if (isEndTag || hrefAt > tag.end || !canLink(name)) {
+            continue
+        }
+        const { attributes } = readOpeningTagOrCut(html.slice(position, tag.end + 1), attributesStart - position)
+        for (const { name, value, start, end } of attributes) {
+            if (name === 'href' && value !== null && hasScriptScheme(value)) {
+                output += html.slice(cursor, position + start) + BLOCKED_LINK_MARKER
+                cursor = position + end
+            }
+        }
+    }
+    return output + html.slice(cursor)
+}
+
+export const tagEmailLinks = (unchecked: string, utm: UtmTagging | null, runTag: WorkflowRunTag | null): string => {
+    const html = removeScriptLinks(unchecked)
     const addUtm = (value: string): string =>
         utm ? addUtmTagsToEmail(value, utm.tags, utm.siteUrl, utm.fixedScanner) : value
     if (runTag?.queryFreeLinksOnly) {
