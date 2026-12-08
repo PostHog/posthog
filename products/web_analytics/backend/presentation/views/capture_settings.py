@@ -18,6 +18,7 @@ from products.web_analytics.backend.facade.capture_settings import (
     HEATMAP_FREE_CAPTURE_URL_LIMIT,
     effective_capture_settings,
     is_capture_all_urls_entitled,
+    is_free_plan_capture_url,
     normalize_capture_url,
     save_capture_settings,
     top_heatmap_pages,
@@ -140,6 +141,13 @@ class HeatmapCaptureSettingsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericView
                     {
                         "url_allowlist": f"Your plan captures up to {HEATMAP_FREE_CAPTURE_URL_LIMIT} URLs. "
                         "Remove some, or upgrade to capture all pages."
+                    }
+                )
+            if not all(is_free_plan_capture_url(url) for url in url_allowlist):
+                raise serializers.ValidationError(
+                    {
+                        "url_allowlist": "Your plan can't use * in capture URLs. Enter the full URL of each page, "
+                        "like https://example.com/pricing, or upgrade to capture all pages."
                     }
                 )
 

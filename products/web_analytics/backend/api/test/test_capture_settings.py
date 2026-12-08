@@ -1,3 +1,5 @@
+from datetime import UTC, datetime, timedelta
+
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 
@@ -9,6 +11,7 @@ from posthog.kafka_client.client import ClickhouseProducer
 from posthog.kafka_client.topics import KAFKA_CLICKHOUSE_SESSION_REPLAY_EVENTS
 from posthog.models import OrganizationMembership
 from posthog.models.event.util import format_clickhouse_timestamp
+from posthog.models.remote_config import RemoteConfig
 from posthog.models.team.team_heatmap_config import TeamHeatmapConfig
 
 from products.web_analytics.backend.models.heatmap_capture_config_version import HeatmapCaptureConfigVersion
@@ -59,9 +62,12 @@ class TestCaptureSettings(APIBaseTest):
         response = self.client.patch(self._url(), {"capture_mode": "all", "url_allowlist": []}, format="json")
         assert response.status_code == 403
 
-    def test_get_returns_paid_defaults(self) -> None:
+    @parameterized.expand([("no_config_row", False), ("screenshot_setup_row", True)])
+    def test_get_returns_paid_defaults(self, _name: str, screenshot_setup: bool) -> None:
         self.organization.has_active_subscription = True
         self.organization.save()
+        if screenshot_setup:
+            self.team.rotate_heatmaps_screenshot_secret_and_save(user=self.user, is_impersonated_session=False)
         response = self.client.get(self._url())
         assert response.status_code == 200
         assert response.json() == {
@@ -98,6 +104,14 @@ class TestCaptureSettings(APIBaseTest):
         )
         assert (
             self.client.patch(
+                self._url(),
+                {"capture_mode": "url_allowlist", "url_allowlist": ["https://example.com/docs/*"]},
+                format="json",
+            ).status_code
+            == 400
+        )
+        assert (
+            self.client.patch(
                 self._url(), {"capture_mode": "url_allowlist", "url_allowlist": four[:3]}, format="json"
             ).status_code
             == 200
@@ -109,10 +123,36 @@ class TestCaptureSettings(APIBaseTest):
         response = self.client.patch(self._url(), {"capture_mode": "all", "url_allowlist": []}, format="json")
         assert response.status_code == 200
         assert response.json()["capture_mode"] == "all"
+        response = self.client.patch(
+            self._url(),
+            {"capture_mode": "url_allowlist", "url_allowlist": ["https://example.com/docs/*"]},
+            format="json",
+        )
+        assert response.status_code == 200
 
-    def test_free_org_get_suggests_oldest_saved_heatmaps(self) -> None:
+    def test_downgraded_org_stops_capturing_its_saved_wildcards(self) -> None:
+        self.organization.has_active_subscription = True
+        self.organization.save()
+        saved = ["https://example.com/*", "https://example.com/docs/*", "https://example.com/a"]
+        assert (
+            self.client.patch(
+                self._url(), {"capture_mode": "url_allowlist", "url_allowlist": saved}, format="json"
+            ).status_code
+            == 200
+        )
+
         self.organization.has_active_subscription = False
         self.organization.save()
+        assert self.client.get(self._url()).json()["url_allowlist"] == ["https://example.com/a"]
+
+    @parameterized.expand([("no_config_row", False), ("screenshot_setup_row", True)])
+    def test_free_org_get_suggests_oldest_saved_heatmaps(self, _name: str, screenshot_setup: bool) -> None:
+        self.organization.has_active_subscription = False
+        self.organization.save()
+        if screenshot_setup:
+            self.team.rotate_heatmaps_screenshot_secret_and_save(user=self.user, is_impersonated_session=False)
+        with time_machine.travel("2024-12-31", tick=False):
+            SavedHeatmap.objects.create(team=self.team, url="https://ex.com/prewarm", is_prewarm=True)
         for i, url in enumerate(["https://ex.com/a", "https://ex.com/b", "https://ex.com/c", "https://ex.com/d"]):
             with time_machine.travel(f"2025-01-0{i + 1}", tick=False):
                 SavedHeatmap.objects.create(team=self.team, url=url)
@@ -124,7 +164,74 @@ class TestCaptureSettings(APIBaseTest):
         assert body["capture_mode"] == "url_allowlist"
         assert body["url_allowlist"] == ["https://ex.com/a", "https://ex.com/b", "https://ex.com/c"]
         assert HeatmapCaptureConfigVersion.objects.for_team(self.team.pk).count() == 0
-        assert not TeamHeatmapConfig.objects.filter(team=self.team).exists()
+        assert TeamHeatmapConfig.objects.filter(team=self.team).exists() is screenshot_setup
+
+    @parameterized.expand(
+        [
+            (
+                "data_url_wins",
+                [("https://ex.com/products?id=42", "https://ex.com/products")],
+                ["https://ex.com/products"],
+            ),
+            (
+                "wildcard_data_url_uses_the_page",
+                [("https://ex.com/blog/a", "https://ex.com/blog/*")],
+                ["https://ex.com/blog/a"],
+            ),
+            ("empty_data_url_falls_back", [("https://ex.com/a", "")], ["https://ex.com/a"]),
+            ("site_root_gets_a_slash", [("https://ex.com", None)], ["https://ex.com/"]),
+            ("root_with_query_gets_a_slash", [("https://ex.com?ref=x", None)], ["https://ex.com/?ref=x"]),
+            (
+                "heatmaps_sharing_a_data_url_count_once",
+                [(f"https://ex.com/source-{i}", "https://ex.com/a") for i in range(3)] + [("https://ex.com/b", None)],
+                ["https://ex.com/a", "https://ex.com/b"],
+            ),
+            (
+                "same_page_counts_once",
+                [
+                    ("https://ex.com", None),
+                    ("https://ex.com/", None),
+                    ("https://ex.com/b", None),
+                    ("https://ex.com/c", None),
+                ],
+                ["https://ex.com/", "https://ex.com/b", "https://ex.com/c"],
+            ),
+        ]
+    )
+    def test_free_default_list_uses_the_url_the_heatmap_reads(
+        self, _name: str, heatmaps: list[tuple[str, str | None]], expected: list[str]
+    ) -> None:
+        self.organization.has_active_subscription = False
+        self.organization.save()
+        for i, (url, data_url) in enumerate(heatmaps):
+            with time_machine.travel(datetime(2025, 1, 1, tzinfo=UTC) + timedelta(minutes=i), tick=False):
+                SavedHeatmap.objects.create(team=self.team, url=url, data_url=data_url)
+
+        assert self.client.get(self._url()).json()["url_allowlist"] == expected
+
+    def test_saved_heatmap_changes_rebuild_the_free_default_in_the_sdk_config(self) -> None:
+        self.organization.has_active_subscription = False
+        self.organization.save()
+        self.team.heatmaps_opt_in = True
+        self.team.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            heatmap = SavedHeatmap.objects.create(team=self.team, url="https://ex.com/a")
+        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/a"]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            heatmap.url = "https://ex.com/b"
+            heatmap.save()
+        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/b"]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            heatmap.data_url = "https://ex.com/c"
+            heatmap.save()
+        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/c"]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            heatmap.deleted = True
+            heatmap.save()
+        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == []
 
     def test_downgraded_org_reads_clamped_settings(self) -> None:
         self.organization.has_active_subscription = True
@@ -200,6 +307,17 @@ class TestCaptureSettings(APIBaseTest):
         assert second.effective_to is None
         assert second.mode == "all"
         assert second.patterns == []
+
+    def test_free_org_can_clear_the_suggested_list(self) -> None:
+        self.organization.has_active_subscription = False
+        self.organization.save()
+        SavedHeatmap.objects.create(team=self.team, url="https://ex.com/a")
+        self.team.rotate_heatmaps_screenshot_secret_and_save(user=self.user, is_impersonated_session=False)
+
+        response = self.client.patch(self._url(), {"capture_mode": "url_allowlist", "url_allowlist": []}, format="json")
+        assert response.status_code == 200
+        assert response.json()["url_allowlist"] == []
+        assert self.client.get(self._url()).json()["url_allowlist"] == []
 
     def test_unchanged_patch_records_no_new_version(self) -> None:
         body = {"capture_mode": "url_allowlist", "url_allowlist": ["https://example.com/a"]}
