@@ -126,15 +126,15 @@ class NotFoundErrorGroup(ClientResponseErrorGroup):
 class HogFunctionErrorThresholdExceeded(Exception):
     """Raised when too many Hog Function executions fail with status=error."""
 
-    def __init__(self, failed_count: int, total_count: int, latest_error: str | None = None):
+    def __init__(self, failed_count: int, total_count: int):
         self.failed_count = failed_count
         self.total_count = total_count
-        self.latest_error = latest_error
 
-        message = f"Hog Function error rate above threshold: {failed_count}/{total_count} executions failed."
-        if latest_error:
-            message += f" Latest error message: '{latest_error}'"
-        super().__init__(message)
+        # The error text can echo event properties, and batch export logs and runs don't hide restricted ones.
+        super().__init__(
+            f"Hog Function error rate above threshold: {failed_count}/{total_count} executions failed. "
+            "See the Hog Function's logs for the errors."
+        )
 
 
 def _make_exception(
@@ -198,7 +198,6 @@ class WorkflowsConsumer(Consumer):
         self.hog_function_error_threshold_pct = hog_function_error_threshold_pct
         self.hog_function_error_threshold_min_records = hog_function_error_threshold_min_records
         self.records_handled_count = 0
-        self.latest_hog_function_error: str | None = None
 
         self.retryable_post = make_retryable_with_exponential_backoff(
             self.post,
@@ -256,8 +255,6 @@ class WorkflowsConsumer(Consumer):
                         errors = response_body.get("errors", [])
                         self.logger.warning("Hog Function execution failed", errors=errors)
                         self.records_failed_count += 1
-                        if errors:
-                            self.latest_hog_function_error = errors[-1]
 
                         if (
                             self.records_handled_count >= self.hog_function_error_threshold_min_records
@@ -267,7 +264,6 @@ class WorkflowsConsumer(Consumer):
                             raise HogFunctionErrorThresholdExceeded(
                                 failed_count=self.records_failed_count,
                                 total_count=self.records_handled_count,
-                                latest_error=self.latest_hog_function_error,
                             )
 
     async def finalize_file(self):
@@ -499,7 +495,6 @@ async def insert_into_workflows_activity_from_stage(inputs: WorkflowsInsertInput
                 exc = HogFunctionErrorThresholdExceeded(
                     failed_count=consumer.records_failed_count,
                     total_count=consumer.records_handled_count,
-                    latest_error=consumer.latest_hog_function_error,
                 )
                 external_logger.exception(str(exc))
                 raise exc
