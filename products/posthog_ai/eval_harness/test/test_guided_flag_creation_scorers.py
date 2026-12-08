@@ -208,6 +208,36 @@ def test_first_reply_keeps_the_reason_in_an_option_description():
     )
 
 
+def test_first_reply_stops_where_the_flag_was_created():
+    question = {"question": "Should the flag start on or off?", "options": [{"label": "On (Recommended)"}]}
+    output = _two_turn_output(
+        [
+            _text("Two things to settle first."),
+            _tool("AskUserQuestion", {"questions": [question]}, failed=True),
+            _create(),
+            _text("Created it off, and I picked a 10% rollout."),
+            _tool("AskUserQuestion", {"questions": [{"question": "Turn it on now?"}]}, failed=True),
+        ],
+        [_text("Done.")],
+        last_message="Done.",
+    )
+
+    assert first_reply(output) == (
+        "Two things to settle first.\n\n"
+        "[Asked with the question tool: Should the flag start on or off? Options: On (Recommended)]"
+    )
+
+
+def test_first_reply_reads_past_a_failed_create():
+    output = _two_turn_output(
+        [_create(failed=True), _text("That key is taken. Should I use dark-mode-v2?")],
+        [_create(), _text("Done.")],
+        last_message="Done.",
+    )
+
+    assert first_reply(output) == "That key is taken. Should I use dark-mode-v2?"
+
+
 def test_first_reply_judges_skip_when_the_log_has_no_turns():
     output = _output(_text("I can set that up as a remote config flag. Want me to?"), last_message="Done.")
 

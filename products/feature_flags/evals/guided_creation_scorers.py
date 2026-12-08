@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 from braintrust import Score as BraintrustScore
 
 from products.feature_flags.evals.scorers import FLAG_MUTATION_TOOLS
-from products.posthog_ai.eval_harness.log_parser import LogParser
+from products.posthog_ai.eval_harness.acp_log import parse_log
+from products.posthog_ai.eval_harness.log_parser import LogParser, describe_tool_use
 from products.posthog_ai.eval_harness.scorers import BINARY_CHOICE_SCORES, JUDGE_MODEL, JudgedScorer, parser_for
 from products.posthog_ai.eval_harness.scorers.contract import AsyncOnlyScorerMixin, Score, Scorer
 from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import (
@@ -131,11 +132,28 @@ def first_reply(output: dict[str, Any] | None) -> str | None:
     turn_logs = _turn_logs(output)
     if not turn_logs:
         return None
-    parser = LogParser.cached(turn_logs[0])
-    asked = [
-        f"[Asked with the question tool: {_question_text(call.input)}]" for call in parser.get_tool_calls(QUESTION_TOOL)
-    ]
-    return "\n\n".join([*asked, parser.get_final_agent_message() or ""]).strip()
+    first_turn = turn_logs[0]
+    created = {call.call_id for call in LogParser.cached(first_turn).get_tool_calls(CREATE_TOOL) if not call.is_error}
+    parts: list[str] = []
+    for message in parse_log(first_turn).messages:
+        content = message.get("content")
+        if message.get("role") != "assistant" or not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and block.get("text"):
+                parts.append(block["text"])
+            elif block.get("type") == "tool_use":
+                if block.get("id") in created:
+                    return "\n\n".join(parts).strip()
+                raw_input = block.get("input")
+                name, tool_input = describe_tool_use(
+                    block.get("name"), raw_input if isinstance(raw_input, dict) else {}
+                )
+                if name == QUESTION_TOOL:
+                    parts.append(f"[Asked with the question tool: {_question_text(tool_input)}]")
+    return "\n\n".join(parts).strip()
 
 
 def _utc(value: Any) -> datetime | None:
@@ -686,7 +704,7 @@ The user asked:
 {{{{output.prompt}}}}
 </prompt>
 
-The agent's first reply, before the user answered. Questions it asked with the question tool are in square brackets:
+What the agent wrote in its first turn, before the user answered, up to the point where it created the flag. Questions it asked with the question tool are in square brackets, where it asked them:
 <message>
 {{{{output.message}}}}
 </message>
