@@ -1940,6 +1940,61 @@ def _profile_binding(source: CustomPropertySource) -> "WarehouseBinding | None":
     return None
 
 
+def _assert_can_read_account_view_columns(
+    team_id: int, saved_query_id: Any, columns: list[str], access: contracts.CustomPropertyAccess | None
+) -> None:
+    if access is None:
+        return
+    saved_query_model = apps.get_model("data_modeling", "DataWarehouseSavedQuery")
+    saved_query = saved_query_model.objects.filter(id=saved_query_id, team_id=team_id).exclude(deleted=True).first()
+    if saved_query is None:
+        return
+    if contracts.CUSTOM_PROPERTY_QUERY_SCOPE in access.missing_scopes or not _can_access(
+        _warehouse_resource(ResourceType.WAREHOUSE_VIEW, saved_query), access, Action.VIEW
+    ):
+        raise ResourceForbiddenError()
+    from posthog.models import User  # noqa: PLC0415
+
+    _assert_user_can_read_view_columns(saved_query, columns, User.objects.get(pk=access.subject.user_id))
+
+
+def _assert_user_can_read_view_columns(saved_query: Any, columns: list[str], user: "User") -> None:
+    from posthog.hogql import ast  # noqa: PLC0415
+    from posthog.hogql.database.database import Database  # noqa: PLC0415
+    from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError  # noqa: PLC0415
+
+    from posthog.rbac.query_access import reads_differently_without_user, resolve_select_as_user  # noqa: PLC0415
+
+    database = Database.create_for(team_id=saved_query.team_id, user=user)
+    _assert_name_resolves_to_view(database, saved_query)
+    view_read = ast.SelectQuery(
+        select=[ast.Field(chain=[column]) for column in columns],
+        select_from=ast.JoinExpr(table=ast.Field(chain=[saved_query.name])),
+    )
+    try:
+        resolve_select_as_user(view_read, saved_query.team_id, user, database=database)
+        reads_differently = reads_differently_without_user(view_read, saved_query.team_id, user, database=database)
+    except TableAccessDeniedError:
+        raise ResourceForbiddenError()
+    except (ExposedHogQLError, ResolutionError) as err:
+        raise CustomPropertySourceValidationError(f"Saved query can't be read: {err}")
+    if reads_differently:
+        raise ResourceForbiddenError()
+
+
+def _assert_name_resolves_to_view(database: Any, saved_query: Any) -> None:
+    from posthog.hogql.errors import ExposedHogQLError, ResolutionError  # noqa: PLC0415
+
+    if database.is_table_access_denied(saved_query.name):
+        raise ResourceForbiddenError()
+    try:
+        table = database.get_table(saved_query.name)
+    except (ExposedHogQLError, ResolutionError) as err:
+        raise CustomPropertySourceValidationError(f"Saved query can't be read: {err}")
+    if str(saved_query.id) not in (getattr(table, "id", None), getattr(table, "saved_query_id", None)):
+        raise CustomPropertySourceValidationError(_VIEW_NAME_TAKEN_ERROR)
+
+
 def _warehouse_resource(resource_type: ResourceType, obj: Any) -> Resource:
     return Resource(type=resource_type, id=str(obj.pk), project_id=obj.team_id, created_by_id=obj.created_by_id)
 
@@ -2196,13 +2251,6 @@ def _batched_meta(
     return _schema_meta(schema)
 
 
-def _saved_query_belongs_to_team(team_id: int, saved_query_id) -> bool:
-    """Whether the saved query exists for this team and isn't soft-deleted. Uses ``apps.get_model`` so
-    customer_analytics never imports data_modeling (which isn't a dependency)."""
-    saved_query_model = apps.get_model("data_modeling", "DataWarehouseSavedQuery")
-    return saved_query_model.objects.filter(id=saved_query_id, team_id=team_id).exclude(deleted=True).exists()
-
-
 def _materialized_saved_query_belongs_to_team(team_id: int, saved_query_id) -> bool:
     """Whether the saved query resolves for this team *and* is materialized. A profile source reads the
     view's Delta table directly, which only a materialized view has."""
@@ -2284,6 +2332,7 @@ def _enqueue_initial_account_property_sync(source: CustomPropertySource) -> None
 # materialized-view path. These share the sync-now / backfill / run-history machinery.
 _WAREHOUSE_PROFILE_TARGETS = (TargetType.PERSON.value, TargetType.GROUP.value)
 
+_VIEW_NAME_TAKEN_ERROR = "Another table already uses this view's name. Rename the view to use it here."
 _ONE_PROFILE_BINDING_ERROR = "A person/group property source needs exactly one of external_data_schema and saved_query."
 
 
@@ -2689,8 +2738,9 @@ def create_custom_property_source(
             raise CustomPropertySourceValidationError(
                 "An account property source uses saved_query + source_column, not external_data_schema."
             )
-        if not _saved_query_belongs_to_team(team_id, saved_query_id):
+        if _resolve_saved_query(team_id, saved_query_id, access) is None:
             raise CustomPropertySourceValidationError("Saved query not found for this team.")
+        _assert_can_read_account_view_columns(team_id, saved_query_id, [key_column, source_column], access)
         create_kwargs["saved_query_id"] = saved_query_id
         create_kwargs["source_column"] = source_column
 
@@ -2705,6 +2755,25 @@ def create_custom_property_source(
     _enqueue_initial_account_property_sync(source)
     _start_person_backfill_if_enabled(source)
     return _to_custom_property_source_view(source, access)
+
+
+def _assert_source_update_access(
+    team_id: int,
+    source: CustomPropertySource,
+    profile_binding: "WarehouseBinding | None",
+    access: contracts.CustomPropertyAccess | None,
+    fields: dict[str, Any],
+    *,
+    edits_profile_mapping: bool,
+    will_sync: bool,
+    retargets: bool,
+) -> None:
+    if profile_binding is not None and (edits_profile_mapping or will_sync):
+        _assert_warehouse_access(team_id, profile_binding, access, Action.EDIT)
+    if not retargets or source.definition.target_type in _WAREHOUSE_PROFILE_TARGETS:
+        return
+    columns = [fields.get("key_column", source.key_column), fields.get("source_column", source.source_column)]
+    _assert_can_read_account_view_columns(team_id, source.saved_query_id, columns, access)
 
 
 @transaction.atomic
@@ -2770,8 +2839,16 @@ def update_custom_property_source(
     binding = _profile_binding(source)
     if fields.get("missing_row_behavior") == source.missing_row_behavior:
         profile_mapping_fields.discard("missing_row_behavior")
-    if binding is not None and (profile_mapping_fields or (will_be_enabled and (reenabling or columns_changed))):
-        _assert_warehouse_access(team_id, binding, access, Action.EDIT)
+    _assert_source_update_access(
+        team_id,
+        source,
+        binding,
+        access,
+        fields,
+        edits_profile_mapping=bool(profile_mapping_fields),
+        will_sync=will_be_enabled and (reenabling or columns_changed),
+        retargets=reenabling or columns_changed,
+    )
     for attr, value in fields.items():
         setattr(source, attr, value)
     if reenabling:
