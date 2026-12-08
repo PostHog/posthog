@@ -34,6 +34,7 @@ import structlog
 
 from posthog.redis import get_client
 
+from products.warehouse_sources.backend.connector_gateway.cdc import get_cdc_status, recreate_cdc_stream
 from products.warehouse_sources.backend.logic.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
@@ -167,8 +168,8 @@ def _repair_locked(source: ExternalDataSource) -> int:
 
     default_schema = SourceInputsStore.load_settings(source).get("schema")
     try:
-        resource_fields = adapter.recreate_stream(
-            adapter.resolve_target(source),
+        resource_fields = recreate_cdc_stream(
+            source,
             tables=[cdc_qualified_table_name(schema, default_schema) for schema in cdc_schemas],
         )
     except Exception as e:
@@ -228,7 +229,7 @@ def _require_broken_evidence(
     if any((schema.sync_type_config or {}).get("cdc_broken") for schema in cdc_schemas):
         return
 
-    live_status = adapter.get_status(adapter.resolve_target(source))
+    live_status = get_cdc_status(source)
     if not adapter.capture_resources_present(live_status):
         return
 
