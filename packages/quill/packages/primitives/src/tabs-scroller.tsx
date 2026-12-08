@@ -99,7 +99,8 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
     }
 
     // The arrows are for a pointer. The keyboard moves through the tabs with the arrow keys, which scroll the list
-    // too, so the arrows stay out of the tab order and focus is never lost when one disappears at an edge.
+    // too, so the arrows stay out of the tab order. A press does not focus an arrow either, so focus is never lost
+    // to the page when an arrow disappears at an edge.
     return (
         <div
             ref={ref}
@@ -125,6 +126,7 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
                     size="icon-sm"
                     tabIndex={-1}
                     aria-label="Scroll tabs back"
+                    onMouseDown={(event) => event.preventDefault()}
                     onClick={() => scrollBy(false)}
                     className="quill-tabs-scroller__arrow quill-tabs-scroller__arrow--start"
                 >
@@ -136,6 +138,7 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
                     size="icon-sm"
                     tabIndex={-1}
                     aria-label="Scroll tabs forward"
+                    onMouseDown={(event) => event.preventDefault()}
                     onClick={() => scrollBy(true)}
                     className="quill-tabs-scroller__arrow quill-tabs-scroller__arrow--end"
                 >
