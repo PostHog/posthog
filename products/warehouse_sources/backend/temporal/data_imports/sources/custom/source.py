@@ -1432,13 +1432,6 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # pinned to the validated host), and credential values registered for
         # redaction even when injected under a manifest-chosen param/header name
         # the denylist scrubber can't anticipate.
-        session = make_tracked_session(
-            headers=headers,
-            redact_values=auth_secret_values(probe_auth),
-            retry=Retry(total=0),
-            allow_redirects=False,
-        )
-
         # Fan-out child resources bind a parent row's field into their path
         # (`/forms/{form_id}/responses`), so they can't be reached without first
         # fetching a parent — skip them. Auth is shared across resources, so the
@@ -1446,9 +1439,25 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # dependency map (not a local copy of its resolve-param detection) tells
         # us which resources are children.
         probeable = [resource for resource in manifest["resources"] if resolved.get(resource.get("name")) is None]
+        probeable = probeable[:PROBE_MAX_RESOURCES]
         data_origins = set(_manifest_data_origins(manifest))
         default_params = _default_endpoint_params(manifest)
-        for resource in probeable[:PROBE_MAX_RESOURCES]:
+        # A credential-looking param bound into a path lands in the logged URL, not the query string.
+        param_secrets = tuple(
+            secret
+            for resource in probeable
+            for secret in _url_embedded_secrets(
+                "", _endpoint_static_params(resource.get("endpoint", {}), default_params)
+            )
+        )
+        session = make_tracked_session(
+            headers=headers,
+            redact_values=(*auth_secret_values(probe_auth), *param_secrets),
+            retry=Retry(total=0),
+            allow_redirects=False,
+        )
+
+        for resource in probeable:
             endpoint = resource.get("endpoint", {})
             method = (endpoint.get("method") or "GET").upper()
             path = endpoint.get("path", "")
@@ -1459,11 +1468,10 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             # Replay the configured query params and request body so the probe
             # matches what the sync sends — an endpoint that needs them shouldn't
             # answer differently at probe vs sync time. Params bound into the path aren't query params.
-            endpoint_params = endpoint.get("params") if isinstance(endpoint.get("params"), dict) else {}
-            static_params = _static_probe_params({**default_params, **endpoint_params})
+            static_params = _endpoint_static_params(endpoint, default_params)
             probe_params = {
                 key: value
-                for key, value in _static_probe_params(endpoint_params).items()
+                for key, value in _static_probe_params(endpoint.get("params")).items()
                 if "{" + key + "}" not in path
             }
             probe_json = endpoint.get("json")
@@ -2053,6 +2061,12 @@ def _read_capped_text(response: Response) -> str:
     if "�" in text:
         return ""
     return text.strip()
+
+
+def _endpoint_static_params(endpoint: Any, default_params: dict[str, Any]) -> dict[str, Any]:
+    """The literal params the engine merges for an endpoint, ``resource_defaults`` included."""
+    params = endpoint.get("params") if isinstance(endpoint, dict) else None
+    return _static_probe_params({**default_params, **(params if isinstance(params, dict) else {})})
 
 
 def _static_probe_params(params: Any) -> dict[str, Any]:

@@ -1269,10 +1269,11 @@ class TestCustomSourceValidateCredentials(SimpleTestCase):
         manifest["resources"][0]["endpoint"]["params"] = {"api_key": "inline-secret-123"}
         source = CustomSource()
         config = CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="abc")
-        with scripted_network([ScriptedResponse(status=403, body=b"forbidden: /users/inline-secret-123")]):
+        with scripted_network([ScriptedResponse(status=403, body=b"forbidden: /users/inline-secret-123")]) as network:
             ok, err = source.validate_credentials(config, team_id=999)
         assert not ok
         assert "inline-secret-123" not in (err or "")
+        assert "inline-secret-123" in network.session_options[0]["redact_values"]
 
     @parameterized.expand(
         [
