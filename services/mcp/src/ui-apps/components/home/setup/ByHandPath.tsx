@@ -5,7 +5,7 @@ import { CopyableText } from './CopyableText'
 
 export function ByHandPath({ snippet, track }: { snippet: string; track: HomeTrack }): JSX.Element {
     return (
-        <Collapsible>
+        <Collapsible variant="folder">
             <CollapsibleTrigger>Install by hand</CollapsibleTrigger>
             <CollapsibleContent>
                 <div className="flex flex-col gap-2 pt-2">

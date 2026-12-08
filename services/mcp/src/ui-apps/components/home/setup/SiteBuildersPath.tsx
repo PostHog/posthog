@@ -1,11 +1,9 @@
 import { ExternalLink } from 'lucide-react'
 
-import * as builderHoggie from '@posthog/brand/hoggies/png/construction-1'
-
 import { type HomeTrack, trackAction } from '../track'
 import { LinkButton } from './LinkButton'
 import type { OpenLink } from './open-link'
-import { SetupCard } from './SetupCard'
+import { SetupSection } from './SetupSection'
 
 const SITE_BUILDERS = [
     { id: 'webflow', name: 'Webflow', guideUrl: 'https://posthog.com/docs/libraries/webflow' },
@@ -17,7 +15,7 @@ const SITE_BUILDERS = [
 
 export function SiteBuildersPath({ openLink, track }: { openLink: OpenLink; track: HomeTrack }): JSX.Element {
     return (
-        <SetupCard title="Use a site builder" image={builderHoggie}>
+        <SetupSection title="Use a site builder">
             <div className="flex flex-wrap gap-2">
                 {SITE_BUILDERS.map((builder) => (
                     <LinkButton
@@ -33,6 +31,6 @@ export function SiteBuildersPath({ openLink, track }: { openLink: OpenLink; trac
                     </LinkButton>
                 ))}
             </div>
-        </SetupCard>
+        </SetupSection>
     )
 }

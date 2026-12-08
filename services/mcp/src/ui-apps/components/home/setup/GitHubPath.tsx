@@ -1,7 +1,6 @@
 import { ExternalLink } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import * as approvedHoggie from '@posthog/brand/hoggies/png/stamp-approved'
 import { Button, Text } from '@posthog/quill'
 
 import type { HomeGitHub } from '../../../apps/home-data'
@@ -12,7 +11,7 @@ import type { OpenLink } from './open-link'
 import type { PostHogToolCaller } from './posthog-tools'
 import { RepositoryPicker } from './RepositoryPicker'
 import { SetupAgentRun } from './SetupAgentRun'
-import { SetupCard } from './SetupCard'
+import { SetupSection } from './SetupSection'
 
 const MIN_AUTOMATIC_REREAD_GAP_MS = 3_000
 
@@ -103,7 +102,7 @@ export function GitHubPath({
     }
 
     return (
-        <SetupCard title="Add PostHog with a pull request" image={approvedHoggie}>
+        <SetupSection title="Add PostHog with a pull request">
             {github.state === 'not_connected' ? (
                 <>
                     <div className="flex flex-wrap items-center gap-2">
@@ -158,7 +157,7 @@ export function GitHubPath({
                     }}
                 />
             )}
-        </SetupCard>
+        </SetupSection>
     )
 }
 

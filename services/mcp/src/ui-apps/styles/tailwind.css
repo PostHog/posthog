@@ -65,6 +65,16 @@
     --color-graph-crosshair: var(--color-text-secondary);
 }
 
+/* Quill derives every radius tier from `--radius` on :root, so a page takes the host's large radius there. */
+:root:has([data-layout='page']) {
+    --radius: var(--border-radius-lg);
+}
+
+/* On a full-screen page, filled cards read as a web page embedded in the host, so cards there keep only their outline. */
+[data-layout='page'] * {
+    --card: var(--color-background-primary);
+}
+
 /* Scan our own source files (apps, components, shared lib) plus product MCP apps and Quill primitives. */
 @source "../lib/**/*.tsx";
 @source "../components/**/*.tsx";

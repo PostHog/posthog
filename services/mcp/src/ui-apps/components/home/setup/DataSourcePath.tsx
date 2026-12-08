@@ -1,11 +1,9 @@
 import { ExternalLink } from 'lucide-react'
 
-import * as workflowsHoggie from '@posthog/brand/hoggies/png/workflows'
-
 import { type HomeTrack, trackAction } from '../track'
 import { LinkButton } from './LinkButton'
 import type { OpenLink } from './open-link'
-import { SetupCard } from './SetupCard'
+import { SetupSection } from './SetupSection'
 
 export function DataSourcePath({
     url,
@@ -17,11 +15,11 @@ export function DataSourcePath({
     track: HomeTrack
 }): JSX.Element {
     return (
-        <SetupCard title="Connect a data source" image={workflowsHoggie}>
+        <SetupSection title="Connect a data source">
             <LinkButton url={url} openLink={openLink} onOpen={() => trackAction(track, 'open_data_source')}>
                 Choose a source in PostHog
                 <ExternalLink />
             </LinkButton>
-        </SetupCard>
+        </SetupSection>
     )
 }

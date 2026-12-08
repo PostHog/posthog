@@ -2,7 +2,6 @@ import type { App } from '@modelcontextprotocol/ext-apps'
 import { MessageSquare } from 'lucide-react'
 import { useState } from 'react'
 
-import * as robotHoggie from '@posthog/brand/hoggies/png/robot'
 import { Button, Text } from '@posthog/quill'
 
 import type { HomeSetup } from '../../../apps/home-data'
@@ -10,7 +9,7 @@ import { type ChatDelivery, homeSendMode, sendToChat } from '../home-view'
 import { type HomeTrack, trackAction } from '../track'
 import { CopyableText } from './CopyableText'
 import { sendsPromptHere } from './setup-paths'
-import { SetupCard } from './SetupCard'
+import { SetupSection } from './SetupSection'
 
 type SendState = 'idle' | 'sending' | ChatDelivery
 
@@ -43,7 +42,7 @@ export function CodingAgentPath({
     }
 
     return (
-        <SetupCard title="Use a coding agent" image={robotHoggie}>
+        <SetupSection title="Use a coding agent">
             <CopyableText
                 text={prompt}
                 label="Setup prompt"
@@ -64,6 +63,6 @@ export function CodingAgentPath({
                     {SEND_NOTES[send]}
                 </Text>
             ) : null}
-        </SetupCard>
+        </SetupSection>
     )
 }

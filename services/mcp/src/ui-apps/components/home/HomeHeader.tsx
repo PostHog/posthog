@@ -2,7 +2,6 @@ import { RefreshCw, Sparkles } from 'lucide-react'
 
 import { Button, Dot, Heading, Text } from '@posthog/quill'
 
-import { PostHogLogo } from '../PostHogLogo'
 import type { HomeStatus } from './home-view'
 import { OpenLinkButton } from './OpenLinkButton'
 import { type HomePeriod, PeriodPicker } from './PeriodPicker'
@@ -50,9 +49,8 @@ export function HomeHeader({
     return (
         <header className="flex flex-col gap-1">
             <div className="flex flex-wrap items-center gap-3">
-                <PostHogLogo size={24} />
                 <div className="flex min-w-0 grow basis-48 items-center gap-3">
-                    <Heading size="xl" render={<h1 />} className="truncate">
+                    <Heading render={<h1 />} className="truncate">
                         {projectName}
                     </Heading>
                     {live ? <LiveDot /> : null}
