@@ -5,7 +5,7 @@ from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_fiel
 from rest_framework import serializers
 
 from products.wizard.backend.facade import api as wizard_facade
-from products.wizard.backend.facade.config import WIZARD_APP_PATH_MAX_LENGTH
+from products.wizard.backend.facade.config import WIZARD_APP_DISCOVERY_MIN_VERSION, WIZARD_APP_PATH_MAX_LENGTH
 from products.wizard.backend.facade.contracts import (
     CreateWizardRunInput,
     GitRepositoryWorkspace,
@@ -23,7 +23,7 @@ from products.wizard.backend.facade.enums import (
     WizardWorkspaceType,
 )
 from products.wizard.backend.facade.errors import InvalidRepositoryError
-from products.wizard.backend.facade.validation import is_wizard_error_code
+from products.wizard.backend.facade.validation import is_wizard_error_code, supports_app_discovery_step
 from products.wizard.backend.presentation.registry.serializers import WizardProgramSerializer
 
 
@@ -45,6 +45,9 @@ class LocalFolderWorkspaceTypeField(WizardWorkspaceTypeField):
 @extend_schema_field({"type": "string", "const": WizardWorkspaceType.GIT_REPOSITORY.value})
 class GitRepositoryWorkspaceTypeField(WizardWorkspaceTypeField):
     workspace_type = WizardWorkspaceType.GIT_REPOSITORY
+
+
+_MIN_WIZARD_VERSION = ".".join(str(part) for part in WIZARD_APP_DISCOVERY_MIN_VERSION)
 
 
 class LocalFolderWorkspaceSerializer(serializers.Serializer):
@@ -148,6 +151,16 @@ class WizardRunCreateRequestSerializer(serializers.Serializer):
     def validate(self, attrs: dict[str, object]) -> dict[str, object]:
         if attrs.get("environment") == WizardRunEnvironment.CLOUD.value and not attrs.get("idempotency_key"):
             raise serializers.ValidationError({"idempotency_key": "This field is required for cloud runs."})
+        # Local runs keep any version: wizard releases from 2.87.0 record their own runs with their own version.
+        version = attrs.get("wizard_version")
+        if (
+            attrs.get("environment") == WizardRunEnvironment.CLOUD.value
+            and isinstance(version, str)
+            and not supports_app_discovery_step(version)
+        ):
+            raise serializers.ValidationError(
+                {"wizard_version": f"Cloud runs need latest or {_MIN_WIZARD_VERSION} or later."}
+            )
         return attrs
 
     def to_contract(self, *, team_id: int, created_by_id: int) -> CreateWizardRunInput:

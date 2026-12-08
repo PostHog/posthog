@@ -147,6 +147,8 @@ class CreateWizardRunInput:
     program_id: str
     wizard_version: str | None = None
     idempotency_key: str | None = None
+    # Settle on the default app without waiting for a pick, for callers that have no way to pick.
+    takes_default_app: bool = False
 
 
 @frozen
@@ -355,6 +357,7 @@ class WizardRunDTO:
     created_by: WizardRunCreatorDTO | None = None
     tasks: tuple[WizardRunTaskDTO, ...] = ()
     app_selection: WizardRunAppSelectionDTO | None = None
+    takes_default_app: bool = False
 
 
 @frozen

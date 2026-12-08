@@ -184,6 +184,12 @@ class TestWizardInstallViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(response.json()["code"], "idempotency_conflict")
 
+    def test_start_takes_the_default_app(self) -> None:
+        response = self._start(idempotency_key="default-app")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        self.assertIs(WizardRun.objects.for_team(self.team.id).get().takes_default_app, True)
+
     def test_start_records_the_branch(self) -> None:
         response = self._start(idempotency_key="branch", branch="release/next")
 

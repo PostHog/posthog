@@ -31,6 +31,8 @@ def start_install(params: StartWizardInstallInput) -> WizardRunCreationResult:
         workspace=GitRepositoryWorkspace(repository=params.repository, branch=params.branch),
         program_id=POSTHOG_INTEGRATION_PROGRAM.id,
         idempotency_key=params.idempotency_key or f"install-{uuid4()}",
+        # MCP has no way to pick an app, so the run takes the default one.
+        takes_default_app=True,
     )
 
     try:

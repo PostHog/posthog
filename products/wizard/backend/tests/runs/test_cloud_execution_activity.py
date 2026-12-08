@@ -80,5 +80,6 @@ def test_execute_wizard_uses_persisted_program_snapshot(team, user) -> None:
             wizard_version="2.60.0",
             program_command=("audit", "web-analytics"),
             context_mill_version="1.59.0",
+            reuse_install=True,
         )
     )

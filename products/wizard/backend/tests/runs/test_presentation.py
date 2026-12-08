@@ -237,6 +237,36 @@ class TestWizardRunViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["attr"], "wizard_version")
 
+    @parameterized.expand([("cloud", status.HTTP_400_BAD_REQUEST), ("local", status.HTTP_201_CREATED)])
+    @patch(
+        "products.wizard.backend.logic.runs.repository_access.repo_selection.repository_accessible_via_integration",
+        return_value=True,
+    )
+    @patch(
+        "products.wizard.backend.logic.runs.repository_access.repo_selection.resolve_team_github_integration_id",
+        return_value=123,
+    )
+    def test_only_cloud_runs_need_a_wizard_version_with_app_discovery(
+        self, environment: str, expected_status: int, _resolve_integration, _repository_accessible
+    ) -> None:
+        # Wizard releases from 2.87.0 record their own local runs with their own version.
+        payload = (
+            {**self._cloud_payload(idempotency_key="old-version"), "wizard_version": "3.1.0"}
+            if environment == "cloud"
+            else {
+                "program_id": "posthog-integration",
+                "wizard_version": "3.1.0",
+                "environment": "local",
+                "workspace": {"type": "local_folder", "project_name": "example-project"},
+            }
+        )
+
+        response = self.client.post(self._url(), payload, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        if environment == "cloud":
+            self.assertEqual(response.json()["attr"], "wizard_version")
+
     def test_create_rejects_unavailable_program(self) -> None:
         with patch("posthoganalytics.get_feature_flag_payload", return_value={"version": 1, "programs": []}):
             response = self.client.post(

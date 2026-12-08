@@ -35,6 +35,8 @@ def _running_stage(stage: WizardRunStage | None) -> str:
     match stage:
         case WizardRunStage.PREPARING_WORKSPACE:
             return "The setup agent is cloning the repository."
+        case WizardRunStage.SELECTING_APP:
+            return "The setup agent is choosing which app in the repository to set up."
         case WizardRunStage.EXECUTING_WIZARD:
             return "The setup agent is adding PostHog to the code. This usually takes a few minutes."
         case WizardRunStage.CREATING_ARTIFACTS:

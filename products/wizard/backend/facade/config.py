@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-DEFAULT_WIZARD_VERSION = "2.86.0"
+DEFAULT_WIZARD_VERSION = "3.3.1"
 LATEST_WIZARD_VERSION = "latest"
 WIZARD_REGISTRY_VERSION = 1
 WIZARD_RUN_DEADLINE = timedelta(minutes=85)
@@ -15,5 +15,5 @@ WIZARD_REASON_MAX_LENGTH = 50
 WIZARD_REASON_PATTERN = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 WIZARD_APP_SELECTION_WAIT = timedelta(seconds=300)
 WIZARD_APP_SELECTION_TEXT_MAX_LENGTH = 500
-# The first wizard release with `--discovery-only` and `--project`, the two halves of app discovery.
+# The oldest wizard a cloud run accepts: the first release with `--discovery-only` and `--project`.
 WIZARD_APP_DISCOVERY_MIN_VERSION = (3, 2, 0)

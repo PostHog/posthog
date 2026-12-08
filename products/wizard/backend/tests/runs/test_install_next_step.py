@@ -34,6 +34,7 @@ def _run(status: WizardRunStatus, stage: WizardRunStage | None = None, error_cod
     [
         (_run(WizardRunStatus.CREATED), None, "The setup agent is queued."),
         (_run(WizardRunStatus.RUNNING, WizardRunStage.PROVISIONING), None, "The setup agent is starting"),
+        (_run(WizardRunStatus.RUNNING, WizardRunStage.SELECTING_APP), None, "The setup agent is choosing which app"),
         (_run(WizardRunStatus.RUNNING, WizardRunStage.EXECUTING_WIZARD), None, "The setup agent is adding PostHog"),
         (_run(WizardRunStatus.COMPLETED), "https://github.com/posthog/posthog/pull/1", "The setup agent opened"),
         (_run(WizardRunStatus.COMPLETED), None, "The setup agent finished without changing any files."),

@@ -38,6 +38,7 @@ from products.wizard.backend.facade.contracts import (
     WizardSpendRange,
 )
 from products.wizard.backend.facade.enums import (
+    WizardAppPickedBy,
     WizardRunArtifactType,
     WizardRunEnvironment,
     WizardRunStage,
@@ -81,6 +82,8 @@ def _create_cloud_run(
     program_id: str = "posthog-integration",
     registry_payload: object = None,
     branch: str | None = None,
+    wizard_version: str | None = None,
+    takes_default_app: bool = False,
 ) -> WizardRunDTO:
     with (
         patch("posthoganalytics.get_feature_flag_payload", return_value=registry_payload),
@@ -101,6 +104,8 @@ def _create_cloud_run(
                 idempotency_key="test-cloud-activity",
                 workspace=GitRepositoryWorkspace(repository="posthog/posthog", branch=branch),
                 program_id=program_id,
+                wizard_version=wizard_version,
+                takes_default_app=takes_default_app,
             )
         )
 
@@ -378,6 +383,7 @@ def test_execute_wizard_maps_worker_error(worker_error: Exception, error_type: s
             team_id=workspace.team_id,
             wizard_version="2.60.0",
             program_command=(),
+            reuse_install=True,
         )
     )
     assert error.value.type == error_type
@@ -445,15 +451,36 @@ DISCOVERY_RESULT: dict[str, Any] = {
 
 
 @pytest.mark.django_db(transaction=True)
-def test_discover_apps_skips_a_wizard_release_without_the_step(team, user) -> None:
-    run = _create_cloud_run(team.id, user.id)
+def test_discover_apps_fails_a_run_on_a_release_without_the_step(team, user) -> None:
+    run = _create_cloud_run(team.id, user.id, wizard_version="3.1.0")
 
-    with patch("products.wizard.backend.temporal.activities.execution.cloud_worker.discover_apps") as discover:
+    with (
+        patch("products.wizard.backend.temporal.activities.execution.cloud_worker.discover_apps") as discover,
+        pytest.raises(ApplicationError) as error,
+    ):
+        async_to_sync(_run_activity)(discover_apps, _workspace(run))
+
+    discover.assert_not_called()
+    assert error.value.type == WIZARD_WORKER_EXECUTION_ERROR_TYPE
+    assert error.value.non_retryable is True
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_run_that_takes_the_default_app_does_not_wait_for_a_pick(team, user) -> None:
+    run = _create_cloud_run(team.id, user.id, takes_default_app=True)
+
+    with patch(
+        "products.wizard.backend.temporal.activities.execution.cloud_worker.discover_apps",
+        return_value=DISCOVERY_RESULT,
+    ):
         step = async_to_sync(_run_activity)(discover_apps, _workspace(run))
+    selection = wizard_facade.get_run(team.id, run.id).app_selection
 
     assert step == WizardAppSelectionStep()
-    discover.assert_not_called()
-    assert wizard_facade.get_run(team.id, run.id).app_selection is None
+    assert selection is not None
+    assert selection.expires_at is None
+    assert selection.selected_app == "apps/web"
+    assert selection.picked_by == WizardAppPickedBy.DEFAULT
 
 
 @pytest.mark.django_db(transaction=True)

@@ -32,8 +32,12 @@ from products.wizard.backend.temporal.contracts import (
 def discover_apps(input: PreparedGitRepositoryWorkspace) -> WizardAppSelectionStep:
     annotate_run_span(input.team_id, input.run_id)
     run = wizard_facade.get_run(input.team_id, input.run_id)
-    if not _has_app_discovery_step(input, run):
-        return WizardAppSelectionStep()
+    if not input.use_local_wizard_source and not supports_app_discovery_step(run.program.wizard_version):
+        raise ApplicationError(
+            "This run's Wizard version predates app discovery.",
+            type=WIZARD_WORKER_EXECUTION_ERROR_TYPE,
+            non_retryable=True,
+        )
 
     wizard_facade.update_run_stage(input.team_id, input.run_id, WizardRunStage.SELECTING_APP)
     with _worker_failures(run):
@@ -68,10 +72,6 @@ def execute_wizard(input: PreparedGitRepositoryWorkspace) -> None:
         cloud_worker.execute_wizard(_execution_request(input, run))
 
 
-def _has_app_discovery_step(input: PreparedGitRepositoryWorkspace, run: WizardRunDTO) -> bool:
-    return input.use_local_wizard_source or supports_app_discovery_step(run.program.wizard_version)
-
-
 def _execution_request(input: PreparedGitRepositoryWorkspace, run: WizardRunDTO) -> WizardExecutionRequest:
     selection = run.app_selection
     return WizardExecutionRequest(
@@ -83,7 +83,8 @@ def _execution_request(input: PreparedGitRepositoryWorkspace, run: WizardRunDTO)
         use_local_wizard_source=input.use_local_wizard_source,
         context_mill_version=run.program.context_mill_version,
         app=selection.selected_app if selection is not None else None,
-        reuse_install=_has_app_discovery_step(input, run),
+        # Discovery runs before every execution and installs the package.
+        reuse_install=True,
     )
 
 

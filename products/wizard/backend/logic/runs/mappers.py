@@ -64,6 +64,7 @@ def record_to_run(run: WizardRun) -> WizardRunDTO:
         started_at=run.started_at,
         finished_at=run.finished_at,
         deadline_at=run.deadline_at,
+        takes_default_app=run.takes_default_app is True,
         created_by=(
             WizardRunCreatorDTO(
                 id=creator.id,

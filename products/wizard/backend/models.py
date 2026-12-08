@@ -141,6 +141,8 @@ class WizardRun(UUIDModel, TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     # latest and most correct snapshot of the task list
     # The app a cloud run works in and the options its creator picks from. Null when the run asks nothing.
     app_selection = models.JSONField(null=True, blank=True)
+    # Settles on the default app without waiting for a pick. Installs started over MCP set it. Null reads as false.
+    takes_default_app = models.BooleanField(null=True, blank=True)
     tasks_snapshot = models.JSONField(null=True, blank=True)
     tasks_snapshot_updated_at = models.DateTimeField(null=True, blank=True)
 

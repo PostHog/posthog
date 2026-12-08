@@ -126,6 +126,7 @@ def create_run_with_result(params: CreateWizardRunInput) -> WizardRunCreationRes
             status=initial_status,
             idempotency_key=params.idempotency_key,
             request_fingerprint=request_fingerprint,
+            takes_default_app=params.takes_default_app,
         )
         annotate_run_span(params.team_id, result.run.id)
 
@@ -245,6 +246,8 @@ def record_app_discovery_result(team_id: int, run_id: UUID, result: JsonValue) -
         run = store.get_run_for_update(team_id, run_id)
         if run.status not in _ACTIVE_STATUSES:
             raise IllegalStatusTransitionError
+        if selection is not None and run.takes_default_app:
+            selection = app_selection.settle(selection)
         return store.set_run_app_selection(team_id, run_id, selection)
 
 

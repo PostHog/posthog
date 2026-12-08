@@ -62,6 +62,7 @@ def create_run(
     status: WizardRunStatus,
     idempotency_key: str | None = None,
     request_fingerprint: str | None = None,
+    takes_default_app: bool = False,
 ) -> WizardRunCreationResult:
     workspace_type, workspace_metadata = workspace_to_record(workspace)
     now = timezone.now()
@@ -74,6 +75,7 @@ def create_run(
         "program": program_to_mapping(program),
         "status": status.value,
         "request_fingerprint": request_fingerprint,
+        "takes_default_app": takes_default_app,
         "dispatch_status": (
             WizardRunDispatchStatus.PENDING.value if environment == WizardRunEnvironment.CLOUD else None
         ),
