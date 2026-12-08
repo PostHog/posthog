@@ -65,18 +65,6 @@
     animation: MCPWrapped__float 5s ease-in-out infinite;
 }
 
-// The download button sits flat and filled under the poster. A zero chrome depth drops LemonButton's raised
-// edge and its press movement, the same way its tertiary buttons are flat, and the face takes the primary
-// color that the raised edge used to carry.
-.LemonButton.MCPWrapped__download {
-    --lemon-button-chrome-depth: 0px;
-    --lemon-button-hover-depth: 0px;
-    --lemon-button-press-depth: 0px;
-    --lemon-button-bg-color: var(--primary-3000-frame-bg);
-    --lemon-button-bg-color-active: var(--primary-3000-frame-bg);
-    --button-border-color: var(--primary-3000-button-border);
-}
-
 // A soft block behind the one figure a story line is about, the way posthog.com marks what matters.
 .MCPWrapped__mark {
     padding: 0.05em 0.25em;
@@ -200,10 +188,10 @@
     }
 }
 
-// The pop-up's buttons, sized and colored from the design mock: flat (no raised shelf, darker edge or press
-// movement), small corners, and roomy side padding. Play keeps the app's primary orange; Later is the brand blue
-// on a tint of itself, the same pairing as the tool-call highlight above it.
-.quill-button.MCPWrapped__teaser-button {
+// The pop-up's buttons and the download button, sized and colored from the design mock: flat (no raised shelf,
+// darker edge or press movement), small corners, and roomy side padding. Play and Download keep the app's primary
+// orange; Later is the brand blue on a tint of itself, the same pairing as the tool-call highlight above it.
+.quill-button.MCPWrapped__button {
     --quill-button-shelf: 0px;
     --quill-button-edge: var(--quill-button-face);
 
