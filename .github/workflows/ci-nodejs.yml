@@ -375,6 +375,9 @@ jobs:
                   # This test reads Node SQL and the migrations from disk, so no import connects it to the
                   # changed files and --findRelatedTests would never select it.
                   files="$files src/schema-check/derive-requirements.test.ts"
+                  case " $files " in
+                      *" src/index.ts "* | *" src/create-server.ts "*) files="$files tests/server.serial.test.ts" ;;
+                  esac
 
                   echo "::notice::selective jest over $count changed Node source file(s)"
                   {
@@ -533,6 +536,9 @@ jobs:
                   else
                       echo "✅ Build is valid - failed as expected without module errors"
                   fi
+
+            - name: Check each server mode loads from the build
+              run: node nodejs/bin/check-dist-server-modes.mjs
 
             - name: Check formatting with prettier
               if: github.event_name == 'schedule'

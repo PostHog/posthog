@@ -1,4 +1,5 @@
 // Serial: resets the shared test database and starts a server with shared Kafka/ClickHouse dependencies.
+import { randomBytes } from 'crypto'
 import Redis from 'ioredis'
 import path from 'path'
 import { Pool } from 'pg'
@@ -17,6 +18,28 @@ import { ServiceProcess, getFreePort } from './helpers/service-process'
 import { resetTestDatabase } from './helpers/sql'
 
 jest.setTimeout(20000) // 20 sec timeout - longer indicates an issue
+
+function serviceEnv(mode: PluginServerMode, httpPort: number): NodeJS.ProcessEnv {
+    const env = { ...process.env }
+    delete env.NODE_OPTIONS
+    return {
+        ...env,
+        NODE_ENV: 'dev',
+        LOG_LEVEL: 'warn',
+        REDIS_POOL_MIN_SIZE: '1',
+        DATABASE_URL: defaultConfig.DATABASE_URL,
+        PERSONS_DATABASE_URL: defaultConfig.PERSONS_DATABASE_URL,
+        PERSONS_READONLY_DATABASE_URL: defaultConfig.PERSONS_READONLY_DATABASE_URL,
+        BEHAVIORAL_COHORTS_DATABASE_URL: defaultConfig.BEHAVIORAL_COHORTS_DATABASE_URL,
+        CYCLOTRON_NODE_DATABASE_URL: defaultConfig.CYCLOTRON_NODE_DATABASE_URL,
+        PLUGIN_SERVER_MODE: mode,
+        HTTP_SERVER_PORT: String(httpPort),
+        PERSONHOG_ENABLED: 'true',
+        PERSONHOG_ADDR: 'localhost:50052',
+        OTEL_SDK_DISABLED: 'true',
+        INTERNAL_API_SECRET: randomBytes(16).toString('hex'),
+    }
+}
 
 describe('server', () => {
     jest.retryTimes(3, { logErrorsBeforeRetry: true }) // Flakey due to reliance on kafka/clickhouse
@@ -161,25 +184,10 @@ describe('server', () => {
 
         const httpPort = await getFreePort()
         const health = `http://127.0.0.1:${httpPort}/_health`
-        const env = { ...process.env }
-        delete env.NODE_OPTIONS
         const worker = new ServiceProcess('sandbox-worker', 'pnpm', ['exec', 'tsx', 'src/index.ts'], {
             cwd: path.resolve(__dirname, '..'),
             env: {
-                ...env,
-                NODE_ENV: 'dev',
-                LOG_LEVEL: 'warn',
-                REDIS_POOL_MIN_SIZE: '1',
-                DATABASE_URL: defaultConfig.DATABASE_URL,
-                PERSONS_DATABASE_URL: defaultConfig.PERSONS_DATABASE_URL,
-                PERSONS_READONLY_DATABASE_URL: defaultConfig.PERSONS_READONLY_DATABASE_URL,
-                BEHAVIORAL_COHORTS_DATABASE_URL: defaultConfig.BEHAVIORAL_COHORTS_DATABASE_URL,
-                CYCLOTRON_NODE_DATABASE_URL: defaultConfig.CYCLOTRON_NODE_DATABASE_URL,
-                PLUGIN_SERVER_MODE: PluginServerMode.cdp_cyclotron_worker_email_sandbox,
-                HTTP_SERVER_PORT: String(httpPort),
-                PERSONHOG_ENABLED: 'true',
-                PERSONHOG_ADDR: 'localhost:50052',
-                OTEL_SDK_DISABLED: 'true',
+                ...serviceEnv(PluginServerMode.cdp_cyclotron_worker_email_sandbox, httpPort),
                 CDP_FREQUENCY_CAP_VALKEY_HOST: '127.0.0.1',
                 CDP_FREQUENCY_CAP_VALKEY_PORT: String(frequencyCapPort),
             },
@@ -196,6 +204,40 @@ describe('server', () => {
         } finally {
             await worker.stop()
             frequencyCapValkey.stop()
+        }
+    }, 180_000)
+
+    it('starts cdp-api healthy in production mode while Node refuses code generation from strings', async () => {
+        const mode = PluginServerMode.cdp_api
+        const httpPort = await getFreePort()
+        const service = new ServiceProcess(
+            mode,
+            process.execPath,
+            ['--disallow-code-generation-from-strings', '--import', 'tsx', 'src/index.ts'],
+            {
+                cwd: path.resolve(__dirname, '..'),
+                env: {
+                    ...serviceEnv(mode, httpPort),
+                    NODE_ENV: 'production',
+                    DEBUG: '0',
+                    ENCRYPTION_SALT_KEYS: defaultConfig.ENCRYPTION_SALT_KEYS,
+                    CDP_VALKEY_HOST: defaultConfig.CDP_VALKEY_HOST,
+                    CDP_VALKEY_PORT: String(defaultConfig.CDP_VALKEY_PORT),
+                },
+            }
+        )
+        try {
+            await service.waitForHttpOk(`http://127.0.0.1:${httpPort}/_health`, 120_000)
+            expect(service.getOutput()).not.toContain('Code generation from strings disallowed')
+
+            const unauthenticatedCommand = await service.request(`http://127.0.0.1:${httpPort}/api/commands`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ command: 'server-serial-unauthenticated', message: {} }),
+            })
+            expect(unauthenticatedCommand.statusCode).toBe(401)
+        } finally {
+            await service.stop()
         }
     }, 180_000)
 
@@ -229,4 +271,32 @@ describe('server', () => {
         await server.start()
         expect(process.exit).toHaveBeenCalledWith(1)
     })
+})
+
+describe('entry point', () => {
+    it('exits nonzero and logs the error when a mode fails to load, whatever the unhandled-rejection policy', async () => {
+        const mode = PluginServerMode.ingestion_logs
+        const service = new ServiceProcess(
+            mode,
+            process.execPath,
+            [
+                '--unhandled-rejections=none',
+                '--disallow-code-generation-from-strings',
+                '--import',
+                'tsx',
+                'src/index.ts',
+            ],
+            {
+                cwd: path.resolve(__dirname, '..'),
+                env: { ...serviceEnv(mode, await getFreePort()), NODE_ENV: 'production', DEBUG: '0' },
+            }
+        )
+        try {
+            const exit = await service.waitForExit(60_000)
+            expect(exit.exitCode).toBe(1)
+            expect(exit.output).toContain('Code generation from strings disallowed')
+        } finally {
+            await service.stop()
+        }
+    }, 90_000)
 })

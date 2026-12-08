@@ -6,7 +6,7 @@ import { ModifiedRequest } from '~/common/api/router'
 import type { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'
 import { UUID, UUIDT, delay } from '~/common/utils/utils'
-import { LogRecord } from '~/logs/log-record-avro'
+import type { LogRecord } from '~/logs/log-record-avro'
 import {
     DEFAULT_LOG_TRANSFORMATION_TIMEOUT_MS,
     buildLogRecordGlobals,
