@@ -158,7 +158,12 @@ export function initTracing(env: Record<string, string | undefined> = process.en
     }
     console.info(`[MCP] Tracing enabled at a sample ratio of ${config.sampleRatio}`)
     diag.setLogger(new DiagConsoleLogger(), DiagLogLevel.WARN)
-    return startTracing(config)
+    try {
+        return startTracing(config)
+    } catch {
+        console.error('[MCP] Tracing disabled: the collector exporter failed to initialize')
+        return null
+    }
 }
 
 export const tracingMiddleware: MiddlewareHandler = async (c, next) => {

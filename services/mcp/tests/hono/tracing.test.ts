@@ -75,6 +75,17 @@ describe('initTracing', () => {
         expect(String(info.mock.calls[0])).not.toContain('url-secret')
     })
 
+    it('starts without tracing, and without logging credentials, when the collector URL does not parse', () => {
+        vi.spyOn(console, 'info').mockImplementation(() => undefined)
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+        const tracing = initTracing({ OTEL_EXPORTER_OTLP_ENDPOINT: 'http://user:url-secret@127.0.0.1:not-a-port' })
+
+        expect(tracing).toBeNull()
+        expect(error).toHaveBeenCalledTimes(1)
+        expect(JSON.stringify(error.mock.calls)).not.toContain('url-secret')
+    })
+
     it('registers a diagnostic logger before the exporter starts', async () => {
         vi.spyOn(console, 'info').mockImplementation(() => undefined)
         const setLogger = vi.spyOn(diag, 'setLogger')
