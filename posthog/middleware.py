@@ -1414,8 +1414,6 @@ class AdminImpersonationMiddleware:
     def __call__(self, request: HttpRequest):
         if self._should_swap_user(request):
             original_user = get_original_user_from_session(request)
-            if original_user:
-                original_user.apply_staff_requirements()
             if original_user and original_user.is_active and original_user.is_staff and original_user.is_human:
                 request.user = original_user
                 # Keep the lazy auth-middleware cache in sync with the swapped user.

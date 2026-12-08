@@ -74,7 +74,9 @@ def get_original_user_from_session(request):
         return None
     try:
         User = get_user_model()
-        return User.objects.get(pk=original_user_pk)
+        original_user = User.objects.get(pk=original_user_pk)
+        original_user.apply_staff_requirements()
+        return original_user
     except Exception:
         return None
 

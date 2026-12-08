@@ -2441,18 +2441,19 @@ class TestUpgradeImpersonation(APIBaseTest):
         assert response.status_code == 400
         assert response.json()["error"] == "Unable to upgrade impersonation"
 
-    def test_upgrade_returns_400_when_staff_demoted_mid_session(self):
+    @parameterized.expand([("loses_staff", {"is_staff": False}), ("staff_requirements_not_met", {}, True)])
+    def test_upgrade_returns_400_when_staff_demoted_mid_session(self, _name, user_attrs, requirements_enforced=False):
         self.login_as_read_only()
-
-        # Revoke staff privileges mid-session
-        self.user.is_staff = False
+        for attr, val in user_attrs.items():
+            setattr(self.user, attr, val)
         self.user.save()
 
-        response = self.client.post(
-            reverse("impersonation-upgrade"),
-            data=json.dumps({"reason": "Some reason"}),
-            content_type="application/json",
-        )
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=requirements_enforced, POSTHOG_INTERNAL_ORG_IDS=[]):
+            response = self.client.post(
+                reverse("impersonation-upgrade"),
+                data=json.dumps({"reason": "Some reason"}),
+                content_type="application/json",
+            )
         assert response.status_code == 400
         assert response.json()["error"] == "Unable to upgrade impersonation"
 

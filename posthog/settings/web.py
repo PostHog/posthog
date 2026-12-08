@@ -1028,9 +1028,8 @@ PROXY_BASE_CNAME = get_from_env("PROXY_BASE_CNAME", "")
 # default, so every such gate stays closed for other orgs unless a deployment lists an id here.
 POSTHOG_INTERNAL_ORG_IDS = get_list(get_from_env("POSTHOG_INTERNAL_ORG_IDS", ""))
 
-# When on, each request that resolves its user checks the staff requirements, and a stored staff account
-# that does not meet them acts as non-staff for that request. One requirement is membership in an
-# organization listed above, so an empty POSTHOG_INTERNAL_ORG_IDS means no account acts as staff.
+# When on, a request treats an account as staff only if it meets the staff requirements. One requirement is
+# membership in an organization listed above, so an empty POSTHOG_INTERNAL_ORG_IDS means no account acts as staff.
 STAFF_REQUIREMENTS_ENFORCED = get_from_env("STAFF_REQUIREMENTS_ENFORCED", False, type_cast=str_to_bool)
 
 # Cloudflare for SaaS proxy settings
