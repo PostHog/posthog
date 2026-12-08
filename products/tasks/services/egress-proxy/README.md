@@ -613,32 +613,43 @@ Before serving Git traffic, maintain proxy state within its lease without a data
 ### GitHub API read grants
 
 `AgentEgressGitHubGrants` stores API read credentials separately from Git transport credentials.
-Each credential names one exact repository, a project integration reference, an installation ID, an expiry and a subset of `pull_request_search`, `pull_request_list`, `pull_request_get`, `pull_request_files` and `pull_request_reviews`.
+Each credential pins one exact repository name and numeric ID, a project integration reference, an installation ID, an expiry and a subset of `pull_request_search`, `pull_request_list`, `pull_request_get`, `pull_request_files` and `pull_request_reviews`.
 Trusted launch code sets `TaskRun.github_api_read_access` before provisioning, separately from checkout repositories:
 
 ```json
 {
-  "repositories": [{ "repository": "example/repo", "operations": ["pull_request_get", "pull_request_files"] }]
+  "repositories": [
+    { "repository": "example/repo", "repository_id": 123, "operations": ["pull_request_get", "pull_request_files"] }
+  ]
 }
 ```
 
-The contract permits up to ten unique repositories and rejects unknown operations or fields.
+The contract permits up to ten unique repository names and IDs and rejects unknown operations or fields.
+Missing IDs grant nothing; old name-only scopes and stored credentials are not upgraded automatically.
 The run must also have `github_read_access: true` and brokered Git delivery enabled. Missing or invalid API access grants nothing, even when Git reads are enabled.
 The task API cannot write this model field. Old values in run-state JSON are ignored, and existing runs receive no scope during migration. Prompt text and cohort selectors do not supply it.
 Any declared API scope suppresses legacy GitHub token delivery, including refresh, follow-up messages and sibling-token propagation. Keep the field present when withdrawing access; use an empty repository list. Resume remains unsupported. Run creation and startup check resume ancestry and shared Pi sessions, including previously rejected successors. Unscoped histories have no depth limit; checks use one query and read only lineage metadata.
 Rollout must start with a fresh sandbox. API-scoped runs skip repository snapshots even without Git enrollment. Refresh and follow-up handling clear managed GitHub credentials in both the task and control filesystems and preserve credential-free relay routes. Cleanup failure blocks follow-up delivery but does not prevent external grant renewal. Scoped cleanup caps stdout at 1 KiB and discards stderr in the worker. This cannot erase credentials a previously running guest copied elsewhere or inherited in a process environment.
 Bounded task-filesystem commands carry the namespace-entry helper inline, so there is no separate setup command that can emit uncapped output. The same execution timeout covers entry and cleanup.
-Repository grants currently bind the owner/name, not an immutable GitHub repository ID. Pinning repository IDs across rename or name reuse is a rollout prerequisite.
+Declarations and tokens pin repository IDs. PR get/list responses must match the granted base repository ID and name; forked head repositories are allowed.
+Search, files and reviews are refused before dispatch because their responses do not identify the repository.
+Requests use GitHub's [named PR endpoints](https://docs.github.com/en/rest/pulls/pulls) with the ID-scoped token. A result for a different ID is refused even when the name matches.
 Publication and lookup check the current access contract; withdrawing a repository or operation denies its existing credential before the next refresh.
 
-`AgentEgressGitHubPublisher` mints one installation token per approved repository with `pull_requests:read` and `metadata:read`.
-It uses the team's GitHub integration, verifies the repository owner, then rechecks access and the exact integration after minting.
-The stored set pins its integration reference and installation ID, even when empty. Refresh cannot switch to a replacement connection.
+`AgentEgressGitHubPublisher` mints one installation token per approved repository with `pull_requests:read` and `metadata:read`, using GitHub's documented [`repository_ids` parameter](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app).
+It uses the team's GitHub integration, verifies the repository owner, returned ID/name pair and exact requested permissions, then rechecks access and the exact integration after minting.
+Before the first mint, the worker stores the initial repository IDs, names and operation ceiling alongside the integration reference and installation ID under the run lock.
+That binding survives mint failures and empty credential sets. Refresh requires an existing binding and cannot create one from a changed declaration.
+The first successful locked binding starts that ceiling. If access changes before it is stored, the attempt fails without minting; a later explicit initialization can use the current trusted declaration.
+Refresh can restore a withdrawn subset while the binding exists. An empty declaration fully withdraws the grant; a cleared grant requires a new execution.
+A changed ID or name, a new repository, broader operations or a replacement connection also requires a new execution.
+If the declaration narrows during minting, discard that batch and keep the original binding. Initial publication retries before marking the route ready; periodic refresh retries on its next tick.
 Repositories that clone without credentials still need an explicit API grant and installation access.
-The existing enrollment publication activity and credential refresh activity call it. Initial publication uses the opted-in Git enrollment path and completes before the route is marked ready.
+The existing Git enrollment and credential refresh activities call it.
+When a run declares API access, a refused initial publication fails enrollment instead of reporting Git readiness. The enrollment activity retries initialization; ordinary refresh cannot create a missing binding. Repeating successful initialization is safe.
 Tokens go into the encrypted API grant, never sandbox files or environment variables. Git tokens keep their existing permissions.
-A transient mint failure preserves an authorized grant until expiry; withdrawn access is cleared. Known unavailable repositories are omitted independently and retried on refresh, including when the published set is empty. An explicit clear stores a tombstone that refresh cannot revive.
-Initial API publication failures are redacted and retried by the enrollment activity. Exhausted retries leave the scoped route unready; periodic refresh remains best-effort and logs no token values.
+A transient mint failure preserves an authorized grant until expiry; cleanup reloads the current binding under the run lock and clears withdrawn access, including an empty binding left by a failed first mint. Known unavailable repositories and confirmed renames of the granted ID are omitted independently and retried on refresh, including when the published set is empty. Malformed or broader identity responses fail the batch. An explicit clear stores a tombstone that refresh cannot revive.
+Retryable initial API publication failures are redacted and retried by the enrollment activity. Exhausted retries leave the Git route unready; periodic refresh remains best-effort and logs no token values.
 No product configuration enables API access in this change.
 
 Publication replaces the complete encrypted set, up to ten repositories, under a separate version.
@@ -664,11 +675,9 @@ Configure `AGENT_EGRESS_GITHUB_JWT_SECRETS` independently, newest first; an empt
 The JWT binds `team_id`, `sub` (run), `execution_id`, `region`, `repository`, `operation` and `body_sha256` (SHA-256 of the exact JSON request bytes). Include integer `iat` and `exp`, at most 30 seconds apart.
 Registry and Git credential-read tokens cannot authorize execution. A token can repeat only its signed request during that window, subject to the live grant and installation budget.
 
-Each request names one repository and one of the five operations above. List accepts `state`; search requires an ordered `merged_after`/`merged_before` date range and accepts a literal `title` containing ASCII letters, numbers, spaces, underscores, dots or hyphens.
-Get, files and reviews require `pull_number`. Paginated operations accept `page` (1–100) and `per_page` (1–100, default 30).
-Search builds its own repository-qualified PR query. Unknown fields, raw queries, caller-supplied URLs and redirects are refused.
-Responses return `repository`, `operation`, `credential_version`, `items`, `next_page` and `incomplete`. Items contain only approved PR, file, review, user and repository metadata fields; temporary clone credentials and unknown fields are omitted. Each page is a new authorized request; upstream Link URLs are never followed.
-Search exposes at most 1,000 results, files at most 3,000, and all operations stop at page 100. Final partial pages remain accessible. `incomplete` flags these caps and GitHub's incomplete search results.
+The executor currently supports `pull_request_get` and `pull_request_list`. Get requires `pull_number`; list accepts `state`, `page` (1–100) and `per_page` (1–100, default 30).
+The other declared operations return `github_operation_unavailable` before contacting GitHub. Unknown fields, raw queries, caller-supplied URLs and redirects are refused.
+Responses return `repository`, `operation`, `credential_version`, `items`, `next_page` and `incomplete`. Items contain only approved PR, user and repository metadata fields; temporary clone credentials and unknown fields are omitted. Each page is a new authorized request; upstream Link URLs are never followed. Lists stop at page 100 and mark a full final page incomplete.
 
 Before reading grants, the executor charges a shared per-team/execution bucket: burst 60, refilling at two requests per second, unchanged by service-token rotation. Exhaustion returns 429; an unavailable bucket store returns 503.
 The executor charges a separate shared agent allowance per installation/resource before using the installation's existing `BATCH` budget through `github_request`, with source `agent_egress_github`. The allowance is one tenth of each shared window, rounded down with a minimum of one, with the default priority reserve. Unknown core tiers use 5,000/hour. New teams, runs and token versions do not reset it. Successful core responses update the shared observed installation tier.
