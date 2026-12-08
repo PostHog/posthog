@@ -495,6 +495,11 @@ jobs:
               uses: ./.github/actions/semgrep-ci
               with:
                   image: ${{ env.SEMGREP_IMAGE }}
+                  # Every other job here that names a local rule honours scan-setup; this
+                  # one named one but only ever scanned a pull request's changed files, so
+                  # an edit to that rule never re-read the workflow files it gates. The
+                  # full scan is seconds now that the generated files are out of it.
+                  full-scan: ${{ needs.changes.outputs.scan-setup }}
                   args: >-
                       --config p/owasp-top-ten
                       --config p/security-audit
