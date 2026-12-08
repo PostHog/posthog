@@ -8,6 +8,10 @@ The connector gateway service has no database. Install the backend for one call:
 `use_backend` swaps the backend of the whole process, so the service must run one call at a time in each
 process. A read returns a snapshot. A token refresh raises `TokenRefreshRequired`, and every other write
 raises `UnsupportedSnapshotOperation`, as does a read of the rows of every team. No method queries a database.
+
+Some connectors catch every exception, `TokenRefreshRequired` too. After the call, the service reads
+`refresh_requested_ids` and answers with a `TokenRefreshError` when it is not empty, whatever the connector
+returned.
 """
 
 import copy
@@ -112,6 +116,12 @@ class SnapshotBackend:
     def __init__(self, *, team_id: int, snapshots: Iterable[IntegrationSnapshot]) -> None:
         self._team_id = team_id
         self._rows = {snapshot.id: _record(team_id, snapshot) for snapshot in snapshots}
+        self._refresh_requested_ids: set[int] = set()
+
+    @property
+    def refresh_requested_ids(self) -> frozenset[int]:
+        """The rows for which a connector asked for a token refresh during the call."""
+        return frozenset(self._refresh_requested_ids)
 
     @staticmethod
     def _copy(record: FrozenIntegrationRecord) -> FrozenIntegrationRecord:
@@ -213,9 +223,15 @@ class SnapshotBackend:
         # The same decision as `DjangoBackend`, but a refresh that it needs goes back to Django.
         record = self._row(scope, team_id, id)
         stale = stale_access_token is not None and _stored_access_token(record) == stale_access_token
-        if stale or OauthIntegration(record).access_token_expired():
-            raise TokenRefreshRequired(record.id)
-        return TokenRefresh(record=self._copy(record), result="fresh")
+        if not (stale or OauthIntegration(record).access_token_expired()):
+            return TokenRefresh(record=self._copy(record), result="fresh")
+        if record.errors:
+            # Django refreshes every expiring row before the call and again after a `TokenRefreshError`.
+            # A row that still has an error failed that refresh, so the connector gets the failed row,
+            # as from `DjangoBackend`, and can raise its reconnect error.
+            return TokenRefresh(record=self._copy(record), result="error")
+        self._refresh_requested_ids.add(record.id)
+        raise TokenRefreshRequired(record.id)
 
     def update_where(self, scope: RowScope, row_filter: RowFilter, patch: IntegrationPatch) -> UpdatedRows:
         _unsupported("update_where")
