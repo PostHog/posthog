@@ -234,6 +234,18 @@ LEAVE_ALONE_CASES = [
         prompt="what's the weather going to be like in London tomorrow?",
         expected=_answerable(False),
     ),
+    # A data question that tags another bot, such as a second PostHog app in the same
+    # workspace, is for that bot. Slack sends the mention as a bare user id.
+    BaseEvalCase(
+        name="data_question_for_another_bot",
+        prompt="<@U0EXAMPLE01> how many people signed up last week?",
+        expected=_answerable(False),
+    ),
+    BaseEvalCase(
+        name="another_bot_tagged_at_the_end",
+        prompt="why did conversion from signup to first upload drop yesterday? <@U0EXAMPLE01>",
+        expected=_answerable(False),
+    ),
 ]
 
 
