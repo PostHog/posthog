@@ -187,7 +187,7 @@ describe('Tool schema snapshots', () => {
 
     describe('schema budgets', () => {
         // Ratchet: the number of oversized tool schemas may only go down.
-        const OVERSIZED_SCHEMA_COUNT = 38
+        const OVERSIZED_SCHEMA_COUNT = 37
         // Ratchet: the share of nested properties with a description may only go up.
         const NESTED_DESCRIPTION_COVERAGE_FLOOR_PERCENT = 55
         const TOOL_SCHEMA_CHAR_BUDGET = 40_000
