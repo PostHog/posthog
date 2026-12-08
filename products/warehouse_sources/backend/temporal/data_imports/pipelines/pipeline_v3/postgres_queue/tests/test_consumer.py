@@ -2376,13 +2376,22 @@ class TestFailRun:
 
         mock_fail_run.assert_called_once()  # queue batches still marked failed
 
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            {},
+            # The loader refuses this value, and the failed run still has scratch tables to drop.
+            {"projections": {IDENTITY_PROJECTION: False}},
+        ],
+        ids=["plain", "malformed_projections"],
+    )
     @pytest.mark.asyncio
-    async def test_aborting_destinations_gets_a_parsed_export_signal(self):
+    async def test_aborting_destinations_gets_a_parsed_export_signal(self, metadata: dict[str, Any]):
         # `to_export_signal()` returns a dict. Handing that straight to the abort path made every
         # field access raise, so a destination that failed reported an AttributeError instead of
         # the real error, and its scratch tables were never dropped.
         consumer = _make_consumer()
-        batch = _make_batch(destination_ids=["11111111-1111-1111-1111-111111111111"])
+        batch = _make_batch(destination_ids=["11111111-1111-1111-1111-111111111111"], metadata=metadata)
         seen: list[Any] = []
 
         with (
