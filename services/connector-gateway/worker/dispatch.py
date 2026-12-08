@@ -35,6 +35,10 @@ logger = structlog.get_logger(__name__)
 DJANGO_SETTINGS_MODULE = "posthog.settings.connector_gateway"
 UNEXPECTED_FAILURE_MESSAGE = "the worker failed to run the action"
 
+# The router retries a call on another worker only when the gRPC status details start with this. A plain
+# UNAVAILABLE could come from a call that ran, so the router counts it as possibly applied.
+REFUSED_MARKER_PREFIX = b"connector-gateway-refused:"
+
 
 class Dispatcher(Protocol):
     def actions(self) -> Sequence[ConnectorAction]:
@@ -48,6 +52,26 @@ class Dispatcher(Protocol):
 
 def transport_error(kind: TransportErrorKind, message: str, *, retry_safe: bool, detail: str = "") -> TransportError:
     return TransportError(kind=kind, message=message, retry_safe=retry_safe, detail=detail)
+
+
+class CallBounced(Exception):
+    """No process started work on the call, so another worker can take it.
+
+    The server answers it with gRPC UNAVAILABLE and `marker` in the status details. `error` is the retry-safe
+    `TransportError` that the call would otherwise get. Every other failure is an `ActionResponse`.
+    """
+
+    def __init__(self, kind: TransportErrorKind, message: str) -> None:
+        super().__init__(message)
+        self.error = transport_error(kind, message, retry_safe=True)
+
+    @property
+    def detail(self) -> str:
+        return f"{self.error.kind.value}: {self.error.message}"
+
+    @property
+    def marker(self) -> bytes:
+        return REFUSED_MARKER_PREFIX + self.error.kind.value.encode()
 
 
 def unexpected_source_error(error: BaseException) -> SourceError:

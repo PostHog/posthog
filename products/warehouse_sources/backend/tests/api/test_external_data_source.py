@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 
 import time_machine
 from posthog.test.base import APIBaseTest
-from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, PropertyMock, call, create_autospec, patch
 
 from django.conf import settings
 from django.db import OperationalError, connection
@@ -39,9 +39,14 @@ from products.cdp.backend.facade.models import HogFunction
 from products.data_modeling.backend.facade.api import set_declared_target
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_tools.backend.models.join import DataWarehouseJoin
-from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, DIRECT_TRINO_URL_PATTERN
+from products.data_warehouse.backend.facade.api import (
+    DIRECT_POSTGRES_URL_PATTERN,
+    DIRECT_TRINO_URL_PATTERN,
+    get_webhook_url,
+)
 from products.data_warehouse.backend.facade.models import ExternalDataSourceRevenueAnalyticsConfig
 from products.revenue_analytics.backend.joins import get_customer_revenue_view_name
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 from products.warehouse_sources.backend.facade.contracts import (
     CONNECTION_FIELDS_STRIPPED_KEY,
     CREDENTIALS_REFERENCE_INPUT_KEY,
@@ -10790,6 +10795,48 @@ class TestCreateWebhook(APIBaseTest):
             category=[],
         )
 
+    def test_create_and_update_webhook_inputs_go_through_the_executor(self):
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.discover_schemas.return_value = [
+            SourceSchema(
+                name=STRIPE_CUSTOMER_RESOURCE_NAME,
+                supports_incremental=False,
+                supports_append=False,
+                supports_webhooks=True,
+            )
+        ]
+        executor.webhook_create.return_value = self._webhook_result()
+        executor.webhook_inputs_updated.return_value = (True, None)
+        self._create_hog_function_template()
+        source = self._create_stripe_source()
+        self._create_webhook_schema(source, STRIPE_CUSTOMER_RESOURCE_NAME)
+
+        with patch(f"{_VIEWS}.webhook_setup.get_executor", return_value=executor):
+            created = self.client.post(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/create_webhook/"
+            )
+            updated = self.client.post(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/update_webhook_inputs/",
+                data={"inputs": {"signing_secret": "whsec_example"}},
+                format="json",
+            )
+
+        assert created.status_code == status.HTTP_200_OK, created.content
+        assert created.json()["success"] is True
+        assert updated.status_code == status.HTTP_200_OK, updated.content
+        executor.discover_schemas.assert_called_once_with("Stripe", ANY, self.team.pk, api_version=ANY)
+        executor.webhook_create.assert_called_once_with(
+            "Stripe", ANY, self.team.pk, created.json()["webhook_url"], api_version=ANY
+        )
+        executor.webhook_inputs_updated.assert_called_once_with(
+            "Stripe",
+            ANY,
+            self.team.pk,
+            created.json()["webhook_url"],
+            {"signing_secret": "whsec_example"},
+            api_version=ANY,
+        )
+
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.StripeSource.create_webhook")
     def test_create_webhook_success(self, mock_create_webhook):
         mock_create_webhook.return_value = self._webhook_result()
@@ -11591,6 +11638,30 @@ class TestWebhookInfo(APIBaseTest):
         assert data["supports_webhooks"] is True
         assert data["exists"] is False
 
+    def test_webhook_info_reads_external_status_through_the_executor(self):
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import ExternalWebhookInfo
+
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.webhook_get_info.return_value = ExternalWebhookInfo(exists=True, status="enabled")
+        source = self._create_stripe_source()
+        hog_function = self._create_hog_function(source)
+
+        with patch(f"{_VIEWS}.webhook_setup.get_executor", return_value=executor) as mock_get_executor:
+            response = self.client.get(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/webhook_info/"
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["external_status"]["status"] == "enabled"
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.webhook_get_info.assert_called_once_with(
+            "Stripe",
+            ANY,
+            self.team.pk,
+            get_webhook_url(str(hog_function.id)),
+            api_version=ANY,
+        )
+
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.StripeSource.get_external_webhook_info"
     )
@@ -11867,6 +11938,26 @@ class TestDeleteWebhook(APIBaseTest):
             source=source,
             sync_type="full_refresh",
             should_sync=True,
+        )
+
+    def test_delete_webhook_goes_through_the_executor(self):
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookDeletionResult
+
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.webhook_delete.return_value = WebhookDeletionResult(success=True)
+        source = self._create_stripe_source()
+        hog_function = self._create_hog_function(source)
+
+        with patch(f"{_VIEWS}.webhook_setup.get_executor", return_value=executor) as mock_get_executor:
+            response = self.client.post(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/delete_webhook/"
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["external_deleted"] is True
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.webhook_delete.assert_called_once_with(
+            "Stripe", ANY, self.team.pk, get_webhook_url(str(hog_function.id)), api_version=ANY
         )
 
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.StripeSource.delete_webhook")
@@ -15744,6 +15835,9 @@ class TestGetOAuthIntegrationKinds(SimpleTestCase):
         assert get_oauth_integration_kinds(cast(list, fields)) == set()
 
 
+_VIEWS = "products.warehouse_sources.backend.presentation.views.external_data_source"
+
+
 class TestOAuthAccountsEndpoint(APIBaseTest):
     _GSC_MODULE = "products.warehouse_sources.backend.temporal.data_imports.sources.google_search_console.source"
 
@@ -15775,6 +15869,23 @@ class TestOAuthAccountsEndpoint(APIBaseTest):
         response = requests.Response()
         response.status_code = status_code
         return requests.HTTPError(f"{status_code} Client Error", response=response)
+
+    def test_lists_accounts_through_the_executor(self):
+        integration = self._gsc_integration()
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.list_accounts.return_value = [
+            IntegrationAccount(value="sc-domain:example.com", display_name="example.com")
+        ]
+
+        with patch(f"{_VIEWS}.oauth_accounts.get_executor", return_value=executor) as mock_get_executor:
+            response = self.client.get(self._url("GoogleSearchConsole", integration.id))
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [account["value"] for account in response.json()["accounts"]] == ["sc-domain:example.com"]
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.list_accounts.assert_called_once_with(
+            "GoogleSearchConsole", self.team.pk, kind="oauth", integration_id=integration.id, search=None
+        )
 
     def test_regular_member_is_forbidden(self):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
@@ -16119,6 +16230,24 @@ class TestCredentialAccountsEndpoint(APIBaseTest):
         assert [account["value"] for account in response.json()["accounts"]] == ["1111111", "2222222"]
         assert mock_accounts.call_args.args[0].client_id == "client-example"
 
+    def test_lists_accounts_through_the_executor(self):
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.list_accounts.return_value = [IntegrationAccount(value="1111111", display_name="Example")]
+
+        with (
+            patch.object(SourceRegistry, "get_source", return_value=_CredentialPickerSource()),
+            patch(f"{_VIEWS}.oauth_accounts.get_executor", return_value=executor) as mock_get_executor,
+        ):
+            response = self._post(self._CREDENTIALS)
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [account["value"] for account in response.json()["accounts"]] == ["1111111"]
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.list_accounts.assert_called_once_with(
+            ExternalDataSourceType.TRINO, self.team.pk, kind="credential", config=ANY, api_version=None
+        )
+        assert executor.list_accounts.call_args.kwargs["config"].client_id == "client-example"
+
     def test_a_credential_field_the_source_did_not_declare_is_rejected(self):
         # The allowlist is the only thing standing between this endpoint and an arbitrary-config
         # proxy: everything in `credentials` is handed to the source's own `parse_config`.
@@ -16199,6 +16328,26 @@ class TestExternalDataSourcePreviewAndCustomPayload(APIBaseTest):
         assert body["error"] is None
         assert mock_preview.call_args.args[2] == "users"
         assert mock_preview.call_args.args[3] == PREVIEW_DEFAULT_ROWS
+
+    def test_preview_resource_goes_through_the_executor(self):
+        executor = create_autospec(ConnectorExecutor, instance=True)
+        executor.preview_resource.return_value = PreviewResult(rows=[], row_count=0, columns=[], error=None)
+
+        with patch(f"{_VIEWS}.source_setup.get_executor", return_value=executor) as mock_get_executor:
+            response = self.client.post(
+                self._url("preview_resource"),
+                data={
+                    "source_type": "Custom",
+                    "payload": {"manifest_json": json.dumps(_PREVIEW_MANIFEST)},
+                    "resource_name": "users",
+                },
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        mock_get_executor.assert_called_once_with(self.team.pk)
+        executor.preview_resource.assert_called_once_with(
+            "Custom", ANY, self.team.pk, "users", PREVIEW_DEFAULT_ROWS, owner_user_id=self.user.pk
+        )
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.preview_resource"
