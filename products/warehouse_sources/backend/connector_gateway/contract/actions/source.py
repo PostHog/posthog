@@ -83,6 +83,7 @@ class SourceSchema(ContractModel):
     schema_metadata: JsonObject | None = None
     prefers_full_refresh: bool = False
     declares_primary_keys: bool = False
+    resync_history_limit_days: int | None = None
 
 
 class DiscoverSchemasArgs(ActionArgs):
