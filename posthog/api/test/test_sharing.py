@@ -25,7 +25,11 @@ from posthog.api.sharing import (
     check_can_access_sharing_configuration,
     shared_url_as_png,
 )
-from posthog.api.sharing_publish_gate import check_can_add_insight_to_dashboard, dashboard_filter_leaves
+from posthog.api.sharing_publish_gate import (
+    check_can_add_insight_to_dashboard,
+    dashboard_filter_leaves,
+    denied_resources_in_notebook_edit,
+)
 from posthog.auth import SharingPasswordProtectedAuthentication
 from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience, decode_jwt
@@ -2862,6 +2866,35 @@ class TestSaveTimeAccessBlock(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "child_view" in str(response.json())
+
+    def test_notebook_edit_blocked_when_the_child_environment_sharing_it_denies_the_view(self):
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        DataWarehouseSavedQuery.objects.create(
+            team=child,
+            name="child_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"},
+            columns={"id": "String"},
+        )
+        AccessControl.objects.create(team=child, resource="warehouse_objects", access_level="none")
+        notebook = Notebook.objects.create(team=self.team, created_by=self.user, content={"type": "doc", "content": []})
+        SharingConfiguration.objects.create(team=child, notebook=notebook, enabled=True)
+        content = {
+            "type": "doc",
+            "content": [
+                {
+                    "type": "ph-query",
+                    "attrs": {
+                        "nodeId": "e1",
+                        "query": {
+                            "kind": "DataTableNode",
+                            "source": {"kind": "HogQLQuery", "query": "SELECT id FROM child_view"},
+                        },
+                    },
+                }
+            ],
+        }
+
+        assert denied_resources_in_notebook_edit(self.user, notebook, content) == ["child_view"]
 
     @parameterized.expand(
         [

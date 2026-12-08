@@ -304,7 +304,7 @@ def share_team_ids(artifact: GatedDashboard | Notebook | Insight) -> set[int]:
 
 
 def denied_query_resources_where_run(
-    user: User, team: Team, artifact: GatedDashboard | Insight, queries: list[dict[str, Any]]
+    user: User, team: Team, artifact: GatedDashboard | Notebook | Insight, queries: list[dict[str, Any]]
 ) -> list[str]:
     """`denied_query_resources` in the artifact's own team and in every environment a share runs it from."""
     denied = set(denied_query_resources(user, team, queries))
@@ -333,4 +333,4 @@ def denied_resources_in_notebook_edit(user: User, notebook: Any, new_content: di
             ).values_list("query", flat=True)
             if isinstance(q, dict)
         )
-    return denied_query_resources(user, notebook.team, changed_queries)
+    return denied_query_resources_where_run(user, notebook.team, notebook, changed_queries)
