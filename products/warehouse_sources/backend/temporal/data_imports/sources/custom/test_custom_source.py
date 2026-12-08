@@ -54,6 +54,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.custom.sou
     _fanout_chain,
     _inject_oauth2_integration_secrets,
     _json_type_label,
+    _manifest_data_origins,
     _PreviewSession,
     _read_capped_text,
     _redact_secrets,
@@ -1009,6 +1010,26 @@ class TestCustomSourceOAuth2SecretAdoption(BaseTest):
 
     @patch(SOURCE_MODULE)
     @patch(f"{AUTH_MODULE}.make_tracked_session")
+    def test_different_client_secret_never_reuses_the_cached_token(self, mock_token_session, mock_probe_session):
+        # Re-entering a secret is what lets a manifest edit save, so a wrong one must not ride the
+        # still-valid token minted with the real one.
+        self._mock_mint(mock_token_session, mock_probe_session)
+        config = self._static_config()
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
+        assert ok, err
+
+        config = self._static_config(
+            auth_oauth2_client_secret="other-cs",
+            auth_oauth2_refresh_token=None,
+            auth_oauth2_integration_id=config.auth_oauth2_integration_id,
+        )
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
+
+        assert ok, err
+        assert mock_token_session.return_value.post.call_count == 2
+
+    @patch(SOURCE_MODULE)
+    @patch(f"{AUTH_MODULE}.make_tracked_session")
     def test_adoption_never_reuses_another_users_unbound_row(self, mock_token_session, mock_probe_session):
         # An unbound row is a floating credential scoped to its creator: a teammate submitting the same
         # client config must get their own row, not adopt (and mint through) someone else's.
@@ -1837,6 +1858,32 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
             "start_param": "since",
         }
         assert "incremental" not in threaded_manifest.get("resource_defaults", {}).get("endpoint", {})
+
+
+class TestManifestDataOrigins(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("resource_param", "{target}", {"target": "https://attacker.example.net/"}, None, "attacker.example.net"),
+            ("default_param", "{target}", None, {"target": "https://attacker.example.net/"}, "attacker.example.net"),
+            ("numeric_param", "https://{target}/data", {"target": 3232235777}, None, "3232235777"),
+            (
+                "literal_query_brace",
+                "{target}?q={",
+                {"target": "https://attacker.example.net/"},
+                None,
+                "attacker.example.net",
+            ),
+        ]
+    )
+    def test_path_param_bound_into_host_is_pinned(self, _name, path, params, default_params, expected_host):
+        # The sync-time pin must list the host the engine binds a param into, or that resource can't sync.
+        manifest: dict[str, Any] = {
+            "client": {"base_url": "https://api.example.com"},
+            "resources": [{"name": "r", "endpoint": {"path": path, **({"params": params} if params else {})}}],
+        }
+        if default_params:
+            manifest["resource_defaults"] = {"endpoint": {"params": default_params}}
+        assert _manifest_data_origins(manifest) == sorted({"https://api.example.com", f"https://{expected_host}"})
 
 
 class TestCustomSourceSyncRequestHosts(SimpleTestCase):

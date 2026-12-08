@@ -824,7 +824,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                     raise ValidationError("Changing the SSH tunnel requires re-entering your database credentials.")
                 if connection_host_changed:
                     raise ValidationError("Changing the connection host requires re-entering your credentials.")
-                raise ValidationError("Changing the manifest requires re-entering your credentials.")
+                raise ValidationError("Changing these settings requires re-entering your credentials.")
 
         # Preserve sensitive credentials not explicitly provided (API response omits them for security)
         for key in sensitive_fields:

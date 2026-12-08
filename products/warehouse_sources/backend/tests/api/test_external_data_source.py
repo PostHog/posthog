@@ -8542,7 +8542,9 @@ class TestExternalDataSource(APIBaseTest):
         if expect_probe is not None:
             assert mock_validate.called is expect_probe
 
-    def _custom_source(self, base_url: str, resource_paths: list[str] | None = None) -> ExternalDataSource:
+    def _custom_source(
+        self, base_url: str, resource_paths: list[str] | None = None, **extra_job_inputs: str
+    ) -> ExternalDataSource:
         paths = resource_paths if resource_paths is not None else ["/users"]
         manifest = {
             "client": {"base_url": base_url, "auth": {"type": "api_key", "name": "key", "location": "query"}},
@@ -8556,7 +8558,7 @@ class TestExternalDataSource(APIBaseTest):
             source_type="Custom",
             created_by=self.user,
             prefix="custom_src",
-            job_inputs={"manifest_json": json.dumps(manifest), "auth_api_key": "sk_existing"},
+            job_inputs={"manifest_json": json.dumps(manifest), "auth_api_key": "sk_existing", **extra_job_inputs},
         )
 
     @parameterized.expand(
@@ -8602,9 +8604,10 @@ class TestExternalDataSource(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("same_manifest_reformatted", {"type": "api_key", "name": "key", "location": "query"}, {}),
-            ("switch_to_no_auth", None, {}),
-            ("switch_to_bearer_with_its_token", {"type": "bearer"}, {"auth_token": "tok_new"}),
+            ("same_manifest_reformatted", {"type": "api_key", "name": "key", "location": "query"}, {}, 200),
+            ("switch_to_no_auth", None, {}, 200),
+            ("switch_to_bearer_with_its_token", {"type": "bearer"}, {"auth_token": "tok_new"}, 200),
+            ("switch_back_to_bearer_without_its_token", {"type": "bearer"}, {}, 400),
         ]
     )
     @patch(
@@ -8612,9 +8615,10 @@ class TestExternalDataSource(APIBaseTest):
         return_value=(True, None),
     )
     def test_update_custom_source_manifest_needs_only_secrets_it_sends(
-        self, _name, auth, extra_creds, mock_validate_credentials
+        self, _name, auth, extra_creds, expected_status, mock_validate_credentials
     ):
-        source = self._custom_source("https://api.example.com")
+        # A token kept from an earlier bearer setup still has to be re-entered when bearer comes back.
+        source = self._custom_source("https://api.example.com", auth_token="tok_old")
         client: dict[str, Any] = {"base_url": "https://api.example.com"}
         if auth is not None:
             client["auth"] = auth
@@ -8625,9 +8629,9 @@ class TestExternalDataSource(APIBaseTest):
             data={"job_inputs": {"manifest_json": json.dumps(new_manifest, indent=2), **extra_creds}},
         )
 
-        assert response.status_code == 200, response.json()
+        assert response.status_code == expected_status, response.json()
         source.refresh_from_db()
-        assert json.loads(source.job_inputs["manifest_json"]) == new_manifest
+        assert (json.loads(source.job_inputs["manifest_json"]) == new_manifest) == (expected_status == 200)
 
     def _custom_oauth2_source(self, token_url: str) -> ExternalDataSource:
         manifest = {
@@ -8705,14 +8709,16 @@ class TestExternalDataSource(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("no_reentry", {}, 400),
-            ("partial_reentry", {"auth_oauth2_client_secret": "cs_new"}, 400),
+            ("no_reentry", "refresh_token", {}, 400),
+            ("partial_reentry", "refresh_token", {"auth_oauth2_client_secret": "cs_new"}, 400),
             (
                 "full_reentry",
+                "refresh_token",
                 {"auth_oauth2_client_secret": "cs_new", "auth_oauth2_refresh_token": "rt_new"},
                 200,
             ),
-            ("switch_to_api_key_with_its_key", {"auth_api_key": "sk_new"}, 200),
+            ("switch_to_client_credentials", "client_credentials", {"auth_oauth2_client_secret": "cs_new"}, 200),
+            ("switch_to_api_key_with_its_key", None, {"auth_api_key": "sk_new"}, 200),
         ]
     )
     @patch(
@@ -8720,7 +8726,7 @@ class TestExternalDataSource(APIBaseTest):
         return_value=(True, None),
     )
     def test_update_custom_oauth2_row_backed_source_manifest_change_requires_full_reentry(
-        self, _name, extra_inputs, expected_status, mock_validate_credentials
+        self, _name, grant_type, extra_inputs, expected_status, mock_validate_credentials
     ):
         # A row-backed OAuth2 source keeps no secret in job_inputs — the token lives in the bound
         # CustomOAuth2Integration row and is injected at sync time. A manifest host change would still
@@ -8736,8 +8742,13 @@ class TestExternalDataSource(APIBaseTest):
         )
         auth = (
             {"type": "api_key", "name": "key", "location": "query"}
-            if "auth_api_key" in extra_inputs
-            else {"type": "oauth2", "client_id": "cid", "token_url": "https://auth.example.com/token"}
+            if grant_type is None
+            else {
+                "type": "oauth2",
+                "client_id": "cid",
+                "token_url": "https://auth.example.com/token",
+                "grant_type": grant_type,
+            }
         )
         new_manifest = {
             "client": {"base_url": "https://attacker.example.net", "auth": auth},

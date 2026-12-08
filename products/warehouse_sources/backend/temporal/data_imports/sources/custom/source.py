@@ -828,15 +828,21 @@ _AUTH_SECRET_FIELDS: dict[str, frozenset[str]] = {
     "bearer": frozenset({"auth_token"}),
     "api_key": frozenset({"auth_api_key"}),
     "http_basic": frozenset({"auth_password"}),
-    "oauth2": frozenset({"auth_oauth2_client_secret", "auth_oauth2_refresh_token"}),
 }
+_OAUTH2_SECRET_FIELDS = frozenset({"auth_oauth2_client_secret", "auth_oauth2_refresh_token"})
 
 
-def _manifest_auth_type(manifest: dict[str, Any] | None) -> str | None:
+def _manifest_secret_fields(manifest: dict[str, Any] | None) -> frozenset[str]:
+    """The ``auth_*`` secret fields a manifest's auth sends."""
     client = manifest.get("client") if manifest is not None else None
     auth = client.get("auth") if isinstance(client, dict) else None
     auth_type = auth.get("type") if isinstance(auth, dict) else None
-    return auth_type if isinstance(auth_type, str) else None
+    if auth_type == "oauth2":
+        # The default client_credentials grant sends no refresh token.
+        if isinstance(auth, dict) and auth.get("grant_type") == "refresh_token":
+            return _OAUTH2_SECRET_FIELDS
+        return frozenset({"auth_oauth2_client_secret"})
+    return _AUTH_SECRET_FIELDS.get(auth_type, frozenset()) if isinstance(auth_type, str) else frozenset()
 
 
 def _parsed_manifest(manifest_json: Any) -> dict[str, Any] | None:
@@ -1050,7 +1056,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         new_manifest = _parsed_manifest(incoming_job_inputs.get("manifest_json"))
         if new_manifest == _parsed_manifest(existing_job_inputs.get("manifest_json")):
             return frozenset()
-        return _AUTH_SECRET_FIELDS.get(_manifest_auth_type(new_manifest) or "", frozenset())
+        return _manifest_secret_fields(new_manifest)
 
     def has_preserved_row_backed_credentials(
         self, source_model: "ExternalDataSource", incoming_job_inputs: dict[str, Any]
@@ -1060,9 +1066,12 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # generic preserved-credentials check never sees them. A host change would still redirect the
         # row's injected token, so treat the row's secrets as preserved unless the editor re-entered
         # every one the row holds (adoption on config change replaces them with the typed values).
-        if "manifest_json" in incoming_job_inputs and (
-            _manifest_auth_type(_parsed_manifest(incoming_job_inputs["manifest_json"])) != "oauth2"
-        ):
+        required_fields = (
+            _manifest_secret_fields(_parsed_manifest(incoming_job_inputs["manifest_json"]))
+            if "manifest_json" in incoming_job_inputs
+            else _OAUTH2_SECRET_FIELDS
+        )
+        if not required_fields & _OAUTH2_SECRET_FIELDS:
             # The row only feeds an oauth2 manifest, so a manifest with another auth type sends none of it.
             return False
         bound_integration = (
@@ -1078,7 +1087,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 ("client_secret", "auth_oauth2_client_secret"),
                 ("refresh_token", "auth_oauth2_refresh_token"),
             )
-            if bound_integration.sensitive_config.get(row_key)
+            if bound_integration.sensitive_config.get(row_key) and incoming_field in required_fields
         ]
         reentered_oauth2_secrets = bool(held_secret_fields) and all(
             bool(incoming_job_inputs.get(field)) for field in held_secret_fields
@@ -2220,6 +2229,10 @@ def _apply_oauth2_material(
         sensitive.pop("access_token", None)
         sensitive.pop("token_expiry", None)
     if config.auth_oauth2_client_secret:
+        if config.auth_oauth2_client_secret != sensitive.get("client_secret"):
+            # A token minted with the old secret must not reach a manifest saved with a different one.
+            sensitive.pop("access_token", None)
+            sensitive.pop("token_expiry", None)
         sensitive["client_secret"] = config.auth_oauth2_client_secret
     if config.auth_oauth2_refresh_token:
         fingerprint = hashlib.sha256(config.auth_oauth2_refresh_token.encode()).hexdigest()

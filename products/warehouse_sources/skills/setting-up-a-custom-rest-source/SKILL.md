@@ -186,3 +186,6 @@ After creation, call `external-data-schemas-list` to show the user the initial s
   the next mint until the user fetches a fresh token. Never set `auth_oauth2_integration_id` yourself (it is server-owned); to
   reconnect a source whose token broke, update it with re-entered `auth_oauth2_client_secret` /
   `auth_oauth2_refresh_token`. See the OAuth2 section of the manifest reference for the auth block fields.
+- **Updating a saved source's manifest needs its secret again.** An update whose `manifest_json` differs from the stored
+  one is rejected unless it re-sends the `auth_*` secret its auth type uses (both OAuth2 secrets for the
+  `refresh_token` grant). Ask the user for it before you send the update.
