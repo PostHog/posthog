@@ -2461,10 +2461,28 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 validated_data.pop("group_titles"),
             )
 
+        request_filters = self.initial_data.get("filters")
+        request_variables = self.initial_data.get("variables")
+        # An empty dict is a real value here: it clears the last remaining variable override.
+        if request_variables is not None:
+            if not isinstance(request_variables, dict):
+                raise serializers.ValidationError("Variables must be a dictionary")
+            if request_variables != (instance.variables or {}) and not tiles_checked_with_request_values:
+                check_can_save_dashboard_variables(
+                    cast(User, self.context["request"].user), instance, request_variables
+                )
+
         being_undeleted = instance.deleted and "deleted" in validated_data and not validated_data["deleted"]
         if being_undeleted:
+            # Every check runs before the restore writes, so a refused request restores nothing.
             self._check_restored_tiles_access(
-                instance, cast(User, self.context["request"].user), self.context["view"].user_access_control
+                instance,
+                cast(User, self.context["request"].user),
+                self.context["view"].user_access_control,
+                filters=self._validated_filters(request_filters)
+                if isinstance(request_filters, dict)
+                else instance.filters,
+                variables=request_variables if request_variables is not None else instance.variables,
             )
             self._undo_delete_related_tiles(instance)
 
@@ -2487,19 +2505,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
                     team_id=instance.team_id, dashboard_id=instance.id, project_id=instance.team.project_id
                 )
 
-        request_filters = initial_data.get("filters")
         if request_filters is not None:
             instance.filters = self._validated_filters(request_filters)
-
-        request_variables = initial_data.get("variables")
-        # An empty dict is a real value here: it clears the last remaining variable override.
         if request_variables is not None:
-            if not isinstance(request_variables, dict):
-                raise serializers.ValidationError("Variables must be a dictionary")
-            if request_variables != (instance.variables or {}) and not tiles_checked_with_request_values:
-                check_can_save_dashboard_variables(
-                    cast(User, self.context["request"].user), instance, request_variables
-                )
             instance.variables = request_variables
 
         self._validate_tiles_before_saving(instance, initial_data.get("tiles", []))
@@ -2653,10 +2661,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
 
         Returns True when the check compiled every live tile with the request's filters, tile overrides and
         variable values."""
-        filter_sets = [request_data.get("filters")]
+        request_filters = request_data.get("filters")
         tiles = request_data.get("tiles")
-        if isinstance(tiles, list):
-            filter_sets += [tile.get("filters_overrides") for tile in tiles if isinstance(tile, dict)]
+        tile_list = [tile for tile in tiles if isinstance(tile, dict)] if isinstance(tiles, list) else []
+        filter_sets = [request_filters, *(tile.get("filters_overrides") for tile in tile_list)]
         # Normalized as the save normalizes them, so a filter nested in a property group is checked
         # as the leaf that gets stored.
         properties = [
@@ -2667,16 +2675,18 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 DashboardSerializer._validated_filters(filters), dashboard.team.test_account_filters
             )
         ]
-        if not properties:
+        # Clearing a filter or an override changes the render too: a tile's own hidden-cohort filter can return.
+        if request_filters is None and not any("filters_overrides" in tile for tile in tile_list):
             return False
         exposure = dashboard_shared_or_delivered(dashboard)
         if exposure is None:
             return False
-        if table := table_blocking_property_filters(user, dashboard.team, properties, check_cohorts=True):
+        if properties and (
+            table := table_blocking_property_filters(user, dashboard.team, properties, check_cohorts=True)
+        ):
             raise serializers.ValidationError(
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
             )
-        request_filters = request_data.get("filters")
         request_variables = request_data.get("variables")
         check_can_save_dashboard_filters(
             user,
@@ -2686,10 +2696,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
             else dashboard.filters,
             {
                 tile["id"]: DashboardSerializer._validated_filters(tile["filters_overrides"])
-                for tile in (tiles if isinstance(tiles, list) else [])
-                if isinstance(tile, dict)
-                and isinstance(tile.get("id"), int)
-                and isinstance(tile.get("filters_overrides"), dict)
+                if isinstance(tile["filters_overrides"], dict)
+                else {}
+                for tile in tile_list
+                if isinstance(tile.get("id"), int) and "filters_overrides" in tile
             },
             request_variables if isinstance(request_variables, dict) else dashboard.variables,
         )
@@ -3099,21 +3109,23 @@ class DashboardSerializer(DashboardMetadataSerializer):
         DashboardTile.objects_including_soft_deleted.filter(dashboard__id=instance.id).update(deleted=True)
 
     @staticmethod
-    def _check_restored_tiles_access(instance: Dashboard, user: User, user_access_control: UserAccessControl) -> None:
+    def _check_restored_tiles_access(
+        instance: Dashboard, user: User, user_access_control: UserAccessControl, *, filters: Any, variables: Any
+    ) -> None:
         """A dashboard restore brings every tile back without a tile write, so the check that
         gates a single tile restore runs here, once over every insight the restore shows again.
         An insight can be edited while its dashboard is deleted, so its query may have changed
         since. The exposure is decided once and the queries compile against one schema, so a
         restore costs one check rather than one per tile."""
-        # The restored tiles render with the dashboard's current filters and variable values, which can change while
-        # the tiles are deleted and no tile query is checked.
+        # The restored tiles render with the dashboard's filters and variable values as this request leaves them.
+        # Those values can change while the tiles are deleted and no tile query is checked.
         check_dashboard_renders(
             "restore this dashboard",
             user,
             instance,
             lambda: dashboard_tile_queries(instance.id, deleted_tiles=True),
-            filters=instance.filters,
-            variables=instance.variables,
+            filters=filters,
+            variables=variables,
             exposure_of=dashboard_shared_or_subscribed,
             user_access_control=user_access_control,
         )

@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from datetime import timedelta
 from functools import wraps
 from typing import Any
@@ -3309,10 +3310,15 @@ class TestCohortPublishGate(APIBaseTest):
         )
         return self._slow_cohort_query(outer)
 
-    def _slow_cohort_on_action(self, step_properties: list[dict[str, Any]]) -> dict[str, Any]:
-        action = create_action(
+    def _action(self, step_properties: list[dict[str, Any]]) -> Any:
+        return create_action(
             team=self.team, name="Filtered pageview", steps_json=[{"event": "$pageview", "properties": step_properties}]
         )
+
+    def _slow_cohort_on_action(
+        self, step_properties: list[dict[str, Any]], action_key: Callable[[int], Any] = lambda action_id: action_id
+    ) -> dict[str, Any]:
+        action = self._action(step_properties)
         outer = Cohort.objects.create(
             team=self.team,
             name="Performed the action",
@@ -3320,7 +3326,7 @@ class TestCohortPublishGate(APIBaseTest):
                 {
                     "properties": [
                         {
-                            "key": action.id,
+                            "key": action_key(action.id),
                             "type": "behavioral",
                             "value": "performed_event",
                             "event_type": "actions",
@@ -3487,6 +3493,26 @@ class TestCohortPublishGate(APIBaseTest):
                 ["cohort"],
             ),
             (
+                "too_slow_to_inline_with_hidden_cohort_in_an_action_step_by_a_signed_id",
+                lambda t: t._slow_cohort_on_action([{"type": "cohort", "key": "id", "value": f"+{t.hidden.pk}"}]),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_on_an_action_named_by_a_signed_id",
+                lambda t: t._slow_cohort_on_action(
+                    [{"type": "cohort", "key": "id", "value": t.hidden.pk}],
+                    action_key=lambda action_id: f"+{action_id}",
+                ),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_an_action_call_in_an_event_filter_fails_closed",
+                lambda t: t._slow_cohort_with_event_filter(
+                    f"matchesAction({t._action([{'type': 'cohort', 'key': 'id', 'value': t.hidden.pk}]).id})"
+                ),
+                ["cohort"],
+            ),
+            (
                 "too_slow_to_inline_with_a_readable_cohort_in_an_action_step",
                 lambda t: t._slow_cohort_on_action([{"type": "cohort", "key": "id", "value": t.visible.pk}]),
                 [],
@@ -3528,6 +3554,9 @@ class TestCohortPublishGate(APIBaseTest):
                 "tile_undelete_with_overrides_naming_a_variable",
                 "tile_copy_with_overrides_naming_a_variable",
                 "tile_move_with_overrides_naming_a_variable",
+                "share_insight_value_naming_the_cohort",
+                "tile_override_cleared",
+                "restore_with_variables",
             )
             for reference in ("hidden", "visible")
         ]
@@ -3544,25 +3573,33 @@ class TestCohortPublishGate(APIBaseTest):
             else "SELECT id FROM persons WHERE id IN COHORT {variables.target}"
         )
         filters_naming_a_variable = {"properties": [{"type": "hogql", "key": "person_id IN COHORT {variables.target}"}]}
+        # The insight's own value is what the dashboard's sharing token serves through the insight API.
+        insight_value = self.visible if path != "share_insight_value_naming_the_cohort" else getattr(self, reference)
         query = {
             "kind": "DataVisualizationNode",
             "source": {
                 "kind": "HogQLQuery",
                 "query": sql,
-                "variables": {saved_id: {"variableId": saved_id, "code_name": "target", "value": self.visible.pk}},
+                "variables": {saved_id: {"variableId": saved_id, "code_name": "target", "value": insight_value.pk}},
             },
         }
         overrides = {
             variable_id: {"variableId": variable_id, "code_name": "target", "value": getattr(self, reference).pk}
         }
+        visible_overrides = {variable_id: {"variableId": variable_id, "code_name": "target", "value": self.visible.pk}}
         insight = Insight.objects.create(
             team=self.team, query=None if path.startswith("insight_edit") else query, created_by=self.user
         )
         dashboard = Dashboard.objects.create(
             team=self.team,
             created_by=self.user,
-            variables={} if path.startswith("variables_save") else overrides,
-            deleted=path == "restore",
+            variables={}
+            if path.startswith("variables_save")
+            else visible_overrides
+            if path in ("share_insight_value_naming_the_cohort", "restore_with_variables")
+            else overrides,
+            filters=filters_naming_a_variable if path == "tile_override_cleared" else {},
+            deleted=path.startswith("restore"),
         )
         if path in ("tile_copy_with_overrides_naming_a_variable", "tile_move_with_overrides_naming_a_variable"):
             source = Dashboard.objects.create(team=self.team, created_by=self.user)
@@ -3573,7 +3610,10 @@ class TestCohortPublishGate(APIBaseTest):
             tile = DashboardTile.objects.create(
                 dashboard=dashboard,
                 insight=insight,
-                deleted=path in ("restore", "tile_undelete_with_overrides_naming_a_variable"),
+                deleted=path.startswith("restore") or path == "tile_undelete_with_overrides_naming_a_variable",
+                filters_overrides={"properties": [{"type": "hogql", "key": "1 = 1"}]}
+                if path == "tile_override_cleared"
+                else {},
             )
         if path == "insight_edit_unshared_dashboard":
             SharingConfiguration.objects.create(team=self.team, insight=insight, enabled=True)
@@ -3599,6 +3639,18 @@ class TestCohortPublishGate(APIBaseTest):
         elif path == "restore":
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}", {"deleted": False}, format="json"
+            )
+        elif path == "restore_with_variables":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {"deleted": False, "variables": overrides},
+                format="json",
+            )
+        elif path == "tile_override_cleared":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {"tiles": [{"id": tile.id, "filters_overrides": {}}]},
+                format="json",
             )
         elif path == "filters_save_naming_a_variable":
             response = self.client.patch(
@@ -3640,6 +3692,9 @@ class TestCohortPublishGate(APIBaseTest):
         else:
             assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_403_FORBIDDEN), response.content
             assert "`cohort`" in str(response.json())
+        if path == "restore_with_variables":
+            tile.refresh_from_db()
+            assert tile.deleted == (reference == "hidden")
 
     def test_a_tile_id_that_is_not_an_int_is_refused(self):
         variable = InsightVariable.objects.create(team=self.team, name="Target", code_name="target", type="Number")

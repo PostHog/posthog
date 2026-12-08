@@ -301,17 +301,21 @@ def dashboard_tile_queries(dashboard_id: int, *, deleted_tiles: bool = False) ->
 def dashboard_tile_renders(
     team: Team, tiles: list[DashboardTileQuery], *, filters: Any, variables: Any
 ) -> list[dict[str, Any]]:
-    """Each tile's query as a shared or delivered dashboard renders it: the insight's variables mapped to the team's
-    current variable ids, then the dashboard filters merged with the tile's overrides, then the dashboard's
-    variable values."""
+    """Each tile's query as a shared or delivered dashboard renders it, and each tile's own query. A render maps the
+    insight's variables to the team's current variable ids, then merges the dashboard filters with the tile's
+    overrides, then applies the dashboard's variable values. A dashboard's sharing token also serves each insight
+    through the insight API without the dashboard's filters or variables, so the tile's own query is exposed too."""
     if not tiles:
         return []
     team_variables = insight_variables_for_team(team.pk)
     overrides = map_stale_to_latest(variables, team_variables) if isinstance(variables, dict) and variables else {}
-    return [
-        _dashboard_tile_render(tile, filters if isinstance(filters, dict) else {}, overrides, team, team_variables)
-        for tile in tiles
-    ]
+    queries: list[dict[str, Any]] = []
+    for tile in tiles:
+        render = _dashboard_tile_render(
+            tile, filters if isinstance(filters, dict) else {}, overrides, team, team_variables
+        )
+        queries += [query for query in (tile.query, render) if query not in queries]
+    return queries
 
 
 def _dashboard_tile_render(

@@ -34,7 +34,7 @@ from posthog.hogql.metadata import get_table_names
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.placeholders import FindPlaceholders
-from posthog.hogql.printer import prepare_and_print_ast
+from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing
 from posthog.hogql.resolver import resolve_types
 
 from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
@@ -1021,7 +1021,12 @@ class DataWarehouseSavedQuerySerializer(
             raise exceptions.ValidationError(detail="Filters and placeholder expressions are not allowed in views")
 
         try:
+            source = copy.deepcopy(select_ast)
             self._jev_plan = modeling_api.plan_prompt_jev_on_zero_rows(select_ast, context, self.context["get_team"]())
+            if self._jev_plan is not None:
+                # The plan replaces the source with a temporary table, so the compile below can't record the cohorts
+                # that the source reads. A materialization run executes the source.
+                prepare_ast_for_printing(source, context=context, dialect="clickhouse")
             prepare_and_print_ast(
                 node=self._jev_plan.query if self._jev_plan is not None else select_ast,
                 context=context,

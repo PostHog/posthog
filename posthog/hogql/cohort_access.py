@@ -62,6 +62,12 @@ class _CohortMembershipReadFinder(TraversingVisitor):
             self.found = True
         super().visit_compare_operation(node)
 
+    def visit_call(self, node: ast.Call):
+        # An action's steps can filter on a cohort, and this check can't see the action's definition.
+        if node.name == "matchesAction":
+            self.found = True
+        super().visit_call(node)
+
     def visit_select_query(self, node: ast.SelectQuery):
         self.found = True
 

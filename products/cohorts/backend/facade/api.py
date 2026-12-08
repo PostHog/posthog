@@ -150,9 +150,19 @@ def _referenced_action_ids(cohort: Cohort) -> set[int]:
         if prop.type != "behavioral":
             continue
         for kind, key in ((prop.event_type, prop.key), (prop.seq_event_type, prop.seq_event)):
-            if kind == "actions" and str(key).isdigit():
-                ids.add(int(str(key)))
+            if kind == "actions" and (action_id := _as_id(key)) is not None:
+                ids.add(action_id)
     return ids
+
+
+def _as_id(value: object) -> int | None:
+    """The id that compilation reads from a filter value, which converts it with `int()`."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value) if isinstance(value, int | float) else int(str(value))
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 def _action_step_reads(step_filters: list[list[Mapping[str, object]]]) -> InlineCohortReads:
@@ -163,12 +173,11 @@ def _action_step_reads(step_filters: list[list[Mapping[str, object]]]) -> Inline
     hogql_may_read_membership = False
     for filters in step_filters:
         for f in filters:
-            value = str(f.get("value"))
-            if value.isdigit():
+            if (value := _as_id(f.get("value"))) is not None:
                 if f.get("type") in _COHORT_REFERENCE_TYPES:
-                    expanded.add(int(value))
+                    expanded.add(value)
                 elif f.get("type") in _STORED_MEMBERSHIP_REFERENCE_TYPES:
-                    stored.add(int(value))
+                    stored.add(value)
         hogql_may_read_membership = hogql_may_read_membership or any(
             hogql_may_read_cohort_membership(expression) for expression in _hogql_filters(filters)
         )

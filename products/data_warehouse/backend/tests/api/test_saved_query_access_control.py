@@ -571,6 +571,11 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
     def _hidden_read(self, via: str) -> str:
         if via == "membership_table":
             return f"SELECT person_id FROM cohort_people WHERE cohort_id = {self.hidden.pk}"
+        if via == "jev_source":
+            return (
+                "SELECT person_id, jev(toString(person_id), 'Is this valid?') AS verdict "
+                f"FROM static_cohort_people WHERE cohort_id = {self.hidden.pk} LIMIT 10"
+            )
         if via == "team_forces_inlining":
             self.team.modifiers = {"inlineCohortCalculation": "always"}
             self.team.save()
@@ -599,6 +604,7 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
             ("not_materialized", False, {}, "membership_table", status.HTTP_200_OK),
             ("edit_sets_a_cadence", False, {"sync_frequency": "24hour"}, "membership_table", status.HTTP_403_FORBIDDEN),
             ("materialized_team_forces_inlining", True, {}, "team_forces_inlining", status.HTTP_403_FORBIDDEN),
+            ("materialized_jev_source", True, {}, "jev_source", status.HTTP_403_FORBIDDEN),
         ]
     )
     @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
