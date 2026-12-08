@@ -286,7 +286,8 @@ pub async fn try_assignment_rules(
                     issue_json.clone(),
                     props_json.clone(),
                 )
-                .await?
+                .await?;
+                team_manager.assignment_rules.invalidate(&issue.team_id);
             }
         }
     }
