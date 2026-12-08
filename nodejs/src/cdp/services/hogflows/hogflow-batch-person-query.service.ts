@@ -201,7 +201,6 @@ export class HogFlowBatchPersonQueryService {
         options: {
             dedupeKey?: 'email'
             maxAudienceSize: number
-            // The members to store as the audience instead of resolving it, sent in chunks from `offset`.
             members?: { personIds: string[]; offset: number; done: boolean }
         }
     ): Promise<AudienceSnapshotResponse> {

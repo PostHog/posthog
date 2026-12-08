@@ -428,7 +428,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
 
     /**
      * Django can't read the realtime pipeline's database, and an A/B test ranks its arms over one fixed audience, so
-     * the members are read in one statement and sent to Django to store. The first chunk replaces an interrupted copy.
+     * the members are read in one statement and sent to Django to store.
      */
     private async copyRealtimeCohortIntoSnapshot(
         team: Team,
@@ -977,7 +977,6 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
     }
 }
 
-// Django ranks members up to the audience cap only, so a member left without an arm is never paged.
 function abTestPhaseArms(state: BatchResolverState): Array<'control' | 'test' | 'held'> | undefined {
     if (!state.abTest) {
         return undefined

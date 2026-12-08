@@ -416,7 +416,11 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             it('fails the run when the pilot report keeps failing, as nothing would release the held members', async () => {
                 const reschedule = jest.fn().mockResolvedValue(undefined)
                 Object.assign(consumer, {
-                    internalFetchService: { fetch: jest.fn().mockResolvedValue({ fetchResponse: { status: 500 } }) },
+                    internalFetchService: {
+                        fetch: jest.fn().mockResolvedValue({
+                            fetchResponse: { status: 500, text: () => Promise.resolve('unavailable') },
+                        }),
+                    },
                 })
                 Object.assign((consumer as any).hogFunctionMonitoringService, {
                     flush: jest.fn().mockResolvedValue(undefined),

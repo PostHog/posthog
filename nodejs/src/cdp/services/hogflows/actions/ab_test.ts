@@ -25,8 +25,7 @@ export class ABTestHandler implements ActionHandler {
         hogExecutorOptions,
     }: ActionHandlerOptions<Extract<HogFlowAction, { type: 'ab_test' }>>): Promise<ActionHandlerResult> {
         const preset = invocation.state.abTestPreset
-        // A broadcast step holds a `mode`, and its batch run ranks every member into an arm. A member without
-        // one would otherwise be bucketed by the flags service, outside the planned split.
+        // A broadcast member without a stored arm would otherwise be bucketed by the flags service, outside the split.
         if (!preset && invocation.parentRunId && 'mode' in action.config) {
             if (invocation.state.currentAction) {
                 invocation.state.currentAction.abTestAssignmentFailed = true
