@@ -1280,7 +1280,7 @@ class BillingManager:
 
         return data
 
-    def credits_overview(self, organization: Organization):
+    def credits_overview(self, organization: Organization) -> dict[str, Any]:
         """Overview of buying prepaid credits, separate from the balance already held."""
         res = http_session.get(
             f"{BILLING_SERVICE_URL}/api/credits/overview",

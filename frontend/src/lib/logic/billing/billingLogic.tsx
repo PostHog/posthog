@@ -1088,8 +1088,9 @@ export const billingLogic = kea<billingLogicType>([
                     }
                     cache.creditBalanceRequested = true
                     cache.creditBalanceOrganizationId = organizationId
-                    const balance = await billingOrganizationCreditsBalanceRetrieve(organizationId)
-                    breakpoint()
+                    const balance = await billingOrganizationCreditsBalanceRetrieve(organizationId).finally(() =>
+                        breakpoint()
+                    )
                     if (organizationId !== values.currentOrganization?.id) {
                         return null
                     }

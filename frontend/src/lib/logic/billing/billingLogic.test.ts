@@ -89,7 +89,7 @@ describe('billingLogic', () => {
     let billingAnswer: [number, unknown] | null
     let creditOverviewAnswer: [number, unknown]
 
-    it('restarts an in-flight credit read when the current organization changes', async () => {
+    it.each([200, 503])('ignores a late %s credit response after the organization changes', async (oldStatus) => {
         const organization = organizationLogic.values.currentOrganization!
         let started!: () => void
         let finish!: () => void
@@ -102,7 +102,7 @@ describe('billingLogic', () => {
                     if (params.organization_id === organization.id) {
                         started()
                         await firstFinished
-                        return { mode: 'legacy', available: '999.00', expires_at: null }
+                        return [oldStatus, { mode: 'legacy', available: '999.00', expires_at: null }]
                     }
                     return currentBalance
                 },
