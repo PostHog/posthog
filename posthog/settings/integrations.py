@@ -258,8 +258,6 @@ UNLAYER_API_BASE_URL = get_from_env("UNLAYER_API_BASE_URL", "https://api.unlayer
 BROWSERLESS_EGRESS_PER_MINUTE_BUDGET = get_from_env("BROWSERLESS_EGRESS_PER_MINUTE_BUDGET", 120, type_cast=int)
 BROWSERLESS_EGRESS_HOURLY_BUDGET = get_from_env("BROWSERLESS_EGRESS_HOURLY_BUDGET", 2000, type_cast=int)
 
-HEATMAP_BROWSERLESS_URL = get_from_env("HEATMAP_BROWSERLESS_URL", "")
-HEATMAP_BROWSERLESS_TOKEN = get_from_env("HEATMAP_BROWSERLESS_TOKEN", "")
 HEATMAP_BROWSERLESS_ISOLATED_URL = get_from_env("HEATMAP_BROWSERLESS_ISOLATED_URL", "")
 HEATMAP_BROWSERLESS_ISOLATED_TOKEN = get_from_env("HEATMAP_BROWSERLESS_ISOLATED_TOKEN", "")
 # Enable only after verifying that the renderer and its proxies do not log cookie values.
@@ -274,10 +272,12 @@ HEATMAP_BROWSERLESS_BLOCK_ADS = get_from_env("HEATMAP_BROWSERLESS_BLOCK_ADS", Fa
 # Lighthouse audits run on the same Browserless fleet as the heatmap screenshots above, over the
 # `/performance` REST API rather than `/screenshot`. They get their own settings so one can be
 # repointed or switched off without touching the other, and default to the heatmap fleet because
-# that is the only Browserless we provision today. Which pages may be audited, and by whom, is
-# policy rather than connection config and lives in `posthog/settings/signals.py`.
-LIGHTHOUSE_BROWSERLESS_URL = get_from_env("LIGHTHOUSE_BROWSERLESS_URL", HEATMAP_BROWSERLESS_URL)
-LIGHTHOUSE_BROWSERLESS_TOKEN = get_from_env("LIGHTHOUSE_BROWSERLESS_TOKEN", HEATMAP_BROWSERLESS_TOKEN)
+# that is the only Browserless we provision today. An audit loads its page in a browser too, so
+# the default is the isolated fleet, whose network policy an operator has verified. Which pages
+# may be audited, and by whom, is policy rather than connection config and lives in
+# `posthog/settings/signals.py`.
+LIGHTHOUSE_BROWSERLESS_URL = get_from_env("LIGHTHOUSE_BROWSERLESS_URL", HEATMAP_BROWSERLESS_ISOLATED_URL)
+LIGHTHOUSE_BROWSERLESS_TOKEN = get_from_env("LIGHTHOUSE_BROWSERLESS_TOKEN", HEATMAP_BROWSERLESS_ISOLATED_TOKEN)
 # Unlike the heatmap render, this one is awaited inside a request handler, so the cap has to fit
 # inside the app server's own request timeout rather than the Browserless plan's max — a longer
 # budget just means the proxy hangs up first, leaving the run charged for a report it never sees

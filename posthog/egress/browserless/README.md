@@ -33,10 +33,27 @@ It must deny access to non-public IPv4 and IPv6 addresses, including loopback, l
 Do not allow direct connections that bypass the policy.
 The bundled Browserless container does not meet this requirement by default.
 
+A policy outside the renderer's container cannot deny loopback.
+A Kubernetes NetworkPolicy, a security group, and an egress proxy see only the traffic that leaves the container, and a request to `127.0.0.1` or `[::1]` does not leave it.
+Browserless listens on loopback in that container.
+Deny loopback in the browser itself.
+For example, send all of Chrome's traffic through a filtering proxy, and add `<-loopback>` to `--proxy-bypass-list`, because Chrome skips the proxy for loopback without it.
+
+Verify the policy from inside the browser, not from the network configuration.
+Render each of these through the fleet, and confirm that no render shows the page:
+
+- a link-local address, such as `http://169.254.169.254/`
+- a loopback address on the port Browserless listens on
+- the address of a private service that the renderer's network can route to
+- a public hostname that resolves to one of those addresses
+- a public page that redirects to one of those addresses, and one that loads it in a frame
+
 Without this setting, PostHog does not send heatmap screenshot requests to Browserless.
 This applies to on-demand renders, prewarming, and screenshot history.
 Set `HEATMAP_BROWSERLESS_ISOLATED_TOKEN` to the isolated fleet's token if it requires one.
-`HEATMAP_BROWSERLESS_URL` and `HEATMAP_BROWSERLESS_TOKEN` remain legacy defaults for Lighthouse.
+Lighthouse audits use the same fleet unless `LIGHTHOUSE_BROWSERLESS_URL` and `LIGHTHOUSE_BROWSERLESS_TOKEN` name another one.
+An audit runs inside a web request, so the web processes need these settings too.
+PostHog no longer reads `HEATMAP_BROWSERLESS_URL` and `HEATMAP_BROWSERLESS_TOKEN`.
 
 ## Rate-limit headers
 
