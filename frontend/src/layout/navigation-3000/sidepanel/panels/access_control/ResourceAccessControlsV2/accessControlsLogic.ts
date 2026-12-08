@@ -338,7 +338,7 @@ export interface accessControlsLogicActions {
         defaults: AccessControlDefaultsResponse
         payload?: any
     }
-    loadMembers: () => any
+    loadMembers: (_: void) => any
     loadMembersFailure: (
         error: string,
         errorObject?: any
@@ -389,7 +389,7 @@ export interface accessControlsLogicActions {
         rolesData: AccessControlRolesResponse
         payload?: any
     }
-    loadServiceAccounts: () => any
+    loadServiceAccounts: (_: void) => any
     loadServiceAccountsFailure: (
         error: string,
         errorObject?: any
@@ -653,7 +653,7 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         membersData: [
             null as AccessControlMembersResponse | null,
             {
-                loadMembers: async (_, breakpoint) => {
+                loadMembers: async (_: void, breakpoint) => {
                     const response = await organizationsProjectsAccessControlMembersRetrieve(
                         values.currentOrganizationId,
                         Number(props.projectId),
@@ -667,7 +667,7 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         serviceAccountsData: [
             null as AccessControlMembersResponse | null,
             {
-                loadServiceAccounts: async (_, breakpoint) => {
+                loadServiceAccounts: async (_: void, breakpoint) => {
                     const response = await organizationsProjectsAccessControlMembersRetrieve(
                         values.currentOrganizationId,
                         Number(props.projectId),
