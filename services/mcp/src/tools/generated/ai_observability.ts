@@ -352,7 +352,11 @@ const llmaDatasetItemArchive = (): ToolBase<
 
 const LlmaDatasetItemCreateSchema = () => {
     const DatasetItemsCreateBody = orvalSchemas.DatasetItemsCreateBody()
-    return DatasetItemsCreateBody
+    return DatasetItemsCreateBody.extend({
+        dataset: DatasetItemsCreateBody.shape['dataset'].describe(
+            "UUID of the dataset that will own the item: the `id` from `llma-dataset-list` or `llma-dataset-create`. Not the dataset's name. Required on every call."
+        ),
+    })
 }
 
 const llmaDatasetItemCreate = (): ToolBase<
@@ -2377,7 +2381,14 @@ const llmaOfflineScorerHistory = (): ToolBase<
 
 const LlmaPersonalSpendSchema = () => {
     const LlmAnalyticsPersonalSpendListQueryParams = orvalSchemas.LlmAnalyticsPersonalSpendListQueryParams()
-    return LlmAnalyticsPersonalSpendListQueryParams
+    return LlmAnalyticsPersonalSpendListQueryParams.extend({
+        product: LlmAnalyticsPersonalSpendListQueryParams.shape['product']
+            .default('posthog_code')
+            .optional()
+            .describe(
+                'The PostHog AI product to break down. Defaults to `posthog_code`, currently the only supported value.'
+            ),
+    })
 }
 
 const llmaPersonalSpend = (): ToolBase<

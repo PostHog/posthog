@@ -1386,14 +1386,14 @@ tools:
             idempotent: true
         title: Get my LLM spend analysis
         description: >
-            Show how much the current PostHog user has personally spent on PostHog's own AI products, such as
-            PostHog Code, over the last N days (default 30, max 90). This is not the LLM spend of the user's
-            application. For the cost of the LLM calls their product makes, query `$ai_generation` and
-            `$ai_embedding` events with `execute-sql` or `query-trends`, or list traces with `query-llm-traces-list`.
-            Returns a summary plus breakdowns by product, tool, model and UTC day. `product` scopes the tool, model
-            and day breakdowns to one PostHog AI product. It defaults to `posthog_code`, currently the only supported
-            value. `by_product` always returns the cross-product view, and `by_day` is a day-ascending series for
-            spend-over-time questions. Pass `refresh=true` to bypass the 5-minute cache.
+            Show how much the current PostHog user has personally spent on PostHog's own AI products, such as PostHog
+            Code, over the last N days (default 30, max 90). This is not the LLM spend of the user's application. For
+            the cost of the LLM calls their product makes, query `$ai_generation` and `$ai_embedding` events with
+            `execute-sql` or `query-trends`, or list traces with `query-llm-traces-list`. Returns a summary plus
+            breakdowns by product, tool, model and UTC day. `product` scopes the tool, model and day breakdowns to one
+            PostHog AI product. It defaults to `posthog_code`, currently the only supported value. `by_product` always
+            returns the cross-product view, and `by_day` is a day-ascending series for spend-over-time questions. Pass
+            `refresh=true` to bypass the 5-minute cache.
         param_overrides:
             product:
                 description: >
@@ -1913,14 +1913,14 @@ tools:
         description: >
             Generate an AI-powered summary of one LLM trace or generation. Pass a trace_id or generation_id with a
             date_from — the backend fetches the data and returns a structured summary with title, flow diagram, summary
-            bullets, and interesting notes. Results are cached, so repeating a call for the same trace is free. Use
-            mode "minimal" (default) for 3-5 points or "detailed" for 5-10 points. Requires AI data processing approval
-            for the organization. Rate limits per user: 50 a minute, 200 an hour, 500 a day. This tool summarizes one
-            trace at a time. To understand many traces, do not call it in a loop: use trace clustering
+            bullets, and interesting notes. Results are cached, so repeating a call for the same trace is free. Use mode
+            "minimal" (default) for 3-5 points or "detailed" for 5-10 points. Requires AI data processing approval for
+            the organization. Rate limits per user: 50 a minute, 200 an hour, 500 a day. This tool summarizes one trace
+            at a time. To understand many traces, do not call it in a loop: use trace clustering
             (`llma-clustering-job-list` and the `exploring-llm-clusters` skill), which summarizes and groups traces in
-            the background. On HTTP 429, wait the number of seconds the error gives before retrying, and retry at
-            most twice. If it fails again, or you have hit the hourly or daily limit, stop and tell the user rather
-            than retrying.
+            the background. On HTTP 429, wait the number of seconds the error gives before retrying, and retry at most
+            twice. If it fails again, or you have hit the hourly or daily limit, stop and tell the user rather than
+            retrying.
         requires_ai_consent: true
     llma-trace-review-create:
         operation: llm_analytics_trace_reviews_create
