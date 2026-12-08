@@ -4,8 +4,10 @@ from posthog.test.base import APIBaseTest
 
 from parameterized import parameterized
 
-from posthog.models import Organization, Team
+from posthog.constants import AvailableFeature
+from posthog.models import Organization, OrganizationMembership, Team
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery, DataWarehouseSavedQueryDraft
 
 
@@ -167,8 +169,12 @@ class TestDataWarehouseSavedQueryDraft(APIBaseTest):
         [
             ("create", "other_team"),
             ("create", "nonexistent"),
+            ("create", "access_denied"),
+            ("create", "deleted"),
             ("update", "other_team"),
             ("update", "nonexistent"),
+            ("update", "access_denied"),
+            ("update", "deleted"),
         ]
     )
     def test_rejects_saved_query_id_outside_team(self, method: str, id_kind: str):
@@ -179,7 +185,35 @@ class TestDataWarehouseSavedQueryDraft(APIBaseTest):
             team=other_team,
             query={"kind": "HogQLQuery", "query": "select 1"},
         )
-        saved_query_id = str(foreign_saved_query.id) if id_kind == "other_team" else str(uuid.uuid4())
+        denied_saved_query = DataWarehouseSavedQuery.objects.create(
+            name="confidential_query",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "select 1"},
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        create_access_control(
+            team_id=self.team.id,
+            resource="warehouse_view",
+            resource_id=str(denied_saved_query.id),
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(
+                user=self.user, organization=self.organization
+            ).id,
+        )
+        deleted_saved_query = DataWarehouseSavedQuery.objects.create(
+            name="deleted_confidential_query",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "select 1"},
+            deleted=True,
+        )
+        saved_query_id = {
+            "other_team": str(foreign_saved_query.id),
+            "access_denied": str(denied_saved_query.id),
+            "deleted": str(deleted_saved_query.id),
+        }.get(id_kind, str(uuid.uuid4()))
         body = {"query": {"kind": "HogQLQuery", "query": "select 2"}, "saved_query_id": saved_query_id}
 
         if method == "create":

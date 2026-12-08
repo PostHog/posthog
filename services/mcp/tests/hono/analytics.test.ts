@@ -109,6 +109,7 @@ const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
             ],
         },
     ],
+    ['file-system-most-viewed-list', { days: 30, type: 'notebook' }],
 ]
 const UNCAPTURED_PAYLOAD_CASES = UNCAPTURED_TOOL_CALLS.flatMap(([tool, input]) => [
     [tool, tool, input] as const,

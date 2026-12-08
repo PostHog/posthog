@@ -1,17 +1,45 @@
-import type { Editor, EditorEvents } from '@tiptap/core'
+import type { Editor, EditorEvents, JSONContent } from '@tiptap/core'
 import posthog from 'posthog-js'
 
 import {
     EMAIL_DOCUMENT_DESIGN_KEY,
+    EmailDocument,
     emailDocumentFromValue,
+    emailDocumentVersion,
     isEmailDocEmpty,
 } from '@posthog/email-document/emailDocument'
-import { designForDocument, documentPlainText } from '@posthog/email-document/renderEmailDocument'
+import { emailDocumentToUnlayer } from '@posthog/email-document/emailDocumentToUnlayer'
+import { documentPlainText } from '@posthog/email-document/renderEmailDocument'
 import { renderEmailHtml, safeEmailDoc } from '@posthog/email-document/renderEmailHtml'
 
+import { EmailVariableSyntax, withCheckedHogUrls, withHogVariables } from './emailVariables'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 type Listener = () => void
+
+export function sentDoc(doc: JSONContent, variableSyntax: EmailVariableSyntax): JSONContent {
+    return variableSyntax === 'hog' ? withHogVariables(doc) : doc
+}
+
+/**
+ * The saved form of a document: the same email as an old-editor design, so it stays editable there if the new editor
+ * is turned off, with the document and the html it rendered alongside it.
+ */
+export function designForDocument(
+    doc: Record<string, any>,
+    html: string,
+    variableSyntax: EmailVariableSyntax = 'liquid'
+): Record<string, any> | null {
+    if (isEmailDocEmpty(doc)) {
+        return null
+    }
+    const document: EmailDocument = {
+        version: emailDocumentVersion(doc),
+        doc,
+        html,
+    }
+    return { ...emailDocumentToUnlayer(sentDoc(doc, variableSyntax)), [EMAIL_DOCUMENT_DESIGN_KEY]: document }
+}
 
 /**
  * The first selection in a document that ends in a block other than a paragraph makes the editor add an empty last
@@ -29,7 +57,10 @@ export function isDocumentEdit({ transaction }: EditorEvents['update']): boolean
  * Gives `emailTemplaterLogic` the part of Unlayer's editor API it calls, so everything it does around saving
  * (no-op saves, debounced live changes, external edits, save as template) works the same for both editors.
  */
-export function createEmailEditorAdapter(editor: Editor): Record<string, any> {
+export function createEmailEditorAdapter(
+    editor: Editor,
+    variableSyntax: EmailVariableSyntax = 'liquid'
+): Record<string, any> {
     const listeners: Record<string, Listener[]> = {}
     const emit = (type: string): void => (listeners[type] ?? []).forEach((listener) => listener())
 
@@ -59,11 +90,12 @@ export function createEmailEditorAdapter(editor: Editor): Record<string, any> {
         },
         exportHtml: (callback: (data: { html: string; design: any }) => void) => {
             const doc = editor.getJSON()
-            const html = renderEmailHtml(doc)
-            callback({ html, design: designForDocument(doc, html) })
+            const rendered = renderEmailHtml(sentDoc(doc, variableSyntax))
+            const html = variableSyntax === 'hog' ? withCheckedHogUrls(rendered) : rendered
+            callback({ html, design: designForDocument(doc, html, variableSyntax) })
         },
         exportPlainText: (callback: (data: { text: string }) => void) => {
-            const doc = editor.getJSON()
+            const doc = sentDoc(editor.getJSON(), variableSyntax)
             callback({ text: documentPlainText(doc, renderEmailHtml(doc), (error) => posthog.captureException(error)) })
         },
         loadDesign: (design: Record<string, any>, html?: string, text?: string) => {

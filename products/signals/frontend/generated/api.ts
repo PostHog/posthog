@@ -80,6 +80,7 @@ import type {
     ScoutChatTaskCreateApi,
     ScoutCheckSummaryApi,
     ScoutEmissionReportLinkApi,
+    ScoutEmitReportRequestApi,
     ScoutMemberApi,
     ScoutMessageApi,
     ScoutMetadataApi,
@@ -189,6 +190,7 @@ import type {
     SignalsReportsListParams,
     SignalsReportsPlanStepsDestroyParams,
     SignalsReportsPrCiStatusesParams,
+    SignalsReportsRetrieveParams,
     SignalsReportsSearchParams,
     SignalsReportsSectionCountsRetrieveParams,
     SignalsScoutConfigListParams,
@@ -691,16 +693,29 @@ export const signalsReportsCreate = async (
     })
 }
 
-export const getSignalsReportsRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/signals/reports/${id}/`
+export const getSignalsReportsRetrieveUrl = (projectId: string, id: string, params?: SignalsReportsRetrieveParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/reports/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/reports/${id}/`
 }
 
 export const signalsReportsRetrieve = async (
     projectId: string,
     id: string,
+    params?: SignalsReportsRetrieveParams,
     options?: RequestInit
 ): Promise<SignalReportApi> => {
-    return apiMutator<SignalReportApi>(getSignalsReportsRetrieveUrl(projectId, id), {
+    return apiMutator<SignalReportApi>(getSignalsReportsRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })
@@ -3238,14 +3253,14 @@ export const getSignalsScoutEmitReportUrl = (projectId: string, runId: string) =
 export const signalsScoutEmitReport = async (
     projectId: string,
     runId: string,
-    emitReportRequestApi: EmitReportRequestApi,
+    scoutEmitReportRequestApi: ScoutEmitReportRequestApi,
     options?: RequestInit
 ): Promise<EmitReportResponseApi> => {
     return apiMutator<EmitReportResponseApi>(getSignalsScoutEmitReportUrl(projectId, runId), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(emitReportRequestApi),
+        body: JSON.stringify(scoutEmitReportRequestApi),
     })
 }
 

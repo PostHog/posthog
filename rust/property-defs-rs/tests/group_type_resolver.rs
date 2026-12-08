@@ -361,13 +361,6 @@ impl PersonHogService for MockPersonHogService {
     ) -> Result<Response<UpdatePersonPropertiesResponse>, Status> {
         Err(Status::unimplemented(""))
     }
-    async fn delete_persons(
-        &self,
-        _: Request<DeletePersonsRequest>,
-    ) -> Result<Response<DeletePersonsResponse>, Status> {
-        Err(Status::unimplemented(""))
-    }
-
     async fn delete_persons_batch_for_team(
         &self,
         _: Request<DeletePersonsBatchForTeamRequest>,
@@ -385,18 +378,6 @@ impl PersonHogService for MockPersonHogService {
         &self,
         _: Request<GetPersonTombstonesRequest>,
     ) -> Result<Response<GetPersonTombstonesResponse>, Status> {
-        Err(Status::unimplemented(""))
-    }
-    async fn ack_person_tombstones(
-        &self,
-        _: Request<AckPersonTombstonesRequest>,
-    ) -> Result<Response<AckPersonTombstonesResponse>, Status> {
-        Err(Status::unimplemented(""))
-    }
-    async fn list_person_tombstone_queue(
-        &self,
-        _: Request<ListPersonTombstoneQueueRequest>,
-    ) -> Result<Response<ListPersonTombstoneQueueResponse>, Status> {
         Err(Status::unimplemented(""))
     }
     async fn get_group_type_mapping_by_dashboard_id(
@@ -485,13 +466,6 @@ impl PersonHogService for MockPersonHogService {
         &self,
         _: Request<ListPersonsForTeamRequest>,
     ) -> Result<Response<ListPersonsForTeamResponse>, Status> {
-        Err(Status::unimplemented(""))
-    }
-
-    async fn raise_person_version_floors(
-        &self,
-        _: Request<RaisePersonVersionFloorsRequest>,
-    ) -> Result<Response<RaisePersonVersionFloorsResponse>, Status> {
         Err(Status::unimplemented(""))
     }
 

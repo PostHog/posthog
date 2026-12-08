@@ -402,6 +402,8 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'workflows-patch-email-template',
     'workflows-patch-action-email',
     'broadcasts-create',
+    // The ranking shows who opens which items and when, and telemetry readers do not get those items' access checks.
+    'file-system-most-viewed-list',
 ])
 
 // AI visibility tools return a project's tracked keywords, prompts, competitors and answer excerpts in plain
