@@ -68,8 +68,7 @@ impl HealGate {
 /// them would churn connections exactly when Redis is under load. The cost is
 /// that a connection failing only with timeouts (a blackholed socket that
 /// never resets) stays until a hard error surfaces — the same trade-off
-/// capture's heal wiring makes. A caller that cannot keep such a connection
-/// counts its timeouts with [`TimeoutWatch`].
+/// capture's heal wiring makes.
 pub fn is_connection_error(err: &CustomRedisError) -> bool {
     match err {
         // ReadOnly: after a failover the old primary can stay alive as a
@@ -83,19 +82,12 @@ pub fn is_connection_error(err: &CustomRedisError) -> bool {
     }
 }
 
-/// Timeouts inside one window of this length count toward a reconnect, and one
-/// reconnect at most happens per window.
 const TIMEOUT_WINDOW: Duration = Duration::from_secs(600);
-
-/// Timeouts on a healthy connection are rare. This many timeouts inside one
-/// window mean that the connection itself is slow.
 const TIMEOUT_THRESHOLD: u32 = 10;
 
-/// Tells a caller when its timeouts are frequent enough to replace the
-/// connection. One slow connection can time out for hours and never raise a
-/// hard error, so [`is_connection_error`] alone never replaces it. When Redis
-/// itself is slow, every client crosses the threshold, so the watch allows one
-/// reconnect per window to keep that case from churning connections.
+/// Replaces a connection that only times out, which [`is_connection_error`] never does. The threshold is far
+/// above the rare timeouts of a healthy connection. One reconnect per window keeps a slow Redis, where every
+/// client crosses the threshold, from churning connections.
 #[derive(Default)]
 pub struct TimeoutWatch(Mutex<WatchState>);
 
@@ -107,8 +99,6 @@ struct WatchState {
 }
 
 impl TimeoutWatch {
-    /// Record `timeouts` seen at `now`, and return true when the caller must
-    /// replace the connection.
     pub(crate) fn should_reconnect(&self, now: Instant, timeouts: u32) -> bool {
         if timeouts == 0 {
             return false;
