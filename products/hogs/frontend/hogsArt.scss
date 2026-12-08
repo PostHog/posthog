@@ -1,13 +1,15 @@
 @use 'sass:list';
+@use 'sass:math';
 
 .HogsFloatFrame {
     position: relative;
     display: inline-grid;
     flex: none;
     place-items: center;
+    overflow: hidden;
 }
 
-.HogsFloatFrame > img {
+.HogsFloatFrame > .HogsFloat {
     display: block;
     width: 100%;
     height: 100%;
@@ -15,8 +17,7 @@
 }
 
 .HogsPreload,
-.HogsPreload::after,
-.HogsFloatFrame::after {
+.HogsPreload::after {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -54,14 +55,25 @@
         painter
     );
 
-    .HogsFloat {
-        animation: HogsFloat__Bob 3.4s step-end infinite;
+    .HogsFloatSheet {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 800%;
+        max-width: none;
+        height: 100%;
+        visibility: hidden;
     }
 
-    .HogsFloatFrame::after {
-        content: url('#{$assets}/needs/float-2.png') url('#{$assets}/needs/float-3.png')
-            url('#{$assets}/needs/float-4.png') url('#{$assets}/needs/float-5.png') url('#{$assets}/needs/float-6.png')
-            url('#{$assets}/needs/float-7.png') url('#{$assets}/needs/float-8.png');
+    .HogsFloatFrame[data-ready] {
+        > .HogsFloat {
+            visibility: hidden;
+        }
+
+        > .HogsFloatSheet {
+            visibility: visible;
+            animation: HogsFloat__Bob 3.4s step-end infinite;
+        }
     }
 
     @each $hog in $hogs {
@@ -112,7 +124,7 @@
 
         @for $i from 1 through list.length($frames) {
             #{($i - 1) * 5%} {
-                content: url('#{$assets}/needs/float-#{list.nth($frames, $i)}.png');
+                transform: translateX(math.div((list.nth($frames, $i) - 1) * -100%, 8));
             }
         }
     }
