@@ -23,7 +23,7 @@ rules:
     - match: ['/pgcollector/', '/pgapi/']
       owners: team-ingestion
     - match:
-          - '/common/worker-routing/'
+          - '/ingestion/'
           - '/ingestion-consumer/'
           - '/kafka-assigner-proto/'
           - '/kafka-assigner/'
@@ -44,8 +44,6 @@ rules:
           - '/replay-anonymizer/'
           - '/replay-anonymizer-node/'
       owners: ai-research
-    - match: '/connector-gateway-router/'
-      owners: team-warehouse-sources
     - match:
           - '/deltalite/python/tests/test_*.py'
       owners: team-warehouse-sources
