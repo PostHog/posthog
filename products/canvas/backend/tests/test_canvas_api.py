@@ -2493,6 +2493,26 @@ class TestCanvasState(CanvasAPIBaseTest):
         assert conflict.status_code == status.HTTP_409_CONFLICT
         assert self.client.get(url, {**params, "offset": "17"}).status_code == status.HTTP_400_BAD_REQUEST
 
+    @parameterized.expand(
+        [
+            ("connectors", {"connectors": [{"provider": "mcp:mcp.example.com", "tools": ["list_events"]}]}, {}),
+            ("inline_queries", {}, {"inlineQueries": True}),
+            ("insights", {}, {"insights": ["abc123"]}),
+        ]
+    )
+    def test_shared_state_is_closed_to_canvases_that_read_with_viewer_access(self, _name, extra, posthog_extra):
+        canvas_id = self._state_canvas()
+        assert self._set_state(canvas_id, "shared", "board", {"columns": 3}).status_code == status.HTTP_200_OK
+        assert self._set_state(canvas_id, "user", "draft", "mine").status_code == status.HTTP_200_OK
+        # Publishing now rejects these capabilities, so write them the way an older publish stored them.
+        version = CanvasSourceVersion.objects.unscoped().get(canvas_id=canvas_id)
+        capabilities = {**version.capabilities, **extra}
+        capabilities["posthog"] = {**capabilities["posthog"], **posthog_extra}
+        CanvasSourceVersion.objects.unscoped().filter(id=version.id).update(capabilities=capabilities)
+
+        assert self._set_state(canvas_id, "shared", "board", {"columns": 4}).status_code == status.HTTP_403_FORBIDDEN
+        assert [(e["scope"], e["key"]) for e in self._entries(canvas_id)] == [("user", "draft")]
+
     def test_set_state_requires_the_scope_to_be_declared(self):
         canvas_id = self._state_canvas(scopes=("user",))
 

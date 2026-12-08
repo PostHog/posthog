@@ -845,6 +845,18 @@ def validate_source_project(project: dict[str, Any], *, kind: str = "freeform") 
                 "Canvases with connectors cannot declare shared state. Use user-scoped state for connector data.",
             )
         )
+    posthog_capabilities = capabilities.get("posthog") or {}
+    if (posthog_capabilities.get("inlineQueries") or posthog_capabilities.get("insights")) and "shared" in (
+        posthog_capabilities.get("state") or []
+    ):
+        diagnostics.append(
+            diagnostic(
+                "error",
+                "query_results_in_shared_state",
+                "Canvases with inline queries or insights cannot declare shared state. "
+                "Use user-scoped state for query results.",
+            )
+        )
     if len(files) + len(assets) > limits["maxSourceFiles"]:
         diagnostics.append(
             diagnostic(

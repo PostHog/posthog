@@ -298,22 +298,44 @@ class TestCanvasSourceAdapter(SimpleTestCase):
         candidate = project(files={CANVAS_COMPONENT_PATH: CODE, path: content})
         self.assertEqual(validate_source_project(candidate), [])
 
-    @parameterized.expand([("same_file", True), ("capabilities_only", False)])
-    def test_connectors_cannot_declare_shared_state(self, _name, include_calls):
+    @parameterized.expand(
+        [
+            (
+                "connector_called",
+                'ph.connectors.call("mcp:mcp.example.com", "list_events", {});',
+                {"connectors": [{"provider": "mcp:mcp.example.com", "tools": ["list_events"]}]},
+                {},
+                "connector_results_in_shared_state",
+            ),
+            (
+                "connector_declared_only",
+                "",
+                {"connectors": [{"provider": "mcp:mcp.example.com", "tools": ["list_events"]}]},
+                {},
+                "connector_results_in_shared_state",
+            ),
+            ("inline_queries", "", {}, {"inlineQueries": True}, "query_results_in_shared_state"),
+            ("insights", "", {}, {"insights": ["abc123"]}, "query_results_in_shared_state"),
+        ]
+    )
+    def test_viewer_reads_cannot_declare_shared_state(self, _name, calls, extra, posthog_extra, code):
         candidate = project(
-            files={
-                CANVAS_COMPONENT_PATH: CODE
-                + ('ph.connectors.call("mcp:mcp.example.com", "list_events", {});' if include_calls else "")
-            },
+            files={CANVAS_COMPONENT_PATH: CODE + calls},
             capabilities={
-                "posthog": {"insights": [], "inlineQueries": False, "captureEvents": [], "state": ["shared"]},
+                "posthog": {
+                    "insights": [],
+                    "inlineQueries": False,
+                    "captureEvents": [],
+                    "state": ["shared"],
+                    **posthog_extra,
+                },
                 "network": {"origins": []},
-                "connectors": [{"provider": "mcp:mcp.example.com", "tools": ["list_events"]}],
+                **extra,
             },
         )
         diagnostics = validate_source_project(candidate)
         self.assertTrue(has_errors(diagnostics), diagnostics)
-        self.assertIn("connector_results_in_shared_state", [d["code"] for d in diagnostics])
+        self.assertIn(code, [d["code"] for d in diagnostics])
 
     def test_direct_network_calls_warn_but_stay_publishable(self):
         candidate = project(files={CANVAS_COMPONENT_PATH: CODE + "fetch(dynamicUrl);"})
