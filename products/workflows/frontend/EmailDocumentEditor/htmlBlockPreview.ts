@@ -22,7 +22,9 @@ function previewSources(html: string, appOrigin: string): string {
         } catch {
             continue
         }
-        if (url.hostname !== appSite && !url.hostname.endsWith(`.${appSite}`)) {
+        // A trailing dot names the same host, so `us.posthog.com.` still reaches PostHog.
+        const hostname = url.hostname.replace(/\.+$/, '')
+        if (hostname !== appSite && !hostname.endsWith(`.${appSite}`)) {
             origins.add(url.origin)
         }
     }
@@ -31,7 +33,8 @@ function previewSources(html: string, appOrigin: string): string {
 
 /**
  * The html block's html as its preview shows it, with a policy that runs no script, loads no frame, and requests
- * nothing from PostHog except uploaded images. The html sent in the email is not changed.
+ * nothing from PostHog except uploaded images. Its requests send no referrer, because the measuring copy shares the
+ * editor's url, which names the destination. The html sent in the email is not changed.
  */
 export function htmlBlockPreviewDocument(html: string, appOrigin: string): string {
     const sources = previewSources(html, appOrigin)
@@ -46,12 +49,13 @@ export function htmlBlockPreviewDocument(html: string, appOrigin: string): strin
         "form-action 'none'",
         "base-uri 'none'",
     ].join('; ')
-    // A frame's srcdoc is a whole document, and a meta refresh navigates the frame, which the policy can't stop.
-    // Neither attribute name can be written as a character reference, so renaming every match turns all of them off.
-    let preview = html.replace(/srcdoc/gi, 'data-srcdoc')
-    if (/http-equiv/i.test(preview)) {
-        preview = preview.replace(/<meta(?=[\s/>])/gi, '<x-meta')
-    }
+    // A frame's srcdoc is a whole document, a meta refresh navigates the frame, and a referrerpolicy attribute or a later
+    // referrer meta would send the editor's url, none of which the policy can stop. An attribute or tag name can't be
+    // written as a character reference, so renaming every match turns all of them off.
+    const preview = html
+        .replace(/srcdoc/gi, 'data-srcdoc')
+        .replace(/referrerpolicy/gi, 'data-referrerpolicy')
+        .replace(/<meta(?=[\s/>])/gi, '<x-meta')
     // Before any doctype, which an iframe's srcdoc ignores anyway, so that the policy comes before everything it covers.
-    return `<meta http-equiv="Content-Security-Policy" content="${policy}">${preview}`
+    return `<meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer">${preview}`
 }
