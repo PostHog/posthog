@@ -5,6 +5,7 @@ const PROVIDER_LOGOS: Record<string, string> = {
     loops: '/static/services/loops.png',
     mailchimp: '/static/services/mailchimp.png',
     mailgun: '/static/services/mailgun.png',
+    mailtrap: '/static/services/mailtrap.png',
     postmark: '/static/services/postmark.png',
     resend: '/static/services/resend.png',
     sendgrid: '/static/services/sendgrid.png',

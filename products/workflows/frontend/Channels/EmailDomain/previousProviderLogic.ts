@@ -27,6 +27,7 @@ export const PREVIOUS_PROVIDERS = [
     'Postmark',
     'Customer.io',
     'Mailchimp',
+    'Mailtrap',
     'Brevo',
     'HubSpot',
     'Amazon SES',
@@ -45,6 +46,7 @@ const IMPORTER_KEYS: Partial<Record<PreviousProvider, ImportProviderOptionApi['k
     'Customer.io': 'customerio',
     Mailchimp: 'mailchimp',
     Loops: 'loops',
+    Mailtrap: 'mailtrap',
 }
 
 const importerFor = (
@@ -96,6 +98,7 @@ export interface previousProviderLogicActions {
             | 'Loops'
             | 'Mailchimp'
             | 'Mailgun'
+            | 'Mailtrap'
             | 'Other'
             | 'Postmark'
             | 'Resend'
@@ -117,6 +120,7 @@ export interface previousProviderLogicMeta {
                 | 'Loops'
                 | 'Mailchimp'
                 | 'Mailgun'
+                | 'Mailtrap'
                 | 'Other'
                 | 'Postmark'
                 | 'Resend'

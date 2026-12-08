@@ -38,7 +38,7 @@ export function MessageTemplateCard({
                             srcDoc={emailHtml}
                             sandbox="allow-same-origin"
                             title="Message template preview"
-                            className="MessageTemplateItem__preview-frame border-0 bg-white pointer-events-none"
+                            className="MessageTemplateItem__preview-frame border-0 bg-white pointer-events-none ph-no-capture"
                         />
                     ) : (
                         <FallbackCoverImage src={undefined} alt="cover photo" index={index} className="h-full" />
