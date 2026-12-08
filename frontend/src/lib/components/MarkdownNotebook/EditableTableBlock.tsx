@@ -21,7 +21,7 @@ import { getInlineLinkPasteResult, getSelectionRange, restoreSelection } from '.
 import { RestoreSelectionRequest, TableCellPosition, TextSelectionPointerStartEvent } from './editorTypes'
 import { splitInlineNodesAt } from './inlineContent'
 import { htmlElementToInlineNodes, inlineNodesToHtml, parseMarkdownNotebook } from './markdown'
-import { getTableColumnCount, makeEmptyTableRow, normalizeTableRow } from './tableModel'
+import { getTableColumnCount, makeEmptyTableRow, normalizeTableRow, pasteTableCellGrid } from './tableModel'
 import { NotebookBlockNode, NotebookInlineNode, NotebookMode, NotebookTableBlockNode, NotebookTableCell } from './types'
 import { getInlineText, normalizeInlineNodes } from './utils'
 
@@ -243,6 +243,19 @@ export function EditableTableBlock({
             nextRows[position.rowIndex] = nextRow
             return { ...currentNode, rows: nextRows }
         })
+    }
+
+    const pasteTableCells = (position: TableCellPosition, pastedTable: NotebookTableBlockNode): void => {
+        const pastedColumnCount = getTableColumnCount(pastedTable)
+        const grid = [pastedTable.headers, ...pastedTable.rows].map((row) => normalizeTableRow(row, pastedColumnCount))
+        updateNode(node.id, (currentNode) =>
+            currentNode.type === 'table' ? pasteTableCellGrid(currentNode, position, grid).node : currentNode
+        )
+        const { lastPosition } = pasteTableCellGrid(node, position, grid)
+        const lastCell = grid[grid.length - 1]?.[pastedColumnCount - 1]
+        const offset = getInlineText(lastCell?.children ?? []).length
+        restoreSelectionRef.current = { nodeId: node.id, tableCell: lastPosition, start: offset, end: offset }
+        posthog.capture('notebook table cells pasted', { rows: grid.length, columns: pastedColumnCount })
     }
 
     const addTableRowAfter = (rowIndex: number, columnIndex: number, source: 'keyboard' | 'pointer'): void => {
@@ -504,6 +517,7 @@ export function EditableTableBlock({
                                             mode={mode}
                                             setTableCellRef={setTableCellRef}
                                             updateTableCell={updateTableCell}
+                                            pasteTableCells={pasteTableCells}
                                             handleSelectionChange={handleSelectionChange}
                                             startTextSelectionPointer={startTextSelectionPointer}
                                             restoreSelectionRef={restoreSelectionRef}
@@ -524,6 +538,7 @@ export function EditableTableBlock({
                                                 mode={mode}
                                                 setTableCellRef={setTableCellRef}
                                                 updateTableCell={updateTableCell}
+                                                pasteTableCells={pasteTableCells}
                                                 handleSelectionChange={handleSelectionChange}
                                                 startTextSelectionPointer={startTextSelectionPointer}
                                                 restoreSelectionRef={restoreSelectionRef}
@@ -701,6 +716,7 @@ export function EditableTableCellContent({
     mode,
     setTableCellRef,
     updateTableCell,
+    pasteTableCells,
     handleSelectionChange,
     startTextSelectionPointer,
     restoreSelectionRef,
@@ -711,6 +727,7 @@ export function EditableTableCellContent({
     mode: NotebookMode
     setTableCellRef: (position: TableCellPosition, element: HTMLElement | null) => void
     updateTableCell: (position: TableCellPosition, children: NotebookInlineNode[]) => void
+    pasteTableCells: (position: TableCellPosition, pastedTable: NotebookTableBlockNode) => void
     handleSelectionChange: () => void
     startTextSelectionPointer: (event: TextSelectionPointerStartEvent) => void
     restoreSelectionRef: MutableRefObject<RestoreSelectionRequest | null>
@@ -783,6 +800,17 @@ export function EditableTableCellContent({
         }
 
         const pastedDocument = plainText ? parseMarkdownNotebook(plainText) : null
+        if (
+            pastedDocument &&
+            pastedDocument.nodes.length === 1 &&
+            pastedDocument.nodes[0].type === 'table' &&
+            shouldUseMarkdownPaste(plainText, html, pastedDocument)
+        ) {
+            event.preventDefault()
+            pasteTableCells(position, pastedDocument.nodes[0])
+            return
+        }
+
         if (
             pastedDocument &&
             pastedDocument.nodes.length === 1 &&

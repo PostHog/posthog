@@ -72,3 +72,44 @@ export function getTableCellPositionFromElement(element: HTMLElement): TableCell
 
     return { section, rowIndex, columnIndex }
 }
+
+/**
+ * Writes a grid of cells into a table from a start cell, the way a spreadsheet pastes a range.
+ * The header row counts as the first row, and the table grows rows and columns to fit the grid.
+ */
+export function pasteTableCellGrid(
+    node: NotebookTableBlockNode,
+    position: TableCellPosition,
+    grid: NotebookTableCell[][]
+): { node: NotebookTableBlockNode; lastPosition: TableCellPosition } {
+    const startRowIndex = position.section === 'header' ? 0 : position.rowIndex + 1
+    const gridColumnCount = Math.max(1, ...grid.map((row) => row.length))
+    const columnCount = Math.max(getTableColumnCount(node), position.columnIndex + gridColumnCount)
+    const tableRows = [node.headers, ...node.rows].map((row) => normalizeTableRow(row, columnCount))
+    while (tableRows.length < startRowIndex + grid.length) {
+        tableRows.push(makeEmptyTableRow(columnCount))
+    }
+
+    grid.forEach((gridRow, gridRowIndex) => {
+        gridRow.forEach((cell, gridColumnIndex) => {
+            tableRows[startRowIndex + gridRowIndex][position.columnIndex + gridColumnIndex] = cell
+        })
+    })
+
+    const lastRowIndex = startRowIndex + Math.max(0, grid.length - 1)
+    const lastColumnIndex = position.columnIndex + Math.max(0, (grid[grid.length - 1]?.length ?? 1) - 1)
+    return {
+        node: {
+            ...node,
+            headers: tableRows[0],
+            rows: tableRows.slice(1),
+            alignments: node.alignments
+                ? Array.from({ length: columnCount }, (_, index) => node.alignments?.[index])
+                : undefined,
+        },
+        lastPosition:
+            lastRowIndex === 0
+                ? { section: 'header', rowIndex: 0, columnIndex: lastColumnIndex }
+                : { section: 'body', rowIndex: lastRowIndex - 1, columnIndex: lastColumnIndex },
+    }
+}

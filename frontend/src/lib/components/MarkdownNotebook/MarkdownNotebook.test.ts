@@ -9360,6 +9360,27 @@ ${' '}
         expect(onChange).toHaveBeenLastCalledWith(`${TEST_NOTEBOOK_TITLE_MARKDOWN}\n\n${pastedMarkdown}`)
     })
 
+    it('fills table cells from a markdown table pasted into a cell', () => {
+        const onChange = jest.fn()
+        const { container } = render(
+            createElement(MarkdownNotebook, {
+                value: withNotebookTitle('| Metric | Notes |\n| --- | --- |\n| Revenue |  |'),
+                onChange,
+            })
+        )
+        const cells = Array.from(container.querySelectorAll('.MarkdownNotebook__table-cell-content')) as HTMLElement[]
+
+        placeCaretInElement(cells[3])
+        pastePlainText(cells[3], '| Name | Status |\n| --- | --- |\n| Signup | Done |')
+
+        expect(onChange).toHaveBeenLastCalledWith(`${TEST_NOTEBOOK_TITLE_MARKDOWN}
+
+| Metric | Notes |  |
+| --- | --- | --- |
+| Revenue | Name | Status |
+|  | Signup | Done |`)
+    })
+
     it('copies selected tables as markdown', () => {
         const markdown = `| Name | Count |
 | --- | --- |
