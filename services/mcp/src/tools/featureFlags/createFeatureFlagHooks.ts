@@ -68,6 +68,11 @@ export const CLIENT_CHECK_NOTE =
     'flag reaches with `feature-flags-user-blast-radius-create` on each release condition, and multiply ' +
     "`affected` by that condition's rollout percentage."
 
+export const DEVICE_CHECK_NOTE =
+    ' `feature-flags-test-evaluation-create` sends no device ID, so it cannot see a flag that buckets by device ID. ' +
+    'Check who this flag reaches with `feature-flags-user-blast-radius-create` on each release condition, and ' +
+    "multiply `affected` by that condition's rollout percentage."
+
 export const ON_CHECK_NOTE =
     ' Check who gets the flag with `feature-flags-test-evaluation-create`, not the live /flags API.'
 
@@ -123,6 +128,9 @@ function stateNote(flag: Record<string, unknown>): string {
 function checkNote(flag: Record<string, unknown>): string {
     if (flag.evaluation_runtime === 'client') {
         return CLIENT_CHECK_NOTE
+    }
+    if (flag.bucketing_identifier === 'device_id') {
+        return DEVICE_CHECK_NOTE
     }
     return flag.active === false ? OFF_CHECK_NOTE : ON_CHECK_NOTE
 }

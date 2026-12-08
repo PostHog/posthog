@@ -4,6 +4,7 @@ import { evaluateFeatureFlags, type FlagEvaluation, resolveFeatureFlagOverrides 
 import createFeatureFlagHooks, {
     AUTO_RELEASE_NOTE,
     CLIENT_CHECK_NOTE,
+    DEVICE_CHECK_NOTE,
     FULL_ROLLOUT_NOTE,
     NEXT_STEP_TAIL,
     NO_AUDIENCE_NOTE,
@@ -214,6 +215,21 @@ describe('createFeatureFlagHooks next-step note', () => {
             name: 'on and evaluated only on the client',
             flag: { ...FLAG, active: true, evaluation_runtime: 'client' },
             note: FULL_ROLLOUT_NOTE + CLIENT_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
+            name: 'on for part of its audience and bucketed by device',
+            flag: {
+                ...FLAG,
+                active: true,
+                bucketing_identifier: 'device_id',
+                filters: { groups: [{ properties: [], rollout_percentage: 25 }] },
+            },
+            note: PARTIAL_ROLLOUT_NOTE + SCHEDULE_TIME_ZONE_NOTE + DEVICE_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
+            name: 'off and bucketed by device',
+            flag: { ...FLAG, active: false, bucketing_identifier: 'device_id' },
+            note: OFF_FLAG_NOTE + SCHEDULE_TIME_ZONE_NOTE + DEVICE_CHECK_NOTE + NEXT_STEP_TAIL,
         },
     ])('adds the next step for a flag that is $name when the launch flag is on', async ({ flag, note }) => {
         launchFlagEvaluatesTo(true)
