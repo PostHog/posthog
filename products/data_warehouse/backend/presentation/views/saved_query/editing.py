@@ -503,7 +503,9 @@ class DataWarehouseSavedQuerySerializer(
 
     def _require_connection_source_edit_access(self, view: DataWarehouseSavedQuery) -> None:
         try:
-            modeling_api.assert_user_can_edit_connection_source(view, cast(User, self.context["request"].user))
+            modeling_api.assert_user_can_edit_connection_source(
+                view.team_id, view.id, cast(User, self.context["request"].user)
+            )
         except modeling_api.MaterializationForbiddenError as e:
             raise exceptions.PermissionDenied(str(e))
 

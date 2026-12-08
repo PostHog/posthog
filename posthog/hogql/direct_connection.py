@@ -112,10 +112,10 @@ def raw_query_denied_by_table_access(
     if not tables:
         return False
     uac.preload_object_access_controls(tables)
-    if any(not uac.check_access_level_for_object(table, required_level="viewer") for table in tables):
-        return True
     built_view_ids = modeling_api.saved_query_ids_built_on_connection(team.pk, source.id)
-    return modeling_api.allowed_saved_query_ids(team.pk, uac, ids=built_view_ids) != built_view_ids
+    if modeling_api.allowed_saved_query_ids(team.pk, uac, ids=built_view_ids) != built_view_ids:
+        return True
+    return any(not uac.check_access_level_for_object(table, required_level="viewer") for table in tables)
 
 
 def get_direct_connection_source(

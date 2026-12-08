@@ -45,6 +45,7 @@ from products.data_modeling.backend.logic.incremental import (
 from products.data_modeling.backend.logic.incremental_filter import apply_incremental_filter
 from products.data_modeling.backend.logic.incremental_plan import write_plan_for_view
 from products.data_modeling.backend.logic.saved_query_dag_sync import link_table_if_materializing, unlink_table
+from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.tasks import refresh_downstream_view_columns
 from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, upsert_direct_postgres_table
 from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_SCHEMA_OPTION, DIRECT_POSTGRES_TABLE_OPTION
@@ -62,7 +63,6 @@ if TYPE_CHECKING:
     from posthog.models.user import User
 
     from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
-    from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
     from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 
 logger = structlog.get_logger(__name__)
@@ -152,7 +152,7 @@ def compile_connection_view(
 
 
 def connection_view_columns(
-    saved_query: "DataWarehouseSavedQuery", connection_id: str, *, user: "User | None", database: "Database"
+    saved_query: DataWarehouseSavedQuery, connection_id: str, *, user: "User | None", database: "Database"
 ) -> dict[str, dict[str, Any]]:
     """The stored columns of a view on a connection, read from the connection without reading any row."""
     team = saved_query.team
@@ -176,18 +176,19 @@ def _stored_column(clickhouse_type: str) -> dict[str, Any]:
     return {"hogql": hogql_type_name_for_clickhouse_type(clickhouse_type), "clickhouse": clickhouse_type, "valid": True}
 
 
-def assert_user_can_build_on_connection(saved_query: "DataWarehouseSavedQuery", user: "User") -> None:
+def assert_user_can_build_on_connection(saved_query: DataWarehouseSavedQuery, user: "User") -> None:
     source = _connection_source_the_user_can_edit(saved_query, user)
     if source is not None and not source.view_materialization_enabled:
         raise MaterializationRefusedError(VIEW_MATERIALIZATION_DISABLED_ERROR)
 
 
-def assert_user_can_edit_connection_source(saved_query: "DataWarehouseSavedQuery", user: "User") -> None:
+def assert_user_can_edit_connection_source(team_id: int, saved_query_id: "UUID", user: "User") -> None:
+    saved_query = DataWarehouseSavedQuery.objects.select_related("team").get(team_id=team_id, id=saved_query_id)
     _connection_source_the_user_can_edit(saved_query, user)
 
 
 def _connection_source_the_user_can_edit(
-    saved_query: "DataWarehouseSavedQuery", user: "User"
+    saved_query: DataWarehouseSavedQuery, user: "User"
 ) -> "ExternalDataSource | None":
     engine = saved_query.engine
     if not engine.is_connection_model or engine.connection_id is None:
@@ -201,7 +202,7 @@ def _connection_source_the_user_can_edit(
 
 
 def materialize_on_connection(
-    saved_query: "DataWarehouseSavedQuery", job: "DataModelingJob", control: ConnectionBuildControl | None = None
+    saved_query: DataWarehouseSavedQuery, job: "DataModelingJob", control: ConnectionBuildControl | None = None
 ) -> ConnectionMaterialization:
     control = control or ConnectionBuildControl()
     engine = saved_query.engine
@@ -271,7 +272,7 @@ def _built_table_name(table: "DataWarehouseTable") -> str | None:
     return options.get(DIRECT_POSTGRES_TABLE_OPTION)
 
 
-def _physical_table_name(saved_query: "DataWarehouseSavedQuery") -> str:
+def _physical_table_name(saved_query: DataWarehouseSavedQuery) -> str:
     suffix = f"_{saved_query.id.hex}"
     stored = _built_table_name(saved_query.table) if saved_query.table is not None else None
     if stored is not None and stored.endswith(suffix):
@@ -294,7 +295,7 @@ def _postgres_connection(team: "Team", connection_id: str, *, user: "User | None
 
 def _plan_and_compile(
     connection: psycopg.Connection,
-    saved_query: "DataWarehouseSavedQuery",
+    saved_query: DataWarehouseSavedQuery,
     source: "ExternalDataSource",
     table_name: str,
     plan: WritePlan,
@@ -310,9 +311,7 @@ def _plan_and_compile(
     return plan, compiled
 
 
-def _compile(
-    saved_query: "DataWarehouseSavedQuery", source: "ExternalDataSource", plan: WritePlan
-) -> DirectCompilation:
+def _compile(saved_query: DataWarehouseSavedQuery, source: "ExternalDataSource", plan: WritePlan) -> DirectCompilation:
     return compile_for_connection(
         saved_query.team,
         _model_query(saved_query, plan),
@@ -332,7 +331,7 @@ def _record_run_mode(job: "DataModelingJob", plan: WritePlan) -> None:
     job.save(update_fields=["run_mode", "full_refresh_reason"])
 
 
-def _model_query(saved_query: "DataWarehouseSavedQuery", plan: WritePlan) -> str | ast.SelectQuery | ast.SelectSetQuery:
+def _model_query(saved_query: DataWarehouseSavedQuery, plan: WritePlan) -> str | ast.SelectQuery | ast.SelectSetQuery:
     if not plan.incremental or plan.config is None:
         return saved_query.sql
     return apply_incremental_filter(
@@ -473,8 +472,18 @@ def _table_description(connection: psycopg.Connection, table_name: str) -> list[
     return list(cursor.description or [])
 
 
-def _shape(columns: list[psycopg.Column]) -> list[tuple[str, int, str]]:
-    return [(column.name, column.type_code, column.type_display) for column in columns]
+@frozen
+class _ColumnShape:
+    name: str
+    type_code: int
+    type_display: str
+
+
+def _shape(columns: list[psycopg.Column]) -> list[_ColumnShape]:
+    return [
+        _ColumnShape(name=column.name, type_code=column.type_code, type_display=column.type_display)
+        for column in columns
+    ]
 
 
 def _table_exists(connection: psycopg.Connection, table_name: str) -> bool:
@@ -496,7 +505,7 @@ def _table_columns(connection: psycopg.Connection, table_name: str) -> dict[str,
 
 
 def _publish_table(
-    saved_query: "DataWarehouseSavedQuery",
+    saved_query: DataWarehouseSavedQuery,
     source: "ExternalDataSource",
     hogql_name: str,
     table_name: str,
