@@ -1,7 +1,7 @@
 # Web app specific settings/middleware/apps setup
 import os
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -1097,6 +1097,16 @@ REMOTE_CONFIG_CDN_PURGE_DOMAINS = get_list(os.getenv("REMOTE_CONFIG_CDN_PURGE_DO
 HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED = get_from_env(
     "HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED", False, type_cast=str_to_bool
 )
+HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT: datetime | None = get_from_env(
+    "HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT", optional=True, type_cast=datetime.fromisoformat
+)
+if (
+    HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT is not None
+    and HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT.tzinfo is None
+):
+    raise ValueError(
+        "HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT must include a UTC offset, such as 2026-12-10T00:00:00+00:00"
+    )
 
 # Versioned posthog-js S3 bucket — enables versioned JS content serving when set
 POSTHOG_JS_S3_BUCKET = get_from_env("POSTHOG_JS_S3_BUCKET", "")
