@@ -169,12 +169,25 @@ class TestPropertyValuesQueryRunner(ClickhouseTestMixin, APIBaseTest):
         results = self._run(PropertyValuesQuery(property_type=PropertyType.EVENT, property_key="event", is_column=True))
         assert {r.name for r in results} == {"$pageview", "$click"}
 
-    def test_event_property_count_is_absent(self):
-        _create_event(event="$pageview", distinct_id="u1", team=self.team, properties={"browser": "Chrome"})
+    def test_event_property_values_most_common_first_with_counts(self):
+        for browser, times in [("Chrome", 1), ("Firefox", 3), ("Safari", 2)]:
+            for i in range(times):
+                _create_event(
+                    event="$pageview", distinct_id=f"u_{browser}_{i}", team=self.team, properties={"browser": browser}
+                )
         flush_persons_and_events()
 
         results = self._run(PropertyValuesQuery(property_type=PropertyType.EVENT, property_key="browser"))
-        assert results[0].count is None
+        assert [(r.name, r.count) for r in results] == [("Firefox", 3), ("Safari", 2), ("Chrome", 1)]
+
+    def test_event_property_values_count_at_most_the_sample(self):
+        for i in range(5):
+            _create_event(event="$pageview", distinct_id=f"u{i}", team=self.team, properties={"browser": "Chrome"})
+        flush_persons_and_events()
+
+        with patch("posthog.hogql_queries.property_values_query_runner.EVENT_VALUES_SAMPLE_SIZE", 2):
+            results = self._run(PropertyValuesQuery(property_type=PropertyType.EVENT, property_key="browser"))
+        assert [(r.name, r.count) for r in results] == [("Chrome", 2)]
 
     @parameterized.expand(
         [
@@ -429,10 +442,11 @@ class TestPropertyValuesQueryRunner(ClickhouseTestMixin, APIBaseTest):
             team=self.team,
             properties={"tags": '["python", "django"]'},
         )
+        _create_event(event="$pageview", distinct_id="u2", team=self.team, properties={"tags": '["python"]'})
         flush_persons_and_events()
 
         results = self._run(PropertyValuesQuery(property_type=PropertyType.EVENT, property_key="tags"))
-        assert {r.name for r in results} == {"python", "django"}
+        assert [(r.name, r.count) for r in results] == [("python", 2), ("django", 1)]
 
     @parameterized.expand(
         [

@@ -1,5 +1,4 @@
 import json
-import uuid
 from datetime import datetime
 from functools import cached_property
 from typing import Optional, cast
@@ -38,6 +37,9 @@ from products.feature_flags.backend.facade.property_values import (
 )
 
 PROPERTY_VALUES_TABLE_FLAG = "property-values-table"
+# Counting every matching event in the 7-day window cannot stop early, so counts come
+# from the first matching rows ClickHouse reads. They bound the scan but are not a random sample.
+EVENT_VALUES_SAMPLE_SIZE = 10_000
 
 
 class PropertyValuesQueryRunner(AnalyticsQueryRunner[PropertyValuesQueryResponse]):
@@ -340,46 +342,51 @@ class PropertyValuesQueryRunner(AnalyticsQueryRunner[PropertyValuesQueryResponse
                 )
             )
 
-        order_by: list[ast.OrderExpr] = (
-            [
-                ast.OrderExpr(
-                    expr=ast.Call(name="length", args=[string_expr]),
-                    order="ASC",
+        return cast(
+            ast.SelectQuery,
+            parse_select(
+                """
+                SELECT value, count() AS c
+                FROM (
+                    SELECT {value_expr} AS value
+                    FROM events
+                    WHERE {where}
+                    LIMIT {sample_size}
                 )
-            ]
-            if self.query.search_value
-            else []
-        )
-
-        return ast.SelectQuery(
-            select=[value_expr],
-            distinct=True,
-            select_from=ast.JoinExpr(table=ast.Field(chain=["events"])),
-            where=ast.And(exprs=conditions),
-            order_by=order_by,
-            limit=ast.Constant(value=10),
+                GROUP BY value
+                ORDER BY c DESC, value ASC
+                LIMIT 10
+                """,
+                placeholders={
+                    "value_expr": value_expr,
+                    "where": ast.And(exprs=conditions),
+                    "sample_size": ast.Constant(value=EVENT_VALUES_SAMPLE_SIZE),
+                },
+            ),
         )
 
     def _format_event_results(self, rows: list) -> list[PropertyValueItem]:
-        values: list[object] = []
+        counts: dict[str, int] = {}
         for row in rows:
-            raw = row[0]
+            raw, count = row[0], row[1]
             if self._use_new_events_schema:
                 raw = json.loads(raw)
 
-            if isinstance(raw, float | int | bool | uuid.UUID):
-                values.append(raw)
-            elif isinstance(raw, str):
+            value: object = raw
+            if isinstance(raw, str):
                 # ClickHouse strips outer quotes from string values but leaves inner \" escapes,
                 # so '["a","b"]' comes back as [\"a\",\"b\"] — unescape before parsing.
                 cleaned = raw.replace('\\"', '"')
                 try:
-                    values.append(json.loads(cleaned))
+                    value = json.loads(cleaned)
                 except json.JSONDecodeError:
-                    values.append(cleaned)
-            else:
-                values.append(raw)
-        return self._to_property_value_items(values)
+                    value = cleaned
+            # A flattened array shares its row's count, and the same name can come from several rows.
+            for item in flatten([value]):
+                name = convert_property_value(item)
+                counts[name] = counts.get(name, 0) + int(count)
+        ranked = sorted(counts.items(), key=lambda entry: entry[1], reverse=True)
+        return [PropertyValueItem(name=name, count=count) for name, count in ranked]
 
     def _format_table_results(self, rows: list) -> list[PropertyValueItem]:
         # Values are stored as the raw strings the aggregator coerced at fan-out, so
