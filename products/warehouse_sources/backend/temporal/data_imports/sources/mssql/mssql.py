@@ -9,6 +9,7 @@ just holds an instance and validates credentials.
 
 from __future__ import annotations
 
+import re
 import math
 import time
 import uuid
@@ -84,9 +85,11 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.connection import (
+    MSSQL_RESPONSE_TOO_LARGE_ERROR,
     MSSQL_SERVER_UNREACHABLE_ERROR,
     MSSQLRedirectError,
     close_connection,
+    lift_size_limits,
     open_connection,
     restart_deadline,
 )
@@ -134,6 +137,15 @@ _AZURE_SQL_DNS_ZONES = (
     "sql.azuresynapse.azure.cn",
 )
 
+# The ports of the node that an Azure SQL gateway sends a login to under the Redirect connection
+# policy: https://learn.microsoft.com/azure/azure-sql/database/connectivity-architecture
+_AZURE_SQL_REDIRECT_PORTS = range(11000, 12000)
+
+# A redirect target must be a plain ASCII DNS name.
+_DNS_NAME = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+)
+
 # The longest a metadata statement waits for a lock before SQL Server ends it with error 1222. The
 # catalog views wait behind a schema modification lock, so an open DDL transaction on the server
 # blocks them without limit.
@@ -172,6 +184,13 @@ MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS = 60
 MSSQL_METADATA_SOCKET_TIMEOUT_SECONDS = MSSQL_SCHEMA_DISCOVERY_DEADLINE_SECONDS + MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS
 MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS = MSSQL_FIRST_BATCH_DEADLINE_SECONDS + MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS
 MSSQL_NEXT_BATCH_SOCKET_TIMEOUT_SECONDS = MSSQL_NEXT_BATCH_DEADLINE_SECONDS + MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS
+
+# The most bytes a metadata connection may receive, and the most column values it may read. Schema
+# discovery reads the whole catalog with `fetchall`, and both limits are far above the catalog of a
+# large database. The connection that reads rows lifts both after its catalog read, because it streams
+# in batches.
+MSSQL_METADATA_MAX_BYTES = 256 * 1024 * 1024
+MSSQL_METADATA_MAX_VALUES = 10_000_000
 
 # Stable prefix, matched by `MSSQLSource.get_non_retryable_errors`.
 MSSQL_METADATA_TIMEOUT_ERROR = "SQL Server did not answer in time"
@@ -269,9 +288,12 @@ _SSH_HANDSHAKE_EOF_ERROR = "SSH gateway closed the connection during the SSH han
 
 # SQL Server answered the login with a routing instruction to another host, as an Azure SQL
 # gateway does under the redirect connection policy, or an Always On secondary for a read/write
-# login. A redirect is never followed: the server names the host, and the next login would carry
-# the customer's password to it. Retrying gets the same answer, so it is classified non-retryable
-# (see `MSSQLSource.get_non_retryable_errors`). The text leaves out the host that the server named.
+# login. The server names the host, and the next login would carry the customer's password to it,
+# so only an Azure SQL gateway's redirect inside its own zone is followed, see
+# `_azure_redirect_addresses`. Every other redirect raises this. Retrying gets the same answer, so it
+# is classified non-retryable (see `MSSQLSource.get_non_retryable_errors`). This text leaves out the
+# host that the server named. When a followed redirect fails to connect, the error from
+# `open_connection` names that host, which is always inside the same Azure zone.
 _REDIRECT_ERROR = "SQL Server redirected the connection to another host"
 
 _NAMED_INSTANCE_ERROR = "SQL Server named instances are not supported"
@@ -285,6 +307,20 @@ _NAMED_INSTANCE_ERROR = "SQL Server named instances are not supported"
 # `MSSQLSource.get_non_retryable_errors`). Kept as a stable prefix so the match stays clear of the
 # volatile schema/table name that follows it.
 _TABLE_NOT_FOUND_ERROR = "Table not found when reading column metadata"
+
+
+_LOCK_TIMEOUT_ERROR_NUMBER = 1222
+
+
+def _is_connection_failure(error: BaseException) -> bool:
+    """True when the connection dropped, timed out, waited too long for a lock, or went over its size limits.
+
+    A catalog read that may fall back to a guess must not do so on one of these, because the catalog
+    did not answer. The guess would be saved as if it were the answer.
+    """
+    too_large = isinstance(error, pytds.OperationalError) and MSSQL_RESPONSE_TOO_LARGE_ERROR in str(error)
+    lock_timeout = isinstance(error, pytds.DatabaseError) and error.number == _LOCK_TIMEOUT_ERROR_NUMBER
+    return too_large or lock_timeout or isinstance(error, TimeoutError) or _is_transient_connection_error(error)
 
 
 def _is_transient_connection_error(error: BaseException) -> bool:
@@ -1040,9 +1076,13 @@ class MSSQLTableSetup:
     columns_read_as_stored: frozenset[str]
 
 
-def _is_azure_sql_host(host: str) -> bool:
+def _azure_sql_zone(host: str) -> str | None:
     name = host.lower().strip().rstrip(".")
-    return any(name.endswith(f".{zone}") for zone in _AZURE_SQL_DNS_ZONES)
+    return next((zone for zone in _AZURE_SQL_DNS_ZONES if name.endswith(f".{zone}")), None)
+
+
+def _is_azure_sql_host(host: str) -> bool:
+    return _azure_sql_zone(host) is not None
 
 
 def _pinned_addresses(host: str, team_id: int | None) -> list[str]:
@@ -1074,6 +1114,67 @@ def _connect_first_reachable(addresses: list[str], port: int, **connect_kwargs: 
             if MSSQL_SERVER_UNREACHABLE_ERROR not in str(e):
                 raise
     return open_connection(addresses[-1], port, **connect_kwargs)
+
+
+def _azure_redirect_addresses(
+    entered_host: str, redirect: MSSQLRedirectError, team_id: int | None, *, tunnelled: bool
+) -> list[str] | None:
+    """Return the addresses to dial for a redirect, or None when the redirect is refused.
+
+    Only an Azure SQL gateway's redirect is followed: from a host in one of `_AZURE_SQL_DNS_ZONES`
+    to a name in the same zone, on a port in `_AZURE_SQL_REDIRECT_PORTS`. Microsoft runs the zone,
+    so the second login can only go to a host that Microsoft serves. The name still goes through
+    the host check, and only the addresses it approves are dialled.
+
+    A connection through an SSH tunnel is never redirected, because the redirect target would be
+    dialled directly and not through the tunnel.
+    """
+    zone = _azure_sql_zone(entered_host)
+    if tunnelled or zone is None or redirect.port not in _AZURE_SQL_REDIRECT_PORTS:
+        return None
+    if not _DNS_NAME.fullmatch(redirect.host) or _azure_sql_zone(redirect.host) != zone:
+        return None
+    if host_lookup_is_skipped():
+        return [redirect.host]
+    resolution = resolve_safe_host(redirect.host, team_id)
+    if resolution.connect_host is None:
+        return None
+    return list(resolution.addresses or (resolution.connect_host,))
+
+
+def _connect_following_an_azure_redirect(
+    addresses: list[str],
+    port: int,
+    *,
+    server_name: str,
+    team_id: int | None,
+    tunnelled: bool,
+    **connect_kwargs: Any,
+) -> pytds.Connection:
+    """Connect as `_connect_first_reachable` does, and follow one redirect that `_azure_redirect_addresses` allows.
+
+    The second login names the host that the gateway redirected to, as python-tds does when it
+    follows a redirect itself. A second redirect is refused, so a server cannot chain them.
+    """
+    try:
+        return _connect_first_reachable(addresses, port, server_name=server_name, **connect_kwargs)
+    except MSSQLRedirectError as e:
+        redirect = e
+
+    # Outside the `except`, so that an error from the host check does not carry the redirect, whose
+    # text names the host the server chose.
+    redirect_addresses = _azure_redirect_addresses(server_name, redirect, team_id, tunnelled=tunnelled)
+    log = structlog.get_logger().bind(
+        azure_sql_zone=_azure_sql_zone(server_name), redirect_port=redirect.port, tunnelled=tunnelled
+    )
+    if redirect_addresses is None:
+        log.info("mssql_redirect_refused")
+        raise pytds.OperationalError(_REDIRECT_ERROR)
+    log.info("mssql_redirect_followed")
+    try:
+        return _connect_first_reachable(redirect_addresses, redirect.port, server_name=redirect.host, **connect_kwargs)
+    except MSSQLRedirectError:
+        raise pytds.OperationalError(_REDIRECT_ERROR) from None
 
 
 class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Connection, pytds.Cursor]):
@@ -1109,12 +1210,14 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         transaction would only stay open on the customer's server for as long as the read takes.
 
         `lock_timeout_ms` limits how long each statement on this connection waits for a lock.
-        `socket_timeout_seconds` limits all the work on this connection, see `open_connection`.
-        The defaults suit metadata work. The connection that reads the rows passes
-        `MSSQL_ROW_READ_LOCK_TIMEOUT_MS` and `MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS`, and restarts
-        the limit for each batch.
+        `socket_timeout_seconds`, `MSSQL_METADATA_MAX_BYTES` and `MSSQL_METADATA_MAX_VALUES` limit all the
+        work on this connection, see `open_connection`. The defaults suit metadata work. The connection that
+        reads the rows passes `MSSQL_ROW_READ_LOCK_TIMEOUT_MS` and `MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS`.
+        It lifts the size limits with `lift_size_limits` after its catalog read, and restarts the time
+        limit for each batch.
 
         A direct connection dials only the addresses the host check approved, see `_pinned_addresses`.
+        An Azure SQL gateway's redirect is followed once, see `_connect_following_an_azure_redirect`.
         """
         # FreeTDS looked a named instance up with the SQL Server Browser service, over UDP. This
         # source dials one TCP port, so the instance name can only be refused. The refusal comes
@@ -1122,23 +1225,24 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         if "\\" in config.host:
             raise pytds.OperationalError(_NAMED_INSTANCE_ERROR)
         with self._ssh_tunnel_endpoint(config, team_id) as (host, port):
-            try:
-                opened = _connect_first_reachable(
-                    _pinned_addresses(host, team_id),
-                    port,
-                    # The name the customer entered, also through a tunnel, where the address dialled
-                    # is the loopback end of the tunnel. A gateway finds the server by this name.
-                    server_name=unbracket_host(config.host),
-                    database=config.database,
-                    user=config.user,
-                    password=config.password,
-                    login_timeout_seconds=MSSQL_LOGIN_TIMEOUT_SECONDS,
-                    work_timeout_seconds=socket_timeout_seconds,
-                    # Without it the driver still encrypts when the server requires encryption.
-                    require_encryption=bool(config.require_encryption),
-                )
-            except MSSQLRedirectError:
-                raise pytds.OperationalError(_REDIRECT_ERROR) from None
+            opened = _connect_following_an_azure_redirect(
+                _pinned_addresses(host, team_id),
+                port,
+                # The name the customer entered, also through a tunnel, where the address dialled
+                # is the loopback end of the tunnel. A gateway finds the server by this name.
+                server_name=unbracket_host(config.host),
+                team_id=team_id,
+                tunnelled=bool(config.ssh_tunnel and config.ssh_tunnel.enabled),
+                database=config.database,
+                user=config.user,
+                password=config.password,
+                login_timeout_seconds=MSSQL_LOGIN_TIMEOUT_SECONDS,
+                work_timeout_seconds=socket_timeout_seconds,
+                work_max_bytes=MSSQL_METADATA_MAX_BYTES,
+                work_max_values=MSSQL_METADATA_MAX_VALUES,
+                # Without it the driver still encrypts when the server requires encryption.
+                require_encryption=bool(config.require_encryption),
+            )
 
             try:
                 with opened.cursor() as cursor:
@@ -1292,6 +1396,9 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 if display in result:
                     pks[display].append(column_name)
         except Exception as e:
+            # Without a detected key, discovery guesses `id` as the merge key.
+            if _is_connection_failure(e):
+                raise
             structlog.get_logger().warning("Failed to detect primary keys for MSSQL schemas", exc_info=e)
             return result
 
@@ -1398,6 +1505,9 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                         if display in result:
                             result[display].add(column_name)
         except Exception as e:
+            # Unknown indexes count as present, which hides the warning for an unindexed incremental field.
+            if _is_connection_failure(e):
+                raise
             structlog.get_logger().warning("Failed to detect leading index columns for MSSQL schemas", exc_info=e)
             return None
 
@@ -1441,7 +1551,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
 
         A filtered index is unique only for the rows it covers, and the server does not use a
         disabled one. The type is the base type, so a key of an alias type keeps its real order.
-        A failure returns no indexes, and the read then takes the single query.
+        A connection failure is raised. Any other failure returns no indexes, and the read then
+        takes the single query.
         """
         query = """
             SELECT i.name, i.type, i.is_primary_key, c.name, ty.name, c.is_nullable
@@ -1464,6 +1575,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
             cursor.execute(query, {"schema": schema, "table_name": table_name})
             rows = cast("list[tuple[str, int, bool, str, str, bool]]", cursor.fetchall() or [])
         except Exception as e:
+            if _is_connection_failure(e):
+                raise
             logger.debug(f"Could not read the unique indexes: {e}", exc_info=e)
             return []
 
@@ -1857,9 +1970,13 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 with connection.cursor() as cursor:
                     fresh_table = self.get_table_metadata(cursor, schema, table_name)
             except Exception as e:
-                if _is_transient_connection_error(e):
+                if _is_connection_failure(e):
                     raise
                 logger.debug(f"Could not re-read the catalog before streaming: {e}", exc_info=e)
+                fresh_table = None
+            # The catalog read runs under the size limits of `connect`, and the rows stream without them.
+            lift_size_limits(connection)
+            if fresh_table is None:
                 return setup_projection, setup.column_types
             return _resolve_projection(fresh_table, primary_keys), _column_types(fresh_table)
 

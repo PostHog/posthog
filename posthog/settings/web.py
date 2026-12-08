@@ -715,6 +715,9 @@ SPECTACULAR_SETTINGS = {
             "ImportProviderKeyEnum": "products.messaging.backend.models.provider_import_run.ImportProviderKey.choices",
             # Matches signals' SignalScoutMessageDelivery.Status (pending/sent/failed). Keeps the published name.
             "AnnouncementDeliveryStatusEnum": "products.customer_analytics.backend.models.announcement_delivery.AnnouncementDelivery.Status",
+            # The playlist model's PlaylistType and its facade contract mirror share this set. Keeps the published name.
+            "SessionRecordingPlaylistPlaylistTypeEnum": "products.session_replay.backend.facade.contracts.PlaylistType.choices",
+            "SessionRecordingPlaylistCreationMethodEnum": "products.session_replay.backend.presentation.views.playlists.PlaylistCreationMethod.choices",
             # Workflow steps and workflow template steps both take a field named `type` with this set.
             "HogFlowActionTypeEnum": "products.workflows.backend.models.hog_flow.hog_flow.SUPPORTED_ACTION_TYPES",
             #
@@ -1062,6 +1065,17 @@ FIRECRAWL_API_KEY = get_from_env("FIRECRAWL_API_KEY", "")
 # Operator ceilings on credit spend rather than Firecrawl's own limits, which the process can't see.
 FIRECRAWL_EGRESS_PER_MINUTE_BUDGET = get_from_env("FIRECRAWL_EGRESS_PER_MINUTE_BUDGET", 60, type_cast=int)
 FIRECRAWL_EGRESS_HOURLY_BUDGET = get_from_env("FIRECRAWL_EGRESS_HOURLY_BUDGET", 1000, type_cast=int)
+
+####
+# DataForSEO, on PostHog's own account (see posthog/egress/dataforseo/)
+DATAFORSEO_LOGIN = get_from_env("DATAFORSEO_LOGIN", "")
+DATAFORSEO_PASSWORD = get_from_env("DATAFORSEO_PASSWORD", "")
+# Sized to DataForSEO's limit of 30 simultaneous requests per account, which binds long before its per-minute one.
+DATAFORSEO_EGRESS_PER_MINUTE_BUDGET = get_from_env("DATAFORSEO_EGRESS_PER_MINUTE_BUDGET", 60, type_cast=int)
+DATAFORSEO_EGRESS_HOURLY_BUDGET = get_from_env("DATAFORSEO_EGRESS_HOURLY_BUDGET", 2000, type_cast=int)
+DATAFORSEO_EGRESS_DAILY_BUDGET = get_from_env("DATAFORSEO_EGRESS_DAILY_BUDGET", 10000, type_cast=int)
+# One project's daily share of the account: two full runs of a 100-prompt set on five engines. 0 sends none.
+DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET = get_from_env("DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET", 1000, type_cast=int)
 
 ####
 # TypeSafe (System One judgments from the Jev model, see posthog/egress/typesafe/)
@@ -1590,6 +1604,11 @@ AEO_ANTHROPIC_MODEL = get_from_env("AEO_ANTHROPIC_MODEL", "claude-sonnet-5")
 # Setup's site research and prompt writing. A faster model than the Claude engine's, since a person waits on it.
 AEO_SETUP_MODEL = get_from_env("AEO_SETUP_MODEL", "claude-haiku-5-5")
 AEO_OPENAI_MODEL = get_from_env("AEO_OPENAI_MODEL", "gpt-6-luna")
+AEO_GEMINI_MODEL = get_from_env("AEO_GEMINI_MODEL", "gemini-4-neon")
+# One fixed market for every project, so nothing about a project reaches the provider. 2840 is the United States.
+AEO_DATAFORSEO_LOCATION_CODE = get_from_env("AEO_DATAFORSEO_LOCATION_CODE", 2840, type_cast=int)
+AEO_DATAFORSEO_LANGUAGE_CODE = get_from_env("AEO_DATAFORSEO_LANGUAGE_CODE", "en")
+AEO_DATAFORSEO_COUNTRY_ISO_CODE = get_from_env("AEO_DATAFORSEO_COUNTRY_ISO_CODE", "US")
 # A full daily run covers the whole prompt set, so the cap only guards against a runaway import.
 AEO_MAX_PROMPTS_PER_RUN = get_from_env("AEO_MAX_PROMPTS_PER_RUN", 2000, type_cast=int)
 AEO_RUN_CONCURRENCY = get_from_env("AEO_RUN_CONCURRENCY", 16, type_cast=int)

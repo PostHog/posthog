@@ -7,6 +7,7 @@ import {
     checkStep,
     FIRST_EVENT_CHECK_LIMIT_MS,
     FirstEventWatch,
+    sendToChat,
 } from '@/ui-apps/apps/get-started-card'
 
 const ISSUED_AT = '2026-12-01T12:00:00.000Z'
@@ -16,6 +17,7 @@ type WatchStep =
     | 'show'
     | 'first event arrives'
     | 'chat switches project'
+    | 'chat switches back'
     | 'server stalls'
     | 'server answers'
     | 'check again'
@@ -38,6 +40,7 @@ async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ che
             },
             isHidden: () => hidden,
             onFirstEvent: (afterWaiting) => outcomes.push(`first event, after waiting: ${afterWaiting}`),
+            onBackOnProject: () => outcomes.push('back on the project'),
             onStop: (reason) => outcomes.push(`stopped: ${reason}`),
         },
         7
@@ -55,6 +58,8 @@ async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ che
             hasEvents = true
         } else if (step === 'chat switches project') {
             projectId = 8
+        } else if (step === 'chat switches back') {
+            projectId = 7
         } else if (step === 'server stalls') {
             answered = new Promise((resolve) => {
                 answer = resolve
@@ -74,21 +79,79 @@ async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ che
 
 describe('get-started card', () => {
     it.each([
-        { shellAccess: 'yes', github: true, expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'] },
-        { shellAccess: 'maybe', github: true, expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'] },
-        { shellAccess: 'no', github: true, expected: ['connect_github', 'copy_snippet', 'copy_hog_prompt'] },
-        { shellAccess: 'no', github: false, expected: ['copy_snippet', 'copy_hog_prompt'] },
+        {
+            shellAccess: 'yes',
+            canSendMessages: true,
+            message: true,
+            github: true,
+            expected: ['run_hog_setup', 'copy_snippet'],
+        },
+        {
+            shellAccess: 'yes',
+            canSendMessages: false,
+            message: true,
+            github: true,
+            expected: ['copy_hog_prompt', 'copy_snippet'],
+        },
+        {
+            shellAccess: 'yes',
+            canSendMessages: true,
+            message: false,
+            github: true,
+            expected: ['copy_hog_prompt', 'copy_snippet'],
+        },
+        {
+            shellAccess: 'maybe',
+            canSendMessages: true,
+            message: true,
+            github: true,
+            expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'],
+        },
+        {
+            shellAccess: 'no',
+            canSendMessages: true,
+            message: true,
+            github: true,
+            expected: ['connect_github', 'copy_snippet', 'copy_hog_prompt'],
+        },
+        {
+            shellAccess: 'no',
+            canSendMessages: true,
+            message: true,
+            github: false,
+            expected: ['copy_snippet', 'copy_hog_prompt'],
+        },
     ] as const)(
-        'orders the actions for shell access $shellAccess with a GitHub link: $github',
-        ({ shellAccess, github, expected }) => {
+        'shows $expected for shell access $shellAccess, a host that sends messages: $canSendMessages, a setup message: $message and a GitHub link: $github',
+        ({ shellAccess, canSendMessages, message, github, expected }) => {
             expect(
-                cardActions({
-                    shell_access: shellAccess,
-                    github_connect_url: github ? 'https://us.posthog.com/integrations/connect/github/' : null,
-                })
+                cardActions(
+                    {
+                        shell_access: shellAccess,
+                        github_connect_url: github ? 'https://us.posthog.com/integrations/connect/github/' : null,
+                        hog_setup_message: message ? 'Run `hog setup` to add PostHog to this app.' : undefined,
+                    },
+                    { canSendMessages }
+                )
             ).toEqual(expected)
         }
     )
+
+    it.each([
+        { host: 'a host that takes the message', app: { sendMessage: () => Promise.resolve({}) }, expected: true },
+        {
+            host: 'a host that refuses the message',
+            app: { sendMessage: () => Promise.resolve({ isError: true }) },
+            expected: false,
+        },
+        {
+            host: 'a host that never answers',
+            app: { sendMessage: () => Promise.reject(new Error('Request timed out')) },
+            expected: false,
+        },
+    ])('reports a message sent to $host as sent: $expected', async ({ app, expected }) => {
+        expect(await sendToChat(app, 'Run `hog setup` to add PostHog to this app.')).toBe(expected)
+    })
 
     it.each([
         {
@@ -248,6 +311,18 @@ describe('get-started card', () => {
                 steps: ['wait 30 min', 'first event arrives', 'check again'],
                 checks: 30,
                 outcomes: ['stopped: time_limit', 'first event, after waiting: true'],
+            },
+            {
+                case: 'a click on Check again after the chat switched project and back',
+                steps: ['chat switches project', 'wait 1 min', 'chat switches back', 'check again'],
+                checks: 2,
+                outcomes: ['stopped: other_project', 'back on the project'],
+            },
+            {
+                case: 'a click on Check again while the chat stays on another project',
+                steps: ['chat switches project', 'wait 1 min', 'check again'],
+                checks: 2,
+                outcomes: ['stopped: other_project', 'stopped: other_project'],
             },
         ])('checks for $case', async ({ builtMinutesAgo, steps, checks, outcomes }) => {
             expect(await watchCard(steps, builtMinutesAgo)).toEqual({ checks, outcomes })

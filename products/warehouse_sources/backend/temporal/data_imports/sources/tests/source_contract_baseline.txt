@@ -66,6 +66,7 @@ PinterestAds not-checkable:database
 Pipedrive not-checkable:database
 PlanetScaleMySQL not-checkable:driver:psycopg
 PlanetScalePostgres not-checkable:driver:psycopg
+PocketBase not-checkable:schemas
 Postgres not-checkable:driver:psycopg
 ProofpointTap not-checkable:no-request
 R2DataCatalog not-checkable:schemas

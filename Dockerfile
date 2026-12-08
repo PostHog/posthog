@@ -158,7 +158,8 @@ RUN cd services/mcp && pnpm run build:cli:catalog && test -s dist/cli-catalog.js
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
 
 # Same as pyproject.toml so that uv can pick it up and doesn't need to download a different Python version.
-FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS posthog-build
+# Trixie, not bookworm, for OpenSSL 3.5: Python's ssl and hashlib modules link the system libssl, and bookworm ships 3.0.
+FROM python:3.14.10-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS posthog-build
 COPY --from=uv /uv /uvx /bin/
 WORKDIR /code
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
@@ -266,7 +267,7 @@ RUN apt-get update && \
 # ---------------------------------------------------------
 #
 # Same digest as the posthog-build stage, so the interpreter matches the one the wheels were built against.
-FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
+FROM python:3.14.10-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 WORKDIR /code
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
 ENV PYTHONUNBUFFERED=1
@@ -278,7 +279,9 @@ ENV LANG=C.UTF-8
 # Install OS runtime dependencies.
 # Note: please add in this stage runtime dependences only!
 # libxml2 and libxmlsec1 are not installed here: the lxml and xmlsec wheels bundle their own copies.
-RUN apt-get update && \
+# --error-on=any fails the build when an index fetch fails transiently. Without it, a skipped
+# trixie-security index lets the series pins below install the unpatched build from trixie main.
+RUN apt-get update --error-on=any && \
     apt-get install -y --no-install-recommends --allow-downgrades \
     # Upgrades the CA bundle that the pinned base image freezes.
     "ca-certificates" \
@@ -286,9 +289,12 @@ RUN apt-get update && \
     "curl" \
     "git" \
     "libpq5" \
-    # libssl pinned to the 3.0 series (ABI-stable), not an exact version: Debian rotates
+    # libssl pinned to the 3.5 series (ABI-stable), not an exact version: Debian rotates
     # point releases out of the security archive, which breaks exact pins on uncached builds.
-    "libssl3=3.0.*" \
+    "libssl3t64=3.5.*" \
+    # Python's compression.zstd module links the system libzstd, and the base image digest freezes
+    # it. Listing it here takes the newest Debian security release whenever this layer is rebuilt.
+    "libzstd1" \
     "libjemalloc2" \
     # The node binary copied from node-base links libatomic from Node 26 on.
     "libatomic1" \

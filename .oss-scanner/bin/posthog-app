@@ -29,7 +29,7 @@ load_env() {
   export FEATURE_FLAGS_SERVICE_URL=http://localhost:3001 CDP_API_URL=http://localhost:6738
   export PERSONHOG_ENABLED=true PERSONHOG_ADDR=localhost:50052
   # Ingestion writes persons through the PersonHog leader, so every Django process deletes persons through it.
-  export PERSONHOG_WRITE_PATH=leader PERSONHOG_LIFECYCLE_ADDR=localhost:50054
+  export PERSONHOG_LIFECYCLE_ADDR=localhost:50054
   export CYCLOTRON_NODE_DATABASE_URL=postgres://posthog:posthog@localhost:5432/cyclotron_node
   # The Node services. Redis takes the place of Valkey.
   export CDP_REDIS_HOST=localhost CDP_VALKEY_HOST=localhost CDP_VALKEY_PORT=6379

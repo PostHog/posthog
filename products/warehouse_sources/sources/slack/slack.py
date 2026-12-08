@@ -63,19 +63,19 @@ def _wait_with_retry_after(retry_state: RetryCallState) -> float:
     wait=_wait_with_retry_after,
     reraise=True,
 )
-def _slack_get(url: str, **kwargs: Any) -> requests.Response:
+def _slack_get(path: str, **kwargs: Any) -> requests.Response:
     response = slack_request(
         "GET",
-        url,
+        path,
         source="warehouse",
-        endpoint=url.rsplit("/", 1)[-1],
+        endpoint=path.removeprefix("/"),
         app_id="warehouse_source",
         session=make_tracked_session(),
         **kwargs,
     )
     if response.status_code == 429:
         retry_after = int(response.headers.get("Retry-After", 1))
-        logger.warning("Slack API rate limited", url=url, retry_after=retry_after)
+        logger.warning("Slack API rate limited", path=path, retry_after=retry_after)
         raise SlackRetryableError("Slack: rate limited", retry_after=retry_after)
     if response.status_code >= 500:
         raise SlackRetryableError(f"Slack: server error {response.status_code}")
@@ -90,19 +90,19 @@ def _slack_get(url: str, **kwargs: Any) -> requests.Response:
     wait=_wait_with_retry_after,
     reraise=True,
 )
-def _slack_post(url: str, **kwargs: Any) -> requests.Response:
+def _slack_post(path: str, **kwargs: Any) -> requests.Response:
     response = slack_request(
         "POST",
-        url,
+        path,
         source="warehouse",
-        endpoint=url.rsplit("/", 1)[-1],
+        endpoint=path.removeprefix("/"),
         app_id="warehouse_source",
         session=make_tracked_session(),
         **kwargs,
     )
     if response.status_code == 429:
         retry_after = int(response.headers.get("Retry-After", 1))
-        logger.warning("Slack API rate limited", url=url, retry_after=retry_after)
+        logger.warning("Slack API rate limited", path=path, retry_after=retry_after)
         raise SlackRetryableError("Slack: rate limited", retry_after=retry_after)
     if response.status_code >= 500:
         raise SlackRetryableError(f"Slack: server error {response.status_code}")
@@ -156,10 +156,10 @@ _CHANNELS_MAX_PAGES = 50
 
 
 def _fetch_channels_page(
-    url: str, access_token: str, params: dict[str, Any]
+    path: str, access_token: str, params: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], str | None]:
     headers = {"Authorization": f"Bearer {access_token}"}
-    response = _slack_get(url, headers=headers, params=params, timeout=10)
+    response = _slack_get(path, headers=headers, params=params, timeout=10)
     response.raise_for_status()
     data = response.json()
 
@@ -177,11 +177,7 @@ def _fetch_channels_by_type(
     # For private channels, use users.conversations scoped to the installer so we only
     # surface channels the installer is in.
     use_users_conversations = channel_type == "private_channel"
-    url = (
-        "https://slack.com/api/users.conversations"
-        if use_users_conversations
-        else "https://slack.com/api/conversations.list"
-    )
+    path = "/users.conversations" if use_users_conversations else "/conversations.list"
     channels: list[dict[str, Any]] = []
     cursor: str | None = None
 
@@ -196,7 +192,7 @@ def _fetch_channels_by_type(
         if cursor:
             params["cursor"] = cursor
 
-        page, cursor = _fetch_channels_page(url, access_token, params)
+        page, cursor = _fetch_channels_page(path, access_token, params)
         channels.extend(page)
         if cursor is None:
             break
@@ -246,10 +242,10 @@ def auth_test_user_id(access_token: str) -> str | None:
     of. A failed/invalid token yields None (discovery falls back to unscoped), and credential
     validation surfaces the error separately.
     """
-    url = "https://slack.com/api/auth.test"
+    path = "/auth.test"
     headers = {"Authorization": f"Bearer {access_token}"}
     try:
-        response = _slack_get(url, headers=headers, timeout=10)
+        response = _slack_get(path, headers=headers, timeout=10)
         response.raise_for_status()
         data = response.json()
         if data.get("ok"):
@@ -292,7 +288,7 @@ def _fetch_messages_page(
     cursor: str | None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Fetch a single page of messages for a channel. Returns (messages, next_cursor)."""
-    url = "https://slack.com/api/conversations.history"
+    path = "/conversations.history"
     headers = {"Authorization": f"Bearer {access_token}"}
 
     params: dict[str, Any] = {
@@ -304,7 +300,7 @@ def _fetch_messages_page(
     if cursor:
         params["cursor"] = cursor
 
-    response = _slack_get(url, headers=headers, params=params, timeout=10)
+    response = _slack_get(path, headers=headers, params=params, timeout=10)
     response.raise_for_status()
     data = response.json()
 
@@ -328,7 +324,7 @@ def _fetch_thread_replies(
     """Fetch replies for a single thread, excluding the parent message."""
     has_more = True
     cursor: str | None = None
-    url = "https://slack.com/api/conversations.replies"
+    path = "/conversations.replies"
     headers = {"Authorization": f"Bearer {access_token}"}
 
     while has_more:
@@ -340,7 +336,7 @@ def _fetch_thread_replies(
         if cursor:
             params["cursor"] = cursor
 
-        response = _slack_get(url, headers=headers, params=params, timeout=10)
+        response = _slack_get(path, headers=headers, params=params, timeout=10)
         response.raise_for_status()
         data = response.json()
 
@@ -396,7 +392,7 @@ def _join_public_channels(access_token: str, channels: list[dict[str, Any]], dea
     Stops once ``time.monotonic()`` passes ``deadline``; a later pass joins the rest.
     Returns the number of channels newly joined.
     """
-    url = "https://slack.com/api/conversations.join"
+    path = "/conversations.join"
     headers = {"Authorization": f"Bearer {access_token}"}
     post = _slack_post
     if deadline is not None:
@@ -410,7 +406,7 @@ def _join_public_channels(access_token: str, channels: list[dict[str, Any]], dea
             logger.info("Slack auto-join stopped at its time budget", joined=joined)
             break
         try:
-            response = post(url, headers=headers, data={"channel": ch["id"]}, timeout=10)
+            response = post(path, headers=headers, data={"channel": ch["id"]}, timeout=10)
         except (SlackRetryableError, requests.exceptions.ConnectionError, requests.exceptions.Timeout):
             if deadline is None:
                 raise
@@ -612,11 +608,11 @@ def validate_credentials(access_token: str) -> tuple[bool, str | None]:
     complete (network error or an exhausted rate-limit/5xx retry), letting the caller tell a
     rejected token apart from an unreachable Slack.
     """
-    url = "https://slack.com/api/auth.test"
+    path = "/auth.test"
     headers = {"Authorization": f"Bearer {access_token}"}
 
     try:
-        response = _slack_get(url, headers=headers, timeout=10)
+        response = _slack_get(path, headers=headers, timeout=10)
         response.raise_for_status()
         data = response.json()
     except Exception:

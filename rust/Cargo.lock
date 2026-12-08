@@ -3222,6 +3222,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "common-worker-routing"
+version = "0.1.0"
+dependencies = [
+ "dashmap 6.2.1",
+ "futures",
+ "k8s-awareness",
+ "kube",
+ "metrics",
+ "metrics-util",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "compression-codecs"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6557,6 +6574,7 @@ dependencies = [
  "common-continuous-profiling",
  "common-kafka-consumer",
  "common-log-redaction",
+ "common-worker-routing",
  "dashmap 6.2.1",
  "envconfig",
  "futures",
@@ -7717,6 +7735,7 @@ dependencies = [
  "chrono",
  "common-alloc",
  "common-database",
+ "common-log-redaction",
  "fernet",
  "futures",
  "hashbrown 0.17.1",

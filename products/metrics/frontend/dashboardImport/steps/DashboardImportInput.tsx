@@ -111,11 +111,7 @@ export function DashboardImportInput(): JSX.Element {
             )}
             <LemonField.Pure
                 label="Dashboard name"
-                help={
-                    source === 'grafana'
-                        ? 'PostHog fills this in from the title of the Grafana dashboard. You can change it.'
-                        : 'Leave this empty to use the title in the screenshot.'
-                }
+                help={source === 'grafana' ? undefined : 'Leave this empty to use the title in the screenshot.'}
             >
                 <LemonInput
                     value={dashboardName}

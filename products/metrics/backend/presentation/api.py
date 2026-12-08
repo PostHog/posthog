@@ -59,6 +59,7 @@ from products.metrics.backend.facade.api import (
     list_metric_query_counts,
     list_metric_variable_options,
     metric_instant_window,
+    promql_step_hint,
     run_metric_instant_query,
     run_metric_query,
     run_promql_instant_query,
@@ -78,6 +79,7 @@ from products.metrics.backend.facade.contracts import (
     MetricQueryRequest,
     MetricSeries,
     PromQLQueryError,
+    PromQLQueryTimeoutError,
 )
 from products.metrics.backend.facade.enums import (
     AttributeScope,
@@ -260,6 +262,11 @@ class _PromQLBackendUnavailable(APIException):
     default_detail = "The PromQL query backend failed. Try again later."
 
 
+class _PromQLQueryTimeout(APIException):
+    status_code = 504
+    default_code = "query_timeout"
+
+
 _PROMQL_EXCLUDED_FIELDS = (
     "metricType",
     "aggregation",
@@ -277,8 +284,11 @@ class _RelativeOrIsoDateTimeField(serializers.DateTimeField):
     # Relative offsets and "now" stay strings so the body serializer resolves every bound against one clock read;
     # two separate clock reads would push a maximum-span lookback past the runner's limit.
     def to_internal_value(self, value: dt.datetime | str) -> dt.datetime | str:  # type: ignore[override]
-        if isinstance(value, str) and _RELATIVE_DATE_RE.match(value.strip()):
-            return value.strip()
+        if isinstance(value, str):
+            # relative_date_parse reads an uppercase H offset as no offset at all, so "-2H" would resolve to now.
+            relative = re.sub(r"H$", "h", value.strip())
+            if _RELATIVE_DATE_RE.match(relative):
+                return relative
         return super().to_internal_value(value)
 
 
@@ -584,7 +594,7 @@ class _MetricQueryResponseSerializer(serializers.Serializer):
     )
     hint = serializers.CharField(
         required=False,
-        help_text="Set when the query returned no points, with what to check before querying again, or when a histogram_quantile merged different bucket layouts, with how to read the result.",
+        help_text="Set when the query returned no points, with what to check before querying again, when a histogram_quantile merged different bucket layouts, with how to read the result, or when a PromQL step is wider than a range in the expression, so samples between steps are skipped.",
     )
     omitted_empty_series = serializers.IntegerField(
         required=False,
@@ -627,6 +637,7 @@ def _series_response(
     limit: int | None = None,
     shape: str = "points",
     url_params: str = "",
+    step_hint: str | None = None,
 ) -> Response:
     response_data: dict = {}
     layout_count = max((s.histogram_layout_count or 0 for s in series), default=0)
@@ -634,6 +645,8 @@ def _series_response(
         response_data["hint"] = _NO_SERIES_HINT
     elif layout_count > 1:
         response_data["hint"] = _mixed_layouts_hint(layout_count)
+    elif step_hint:
+        response_data["hint"] = step_hint
     if drop_empty_series:
         kept = [s for s in series if any(point.value for point in s.points)]
         if omitted := len(series) - len(kept):
@@ -1748,6 +1761,8 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
         except ConcurrencyLimitExceeded as exc:
             raise Throttled(wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, detail=CONCURRENCY_LIMIT_USER_MESSAGE) from exc
+        except PromQLQueryTimeoutError as exc:
+            raise _PromQLQueryTimeout(str(exc)) from exc
         except ValueError as exc:
             raise ParseError(str(exc))
 
@@ -1857,6 +1872,7 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         ):
             raise PermissionDenied("PromQL queries are not enabled for this project.")
         self._enforce_api_queries_budget()
+        step_hint = None
         try:
             if query_data.get("instant"):
                 series = run_promql_instant_query(team=self.team, expr=query_data["promql"], time=query_data["time"])
@@ -1868,8 +1884,16 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     date_to=date_to,
                     interval=query_data.get("interval"),
                 )
+                step_hint = promql_step_hint(
+                    expr=query_data["promql"],
+                    date_from=query_data["dateFrom"],
+                    date_to=date_to,
+                    interval=query_data.get("interval"),
+                )
         except ConcurrencyLimitExceeded as exc:
             raise Throttled(wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, detail=CONCURRENCY_LIMIT_USER_MESSAGE) from exc
+        except PromQLQueryTimeoutError as exc:
+            raise _PromQLQueryTimeout(str(exc)) from exc
         except PromQLQueryError as exc:
             if exc.transient:
                 raise _PromQLBackendUnavailable(str(exc)) from exc
@@ -1890,7 +1914,7 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             team=self.team,
             request=request,
         )
-        return _series_response(series, **_response_options(request, query_data, self.team))
+        return _series_response(series, **_response_options(request, query_data, self.team), step_hint=step_hint)
 
     @extend_schema(request=_MetricSamplesRequestSerializer, responses={200: _MetricSamplesResponseSerializer})
     @action(detail=False, methods=["POST"], required_scopes=["metrics:read"])

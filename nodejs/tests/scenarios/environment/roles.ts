@@ -148,6 +148,7 @@ export function roleSpecs(
     const {
         KAFKA_CONSUMER_GROUP_ID: _group,
         EXTERNAL_REQUEST_PROXY_TEAMS: _proxyTeams,
+        CDP_LINK_SIGNING_KEYS: _linkKeys,
         ...configured
     }: NodeJS.ProcessEnv = {
         ...inherited,

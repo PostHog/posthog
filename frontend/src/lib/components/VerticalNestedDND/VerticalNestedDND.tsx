@@ -82,10 +82,12 @@ export function VerticalNestedDND<ChildItem extends VDNDChildItem, Item extends 
         })
         return items
     })
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [clonedItems, setClonedItems] = useState<Record<UniqueIdentifier, Item> | null>(null)
 
     const handle = true
 
+    // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
     const [containers, setContainers] = useState(Object.keys(items) as UniqueIdentifier[])
     const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null)
     const lastOverId = useRef<UniqueIdentifier | null>(null)

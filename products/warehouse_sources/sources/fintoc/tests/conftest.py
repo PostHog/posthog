@@ -47,4 +47,11 @@ def manager() -> MagicMock:
 
 @pytest.fixture
 def inputs() -> MagicMock:
-    return MagicMock(team_id=1, job_id="fintoc-test-job", schema_name="links", api_version=None)
+    return MagicMock(
+        team_id=1,
+        job_id="fintoc-test-job",
+        schema_name="links",
+        api_version=None,
+        should_use_incremental_field=False,
+        db_incremental_field_last_value=None,
+    )

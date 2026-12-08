@@ -29,8 +29,9 @@ class LobEndpointConfig:
     partition_key: Optional[str] = "date_created"
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     should_sync_default: bool = True
-    # Most Lob lists page with a `next_url` cursor; a few only accept `offset`, and `/uploads` returns
-    # every row in a single bare array.
+    # Most Lob lists page with a `next_url` cursor; a few only accept `offset`. `none` sends no paging
+    # params: `/uploads` returns every row in a single bare array, and `/informed_delivery_campaigns`
+    # documents no `limit`, so only a `next_url` it returns is followed.
     pagination: Literal["cursor", "offset", "none"] = "cursor"
     # Fan-out child endpoints: `path` holds a `{parent_id}` placeholder that is filled from each row of
     # the `parent` endpoint, and `parent_id_field` stamps that id onto every child row.
@@ -120,6 +121,25 @@ LOB_ENDPOINTS: dict[str, LobEndpointConfig] = {
     ),
     # Uploads use camelCase fields, unlike the rest of the Lob API.
     "uploads": LobEndpointConfig(name="uploads", path="/uploads", partition_key="dateCreated", pagination="none"),
+    # Links only accept the `before`/`after` cursor and name their creation time `created_at`.
+    "links": LobEndpointConfig(name="links", path="/links", partition_key="created_at"),
+    # Buckslips and Informed Delivery are add-ons for letter campaigns, so they are off by default.
+    "buckslips": LobEndpointConfig(name="buckslips", path="/buckslips", should_sync_default=False),
+    "buckslip_orders": LobEndpointConfig(
+        name="buckslip_orders",
+        path="/buckslips/{parent_id}/orders",
+        primary_keys=["buckslip_id", "id"],
+        should_sync_default=False,
+        pagination="offset",
+        parent="buckslips",
+        parent_id_field="buckslip_id",
+    ),
+    "informed_delivery_campaigns": LobEndpointConfig(
+        name="informed_delivery_campaigns",
+        path="/informed_delivery_campaigns",
+        should_sync_default=False,
+        pagination="none",
+    ),
 }
 
 ENDPOINTS = tuple(LOB_ENDPOINTS.keys())

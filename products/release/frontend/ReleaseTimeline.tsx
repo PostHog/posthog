@@ -181,6 +181,7 @@ const TrackLanes = memo(
         previous.track.row === next.track.row &&
         previous.track.steps === next.track.steps &&
         laneKeys(previous.track) === laneKeys(next.track) &&
+        // oxlint-disable-next-line react-doctor/js-length-check-first
         laneSteps(previous.track).every((steps, index) => steps === laneSteps(next.track)[index])
 )
 

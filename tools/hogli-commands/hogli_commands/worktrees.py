@@ -327,9 +327,9 @@ class WorktreeBox:
     "--unattended",
     is_flag=True,
     help="For a scheduler: once a day, remove worktrees idle for 14 days, then strip deps and build output from worktrees "
-    "idle for 7 days. Implies --yes and --keep-boxes.",
+    "idle for 7 days. On a devbox: 7 and 3 days, and hand-made worktrees too. Implies --yes and --keep-boxes.",
 )
-@click.option("--skip-hand-made", is_flag=True, hidden=True)
+@click.option("--hand-made", type=click.Choice(["skip", "include"]), hidden=True)
 @click.pass_context
 def worktrees_clean(
     ctx: click.Context,
@@ -345,7 +345,7 @@ def worktrees_clean(
     dry_run: bool,
     yes: bool,
     unattended: bool,
-    skip_hand_made: bool = False,
+    hand_made: str | None = None,
 ) -> None:
     """Find and clean up stale agent worktrees by age and deletion mode."""
 
@@ -358,7 +358,9 @@ def worktrees_clean(
         if lock is None:
             click.echo("Skipped: an unattended run is in progress or happened in the last 24 hours.")
             return
-        for age, tier in _UNATTENDED_SCHEDULE:
+        # Coder sets this in every devbox. HOGLI_ENVIRONMENT is only a telemetry label, so it must not pick the schedule.
+        on_devbox = bool(os.environ.get("CODER_WORKSPACE_NAME"))
+        for age, tier in _DEVBOX_UNATTENDED_SCHEDULE if on_devbox else _UNATTENDED_SCHEDULE:
             click.echo(f"--- {datetime.now():%Y-%m-%d %H:%M} --mode {tier} --before {age}")
             # A saved `--on-clean delete` default must not delete devboxes from a
             # background run that nobody watches.
@@ -368,8 +370,10 @@ def worktrees_clean(
                 mode=tier,
                 repo=repo,
                 sources=sources,
-                # A worktree outside every tool folder is often a long-lived checkout that a person made by hand.
-                skip_hand_made=True,
+                # On a laptop, a worktree outside every tool folder is often a long-lived checkout that a person
+                # made by hand. On a devbox it is usually agent scratch, and the full tier still keeps every
+                # worktree with uncommitted or unpushed work.
+                hand_made="include" if on_devbox else "skip",
                 orphans=orphans,
                 dry_run=dry_run,
                 yes=True,
@@ -430,7 +434,7 @@ def worktrees_clean(
     _clean_leftover_worktree_dirs(leftovers, dry_run, yes)
     in_use: list[Path] = []
     candidates: list[Worktree] = []
-    for source, path in _discover_candidate_worktrees(repo_root, registry, selected_sources, mode, skip_hand_made):
+    for source, path in _discover_candidate_worktrees(repo_root, registry, selected_sources, mode, hand_made):
         resolved = _resolve(path)
         if resolved in protected:
             continue
@@ -943,6 +947,8 @@ def _resolve_orphan_policy(explicit: str | None, mode: str) -> str:
 
 
 _UNATTENDED_SCHEDULE = (("14d", "full"), ("7d", "deps,build"))
+# A devbox disk is smaller than a laptop's and fills with unattended agent work, so it reaps sooner.
+_DEVBOX_UNATTENDED_SCHEDULE = (("7d", "full"), ("3d", "deps,build"))
 # `hogli watch` (watch.py) checks this file's mtime before it runs the unattended clean.
 _UNATTENDED_LOCK = Path.home() / ".config" / "posthog" / "worktrees-clean.lock"
 _PRUNE_LOCK_TIMEOUT_SECONDS = 300.0
@@ -1141,12 +1147,13 @@ def _discover_candidate_worktrees(
     registry: dict[Path, dict],
     selected_sources: set[str] | None,
     mode: str,
-    skip_hand_made: bool = False,
+    hand_made: str | None = None,
 ) -> list[tuple[str, Path]]:
     """Worktrees under the known tool roots, then the ones that `git worktree list` registers anywhere else.
 
     A worktree outside every tool root is one a person made by hand, so --mode
-    full and the unattended run act on it only when --source other asks for it.
+    full acts on it only when --source other asks for it. The unattended run
+    passes `hand_made` to skip or include it in every mode.
     """
 
     discovered: list[tuple[str, Path]] = []
@@ -1154,9 +1161,12 @@ def _discover_candidate_worktrees(
     for source, root in _worktree_roots(repo_root):
         if selected_sources is None or source in selected_sources:
             discovered.extend((source, path) for path in _discover_root_worktrees(root, registry))
-    include_other = (
-        "other" in selected_sources if selected_sources is not None else not (mode == "full" or skip_hand_made)
-    )
+    if selected_sources is not None:
+        include_other = "other" in selected_sources
+    elif hand_made is not None:
+        include_other = hand_made == "include"
+    else:
+        include_other = mode != "full"
     if include_other:
         for path in registry:
             if path.is_dir() and not any(_is_under(path, root) for root in resolved_roots):

@@ -30,6 +30,7 @@ from posthog.models.personal_api_key import LEGACY_PERSONAL_API_KEY_SALT, find_p
 from posthog.models.project_secret_api_key import find_project_secret_api_key
 from posthog.models.utils import generate_random_token_personal, hash_key_value, mask_key_value
 from posthog.rate_limit import LeakedKeyReportThrottle
+from posthog.tasks.email import PERSONAL_API_KEY_EXPOSED_TEXT
 from posthog.test.api_keys import create_project_secret_api_key
 
 from products.conversations.backend.models import SigningSecret
@@ -71,7 +72,7 @@ class TestPublicLeakedKeyReport(APIBaseTest):
     )
     @patch("posthog.api.project_secret_api_key.send_project_secret_api_key_exposed")
     @patch("posthog.api.secret_revocation.send_oauth_token_exposed")
-    @patch("posthog.api.secret_revocation.send_personal_api_key_exposed")
+    @patch("posthog.api.personal_api_key.send_personal_api_key_exposed")
     def test_auto_detects_and_revokes_each_key_type(
         self,
         kind: str,
@@ -95,7 +96,12 @@ class TestPublicLeakedKeyReport(APIBaseTest):
 
             def assert_owner_notified() -> None:
                 mock_send_personal_api_key_exposed.assert_called_once_with(
-                    self.user.id, key.id, mask_key_value(token), PUBLIC_REPORT_MORE_INFO
+                    self.user.id,
+                    key.id,
+                    mask_key_value(token),
+                    PUBLIC_REPORT_MORE_INFO,
+                    exposure_text=PERSONAL_API_KEY_EXPOSED_TEXT,
+                    wait_for_delivery=False,
                 )
         elif kind == "legacy_personal_api_key":
             # Keys issued before the phx_ prefix are bare secrets.token_urlsafe(32) output
@@ -117,7 +123,12 @@ class TestPublicLeakedKeyReport(APIBaseTest):
 
             def assert_owner_notified() -> None:
                 mock_send_personal_api_key_exposed.assert_called_once_with(
-                    self.user.id, key.id, mask_key_value(token), PUBLIC_REPORT_MORE_INFO
+                    self.user.id,
+                    key.id,
+                    mask_key_value(token),
+                    PUBLIC_REPORT_MORE_INFO,
+                    exposure_text=PERSONAL_API_KEY_EXPOSED_TEXT,
+                    wait_for_delivery=False,
                 )
         elif kind == "project_secret_api_key":
             project_secret_api_key, token = create_project_secret_api_key(team=self.team, created_by=self.user)
@@ -385,7 +396,7 @@ class TestPublicLeakedKeyReport(APIBaseTest):
         self.assertFalse(OAuthAccessToken.objects.filter(id=first_access_token.id).exists())
         self.assertFalse(OAuthAccessToken.objects.filter(id=second_access_token.id).exists())
 
-    @patch("posthog.api.secret_revocation.send_personal_api_key_exposed")
+    @patch("posthog.api.personal_api_key.send_personal_api_key_exposed")
     @patch("posthog.api.leaked_key.posthoganalytics.capture")
     def test_analytics_capture_includes_token_hash_only_when_found(
         self, mock_capture: MagicMock, mock_send_personal_api_key_exposed: MagicMock

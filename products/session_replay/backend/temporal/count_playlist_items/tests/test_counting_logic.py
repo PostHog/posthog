@@ -17,14 +17,14 @@ from posthog.schema import (
     RecordingsQuery,
 )
 
-from posthog.helpers.session_recording_playlist_templates import DEFAULT_PLAYLIST_NAMES
 from posthog.redis import get_client
 
-from products.session_replay.backend.api.session_recording_api import RecordingsListingResult
 from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
+from products.session_replay.backend.logic.recording_listing import RecordingsListingResult
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.session_replay.backend.models.session_recording_playlist_item import SessionRecordingPlaylistItem
+from products.session_replay.backend.playlist_templates import DEFAULT_PLAYLIST_NAMES
 from products.session_replay.backend.temporal.count_playlist_items.counting_logic import (
     DEFAULT_RECORDING_FILTERS,
     count_recordings_that_match_playlist_filters,

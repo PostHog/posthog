@@ -50,15 +50,9 @@ services:
     objectstorage-azure:
         profiles: [azure]
 
-    # Coordination - etcd for PersonHog and Kafka partition assignment.
-    # Also in the ingestion profile: the personhog services there depend on
-    # it as service_healthy, so an ingestion-profile run must bring it up.
-    etcd:
-        profiles: [etcd, ingestion]
-
     # DuckDB query server
     duckgres:
         profiles: [duckgres]
 
 # Core services NOT listed = always start:
-# - proxy, db, redis7, clickhouse, zookeeper, kafka, objectstorage, feature-flags
+# - proxy, db, redis7, clickhouse, zookeeper, kafka, objectstorage, feature-flags, etcd

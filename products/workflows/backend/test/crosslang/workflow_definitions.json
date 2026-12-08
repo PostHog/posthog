@@ -1,0 +1,565 @@
+{
+    "cases": [
+        {
+            "name": "trigger_event",
+            "group": "canonical_trigger",
+            "about": "The event trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": {
+                    "type": "event",
+                    "filters": { "events": [{ "id": "$pageview", "name": "$pageview", "type": "events", "order": 0 }] }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_api",
+            "group": "canonical_trigger",
+            "about": "The api trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": { "type": "api" },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_schedule",
+            "group": "canonical_trigger",
+            "about": "The schedule trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": { "type": "schedule" },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_manual",
+            "group": "canonical_trigger",
+            "about": "The manual trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": { "type": "manual", "template_id": "template-source-webhook", "inputs": {} },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_batch",
+            "group": "canonical_trigger",
+            "about": "The batch trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": {
+                    "type": "batch",
+                    "filters": {
+                        "properties": [{ "key": "plan", "value": ["pro"], "operator": "exact", "type": "person" }]
+                    }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_tracking_pixel",
+            "group": "canonical_trigger",
+            "about": "The tracking_pixel trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": { "type": "tracking_pixel", "template_id": "template-source-webhook-pixel", "inputs": {} },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_webhook",
+            "group": "canonical_trigger",
+            "about": "The webhook trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": { "type": "webhook", "template_id": "template-source-webhook", "inputs": {} },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_data-warehouse-table",
+            "group": "canonical_trigger",
+            "about": "The data-warehouse-table trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": {
+                    "type": "data-warehouse-table",
+                    "table_name": "stripe.customers",
+                    "filters": { "properties": [] }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_data-warehouse-view",
+            "group": "canonical_trigger",
+            "about": "The data-warehouse-view trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": {
+                    "type": "data-warehouse-view",
+                    "table_name": "paying_customers",
+                    "filters": { "properties": [] }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_internal-event",
+            "group": "canonical_trigger",
+            "about": "The internal-event trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": {
+                    "type": "internal-event",
+                    "filters": {
+                        "source": "internal-events",
+                        "events": [
+                            {
+                                "id": "$conversation_message_sent",
+                                "name": "$conversation_message_sent",
+                                "type": "events"
+                            }
+                        ]
+                    }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "trigger_cohort",
+            "group": "canonical_trigger",
+            "about": "The cohort trigger as the builder saves it.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": { "type": "cohort", "cohort_id": 1, "transition": "entered" },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_function",
+            "group": "canonical_action",
+            "about": "The function step as the builder saves it.",
+            "action": {
+                "id": "function",
+                "name": "function",
+                "description": "",
+                "type": "function",
+                "config": {
+                    "template_id": "template-webhook",
+                    "inputs": { "url": { "value": "https://example.com/hook" } }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_function_email",
+            "group": "canonical_action",
+            "about": "The function_email step as the builder saves it.",
+            "action": {
+                "id": "function_email",
+                "name": "function_email",
+                "description": "",
+                "type": "function_email",
+                "config": {
+                    "template_id": "template-email",
+                    "inputs": {
+                        "email": {
+                            "value": {
+                                "to": { "email": "{person.properties.email}" },
+                                "subject": "Hello",
+                                "html": "<p>Hi</p>"
+                            }
+                        }
+                    }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_function_sms",
+            "group": "canonical_action",
+            "about": "The function_sms step as the builder saves it.",
+            "action": {
+                "id": "function_sms",
+                "name": "function_sms",
+                "description": "",
+                "type": "function_sms",
+                "config": { "template_id": "template-twilio", "inputs": { "message": { "value": "Hi" } } },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_function_push",
+            "group": "canonical_action",
+            "about": "The function_push step as the builder saves it.",
+            "action": {
+                "id": "function_push",
+                "name": "function_push",
+                "description": "",
+                "type": "function_push",
+                "config": {
+                    "template_id": "template-native-push",
+                    "inputs": { "title": { "value": "Hi" }, "body": { "value": "Hello" } }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_delay",
+            "group": "canonical_action",
+            "about": "The delay step as the builder saves it.",
+            "action": {
+                "id": "delay",
+                "name": "delay",
+                "description": "",
+                "type": "delay",
+                "config": { "delay_duration": "1h" },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_wait_until_condition",
+            "group": "canonical_action",
+            "about": "The wait_until_condition step as the builder saves it.",
+            "action": {
+                "id": "wait_until_condition",
+                "name": "wait_until_condition",
+                "description": "",
+                "type": "wait_until_condition",
+                "config": {
+                    "condition": {
+                        "filters": {
+                            "properties": [{ "key": "plan", "value": ["pro"], "operator": "exact", "type": "person" }]
+                        }
+                    },
+                    "max_wait_duration": "1d"
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_wait_until_time_window",
+            "group": "canonical_action",
+            "about": "The wait_until_time_window step as the builder saves it.",
+            "action": {
+                "id": "wait_until_time_window",
+                "name": "wait_until_time_window",
+                "description": "",
+                "type": "wait_until_time_window",
+                "config": { "timezone": "UTC", "day": "weekday", "time": ["09:00", "17:00"] },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_conditional_branch",
+            "group": "canonical_action",
+            "about": "The conditional_branch step as the builder saves it.",
+            "action": {
+                "id": "conditional_branch",
+                "name": "conditional_branch",
+                "description": "",
+                "type": "conditional_branch",
+                "config": {
+                    "conditions": [
+                        {
+                            "filters": {
+                                "properties": [
+                                    { "key": "plan", "value": ["pro"], "operator": "exact", "type": "person" }
+                                ]
+                            }
+                        }
+                    ]
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_random_cohort_branch",
+            "group": "canonical_action",
+            "about": "The random_cohort_branch step as the builder saves it.",
+            "action": {
+                "id": "random_cohort_branch",
+                "name": "random_cohort_branch",
+                "description": "",
+                "type": "random_cohort_branch",
+                "config": {
+                    "cohorts": [
+                        { "percentage": 50, "name": "A" },
+                        { "percentage": 50, "name": "B" }
+                    ]
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_exit",
+            "group": "canonical_action",
+            "about": "The exit step as the builder saves it.",
+            "action": {
+                "id": "exit",
+                "name": "exit",
+                "description": "",
+                "type": "exit",
+                "config": { "reason": "Done" },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_email_sandbox",
+            "group": "canonical_action",
+            "about": "The email_sandbox step as the builder saves it.",
+            "action": {
+                "id": "email_sandbox",
+                "name": "email_sandbox",
+                "description": "",
+                "type": "email_sandbox",
+                "config": {
+                    "inputs": {
+                        "email": {
+                            "templating": "liquid",
+                            "value": { "to": { "email": "teammate@example.com" }, "subject": "Test", "text": "Hello" }
+                        }
+                    }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "action_ab_test",
+            "group": "canonical_action",
+            "about": "The ab_test step as the builder saves it.",
+            "action": {
+                "id": "ab_test",
+                "name": "ab_test",
+                "description": "",
+                "type": "ab_test",
+                "config": {
+                    "arms": [
+                        { "key": "control", "weight": 50 },
+                        { "key": "variant", "weight": 50 }
+                    ],
+                    "metric": "clicks"
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "accept" }
+        },
+        {
+            "name": "legacy_trigger",
+            "group": "legacy",
+            "about": "Copied from the stored workflow fixture in nodejs/src/cdp/_tests/stored-program/workflow.2026-09-25.json. Saved rows carry on_error: null and no timestamps.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "type": "trigger",
+                "config": {
+                    "type": "event",
+                    "filters": {
+                        "events": [{ "id": "$pageview", "name": "$pageview", "type": "events", "order": 0 }],
+                        "source": "events",
+                        "bytecode": ["_H", 1, 32, "$pageview", 32, "event", 1, 1, 11]
+                    }
+                },
+                "filters": null,
+                "on_error": null,
+                "description": "",
+                "output_variable": null
+            },
+            "expect": { "django": "accept", "node": "reject", "frontend": "accept" },
+            "reject_paths": { "node": ["on_error", "created_at", "updated_at"] }
+        },
+        {
+            "name": "legacy_fetch",
+            "group": "legacy",
+            "about": "Copied from the stored workflow fixture in nodejs/src/cdp/_tests/stored-program/workflow.2026-09-25.json. Saved rows carry on_error: null and no timestamps.",
+            "action": {
+                "id": "fetch",
+                "name": "fetch",
+                "type": "function",
+                "config": {
+                    "inputs": {
+                        "url": {
+                            "order": 0,
+                            "value": "https://example.com/stored-program/workflow",
+                            "bytecode": ["_H", 1, 32, "https://example.com/stored-program/workflow"]
+                        }
+                    },
+                    "template_id": "template-stored-program-fetch"
+                },
+                "filters": null,
+                "on_error": "abort",
+                "description": "",
+                "output_variable": null
+            },
+            "expect": { "django": "accept", "node": "reject", "frontend": "accept" },
+            "reject_paths": { "node": ["created_at", "updated_at"] }
+        },
+        {
+            "name": "legacy_exit",
+            "group": "legacy",
+            "about": "Copied from the stored workflow fixture in nodejs/src/cdp/_tests/stored-program/workflow.2026-09-25.json. Saved rows carry on_error: null and no timestamps.",
+            "action": {
+                "id": "exit",
+                "name": "exit",
+                "type": "exit",
+                "config": {},
+                "filters": null,
+                "on_error": null,
+                "description": "",
+                "output_variable": null
+            },
+            "expect": { "django": "accept", "node": "reject", "frontend": "accept" },
+            "reject_paths": { "node": ["on_error", "created_at", "updated_at"] }
+        },
+        {
+            "name": "drift_output_variable_bare_string",
+            "group": "drift",
+            "about": "Django coerces a bare string to {key}, Node normalizes it at read, the frontend schema refuses it.",
+            "action": {
+                "id": "fetch",
+                "name": "fetch",
+                "description": "",
+                "type": "function",
+                "config": {
+                    "template_id": "template-webhook",
+                    "inputs": { "url": { "value": "https://example.com/hook" } }
+                },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000,
+                "output_variable": "user_id"
+            },
+            "expect": { "django": "accept", "node": "accept", "frontend": "reject" },
+            "reject_paths": { "frontend": ["output_variable"] }
+        },
+        {
+            "name": "drift_on_error_null",
+            "group": "drift",
+            "about": "Django stores on_error: null when a step never set it. The Node schema only takes an absent value.",
+            "action": {
+                "id": "exit",
+                "name": "exit",
+                "description": "",
+                "type": "exit",
+                "config": { "reason": "Done" },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000,
+                "on_error": null
+            },
+            "expect": { "django": "accept", "node": "reject", "frontend": "accept" },
+            "reject_paths": { "node": ["on_error"] }
+        },
+        {
+            "name": "drift_cohort_trigger_without_cohort",
+            "group": "drift",
+            "about": "A draft cohort trigger before a cohort is picked. The Node schema needs a number.",
+            "action": {
+                "id": "trigger",
+                "name": "trigger",
+                "description": "",
+                "type": "trigger",
+                "config": { "type": "cohort", "cohort_id": null, "transition": "entered" },
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "accept", "node": "reject", "frontend": "accept" },
+            "reject_paths": { "node": ["config.cohort_id"] }
+        },
+        {
+            "name": "negative_unknown_action_type",
+            "group": "negative",
+            "about": "A type no runtime handles. Every runtime must refuse it.",
+            "action": {
+                "id": "mystery",
+                "name": "mystery",
+                "description": "",
+                "type": "nonexistent_action_type",
+                "config": {},
+                "created_at": 1767225600000,
+                "updated_at": 1767225600000
+            },
+            "expect": { "django": "reject", "node": "reject", "frontend": "reject" },
+            "reject_paths": { "django": ["type"], "node": ["type"], "frontend": ["type"] }
+        }
+    ]
+}

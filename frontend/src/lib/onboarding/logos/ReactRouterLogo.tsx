@@ -15,6 +15,7 @@ export const ReactRouterLogo = React.memo(function ReactRouterLogo(): JSX.Elemen
                 className="dark:fill-white"
             />
             <path
+                // oxlint-disable-next-line react-doctor/rendering-svg-precision
                 d="M120.24 300C120.24 266.863 93.3234 240 60.12 240C26.9166 240 0 266.863 0 300C0 333.138 26.9166 360 60.12 360C93.3234 360 120.24 333.138 120.24 300Z"
                 fill="#121212"
                 className="dark:fill-white"

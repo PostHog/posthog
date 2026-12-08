@@ -35,6 +35,18 @@ class TestParseDuckDBS3Source:
                 ),
             ),
             (
+                "aws_virtual_host_bucket_with_s3_label",
+                "https://my.s3.bucket.s3.us-west-2.amazonaws.com/data/items.parquet",
+                DuckDBS3Source(
+                    uri="s3://my.s3.bucket/data/items.parquet",
+                    scope="s3://my.s3.bucket/data/items.parquet",
+                    endpoint="s3.us-west-2.amazonaws.com",
+                    region="us-west-2",
+                    use_ssl=True,
+                    url_style="vhost",
+                ),
+            ),
+            (
                 "aws_path_style",
                 "https://s3.us-west-1.amazonaws.com/my-bucket/data/*.parquet",
                 DuckDBS3Source(
@@ -77,6 +89,18 @@ class TestParseDuckDBS3Source:
                     uri="s3://my-bucket/data/*.parquet",
                     scope="s3://my-bucket/data/",
                     endpoint="account-id.r2.cloudflarestorage.com",
+                    region="us-east-1",
+                    use_ssl=True,
+                    url_style="path",
+                ),
+            ),
+            (
+                "long_dashed_non_aws_host",
+                "https://b.s3" + "-a" * 40 + ".example.com/my-bucket/data/items.parquet",
+                DuckDBS3Source(
+                    uri="s3://my-bucket/data/items.parquet",
+                    scope="s3://my-bucket/data/items.parquet",
+                    endpoint="b.s3" + "-a" * 40 + ".example.com",
                     region="us-east-1",
                     use_ssl=True,
                     url_style="path",
