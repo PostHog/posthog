@@ -103,6 +103,7 @@ _LAZY = {
     "lacks_merge_key": "sources.common.schema",
     "ambiguous_masked_columns": "pipelines.core.masking",
     "collision_alias_masked_columns": "pipelines.core.masking",
+    "masked_row_filter_columns": "pipelines.core.masking",
     "fold_column_name": "naming_convention",
     "SOURCE_TYPE_PAUSED_MESSAGE": "schema_flags",
     "NEW_SOURCE_TYPE_PAUSED_MESSAGE": "schema_flags",

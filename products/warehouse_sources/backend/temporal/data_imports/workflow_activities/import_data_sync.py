@@ -94,6 +94,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
     is_transient_object_store_error,
     is_warehouse_bucket_error,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.masking import (
+    raise_if_row_filters_target_masked_columns,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition_controller import (
     capture_repartition_event,
     repartition_import_hold_reason,
@@ -813,6 +816,7 @@ async def _import_data_with_reporting(
                 f"Row filter on schema '{schema.name}' no longer matches the current table schema ({e}). "
                 f"Fix or remove the row filter in the schema's configuration to resume syncing."
             ) from e
+        raise_if_row_filters_target_masked_columns(validated_row_filters, schema.masked_columns)
         partitioned_row_filters = partition_row_filters(
             validated_row_filters,
             supports_pushdown=supports_row_filter_pushdown,

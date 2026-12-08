@@ -1368,6 +1368,44 @@ class ExternalDataSchema(  # nosemgrep: semgrep.rules.security.prefer-uuid7-djan
         """Encode a cursor value the way the staged and the promoted watermark values store it."""
         return self._serialize_incremental_value(value)
 
+    def advance_incremental_field_values(
+        self,
+        *,
+        last_value: Any = None,
+        earliest_value: Any = None,
+        expected_incremental_field: str | None = None,
+    ) -> bool:
+        """Atomically merge watermark keys under the schema row lock unless a reset is pending."""
+        last_json = self._serialize_incremental_value(last_value) if last_value is not None else None
+        earliest_json = self._serialize_incremental_value(earliest_value) if earliest_value is not None else None
+        if last_json is None and earliest_json is None:
+            return False
+
+        advanced = False
+
+        def mutate(config: dict[str, Any]) -> None:
+            nonlocal advanced
+            if config.get("reset_pipeline") is True:
+                return
+            if expected_incremental_field is not None and config.get("incremental_field") != expected_incremental_field:
+                return
+            field_type = config.get("incremental_field_type")
+            watermark_without_earliest = (
+                config.get("incremental_field_last_value") is not None
+                and config.get("incremental_field_earliest_value") is None
+            )
+            if last_json is not None:
+                _advance_promoted_cursor(config, "incremental_field_last_value", last_json, "last", field_type)
+                advanced = True
+            if earliest_json is not None and not watermark_without_earliest:
+                _advance_promoted_cursor(
+                    config, "incremental_field_earliest_value", earliest_json, "earliest", field_type
+                )
+                advanced = True
+
+        self.sync_type_config = update_sync_type_config_keys(self.id, self.team_id, mutate=mutate)
+        return advanced
+
     def _serialize_incremental_value(self, value: Any) -> Any:
         incremental_field_type = self.sync_type_config.get("incremental_field_type")
         if "numpy" in sys.modules:

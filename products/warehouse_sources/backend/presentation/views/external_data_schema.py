@@ -119,6 +119,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     is_history_table_mode,
     is_incremental_history_enabled_for_team,
     known_source_key,
+    masked_row_filter_columns,
     masking_key_unavailable,
     new_history_naming,
     pin_history_naming,
@@ -2032,6 +2033,19 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 )
             except RowFilterValidationError as e:
                 raise ValidationError(f"Invalid row filter: {e}")
+
+        if "row_filters" in validated_data or "masked_columns" in validated_data:
+            effective_row_filters = (
+                validated_data["row_filters"] if "row_filters" in validated_data else instance.row_filters
+            )
+            effective_masked_columns = (
+                validated_data["masked_columns"] if "masked_columns" in validated_data else instance.masked_columns
+            )
+            if overlapping_masked := masked_row_filter_columns(effective_row_filters, effective_masked_columns):
+                raise ValidationError(
+                    f"Cannot filter on masked columns {overlapping_masked}. "
+                    "Remove the mask or the row filter on those columns."
+                )
 
         sync_type = data.get("sync_type")
 

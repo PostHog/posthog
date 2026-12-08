@@ -371,6 +371,44 @@ class TestExternalDataSchemaActivityLogging(BaseTest):
         schema.refresh_from_db()
         assert staged_handoff_resume_point(schema.sync_type_config, "wfrun-2") == ("", 40)
 
+    def test_advance_incremental_field_values_preserves_concurrent_reset_pipeline(self) -> None:
+        schema = self._create(
+            sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
+            sync_type_config={
+                "incremental_field": "id",
+                "incremental_field_type": IncrementalFieldType.Integer,
+                "incremental_field_last_value": 10,
+            },
+        )
+        worker_copy = ExternalDataSchema.objects.get(pk=schema.pk)
+
+        schema.sync_type_config = {**schema.sync_type_config, "reset_pipeline": True}
+        schema.save(update_fields=["sync_type_config"])
+
+        assert worker_copy.advance_incremental_field_values(last_value=99, expected_incremental_field="id") is False
+        schema.refresh_from_db()
+        assert schema.sync_type_config.get("reset_pipeline") is True
+        assert schema.sync_type_config.get("incremental_field_last_value") == 10
+
+    def test_advance_incremental_field_values_merges_without_clobbering_concurrent_keys(self) -> None:
+        schema = self._create(
+            sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
+            sync_type_config={
+                "incremental_field": "id",
+                "incremental_field_type": IncrementalFieldType.Integer,
+                "incremental_field_last_value": 10,
+            },
+        )
+        worker_copy = ExternalDataSchema.objects.get(pk=schema.pk)
+
+        schema.sync_type_config = {**schema.sync_type_config, "schema_metadata": {"columns": [{"name": "id"}]}}
+        schema.save(update_fields=["sync_type_config"])
+
+        assert worker_copy.advance_incremental_field_values(last_value=99, expected_incremental_field="id") is True
+        schema.refresh_from_db()
+        assert schema.sync_type_config.get("incremental_field_last_value") == 99
+        assert schema.sync_type_config.get("schema_metadata") == {"columns": [{"name": "id"}]}
+
     def test_promote_staged_incremental_values_save_skips_activity_log(self) -> None:
         schema = self._create(
             sync_type=ExternalDataSchema.SyncType.INCREMENTAL,

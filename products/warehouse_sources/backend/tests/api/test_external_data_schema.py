@@ -6805,6 +6805,31 @@ class TestExternalDataSchemaRowFilters(APIBaseTest):
         pg_response = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{self._create().id}/")
         assert pg_response.json()["row_filter_available_columns"] is None
 
+    def test_rejects_row_filter_on_masked_column(self):
+        schema = self._create()
+        schema.should_sync = False
+        schema.masked_columns = ["Name"]
+        schema.save(update_fields=["should_sync", "masked_columns"])
+        url = f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}"
+
+        filter_on_masked = self.client.patch(
+            url,
+            data={"row_filters": [{"column": "name", "operator": "=", "value": "alice"}]},
+        )
+        assert filter_on_masked.status_code == 400
+        assert "Cannot filter on masked columns" in str(filter_on_masked.json())
+
+        schema.masked_columns = None
+        schema.row_filters = [{"column": "name", "operator": "=", "value": "alice"}]
+        schema.save(update_fields=["masked_columns", "row_filters"])
+
+        mask_on_filtered = self.client.patch(url, data={"masked_columns": ["name"]})
+        assert mask_on_filtered.status_code == 400
+        assert "Cannot filter on masked columns" in str(mask_on_filtered.json())
+
+        combined = self.client.patch(url, data={"masked_columns": ["name"], "row_filters": []})
+        assert combined.status_code == 200, combined.json()
+
     def test_row_filters_rejected_for_cdc_schema(self):
         source = ExternalDataSource.objects.create(
             team=self.team,

@@ -96,6 +96,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     is_team_allowlisted_for_internal_hosts,
     keep_flat_branch_copies,
     known_source_key,
+    masked_row_filter_columns,
     nest_flat_select_containers,
     new_history_names_taken,
     new_history_naming,
@@ -2167,6 +2168,15 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     return Response(
                         status=status.HTTP_400_BAD_REQUEST,
                         data={"message": f"Invalid row filter for schema '{schema_name}': {e}"},
+                    )
+                if overlapping_masked := masked_row_filter_columns(row_filters, masked_columns):
+                    self._delete_new_source(new_source_model, cdc_adapter if cdc_enabled else None)
+                    return Response(
+                        status=status.HTTP_400_BAD_REQUEST,
+                        data={
+                            "message": f"Invalid row filter for schema '{schema_name}': "
+                            f"Cannot filter on masked columns {overlapping_masked}."
+                        },
                     )
 
             is_cdc_schema = sync_type == "cdc"

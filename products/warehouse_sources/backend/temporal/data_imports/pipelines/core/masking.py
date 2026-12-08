@@ -28,7 +28,7 @@ import hmac
 import asyncio
 import hashlib
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 
@@ -132,6 +132,34 @@ def protected_masked_columns(masked_columns: list[str] | None, protected_columns
     """
     protected = {fold_column_name(column) for column in protected_columns if column}
     return sorted({fold_column_name(column) for column in masked_columns or []} & protected)
+
+
+def masked_row_filter_columns(row_filters: Iterable[Any] | None, masked_columns: Iterable[str] | None) -> list[str]:
+    """Folded filter column names that overlap with `masked_columns`.
+
+    Filtering on a masked column lets callers test guesses against plaintext values before
+    masking and link them to stored digests, so both API validation and the worker reject it.
+    """
+    if not row_filters or not masked_columns:
+        return []
+    masked = {fold_column_name(column) for column in masked_columns if column}
+    overlapping: set[str] = set()
+    for item in row_filters:
+        column = item.get("column") if isinstance(item, dict) else getattr(item, "column", None)
+        if isinstance(column, str) and fold_column_name(column) in masked:
+            overlapping.add(fold_column_name(column))
+    return sorted(overlapping)
+
+
+def raise_if_row_filters_target_masked_columns(
+    row_filters: Iterable[Any] | None, masked_columns: Iterable[str] | None
+) -> None:
+    overlapping = masked_row_filter_columns(row_filters, masked_columns)
+    if overlapping:
+        raise NonRetryableException(
+            f"Cannot filter on masked columns {overlapping}. "
+            "Remove the mask or the row filter on those columns to sync this table."
+        )
 
 
 def mask_table_columns(table: pa.Table, masked_columns: list[str] | None, *, team_id: int) -> pa.Table:

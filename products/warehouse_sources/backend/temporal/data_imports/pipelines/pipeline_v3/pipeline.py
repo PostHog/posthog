@@ -100,6 +100,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.hog
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.masking import (
     mask_table_if_configured,
     raise_if_masked_key_columns,
+    raise_if_row_filters_target_masked_columns,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.partitioning import (
     append_cursor_partition_keys,
@@ -1365,7 +1366,8 @@ class PipelineV3(Generic[ResumableData]):
                 pre_filter_range = self._batch_range_reader.read(pa_table)
                 has_pre_filter_range = True
 
-            # Filter before column projection and masking so predicates can reference deselected or masked columns.
+            raise_if_row_filters_target_masked_columns(self._pipeline_row_filters, self._schema.masked_columns)
+            # Filter before column projection so predicates can reference deselected columns.
             pa_table = apply_row_filters_to_table(
                 pa_table,
                 self._pipeline_row_filters,
@@ -1538,11 +1540,14 @@ class PipelineV3(Generic[ResumableData]):
                 if self._incremental_last_value_advanced
                 else (self._resumed_incremental_value if self._continues_incremental_handoff else None)
             )
-            if direct_last_value is not None:
-                await database_sync_to_async_pool(self._schema.update_incremental_field_value)(direct_last_value)
-            if self._incremental_earliest_value_advanced and self._earliest_incremental_field_value is not None:
-                await database_sync_to_async_pool(self._schema.update_incremental_field_value)(
-                    self._earliest_incremental_field_value, type="earliest"
+            direct_earliest_value = (
+                self._earliest_incremental_field_value if self._incremental_earliest_value_advanced else None
+            )
+            if direct_last_value is not None or direct_earliest_value is not None:
+                await database_sync_to_async_pool(self._schema.advance_incremental_field_values)(
+                    last_value=direct_last_value,
+                    earliest_value=direct_earliest_value,
+                    expected_incremental_field=self._schema.incremental_field,
                 )
             await commit_source_cursor(
                 self._source_cursor_manager,

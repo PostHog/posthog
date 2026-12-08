@@ -3736,9 +3736,6 @@ class TestPipelineRowFilters:
         )
         pipeline._pipeline_row_filters = (
             ValidatedRowFilter(column="status", operator="=", value="paid", category=ColumnTypeCategory.STRING),
-            ValidatedRowFilter(
-                column="email", operator="=", value="alice@example.com", category=ColumnTypeCategory.STRING
-            ),
         )
         pipeline._last_incremental_field_value = None
         pipeline._earliest_incremental_field_value = None
@@ -3763,15 +3760,18 @@ class TestPipelineRowFilters:
         ):
             staged_rows = await pipeline._process_batch(pa_table=table, batch_index=0, row_count=3)
 
-        assert staged_rows == 1
+        assert staged_rows == 2
         staged_table, batch_index, cumulative_rows = stage_batch.call_args.args
         assert batch_index == 0
-        assert cumulative_rows == 1
-        assert staged_table["id"].to_pylist() == [1]
+        assert cumulative_rows == 2
+        assert staged_table["id"].to_pylist() == [1, 3]
         assert "status" not in staged_table.column_names
-        assert staged_table["email"].to_pylist() == [mask_value(1, "alice@example.com")]
+        assert staged_table["email"].to_pylist() == [
+            mask_value(1, "alice@example.com"),
+            mask_value(1, "bob@example.com"),
+        ]
         assert "status" in pipeline._observed_columns
-        assert track_rows.call_args.args[3] == 1
+        assert track_rows.call_args.args[3] == 2
 
     @pytest.mark.asyncio
     async def test_filtered_to_empty_batch_advances_watermark_and_skips_staging(self) -> None:
@@ -3832,8 +3832,9 @@ class TestPipelineRowFilters:
         pipeline._incremental_last_value_advanced = True
         pipeline._incremental_earliest_value_advanced = True
         pipeline._observed_columns = {"id": {"name": "id", "data_type": "int64", "is_nullable": False}}
-        update_watermark = MagicMock()
-        cast(MagicMock, pipeline._schema).update_incremental_field_value = update_watermark
+        advance_watermarks = MagicMock(return_value=True)
+        cast(MagicMock, pipeline._schema).incremental_field = "id"
+        cast(MagicMock, pipeline._schema).advance_incremental_field_values = advance_watermarks
 
         with (
             patch.object(pipeline, "_stamp_full_run", AsyncMock()) as stamp_full_run,
@@ -3846,10 +3847,7 @@ class TestPipelineRowFilters:
         commit_cursor.assert_awaited_once()
         assert commit_cursor.call_args.kwargs["staging_run_uuid"] is None
         update_config.assert_called_once()
-        assert update_watermark.call_args_list == [
-            ((250,), {}),
-            ((100,), {"type": "earliest"}),
-        ]
+        advance_watermarks.assert_called_once_with(last_value=250, earliest_value=100, expected_incremental_field="id")
 
     @pytest.mark.asyncio
     async def test_all_null_later_batch_preserves_previously_observed_column_type(self) -> None:
@@ -3934,8 +3932,9 @@ class TestPipelineRowFilters:
         continuation._resumed_incremental_run_uuid = ""
         continuation._resumed_incremental_value = 100
         continuation._incremental_last_value_advanced = False
-        update_watermark = MagicMock()
-        cast(MagicMock, continuation._schema).update_incremental_field_value = update_watermark
+        advance_watermarks = MagicMock(return_value=True)
+        cast(MagicMock, continuation._schema).incremental_field = "id"
+        cast(MagicMock, continuation._schema).advance_incremental_field_values = advance_watermarks
 
         with (
             patch.object(continuation, "_stamp_full_run", AsyncMock()) as stamp_full_run,
@@ -3946,7 +3945,7 @@ class TestPipelineRowFilters:
         cast(MagicMock, continuation._pg_producer.send_final_batch_for_resumed_run).assert_not_called()
         assert continuation._sent_resumed_run_finalization is False
         stamp_full_run.assert_awaited_once()
-        update_watermark.assert_called_once_with(100)
+        advance_watermarks.assert_called_once_with(last_value=100, earliest_value=None, expected_incremental_field="id")
 
     @pytest.mark.asyncio
     async def test_process_batch_rejects_row_filter_on_colliding_normalized_columns(self) -> None:
@@ -3996,3 +3995,22 @@ class TestPipelineRowFilters:
         debug_messages = [str(call.args[0]) for call in cast(AsyncMock, pipeline._logger.adebug).call_args_list]
         assert any("Updating incremental_field_last_value" in msg for msg in debug_messages)
         assert all(str(secret_cursor) not in msg for msg in debug_messages)
+
+    @pytest.mark.asyncio
+    async def test_process_batch_rejects_row_filter_on_masked_column(self) -> None:
+        pipeline = _make_pipeline()
+        cast(MagicMock, pipeline._schema).should_use_incremental_field = False
+        cast(MagicMock, pipeline._schema).masked_columns = ["Email"]
+        cast(MagicMock, pipeline._resource).preserve_column_names = False
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(
+                column="email", operator="=", value="alice@example.com", category=ColumnTypeCategory.STRING
+            ),
+        )
+        batch = pa.table({"id": [1], "email": ["alice@example.com"]})
+
+        with patch.object(pipeline, "_stage_batch", AsyncMock()) as stage_batch:
+            with pytest.raises(NonRetryableException, match="Cannot filter on masked columns"):
+                await pipeline._process_batch(pa_table=batch, batch_index=0, row_count=1)
+
+        stage_batch.assert_not_awaited()
