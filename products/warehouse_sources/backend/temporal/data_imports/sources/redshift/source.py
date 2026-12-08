@@ -4,7 +4,7 @@ from psycopg import OperationalError
 from sshtunnel import BaseSSHTunnelForwarderError
 
 from posthog.exceptions_capture import capture_exception
-from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
 
 from products.data_warehouse.backend.facade.api import reconcile_redshift_schemas
 from products.warehouse_sources.backend.facade.codebase_detection import detect
@@ -270,6 +270,8 @@ class RedshiftSource(SQLSource[RedshiftSourceConfig], SSHTunnelMixin, ValidateDa
         return {
             **self.default_non_retryable_errors(),
             **CERTIFICATE_ERRORS,
+            # A server that breaks the wire protocol does so on every run, so a retry only connects to it again.
+            BINARY_RESULT_ERROR: None,
             "NoSuchTableError": None,
             "is not permitted to log in": None,
             "could not translate host name": None,

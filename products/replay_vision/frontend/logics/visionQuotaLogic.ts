@@ -7,7 +7,7 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import type { BillingType } from '~/types'
 
-import { environmentVisionQuotaRetrieve } from '../generated/api'
+import { visionQuotaRetrieve } from '../generated/api'
 import type { VisionQuotaApi } from '../generated/api.schemas'
 import { billableCredits } from '../utils/credits'
 import {
@@ -120,7 +120,7 @@ export const visionQuotaLogic = kea<visionQuotaLogicType>([
                     let awaitingBillingSync = false
                     for (;;) {
                         try {
-                            const quota = await environmentVisionQuotaRetrieve(String(teamId))
+                            const quota = await visionQuotaRetrieve(String(teamId))
                             if (!quota.awaiting_billing_sync) {
                                 return quota
                             }

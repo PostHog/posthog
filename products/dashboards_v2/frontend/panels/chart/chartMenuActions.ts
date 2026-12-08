@@ -2,56 +2,74 @@ import { createElement } from 'react'
 
 import { ChartDisplayIcon } from 'lib/components/ChartFilter/ChartDisplayIcon'
 
+import { annotationMenuAction } from '../../annotations/annotationMenuAction'
+import { changeAnnotationSettings } from '../../annotations/annotationSettings'
 import type { MenuAction } from '../../menu/menuAction'
 import type { PanelMenuContext } from '../core/panelDefinition'
 import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
 import { changeVizOption, changeVizType, vizOptionsOf } from './chartConfigEdits'
-import { chartOptionFields, choiceLabel } from './chartOptionFields'
+import {
+    DEFAULT_OPTION_GROUP,
+    chartOptionFields,
+    choiceLabel,
+    optionAt,
+    optionFallback,
+    optionSlug,
+} from './chartOptionFields'
 import type { ChartConfig } from './chartSpec'
-import { VIZ_SECTIONS, type VizDefinition, type VizSpec } from './vizTypes'
+import { type OptionValue, VIZ_SECTIONS, type VizDefinition, type VizSpec } from './vizTypes'
 
 type MenuViz = VizSpec & Pick<VizDefinition, 'optionEditors'>
 
-/** A menu entry for each option a kind of chart declares: the chart's own form when it has one, else a checkbox for a
- * boolean and a submenu of choices for an enum. */
 function optionActions(
     viz: MenuViz,
     { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>
 ): MenuAction[] {
     const options = vizOptionsOf(panel.config)
-    return chartOptionFields(viz).map(({ key, label, ...field }): MenuAction => {
-        const dataAttr = `dashboard-v2-chart-option-${key}`
-        const setOption = (value: unknown): void => changeVizOption(panel.config, key, value, 'menu', setConfig)
+    // Grouped options are set in the Edit panel only, so the menu stays short.
+    const fields = chartOptionFields(viz, options).filter((field) => field.group === DEFAULT_OPTION_GROUP)
+    return fields.flatMap((field): MenuAction[] => {
+        const { key, label } = field
+        const dataAttr = `dashboard-v2-chart-option-${optionSlug(key)}`
+        const value = optionAt(options, key)
+        const shown = value ?? optionFallback(field)
+        const setOption = (next: OptionValue | undefined): void =>
+            changeVizOption(panel.config, key, next, 'menu', setConfig)
         if (field.control === 'switch') {
-            const checked = options[key] === true
-            return { key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(!checked) }
+            const checked = shown === true
+            return [{ key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(!checked) }]
         }
         if (field.control === 'choice') {
-            return {
-                key,
-                label,
-                dataAttr,
-                disabledReason,
-                choice: true,
-                submenu: field.choices.map((value) => ({
-                    key: value,
-                    label: choiceLabel(value),
-                    dataAttr: `${dataAttr}-${value}`,
+            return [
+                {
+                    key,
+                    label,
+                    dataAttr,
                     disabledReason,
-                    checked: options[key] === value,
-                    onSelect: () => setOption(value),
-                })),
-            }
+                    choice: true,
+                    submenu: field.choices.map((choice) => ({
+                        key: choice,
+                        label: choiceLabel(choice, field.labels),
+                        dataAttr: `${dataAttr}-${choice}`,
+                        disabledReason,
+                        checked: shown === choice,
+                        onSelect: () => setOption(choice),
+                    })),
+                },
+            ]
         }
         const Editor = viz.optionEditors?.[key]
-        const inlineForm = Editor && createElement(Editor, { value: options[key], onChange: setOption, disabledReason })
-        return { key, label, dataAttr, disabledReason, inlineForm }
+        if (!Editor) {
+            return []
+        }
+        const inlineForm = createElement(Editor, { value, onChange: setOption, disabledReason })
+        return [{ key, label, dataAttr, disabledReason, inlineForm }]
     })
 }
 
 /**
  * The chart's own menu entries: a "Chart type" submenu that switches the kind of chart, and the options the current
- * kind declares in its schema. Switching kind keeps the query and drops options the new kind does not have.
+ * kind declares in its schema. Switching kind keeps the query and the options the new kind also has.
  */
 function clickChoiceAction(
     clickActions: ChartClickAction[],
@@ -112,12 +130,30 @@ export function chartMenuActions(
                     dataAttr: `dashboard-v2-chart-type-${viz.type}`,
                     disabledReason,
                     checked: viz.type === panel.config.viz.type,
-                    onSelect: () => changeVizType(panel.config, viz.type, 'menu', setConfig),
+                    onSelect: () => changeVizType(panel.config, viz, 'menu', setConfig),
                 })),
         },
     ]
     if (current?.clickable && clickActions.length > 0) {
         actions.push(clickChoiceAction(clickActions, defaultClick, context))
+    }
+    // Horizontal bars have no time axis to mark.
+    const horizontal = (panel.config.viz.options as { orientation?: string } | undefined)?.orientation === 'horizontal'
+    if (current?.drawsAnnotations && !horizontal && context.annotationDefaults) {
+        actions.push(
+            annotationMenuAction({
+                dataAttr: 'dashboard-v2-chart-annotations',
+                settings: panel.config.annotations,
+                defaultLabel: 'Default',
+                inherited: context.annotationDefaults,
+                disabledReason,
+                onChange: (change) => {
+                    const { annotations: _, ...rest } = panel.config
+                    const annotations = changeAnnotationSettings(panel.config.annotations, change)
+                    setConfig(annotations ? { ...rest, annotations } : rest)
+                },
+            })
+        )
     }
     const options = current ? optionActions(current, context) : []
     if (options.length > 0) {

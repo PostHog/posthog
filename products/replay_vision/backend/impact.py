@@ -17,6 +17,7 @@ from products.replay_vision.backend.models.replay_observation import (
     annotate_output_number,
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
+from products.replay_vision.backend.observation_selection import carries_any_tag_q, fixed_tag_vocabulary
 
 DEFAULT_IMPACT_WINDOW_DAYS = 30
 # Bounds the synchronous in-request insert.
@@ -81,10 +82,7 @@ def affected_observations(
         if not tag:
             raise ValueError("Classifier impact requires `tag`: the tag whose affected users you want.")
         # Same predicate as the observations list filter.
-        return base.filter(
-            Q(scanner_result__model_output__tags__contains=[tag])
-            | Q(scanner_result__model_output__tags_freeform__contains=[tag])
-        )
+        return base.filter(carries_any_tag_q([tag], fixed_tag_vocabulary([scanner])))
 
     if scanner_type == ScannerType.SCORER:
         if tag:

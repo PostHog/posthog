@@ -1,10 +1,32 @@
-import { NO_OPTIONS, type NoOptions, type VizSpec } from '../../vizTypes'
+import { z } from 'zod'
 
-export const areaSpec: VizSpec<NoOptions> = {
+import {
+    areaFillOptions,
+    hoverOptions,
+    legendOptions,
+    lineAxisOptions,
+    lineStyleOptions,
+    valueLabelOptions,
+} from '../../options/timeSeriesOptions'
+import type { VizSpec } from '../../vizTypes'
+
+export const areaOptionsSchema = z.strictObject({
+    ...valueLabelOptions,
+    ...legendOptions,
+    ...lineAxisOptions,
+    ...lineStyleOptions,
+    ...areaFillOptions,
+    ...hoverOptions,
+})
+
+export type AreaOptions = z.infer<typeof areaOptionsSchema>
+
+export const areaSpec: VizSpec<AreaOptions> = {
     type: 'area',
     label: 'Area chart',
     section: 'Time series',
     icon: 'area',
     size: { w: 12, h: 16, minW: 4, minH: 8, stackedRows: { min: 10, max: 16 } },
-    optionsSchema: NO_OPTIONS,
+    drawsAnnotations: true,
+    optionsSchema: areaOptionsSchema,
 }

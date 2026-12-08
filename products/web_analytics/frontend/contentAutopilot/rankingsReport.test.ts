@@ -1,6 +1,6 @@
 import type { AEOPromptSetRankingsApi } from '../generated/api.schemas'
 import { EXAMPLE_PROMPT_SET_RANKINGS } from './contentAutopilotStoryFixtures'
-import { rankingsChart } from './rankingsReport'
+import { competitorsShownNote, rankingsChart } from './rankingsReport'
 
 describe('rankingsReport', () => {
     it('starts at the first day with answers and breaks the line of a brand on a day it has no value', () => {
@@ -67,5 +67,15 @@ describe('rankingsReport', () => {
             ['example.com', 0],
             ['rival.example.org', 2],
         ])
+    })
+
+    it.each([
+        ['every competitor is shown', 0, undefined],
+        ['some competitors are left out', 6, 'Showing your 3 most visible competitors of 9.'],
+    ])('notes the competitors the table leaves out when %s', (_name, leftOut, expected) => {
+        const shown = EXAMPLE_PROMPT_SET_RANKINGS.brands.filter((brand) => !brand.is_target).length
+        expect(competitorsShownNote({ ...EXAMPLE_PROMPT_SET_RANKINGS, competitors_total: shown + leftOut })).toBe(
+            expected
+        )
     })
 })

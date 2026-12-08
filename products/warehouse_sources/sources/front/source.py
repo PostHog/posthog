@@ -102,6 +102,10 @@ Grant read scopes for the resources you want to sync (e.g. `shared_resources:rea
                 "conversation_comments": "Fetched one conversation at a time, so a sync takes longer the more conversations you have",
                 "conversation_followers": "Fetched one conversation at a time, so a sync takes longer the more conversations you have",
                 "contact_list_contacts": "Fetched one contact list at a time, so a sync takes longer the more contact lists you have",
+                "knowledge_base_articles": "Fetched one knowledge base at a time, so a sync takes longer the more knowledge bases you have",
+                "knowledge_base_categories": "Fetched one knowledge base at a time, so a sync takes longer the more knowledge bases you have",
+                "link_conversations": "Fetched one link at a time, so a sync takes longer the more links you have",
+                "shift_teammates": "Fetched one shift at a time, so a sync takes longer the more shifts you have",
             },
         )
 

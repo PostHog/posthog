@@ -319,6 +319,128 @@ describe('recommendations', () => {
                 expected: [{ direction: 'invest', currency: 'USD', amount: 1000 }],
             },
             {
+                name: 'search partner savings overlap the search term they bought',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'partner search', campaign: 'Generic', impact: 400 }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'the larger network saving covers smaller search term savings',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'partner search', campaign: 'Generic', impact: 150 }),
+                    recommendation({ subject: 'other search', campaign: 'Generic', impact: 100 }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'search term savings that add up past the network saving count instead',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'partner search', campaign: 'Generic', impact: 250 }),
+                    recommendation({ subject: 'other search', campaign: 'Generic', impact: 250 }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 500 }],
+            },
+            {
+                name: 'brand searches on search partners overlap the network saving',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    campaignRow('brand_leak', 'Generic', 400, 'save'),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'a shared brand leak adds only what exceeds the network savings',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 500,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 500 }],
+            },
+            {
+                name: 'a shared brand leak inside the network saving adds nothing',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 300,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 400 }],
+            },
+            {
+                name: 'a reviewed campaign covers its network saving once against a shared brand leak',
+                rows: [
+                    campaignRow('review_campaign', 'Generic', 1000, 'save'),
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 1500,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 1500 }],
+            },
+            {
+                name: 'a network saving never lowers search term savings plus a shared brand leak',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'waste', campaign: 'Generic', impact: 500 }),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 300,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 800 }],
+            },
+            {
+                name: 'reviewing a campaign whose spend is all search term savings keeps a shared brand leak',
+                rows: [
+                    recommendation({ subject: 'waste', campaign: 'Other', impact: 100 }),
+                    campaignRow('review_campaign', 'Other', 100, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 200,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 300 }],
+            },
+            {
+                name: 'one ad account saving does not cover a shared brand leak in another',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 300,
+                        identity: {
+                            rule: 'brand_leak',
+                            source_type: 'google_ads',
+                            customer_id: '222',
+                            campaign_id: '',
+                            subject: 'acme',
+                        },
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 700 }],
+            },
+            {
                 name: 'keep and zero amounts stay out',
                 rows: [
                     campaignRow('brand_overlap', 'Brand', 5000, 'keep'),

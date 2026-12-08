@@ -41,10 +41,16 @@ describe('chartMenuActions', () => {
             expected: { type: 'bar', options: { stack: true } },
         },
         {
+            name: 'switches the kind of chart and keeps the options the new kind also has',
+            viz: { type: 'bar', options: { stack: true, legend: { position: 'right' } } },
+            path: ['chart-type', 'line'],
+            expected: { type: 'line', options: { legend: { position: 'right' } } },
+        },
+        {
             name: 'turns on an option and keeps the others',
-            viz: { type: 'bar', options: { orientation: 'horizontal' } },
-            path: ['chart-options', 'stack'],
-            expected: { type: 'bar', options: { orientation: 'horizontal', stack: true } },
+            viz: { type: 'bar', options: { stack: true } },
+            path: ['chart-options', 'valueLabels'],
+            expected: { type: 'bar', options: { stack: true, valueLabels: true } },
         },
         {
             name: 'picks a value for an enum option',
@@ -54,6 +60,19 @@ describe('chartMenuActions', () => {
         },
     ])('$name', ({ viz, path, expected }) => {
         expect(select({ type: 'chart', config: { query, viz } }, path)).toEqual({ query, viz: expected })
+    })
+
+    test('lists the main options only, and leaves out the ones a horizontal bar chart does not draw with', () => {
+        const optionKeys = (options?: object): string[] | undefined =>
+            chartMenuActions([barSpec], {
+                panel: { type: 'chart', config: { query, viz: { type: 'bar', options } } },
+                setConfig: () => {},
+                disabledReason: null,
+            })
+                .find((entry) => entry.key === 'chart-options')
+                ?.submenu?.map((entry) => entry.key)
+        expect(optionKeys()).toEqual(['stack', 'orientation', 'valueLabels'])
+        expect(optionKeys({ orientation: 'horizontal' })).toEqual(['orientation'])
     })
 
     test('keeps the options when the kind of chart already shown is picked again', () => {
