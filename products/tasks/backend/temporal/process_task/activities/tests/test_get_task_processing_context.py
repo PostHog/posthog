@@ -1,5 +1,6 @@
 import json
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ import pytest
 from unittest.mock import call, patch
 
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.test import override_settings
 
 from asgiref.sync import async_to_sync
@@ -16,6 +18,7 @@ from posthoganalytics.types import FlagsAndPayloads
 from structlog.testing import capture_logs
 from temporalio.testing import ActivityEnvironment
 
+from posthog.ingress.dispatch.database import bounded_statement_timeout
 from posthog.models import OrganizationMembership, User
 from posthog.models.user_integration import UserIntegration
 
@@ -24,7 +27,6 @@ from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.constants import (
     AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG,
     AGENT_SERVER_SHADOW_FEATURE_FLAG,
-    BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CLAUDE_OWN_SUBSCRIPTION_CLOUD_FEATURE_FLAG,
     DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
@@ -46,6 +48,7 @@ from products.tasks.backend.constants import (
 )
 from products.tasks.backend.exceptions import (
     ProcessTaskFatalError,
+    ProcessTaskTransientError,
     TaskInvalidStateError,
     TaskRunEnrollmentUnavailableError,
     TaskRunNotReadyError,
@@ -73,7 +76,6 @@ from products.tasks.backend.temporal.process_task.activities.get_task_processing
     _ensure_subscription_allowed,
     _fetch_run_flags,
     _is_agent_shadow_enabled,
-    _is_baked_repo_clone_enabled,
     _is_benjamin_enabled,
     _is_burstable_sandbox_resources_enabled,
     _is_desktop_workspace_warm_enabled,
@@ -694,16 +696,10 @@ def test_a_run_drops_a_model_outside_its_gateway_products_pin(
     assert context.model == expected
 
 
-@pytest.mark.parametrize(
-    "flag_check,flag_key",
-    [
-        (_is_desktop_workspace_warm_enabled, DESKTOP_WORKSPACE_WARM_FEATURE_FLAG),
-        (_is_baked_repo_clone_enabled, BAKED_REPO_CLONE_FEATURE_FLAG),
-    ],
-)
 @pytest.mark.parametrize("flag_value,expected", [(True, True), (False, False), (None, False)])
-def test_organization_rollout_flags_follow_the_flag_value(flag_check, flag_key, flag_value, expected):
-    assert flag_check(flags=_flags({flag_key: flag_value}), run_id="run-id") is expected
+def test_desktop_workspace_warm_follows_the_flag_value(flag_value, expected):
+    flags = _flags({DESKTOP_WORKSPACE_WARM_FEATURE_FLAG: flag_value})
+    assert _is_desktop_workspace_warm_enabled(flags=flags, run_id="run-id") is expected
 
 
 def test_run_flags_keep_local_results_and_ask_remotely_only_for_the_rest():
@@ -737,7 +733,6 @@ def test_run_flags_keep_local_results_and_ask_remotely_only_for_the_rest():
     [
         (lambda flags: _is_agent_shadow_enabled(flags=flags), False),
         (lambda flags: _is_desktop_workspace_warm_enabled(flags=flags, run_id="run-id"), False),
-        (lambda flags: _is_baked_repo_clone_enabled(flags=flags, run_id="run-id"), False),
         (lambda flags: _is_rtk_enabled(flags=flags, run_id="run-id"), True),
         (
             lambda flags: _is_benjamin_enabled(
@@ -758,7 +753,6 @@ def test_run_flags_keep_local_results_and_ask_remotely_only_for_the_rest():
     ids=[
         "agent_shadow",
         "desktop_workspace_warm",
-        "baked_repo_clone",
         "rtk",
         "benjamin",
         "modal_vm_sandbox",
@@ -806,6 +800,37 @@ def test_dev_stack_preview_needs_the_flag_and_the_right_shape_of_run(flag_value,
 
 
 class TestGetTaskProcessingContextActivity:
+    @pytest.mark.django_db(transaction=True)
+    def test_github_api_resume_history_timeout_retries_pi_startup(
+        self, activity_environment: ActivityEnvironment, test_task: Task
+    ) -> None:
+        test_task.runtime = Task.Runtime.PI
+        test_task.save(update_fields=["runtime"])
+        run = test_task.create_run()
+
+        def delayed_query(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+        ) -> object:
+            if sql.lstrip().startswith("WITH RECURSIVE"):
+                return execute("SELECT pg_sleep(%s)", [0.1], many, context)
+            return execute(sql, params, many, context)
+
+        @contextmanager
+        def timed_out_history(timeout_ms: int, *, aliases: list[str]) -> Iterator[None]:
+            with connection.execute_wrapper(delayed_query), bounded_statement_timeout(1, aliases=aliases):
+                yield
+
+        with (
+            patch("products.tasks.backend.github_api_resume.bounded_statement_timeout", timed_out_history),
+            pytest.raises(ProcessTaskTransientError, match="Couldn't check run history") as error,
+        ):
+            async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(run.id)))
+        assert error.value.non_retryable is False
+        run.refresh_from_db()
+        assert run.status == TaskRun.Status.QUEUED
+        context = async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(run.id)))
+        assert context.run_id == str(run.id)
+
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize("prewarmed", [False, True])
     @pytest.mark.parametrize("rejected_successors", [0, 2])
@@ -1567,10 +1592,10 @@ class TestGetTaskProcessingContextActivity:
         assert result.agent_egress_maintain_for_run is (enrollment and configuration != "enrollment")
         assert result.agent_egress_git_reads is (configuration == "enrollment_git")
         assert result.github_api_read_access_requested is (configuration == "enrollment_git")
+        assert result.baked_repo_clone_enabled is (configuration != "enrollment_git")
         if configuration == "enrollment_git":
             task_run.refresh_from_db()
             assert task_run.state["agent_egress_git_reads"] is True
-            assert not result.baked_repo_clone_enabled
             assert not result.use_modal_resume_snapshots
             assert not result.sandbox_rotation_enabled
             assert not result.continue_as_new_enabled

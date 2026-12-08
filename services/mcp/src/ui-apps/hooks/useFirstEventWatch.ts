@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef } from 'react'
 
 import { type CheckAnswer, type CheckStopReason, type FirstEventCheck, FirstEventWatch } from '../apps/get-started-card'
 
+const noop = (): void => {}
+
 export function useFirstEventWatch({
     check,
     projectId,
     issuedAt,
     initialCheck,
     onFirstEvent,
+    onBackOnProject = noop,
     onStop,
 }: {
     check: (() => Promise<CheckAnswer>) | null
@@ -15,6 +18,7 @@ export function useFirstEventWatch({
     issuedAt: number
     initialCheck: FirstEventCheck
     onFirstEvent: (afterWaiting: boolean) => void
+    onBackOnProject?: () => void
     onStop: (reason: CheckStopReason) => void
 }): () => void {
     const watchRef = useRef<FirstEventWatch | null>(null)
@@ -28,6 +32,7 @@ export function useFirstEventWatch({
                 check,
                 isHidden: () => document.visibilityState === 'hidden',
                 onFirstEvent,
+                onBackOnProject,
                 onStop,
             },
             projectId
@@ -45,7 +50,7 @@ export function useFirstEventWatch({
             watch.dispose()
             watchRef.current = null
         }
-    }, [check, projectId, issuedAt, initialCheck, onFirstEvent, onStop])
+    }, [check, projectId, issuedAt, initialCheck, onFirstEvent, onBackOnProject, onStop])
 
     return useCallback(() => watchRef.current?.checkAgain(), [])
 }

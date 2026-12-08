@@ -925,7 +925,7 @@ class TestLoginRadar(APIBaseTest):
             )
 
         assert response.status_code == status.HTTP_200_OK
-        assert [c[0][0] for c in mock_check.call_args_list] == ["https://api.workos.com/radar/attempts"]
+        assert mock_check.call_count == 1
 
     @override_settings(CLOUDFLARE_TURNSTILE_SITE_KEY="site_key_123")
     @patch("posthog.workos_radar.verify_turnstile_token", return_value=True)
@@ -962,7 +962,7 @@ class TestLoginRadar(APIBaseTest):
         assert mock_call_api.call_count == 1
         assert mock_verify_turnstile.call_args[0][0] == "turnstile_abc"
         assert [(c[0][0], c[1]["json"]) for c in mock_put.call_args_list] == [
-            (self.RADAR_ATTEMPT_URL, {"attempt_status": "success", "challenge_status": "success"})
+            (self.RADAR_ATTEMPT_ID, {"attempt_status": "success", "challenge_status": "success"})
         ]
 
     @parameterized.expand([("shadow", "shadow", "site_key_123"), ("enforce_without_a_site_key", "enforce", "")])
@@ -989,7 +989,7 @@ class TestLoginRadar(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert mock_call_api.call_args[1]["email"] == self.user.email
 
-    RADAR_ATTEMPT_URL = "https://api.workos.com/radar/attempts/radar_att_01ABC"
+    RADAR_ATTEMPT_ID = "radar_att_01ABC"
 
     def _password_login(self, password: str | None) -> Any:
         with override_instance_config("WORKOS_RADAR_LOGIN_MODE", "shadow"), self.captureOnCommitCallbacks(execute=True):
@@ -1014,7 +1014,7 @@ class TestLoginRadar(APIBaseTest):
 
         assert mock_put.call_count == expected_reports
         if expected_reports:
-            assert mock_put.call_args[0][0] == self.RADAR_ATTEMPT_URL
+            assert mock_put.call_args[0][0] == self.RADAR_ATTEMPT_ID
             assert mock_put.call_args[1]["json"] == {"attempt_status": "success"}
 
     @parameterized.expand(
@@ -1053,7 +1053,7 @@ class TestLoginRadar(APIBaseTest):
             else:
                 assert first.status_code == 200
 
-        assert [c[0][0] for c in mock_put.call_args_list] == [self.RADAR_ATTEMPT_URL] * expected_reports
+        assert [c[0][0] for c in mock_put.call_args_list] == [self.RADAR_ATTEMPT_ID] * expected_reports
 
     @parameterized.expand([("without_a_resend", None, 20), ("after_a_resend", 25, 50)])
     @pytest.mark.disable_mock_code_based_verifier
@@ -1084,7 +1084,7 @@ class TestLoginRadar(APIBaseTest):
                 response = self.client.post("/api/login/code-based-verification/", {"code": code})
 
         assert response.status_code == 200
-        assert [c[0][0] for c in mock_put.call_args_list] == [self.RADAR_ATTEMPT_URL]
+        assert [c[0][0] for c in mock_put.call_args_list] == [self.RADAR_ATTEMPT_ID]
 
     @patch("posthog.workos_radar.workos_radar_report")
     @patch(

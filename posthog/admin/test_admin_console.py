@@ -119,11 +119,11 @@ from posthog.paging import (
     PageRequest,
 )
 from posthog.session.models import Session
+from posthog.tasks.email import PERSONAL_API_KEY_EXPOSED_TEXT
 from posthog.templatetags.admin_console import opens_django_admin
 from posthog.test.api_keys import create_project_secret_api_key
 
 from products.posthog_ai.backend.models.assistant import Conversation
-from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 
 from ee.billing.quota_limiting import QuotaResource
 from ee.hogai.django_checkpoint.compaction import CompactionResult
@@ -2408,10 +2408,10 @@ class TestAdminConsoleUserDeletion(BaseTest):
 
     @parameterized.expand([("under_the_cap", 100, "2"), ("over_the_cap", 1, "1+")])
     def test_the_preview_counts_the_cascade_instead_of_listing_every_row(
-        self, _name: str, cap: int, expected_views: str
+        self, _name: str, cap: int, expected_keys: str
     ) -> None:
-        for session_id in ("one", "two"):
-            SessionRecordingViewed.objects.create(team=self.team, user=self.target, session_id=session_id)
+        for label in ("one", "two"):
+            PersonalAPIKey.objects.create(user=self.target, label=label, secure_value=f"sha256${label}")
 
         with patch("posthog.admin.console.user_panels.DELETION_SUMMARY_COUNT_CAP", cap):
             preview = self._preview()
@@ -2419,7 +2419,7 @@ class TestAdminConsoleUserDeletion(BaseTest):
         assert preview.status_code == 200
         counts = self._counts(preview)
         assert counts[str(User._meta.verbose_name_plural)] == "1"
-        assert counts[str(SessionRecordingViewed._meta.verbose_name_plural)] == expected_views
+        assert counts[str(PersonalAPIKey._meta.verbose_name_plural)] == expected_keys
         assert counts[str(OrganizationMembership._meta.verbose_name_plural)] == "1"
         assert User.objects.filter(pk=self.target.pk).exists()
 
@@ -2472,16 +2472,14 @@ class TestAdminConsoleUserDeletion(BaseTest):
         assert response.status_code == 400
         assert User.objects.filter(pk=self.target.pk).exists()
 
-    @parameterized.expand([("with_recorded_views", 1, 400), ("without_recorded_views", 0, 200)])
+    @parameterized.expand([("with_api_keys", 1, 400), ("without_api_keys", 0, 200)])
     def test_an_admin_that_refuses_deletion_blocks_the_cascade_through_its_model(
         self, _name: str, view_count: int, expected_status: int
     ) -> None:
         for index in range(view_count):
-            SessionRecordingViewed.objects.create(team=self.team, user=self.target, session_id=str(index))
+            PersonalAPIKey.objects.create(user=self.target, label=str(index), secure_value=f"sha256${index}")
 
-        with patch.dict(
-            admin.site._registry, {SessionRecordingViewed: _RefusesDeletionAdmin(SessionRecordingViewed, admin.site)}
-        ):
+        with patch.dict(admin.site._registry, {PersonalAPIKey: _RefusesDeletionAdmin(PersonalAPIKey, admin.site)}):
             response = self._preview()
 
         assert response.status_code == expected_status
@@ -2542,7 +2540,7 @@ class TestAdminConsoleApiKeys(BaseTest):
         }
         return PersonalAPIKey.objects.create(**{**defaults, **fields})
 
-    @patch("posthog.admin.console.api_key_panels.send_personal_api_key_exposed")
+    @patch("posthog.api.personal_api_key.send_personal_api_key_exposed")
     def test_rolling_a_personal_api_key_notifies_the_user(self, exposed: MagicMock) -> None:
         key = self._personal_key()
         old_secure_value, old_mask_value = key.secure_value, key.mask_value
@@ -2557,7 +2555,12 @@ class TestAdminConsoleApiKeys(BaseTest):
         assert key.secure_value != old_secure_value
         assert key.last_rolled_at is not None
         exposed.assert_called_once_with(
-            self.user.id, key.id, old_mask_value, "This key was detected at https://example.com/leak."
+            self.user.id,
+            key.id,
+            old_mask_value,
+            "This key was detected at https://example.com/leak.",
+            exposure_text=PERSONAL_API_KEY_EXPOSED_TEXT,
+            wait_for_delivery=False,
         )
 
     @parameterized.expand([("roll-all",), ("revoke-all",)])

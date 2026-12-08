@@ -416,6 +416,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         self._opening_person_message: Optional[str] = None
         self._posthog_mcp_scopes: PosthogMcpScopes = "read_only"
         self._sandbox_id_for_cleanup: Optional[str] = None
+        self._run_id_for_cleanup: str | None = None
         # Captured once the agent server is up, for handing to a continue_as_new continuation.
         self._sandbox_url: Optional[str] = None
         self._sandbox_connect_token: Optional[str] = None
@@ -426,6 +427,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         self._completion_status: str = "completed"
         self._completion_error: Optional[str] = None
         self._completion_error_type: Optional[str] = None
+        self._completion_failed_activity_type: Optional[str] = None
+        self._completion_failed_activity_retry_state: Optional[str] = None
         # State marker recorded with the terminal status (e.g. sandbox_gone), so the
         # reason a run ended stays machine-readable without abusing error_message.
         self._completion_timeout_marker: Optional[str] = None
@@ -1256,7 +1259,13 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         self._stream_generation = (
             input.resumed_sandbox.stream_generation if input.resumed_sandbox else input.stream_generation
         )
-        self._sandbox_id_for_cleanup = None
+        self._sandbox_id_for_cleanup = (
+            input.resumed_sandbox.sandbox_id
+            if input.resumed_sandbox
+            and (not workflow.in_workflow() or workflow.patched("tasks-resume-cleanup-before-context"))
+            else None
+        )
+        self._run_id_for_cleanup = run_id
         self._slack_thread_context = input.slack_thread_context
         # Taken off the context, so the mention rides in the first turn's relay only, not in every
         # later payload that carries the context.
@@ -1598,6 +1607,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                     error_message=self._completion_error,
                     error_type=self._completion_error_type,
                     timeout_marker=self._completion_timeout_marker,
+                    failed_activity_type=self._completion_failed_activity_type,
+                    failed_activity_retry_state=self._completion_failed_activity_retry_state,
                 )
             elif timeout_event == TaskEvent.MAX_DURATION_REACHED:
                 status = "completed" if self._delivered_pr_watch_complete() else "failed"
@@ -1661,6 +1672,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 error_message=self._completion_error,
                 error_type=self._completion_error_type,
                 timeout_marker=self._completion_timeout_marker,
+                failed_activity_type=self._completion_failed_activity_type,
+                failed_activity_retry_state=self._completion_failed_activity_retry_state,
             )
             if self._context:
                 await self._post_slack_update()
@@ -1679,6 +1692,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             cause_message = getattr(cause, "message", None) or (str(cause) if cause is not None else None)
             error_type = _failure_error_type(cause, e)
             error_message = truncate_error_message(cause_message or str(e))
+            activity_error = self._activity_error_properties(e)
             if self._context:
                 if self._current_progress_step is not None:
                     failed_step, failed_label, failed_group = self._current_progress_step
@@ -1708,12 +1722,17 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                         "error_type": type(e).__name__,
                         "error_message": truncate_error_message(str(e)),
                         "sandbox_id": current_sandbox_id,
-                        **self._activity_error_properties(e),
+                        **activity_error,
                     },
                     capture_analytics=False,
                 )
             await self._update_task_run_status(
-                "failed", error_message=error_message, run_id=run_id, error_type=error_type
+                "failed",
+                error_message=error_message,
+                run_id=run_id,
+                error_type=error_type,
+                failed_activity_type=activity_error.get("temporal_activity_type"),
+                failed_activity_retry_state=activity_error.get("temporal_activity_retry_state"),
             )
             if self._context:
                 await self._post_slack_update()
@@ -1759,7 +1778,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                                 allow_pruning=True,
                             )
 
-                        await self._read_sandbox_logs(cleanup_sandbox_id)
+                        if self._context:
+                            await self._read_sandbox_logs(cleanup_sandbox_id)
                         await self._cleanup_sandbox(
                             cleanup_sandbox_id,
                             complete_stream=True,
@@ -2495,10 +2515,11 @@ class ProcessTaskWorkflow(PostHogWorkflow):
     async def _cleanup_sandbox(self, sandbox_id: str, *, complete_stream: bool = False) -> None:
         await self._stop_egress_observation()
         context = self._context
+        run_id = context.run_id if context else self._run_id_for_cleanup
         cleanup_input = CleanupSandboxInput(
             sandbox_id=sandbox_id,
-            run_id=context.run_id if context else None,
-            complete_stream_on_cleanup=bool(context and complete_stream),
+            run_id=run_id,
+            complete_stream_on_cleanup=bool(run_id and complete_stream),
             stream_generation=context.stream_generation if context else self._stream_generation,
         )
         try:
@@ -2509,8 +2530,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 retry_policy=RetryPolicy(maximum_attempts=3),
             )
         except Exception:
-            if context and complete_stream:
-                await self._complete_run_stream(context.run_id)
+            if run_id and complete_stream:
+                await self._complete_run_stream(run_id)
             raise
 
     async def _complete_run_stream(self, run_id: str) -> None:
@@ -2955,6 +2976,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         timed_out_inactivity: bool = False,
         error_type: Optional[str] = None,
         timeout_marker: Optional[str] = None,
+        failed_activity_type: Optional[str] = None,
+        failed_activity_retry_state: Optional[str] = None,
     ) -> None:
         if (
             status in ("completed", "cancelled", "failed")
@@ -2981,6 +3004,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 ),
                 seconds_since_last_agent_heartbeat=seconds_since_last_agent_heartbeat,
                 sandbox_backend=self._context.sandbox_backend if self._context else None,
+                failed_activity_type=failed_activity_type,
+                failed_activity_retry_state=failed_activity_retry_state,
             ),
             start_to_close_timeout=timedelta(minutes=1),
             retry_policy=RetryPolicy(maximum_attempts=3),
@@ -3746,6 +3771,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         # through the run PATCH endpoint (which flips the row first, so the status
         # activity usually sees no transition and skips its capture).
         self._completion_error_type = "agent_reported" if status == "failed" else None
+        self._completion_failed_activity_type = None
+        self._completion_failed_activity_retry_state = None
         self._task_completed = True
 
     # ─── Slack agent-design streaming ─── (per-turn signals from relay_sandbox_events)
@@ -4052,6 +4079,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 self._completion_status = "failed"
                 self._completion_error = cause.message
                 self._completion_error_type = cause.type
+                self._completion_failed_activity_type = error_properties.get("temporal_activity_type")
+                self._completion_failed_activity_retry_state = error_properties.get("temporal_activity_retry_state")
                 self._task_completed = True
                 return None
             if self.context.mode == "interactive":
@@ -4070,5 +4099,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             self._completion_status = "failed"
             self._completion_error = f"Follow-up delivery failed: {cause_message or e}"
             self._completion_error_type = "followup_delivery_failed"
+            self._completion_failed_activity_type = error_properties.get("temporal_activity_type")
+            self._completion_failed_activity_retry_state = error_properties.get("temporal_activity_retry_state")
             self._task_completed = True
         return None

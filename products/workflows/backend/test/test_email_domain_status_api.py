@@ -2,12 +2,15 @@ from collections.abc import Callable
 from itertools import product
 from typing import Any
 
-from unittest.mock import ANY, patch
+import time_machine
+from unittest.mock import ANY, MagicMock, patch
 
 from django.core.cache import cache
 from django.db import OperationalError, connection
+from django.test import override_settings
 
 from parameterized import parameterized
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 
@@ -17,6 +20,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
 from posthog.models.utils import hash_key_value
+from posthog.token_bucket import Budget, TEST_reset_scripts
 
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.test.email_domain_api_test_case import (
@@ -155,6 +159,95 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         assert self.status_body(sender, refresh=False)["status"] == "pending"
         assert self.status_body(sender, refresh=True)["status"] == "verified"
 
+    @patch("posthog.models.integration.email.EMAIL_DOMAIN_STATUS_CHECK_BUDGET", Budget(burst=2, per_hour=1))
+    @patch("posthog.models.integration.email.EMAIL_DOMAIN_STATUS_CHECK_PER_SENDER_BUDGET", Budget(burst=1, per_hour=1))
+    def test_out_of_status_checks_a_poll_answers_from_the_recorded_status_without_asking_ses(self) -> None:
+        with time_machine.travel("2026-12-08 00:00:00", tick=False) as clock:
+            sender = self.create_sender(f"hello@{DOMAIN}")
+            second = self.create_sender(f"hello@send.{ROOT_DOMAIN}")
+            never_checked = self.create_sender(f"hello@news.{ROOT_DOMAIN}")
+            self.publish(self.records_to_publish(sender), *ALL_KINDS)
+            clock.shift(60)
+
+            poll = self.status_body(sender, refresh=False)
+            refresh = self.status_body(sender, refresh=True)
+            other_sender = self.status_body(second, refresh=False)
+            unrecorded = self.get_status(never_checked, refresh=False)
+
+        assert (poll["status"], refresh["status"]) == ("pending", "pending")
+        assert poll["checked_at"] == refresh["checked_at"] == "2026-12-08T00:00:00Z"
+        assert other_sender["checked_at"] == "2026-12-08T00:01:00Z"
+        assert unrecorded.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert int(unrecorded.headers["Retry-After"]) > 0
+
+    @patch("posthog.api.integration.EMAIL_DOMAIN_VERIFY_BUDGET", Budget(burst=2, per_hour=1))
+    @patch("posthog.api.integration.EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET", Budget(burst=1, per_hour=1))
+    def test_verifies_have_a_budget_per_domain_and_per_project(self) -> None:
+        sender = self.create_sender(f"hello@{DOMAIN}")
+        second = self.create_sender(f"hello@send.{ROOT_DOMAIN}")
+        third = self.create_sender(f"hello@news.{ROOT_DOMAIN}")
+
+        verifies = [self.verify(sender), self.verify(sender), self.verify(second), self.verify(third)]
+
+        assert [response.status_code for response in verifies] == [
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]
+        assert verifies[1].headers["Retry-After"]
+
+    @patch("posthog.api.integration.EMAIL_DOMAIN_VERIFY_FALLBACK_BUDGET", Budget(burst=2, per_hour=1))
+    def test_with_redis_down_verifies_still_work_but_are_bounded(self) -> None:
+        sender = self.create_sender(f"hello@{DOMAIN}")
+        broken = MagicMock()
+        broken.register_script.return_value.side_effect = RedisConnectionError("down")
+        TEST_reset_scripts()
+        self.addCleanup(TEST_reset_scripts)
+
+        with patch("posthog.token_bucket.get_client", return_value=broken):
+            verifies = [self.verify(sender) for _ in range(3)]
+
+        assert [response.status_code for response in verifies] == [
+            status.HTTP_200_OK,
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]
+
+    @override_settings(SES_DOMAIN_VERIFY_PACED=True)
+    def test_domain_verification_is_paced_across_projects(self) -> None:
+        other_project = Team.objects.create(organization=self.organization)
+        url = f"/api/projects/{other_project.id}/integrations"
+        body = {"kind": "email", "config": {"email": f"hello@send.{ROOT_DOMAIN}", "name": "Example", "provider": "ses"}}
+
+        with time_machine.travel("2026-12-08 00:00:00", tick=False) as clock:
+            sender = self.create_sender(f"hello@{DOMAIN}")
+            paced = self.client.post(url, body, format="json")
+            identity_calls = self.world.ses.writes.count("verify_domain_identity")
+            clock.shift(1)
+            allowed = self.verify(sender)
+
+        assert paced.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert paced.json()["detail"] == "Our email provider is busy checking other domains. Try again in 1 second."
+        assert identity_calls == 1
+        assert allowed.status_code == status.HTTP_200_OK
+        assert self.world.ses.writes.count("verify_domain_identity") == 2
+
+    @override_settings(SES_DOMAIN_VERIFY_PACED=True)
+    def test_with_redis_down_domain_verification_waits_instead_of_each_worker_pacing_itself(self) -> None:
+        broken = MagicMock()
+        broken.register_script.return_value.side_effect = RedisConnectionError("down")
+        TEST_reset_scripts()
+        self.addCleanup(TEST_reset_scripts)
+        body = {"kind": "email", "config": {"email": f"hello@{DOMAIN}", "name": "Example", "provider": "ses"}}
+
+        with patch("posthog.token_bucket.get_client", return_value=broken):
+            response = self.client.post(f"/api/projects/{self.team.id}/integrations", body, format="json")
+
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS, response.json()
+        assert "Our email provider is busy" in response.json()["detail"]
+        assert self.world.ses.writes.count("verify_domain_identity") == 0
+
     @parameterized.expand(
         [
             ("write_scope_records_it", ["integration:write"], status.HTTP_200_OK, True, ["agent"]),
@@ -223,6 +316,7 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         assert verify.status_code == status.HTTP_200_OK
         assert self.is_verified(sender)
         assert self.verified_event_methods() == ["manual"]
+        assert self.get_status(sender, refresh=False, as_browser=True).json()["verified"] is True
 
     def test_failed_worker_reload_keeps_the_verified_answer_and_is_not_retried(self) -> None:
         sender = self.create_sender(f"hello@{DOMAIN}")
@@ -933,7 +1027,9 @@ class TestEmailDomainStatusChaos(EmailDomainApiTestCase):
         assert (body["status"] in ("pending", "records_found"), record_statuses(body)["dmarc"]) == (True, ["pending"])
 
         self.world.faults.clear()
-        assert self.status_body(self.sender, refresh=False)["status"] == "verified"
+        # A check with an unanswered lookup is recorded like any other, so only a refresh reads DNS again.
+        assert self.status_body(self.sender, refresh=False)["status"] != "verified"
+        assert self.status_body(self.sender, refresh=True)["status"] == "verified"
 
     @parameterized.expand(
         product(
@@ -962,5 +1058,6 @@ class TestEmailDomainStatusChaos(EmailDomainApiTestCase):
         assert (body["verified"], self.is_verified(self.sender), self.verified_events()) == (False, False, [])
 
         self.world.faults.clear()
-        body = self.status_body(self.sender, refresh=False)
+        assert self.status_body(self.sender, refresh=False)["status"] != "verified"
+        body = self.status_body(self.sender, refresh=True)
         assert (body["status"], record_statuses(body)[kind][0]) == ("verified", status_once_answered)

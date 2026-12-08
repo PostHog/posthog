@@ -1,11 +1,13 @@
 from collections.abc import Collection, Mapping
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import JsonValue
 
-from posthog.schema import RecordingsQuery
+from posthog.schema import ActionsNode, DataWarehouseNode, EventsNode, RecordingsQuery
 
+from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.paging import Page, PageRequest
@@ -14,6 +16,7 @@ from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.authorization.backend.facade.contracts import ObjectIds, Subject
 from products.session_replay.backend import data_retention
 from products.session_replay.backend.facade.contracts import (
+    GROUP_KEY_RESOLUTION_MAX_SECONDS,
     BumpStuckCounterInput,
     ConsoleLogsPage,
     ExternalReference,
@@ -23,17 +26,20 @@ from products.session_replay.backend.facade.contracts import (
     PlaylistListFilters,
     PlaylistWithCounts,
     PlaylistWrite,
-    RateLimitedRequest,
-    RateLimitedView,
     Recording,
     RecordingBlock,
+    RecordingBlockReader,
+    RecordingsListing,
     RecordingsPage,
     RecordingsSystemStatus,
     RecordingViewers,
     ReplayBlocksToken,
+    ReplayMetadata,
+    ReplaySummarySeed,
     SavedFilterViews,
+    SessionEventsPage,
 )
-from products.session_replay.backend.logic import external_references, playlists, recordings
+from products.session_replay.backend.logic import external_references, playlists, recordings, replay_summaries
 from products.session_replay.backend.recording_deletion_form import (
     RECENT_RUNS,
     describe_query,
@@ -46,7 +52,11 @@ from products.session_replay.backend.temporal.rasterize_recording.render_input i
 from products.session_replay.backend.temporal.rasterize_recording.storage_keys import content_location_from_s3_uri
 
 if TYPE_CHECKING:
+    from posthog.hogql import ast
+
     from posthog.models.organization import ProductFeature
+
+    from products.session_replay.backend.models.metadata import RecordingMetadata
 
 from products.session_replay.backend.temporal.rasterize_recording.types import (
     compute_params_fingerprint,
@@ -73,7 +83,6 @@ __all__ = [
     "list_recording_blocks_uncached",
     "list_recordings",
     "list_recordings_payload",
-    "listing_rate_limit_error",
     "mark_recordings_viewed",
     "matching_events",
     "navigation_from_export_context",
@@ -84,12 +93,18 @@ __all__ = [
     "read_stuck_session_ids",
     "recording_access_ref",
     "recording_access_satisfied",
+    "recording_block_reader",
     "recording_exists",
     "recording_status_month_to_date",
     "recording_viewer_access",
     "recording_detail",
+    "recording_events_page",
+    "recording_filter_entities",
+    "recording_metadata",
     "recording_viewers",
     "recording_with_metadata",
+    "recordings_listing",
+    "recordings_metadata",
     "recordings_query_from_filters",
     "recordings_query_from_params",
     "recordings_query_has_event_filters",
@@ -280,15 +295,6 @@ def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQ
     return recordings.list_recordings_payload(team=team, user=user, query=query)
 
 
-def listing_rate_limit_error(request: RateLimitedRequest, view: RateLimitedView) -> str | None:
-    """Why the recordings list rate limits refuse this request, or None when they let it through and count it."""
-    from products.session_replay.backend.presentation import (  # noqa: PLC0415 -- other products must not import replay presentation, and the facade must not load DRF on import
-        rate_limits,
-    )
-
-    return rate_limits.get_replay_listing_throttle_error(request, view)
-
-
 def list_external_references(*, team_id: int, session_id: str) -> list[ExternalReference]:
     """The issues linked to a recording, oldest first."""
     return external_references.list_external_references(team_id=team_id, session_id=session_id)
@@ -472,6 +478,149 @@ def matching_events(*, team: Team, query: RecordingsQuery) -> MatchedEvents:
     return matching.matching_events(team, query)
 
 
+def recordings_listing(
+    *,
+    team: Team,
+    query: RecordingsQuery,
+    user: User | None = None,
+    extra_having_predicates: "list[ast.Expr] | None" = None,
+    session_ids_to_exclude: list[str] | None = None,
+    skip_negative_blocklists: bool = False,
+    max_execution_time: int | None = None,
+    throw_on_timeout: bool = False,
+    events_sample_factor: float | None = None,
+    events_timestamp_floor: datetime | None = None,
+    resolve_group_properties: ClickHouseUser | None = None,
+    group_key_resolution_seconds: int = GROUP_KEY_RESOLUTION_MAX_SECONDS,
+    project_exposure_variant: bool = False,
+    now: datetime | None = None,
+) -> RecordingsListing:
+    """The recordings listing query for these filters, built but not run.
+
+    The options are the listing query's own: see `SessionRecordingListFromQuery` for what each one changes.
+    """
+    from products.session_replay.backend.queries.session_recording_list_from_query import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        SessionRecordingListFromQuery,
+    )
+
+    return SessionRecordingListFromQuery(
+        team=team,
+        query=query,
+        user=user,
+        extra_having_predicates=extra_having_predicates,
+        session_ids_to_exclude=session_ids_to_exclude,
+        skip_negative_blocklists=skip_negative_blocklists,
+        max_execution_time=max_execution_time,
+        throw_on_timeout=throw_on_timeout,
+        events_sample_factor=events_sample_factor,
+        events_timestamp_floor=events_timestamp_floor,
+        resolve_group_properties=resolve_group_properties,
+        group_key_resolution_seconds=group_key_resolution_seconds,
+        project_exposure_variant=project_exposure_variant,
+        now=now,
+    )
+
+
+def recording_filter_entities(
+    *, team: Team, query: RecordingsQuery
+) -> list[EventsNode | ActionsNode | DataWarehouseNode]:
+    """Every event, action and data warehouse entity the query filters on, negated ones included.
+
+    Raises DRF's ValidationError, TypeError or ValueError for an entity that can't be built.
+    """
+    from products.session_replay.backend.queries.sub_queries.events_subquery import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        ReplayFiltersEventsSubQuery,
+    )
+
+    builder = ReplayFiltersEventsSubQuery(team, query)
+    return [*builder.entities, *builder.negated_entities]
+
+
+def recording_metadata(
+    *, team: Team, session_id: str, ch_user: ClickHouseUser = ClickHouseUser.DEFAULT
+) -> ReplayMetadata | None:
+    """The recording's metadata from session_replay_events, or None when it has none."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        SessionReplayEvents,
+    )
+
+    metadata = SessionReplayEvents().get_metadata(session_id=session_id, team=team, ch_user=ch_user)
+    return _replay_metadata(metadata)
+
+
+def recordings_metadata(
+    *, team: Team, session_ids: list[str], recordings_min_timestamp: datetime | None = None
+) -> dict[str, ReplayMetadata | None]:
+    """Each recording's metadata, None for a session id without any."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        SessionReplayEvents,
+    )
+
+    by_session_id = SessionReplayEvents().get_group_metadata(
+        session_ids, team, recordings_min_timestamp=recordings_min_timestamp
+    )
+    return {session_id: _replay_metadata(metadata) for session_id, metadata in by_session_id.items()}
+
+
+def recording_events_page(
+    *,
+    team: Team,
+    session_id: str,
+    metadata: ReplayMetadata,
+    events_to_ignore: list[str] | None = None,
+    extra_fields: list[str] | None = None,
+    limit: int | None = None,
+    page: int = 0,
+    ch_user: ClickHouseUser = ClickHouseUser.DEFAULT,
+) -> SessionEventsPage:
+    """One page of the analytics events inside the recording's time range."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        SessionReplayEvents,
+    )
+
+    return SessionReplayEvents().get_events(
+        session_id=session_id,
+        team=team,
+        start_time=metadata.start_time,
+        end_time=metadata.end_time,
+        events_to_ignore=events_to_ignore,
+        extra_fields=extra_fields,
+        limit=limit,
+        page=page,
+        ch_user=ch_user,
+    )
+
+
+def _replay_metadata(metadata: "RecordingMetadata | None") -> ReplayMetadata | None:
+    if metadata is None:
+        return None
+    return ReplayMetadata(
+        start_time=metadata["start_time"],
+        end_time=metadata["end_time"],
+        duration=metadata["duration"],
+        distinct_id=metadata.get("distinct_id"),
+        active_seconds=metadata.get("active_seconds"),
+        click_count=metadata.get("click_count"),
+        keypress_count=metadata.get("keypress_count"),
+        mouse_activity_count=metadata.get("mouse_activity_count"),
+        console_error_count=metadata.get("console_error_count"),
+        first_url=metadata.get("first_url"),
+        snapshot_source=metadata.get("snapshot_source"),
+    )
+
+
+def recording_block_reader() -> AbstractAsyncContextManager[RecordingBlockReader]:
+    """A reader for recording blocks, for callers that fetch many blocks and handle each failure themselves.
+
+    Raises RecordingApiConfigurationError on entry when recording-api is not configured.
+    """
+    from products.session_replay.backend.recordings.recording_api_client import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
+        recording_api_client,
+    )
+
+    return recording_api_client()
+
+
 def latest_session_event_properties(*, team: Team, user: User | None, session_id: str) -> dict[str, JsonValue] | None:
     """The recording-diagnostic properties of the session's latest event, or None when it has no event."""
     from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
@@ -599,3 +748,23 @@ def suggest_regex(*, team_id: int, distinct_id: str, description: str) -> JsonVa
     )
 
     return ai_regex.suggest_regex(team_id=team_id, distinct_id=distinct_id, description=description)
+
+
+def seed_replay_summary(*, team_id: int, summary: ReplaySummarySeed) -> None:
+    """Write a synthetic recording's summary row, so generated sample data shows up in recordings lists."""
+    replay_summaries.produce_replay_summary(
+        team_id,
+        summary.session_id,
+        summary.distinct_id,
+        summary.first_timestamp,
+        summary.last_timestamp,
+        summary.first_url,
+        click_count=summary.click_count,
+        keypress_count=summary.keypress_count,
+        mouse_activity_count=summary.mouse_activity_count,
+        active_milliseconds=summary.active_milliseconds,
+        console_log_count=summary.console_log_count,
+        console_warn_count=summary.console_warn_count,
+        console_error_count=summary.console_error_count,
+        retention_period_days=summary.retention_period_days,
+    )
