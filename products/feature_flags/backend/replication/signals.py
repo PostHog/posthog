@@ -15,8 +15,7 @@ from django.dispatch import receiver
 from products.feature_flags.backend.field_snapshots import capture_fields_before_save
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.replication.conditions import replicated_definition
-from products.feature_flags.backend.replication.replicas import detach_replicas_of_sources
-from products.feature_flags.backend.replication.sources import replicated_parts_of
+from products.feature_flags.backend.replication.replicas import detach_replicas_of_sources, replicated_parts_of
 
 _BEFORE_SAVE_ATTR = "_replicated_definition_before_save"
 _DEFINITION_FIELDS = frozenset(

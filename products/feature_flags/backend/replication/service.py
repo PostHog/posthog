@@ -200,7 +200,7 @@ def replication_preview(
         # In plain text, as replicated_flag_data returns the replicated payloads, so equal payloads compare equal.
         existing_filters = readable_filters(existing)
     data, _ = replicated_flag_data(
-        source, existing if existing_filters is not None else None, parts=_sources.replicated_parts_of(flag)
+        source, existing if existing_filters is not None else None, parts=_replicas.replicated_parts_of(flag)
     )
     replicated_filters = data["filters"]
     # replicated_flag_data decrypts payloads for the sync's write. The flag API shows them only to a personal API key.

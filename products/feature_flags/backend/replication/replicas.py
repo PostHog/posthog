@@ -1,4 +1,4 @@
-"""Ending the replication of a flag to a project."""
+"""The replicas of a flag: which parts they keep in sync, and ending the replication to a project."""
 
 from collections.abc import Collection, Sequence
 
@@ -6,6 +6,13 @@ from django.db import transaction
 
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.replication import FeatureFlagReplica
+from products.feature_flags.backend.replication.conditions import ALL_REPLICATED_PARTS, ordered_parts
+
+
+def replicated_parts_of(flag: FeatureFlag) -> list[str]:
+    """The parts that the replicas of ``flag`` keep in sync. Every replica of a flag has the same ones."""
+    row = FeatureFlagReplica.objects.unscoped().filter(source_flag_id=flag.pk).order_by("id").first()
+    return ordered_parts(row.replicated_parts if row is not None else ALL_REPLICATED_PARTS)
 
 
 def _lock_flags(flag_ids: Collection[int]) -> None:

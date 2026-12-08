@@ -6,7 +6,7 @@ on every way of changing a flag (the UI, the API, a copy over it, a scheduled ch
 save.
 """
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from django.db import IntegrityError, transaction
@@ -34,6 +34,7 @@ from products.feature_flags.backend.replication.conditions import (
     AmbiguousConditionsError,
     assign_condition_ids,
     new_condition_id,
+    ordered_parts,
     replicated_definition,
 )
 from products.feature_flags.backend.replication.links import REPLICATION_UNAVAILABLE_ERROR, replication_enabled
@@ -136,17 +137,6 @@ def _validate_new_targets(
             raise ValidationError({"replicate_to": f"The flag in {target.name}: {existing_blockers[0]}"})
         added[target_id] = existing.pk
     return added
-
-
-def _ordered_parts(parts: Iterable[str]) -> list[str]:
-    chosen = set(parts)
-    return [part.value for part in FeatureFlagReplicatedPart if part in chosen]
-
-
-def replicated_parts_of(flag: FeatureFlag) -> list[str]:
-    """The parts that the replicas of ``flag`` keep in sync. Every replica of a flag has the same ones."""
-    row = FeatureFlagReplica.objects.unscoped().filter(source_flag_id=flag.pk).order_by("id").first()
-    return _ordered_parts(row.replicated_parts if row is not None else ALL_REPLICATED_PARTS)
 
 
 def _filters_as_saved(flag: FeatureFlag, filters: dict[str, Any]) -> dict[str, Any]:
@@ -267,13 +257,13 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
         # The replicas of a deleted source become normal flags.
         return SourceSavePlan(removed=[row.pk for row in existing_rows])
     attached = [row for row in existing_rows if row.status != FeatureFlagReplica.Status.DETACHED]
-    stored_parts = _ordered_parts(existing_rows[0].replicated_parts) if existing_rows else None
+    stored_parts = ordered_parts(existing_rows[0].replicated_parts) if existing_rows else None
     parts = (
-        _ordered_parts(save.replicated_parts)
+        ordered_parts(save.replicated_parts)
         if save.replicated_parts is not None
         else stored_parts
         if stored_parts is not None
-        else _ordered_parts(ALL_REPLICATED_PARTS)
+        else ordered_parts(ALL_REPLICATED_PARTS)
     )
 
     added: dict[int, int | None] = {}
@@ -306,7 +296,7 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
 def apply_source_save(flag: FeatureFlag, plan: SourceSavePlan, *, user: User | None) -> list[int]:
     """Store the projects a saved flag replicates to, and the parts they keep in sync. Returns the rows to sync after
     the commit: the new ones, and the attached ones that sync other parts now."""
-    parts = plan.replicated_parts if plan.replicated_parts is not None else _ordered_parts(ALL_REPLICATED_PARTS)
+    parts = plan.replicated_parts if plan.replicated_parts is not None else ordered_parts(ALL_REPLICATED_PARTS)
     try:
         with transaction.atomic():
             if plan.added:

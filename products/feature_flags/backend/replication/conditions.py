@@ -10,7 +10,7 @@ import copy
 import json
 import uuid
 from collections import Counter, defaultdict, deque
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from posthog.dataclasses import frozen
@@ -18,6 +18,13 @@ from posthog.dataclasses import frozen
 from products.feature_flags.backend.facade.enums import FeatureFlagReplicatedPart
 
 ALL_REPLICATED_PARTS = frozenset(FeatureFlagReplicatedPart)
+
+
+def ordered_parts(parts: Iterable[str]) -> list[str]:
+    chosen = set(parts)
+    return [part.value for part in FeatureFlagReplicatedPart if part in chosen]
+
+
 # The filters keys that the release conditions part takes from the source, besides the groups. A source never
 # aggregates by group, so replicating the key clears it on a replica that does.
 CONDITION_FILTER_KEYS = ("aggregation_group_type_index", "early_exit")
