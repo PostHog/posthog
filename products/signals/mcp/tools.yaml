@@ -2112,13 +2112,14 @@ tools:
             `scout-scratchpad-search` and condense what is already there rather than overwriting an entry you have not
             read. To make the write conditional, pass the entry's `updated_at` from that search as `if_updated_at`: the
             write happens only if nobody changed the entry since you read it. Otherwise nothing is written and the call
-            returns 409 with the current `updated_at`, also when no entry has the key, so leave `if_updated_at` out
-            for a new key. After a 409, search the key again, merge your note into what is there, and retry once with
-            the new `updated_at`. Do not drop `if_updated_at` to force the write, because that can erase another
-            writer's newer update. Use `scout-scratchpad-forget` to delete an entry. The version a write replaces is kept for two weeks: read it with `scout-scratchpad-search` passing
-            `key` and `include_revisions=true`, and restore it by remembering its content. A write onto an expired entry
-            succeeds, and the response's `revived_expiry` gives the expiry it replaced and, when known, who set it.
-            Another writer may have retired that entry on purpose, so check why before you keep the rewrite.
+            returns 409 with the current `updated_at`, also when no entry has the key, so leave `if_updated_at` out for
+            a new key. After a 409, search the key again, merge your note into what is there, and retry once with the
+            new `updated_at`. Do not drop `if_updated_at` to force the write, because that can erase another writer's
+            newer update. Use `scout-scratchpad-forget` to delete an entry. The version a write replaces is kept for two
+            weeks: read it with `scout-scratchpad-search` passing `key` and `include_revisions=true`, and restore it by
+            remembering its content. A write onto an expired entry succeeds, and the response's `revived_expiry` gives
+            the expiry it replaced and, when known, who set it. Another writer may have retired that entry on purpose,
+            so check why before you keep the rewrite.
     scout-scratchpad-search:
         operation: signals_scout_scratchpad_search
         enabled: true
