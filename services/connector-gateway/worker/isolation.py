@@ -494,7 +494,12 @@ class Forkserver:
         self._children[pid] = child
         # The request body now flows to the child on this socket, so the forkserver stops reading it.
         self._epoll.modify(connection_fd, select.EPOLLRDHUP)
-        self._watch(status_read, select.EPOLLIN, lambda events: self._read_status(child, limit=_STATUS_READ_BYTES))
+
+        def on_status(events: int) -> None:
+            # A running child gets one bounded read for each event. The reap drains the rest.
+            self._read_status(child, limit=_STATUS_READ_BYTES)
+
+        self._watch(status_read, select.EPOLLIN, on_status)
 
     def _own_fds(self) -> list[int]:
         fds = [self._epoll.fileno(), self._wakeup_read, self._wakeup_write, *self._connections]
