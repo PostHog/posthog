@@ -254,26 +254,50 @@ function checkedAttribute(tagName: string, name: string, value: string): string 
     return `${name}="${CHECKED_VALUE}trim(f'${template}'), '${pattern}')}"`
 }
 
-/** Whether a value is exactly a check this file wrote, rather than an `extractRegex` someone wrote by hand. */
-function isCheckedValue(value: string): boolean {
-    const shapes: [string, string[]][] = [
-        [`${CHECKED_VALUE}f'`, [PLAIN_PATTERN, STYLE_PATTERN].map((pattern) => `', '${pattern}')}`)],
-        [
+/**
+ * The value as written before `checkedAttribute` wrapped it, when `value` is one of its checks, so an older check is
+ * written again with the current ones instead of being kept as it is. Only this file's own patterns are unwrapped,
+ * because an `extractRegex` written by hand can change the value it extracts.
+ */
+function writtenValue(value: string): string | undefined {
+    const shapes = [
+        ...[PLAIN_PATTERN, STYLE_PATTERN].map((pattern) => [`${CHECKED_VALUE}f'`, `', '${pattern}')}`]),
+        ...[WRITTEN_MAILTO_PATTERN, LINK_PATTERN, RESOURCE_PATTERN].map((pattern) => [
             `${CHECKED_VALUE}trim(f'`,
-            [WRITTEN_MAILTO_PATTERN, LINK_PATTERN, RESOURCE_PATTERN].map((pattern) => `'), '${pattern}')}`),
-        ],
+            `'), '${pattern}')}`,
+        ]),
     ]
-    return shapes.some(([prefix, suffixes]) => {
-        const suffix = suffixes.find((ending) => value.endsWith(ending))
-        if (!value.startsWith(prefix) || !suffix || value.length < prefix.length + suffix.length) {
-            return false
-        }
-        // A quote outside a variable would end the template early, which a written check never does.
-        return value
-            .slice(prefix.length, value.length - suffix.length)
-            .split(HOG_EXPRESSION)
-            .every((part, index) => index % 2 === 1 || !/(?<!\\)'/.test(part))
-    })
+    const shape = shapes.find(
+        ([prefix, suffix]) =>
+            value.length >= prefix.length + suffix.length && value.startsWith(prefix) && value.endsWith(suffix)
+    )
+    if (!shape) {
+        return undefined
+    }
+    return value
+        .slice(shape[0].length, value.length - shape[1].length)
+        .split(HOG_EXPRESSION)
+        .map((part, index) =>
+            index % 2 === 1 ? `{${writtenExpression(part.slice(1, -1))}}` : part.replace(/\\([\\'])/g, '$1')
+        )
+        .join('')
+}
+
+function writtenExpression(expression: string): string {
+    const wrappers = [
+        ...[STYLE_VALUE_PATTERN, HOST_LABEL_PATTERN, AFTER_HOST_PATTERN].map((pattern) => [
+            'extractRegex(toString((',
+            `) ?? ''), '${pattern}')`,
+        ]),
+        ['encodeURLComponent(toString((', ") ?? ''))"],
+    ]
+    const wrapper = wrappers.find(
+        ([prefix, suffix]) =>
+            expression.length >= prefix.length + suffix.length &&
+            expression.startsWith(prefix) &&
+            expression.endsWith(suffix)
+    )
+    return wrapper ? expression.slice(wrapper[0].length, expression.length - wrapper[1].length) : expression
 }
 
 /** Reads one start tag from `<` and rewrites the attributes that hold a variable, keeping everything else as written. */
@@ -333,7 +357,7 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
         if (nameHasVariable || (value.includes('{') && /^(?:on|(?:image)?srcset$|ping$|archive$)/i.test(name))) {
             text += ''
         } else {
-            text += value.includes('{') && !isCheckedValue(value) ? checkedAttribute(tagKey, name, value) : original
+            text += value.includes('{') ? checkedAttribute(tagKey, name, writtenValue(value) ?? value) : original
         }
         i = j
     }

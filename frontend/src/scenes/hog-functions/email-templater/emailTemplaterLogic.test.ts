@@ -514,7 +514,9 @@ describe('emailTemplaterLogic', () => {
                                 '<img src="https://example.com/b.png" srcset="https://example.com/{person.properties.slug}.png 2x" alt="">' +
                                 '<a href="https://example.com/c" ping="https://example.com/{person.properties.slug}">Ping</a>' +
                                 '<a href="{extractRegex(event.properties.text, \'(https://.*)\')}">Found</a>' +
-                                '<p style="color:{person.properties.color}" {person.properties.attrs}>Styled</p>',
+                                '<p style="color:{person.properties.color}" {person.properties.attrs}>Styled</p>' +
+                                `<p style="{extractRegex(f'color:{person.properties.color}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Old style</p>` +
+                                `<a href="{extractRegex(trim(f'https://{person.properties.slug}.example.com'), '^((?:(?i:https?:|tel:)|#|/)[^\\x22\\x3c\\x3e]*|(?i:mailto:)[^\\x22\\x26\\x3c\\x3e\\x3f]*)$')}">Old link</a>`,
                         },
                     },
                 ],
@@ -559,8 +561,11 @@ describe('emailTemplaterLogic', () => {
             expect(saved.html).not.toContain('onerror')
             expect(saved.html).not.toContain('srcset')
             expect(saved.html).not.toContain('ping=')
+            const checkedStyle = `{extractRegex(f'color:{extractRegex(toString((person.properties.color) ?? ''), '^([A-Za-z0-9#%.,\\x20-]*)$')}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}`
+            expect(saved.html).toContain(`<p style="${checkedStyle}">Styled</p>`)
+            expect(saved.html).toContain(`<p style="${checkedStyle}">Old style</p>`)
             expect(saved.html).toContain(
-                `<p style="{extractRegex(f'color:{extractRegex(toString((person.properties.color) ?? '\'), '^([A-Za-z0-9#%.,\\x20-]*)$')}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Styled</p>`
+                `<a href="${checked("https://{extractRegex(toString((person.properties.slug) ?? ''), '^([A-Za-z0-9-]*)$')}.example.com")}">Old link</a>`
             )
             expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
             expect(saved.html).not.toContain('{{')
