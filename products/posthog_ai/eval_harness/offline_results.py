@@ -33,6 +33,8 @@ from posthog.dataclasses import frozen
 from .engines.types import CaseResult, ExperimentResult, ScorerResult
 
 logger = logging.getLogger(__name__)
+_TOOL_NAME_RE = re.compile(r"[\w.:/@-]{1,200}")
+_COMMAND_PLACEHOLDER = "(command)"
 TAG_TIMEOUT_SECONDS = 5.0
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _LOCAL_ONLY_OUTPUT_KEYS = (
@@ -271,7 +273,17 @@ class OfflineEvalPublisher:
             if local_only:
                 output = {key: value for key, value in output.items() if key not in local_only}
                 omitted.extend(f"output.{key}" for key in local_only)
+        if isinstance(output, dict) and isinstance(output.get("messages"), list):
+            output = {**output, "messages": _uploaded_transcript(output["messages"])}
+            omitted.append("output.messages.tool_data")
         case_metadata = case.metadata
+        tool_chain = case_metadata.get("tool_chain")
+        if isinstance(tool_chain, dict) and isinstance(tool_chain.get("distinct_tools"), list):
+            names = tool_chain["distinct_tools"]
+            kept_names = sorted({_uploaded_tool_name(name) for name in names})
+            if kept_names != names:
+                case_metadata = {**case_metadata, "tool_chain": {**tool_chain, "distinct_tools": kept_names}}
+                omitted.append("metadata.case.tool_chain.distinct_tools.commands")
         artifacts = case_metadata.get("artifacts")
         if isinstance(artifacts, dict):
             local_artifacts = [key for key in _LOCAL_ONLY_OUTPUT_KEYS if key in artifacts]
@@ -532,3 +544,32 @@ class OfflineEvalPublisher:
             f"{upload.host}/project/{upload.project_id}"
             f"/ai-evals/evaluations/offline/experiments/{upload.experiment['id']}"
         )
+
+
+def _uploaded_tool_name(name: object) -> str:
+    return name if isinstance(name, str) and _TOOL_NAME_RE.fullmatch(name) else _COMMAND_PLACEHOLDER
+
+
+def _uploaded_transcript(messages: list[object]) -> list[object]:
+    uploaded: list[object] = []
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(message, dict) or not isinstance(content, list):
+            uploaded.append(message)
+            continue
+        blocks: list[dict[str, object]] = []
+        for block in content:
+            kind = block.get("type") if isinstance(block, dict) else None
+            if kind == "text":
+                blocks.append(block)
+            elif kind == "tool_use":
+                blocks.append(
+                    {"type": "tool_use", "id": block.get("id"), "name": _uploaded_tool_name(block.get("name"))}
+                )
+            elif kind == "tool_result":
+                result: dict[str, object] = {"type": "tool_result", "tool_use_id": block.get("tool_use_id")}
+                if block.get("is_error"):
+                    result["is_error"] = True
+                blocks.append(result)
+        uploaded.append({**message, "content": blocks})
+    return uploaded
