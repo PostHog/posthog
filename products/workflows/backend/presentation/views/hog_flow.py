@@ -201,10 +201,12 @@ from products.workflows.backend.facade.batch_jobs import (
     SnapshotMembers,
     batch_run_may_send_after_failed_dispatch,
     create_batch_job,
+    end_cancelled_ab_test,
     get_audience_snapshot_page,
     get_batch_job,
     list_batch_jobs,
     rate_limit_change_unpaces_batch,
+    record_pilot_enqueued,
     request_audience_snapshot,
     set_batch_job_status,
 )
@@ -9220,6 +9222,7 @@ class HogFlowViewSet(
                 batch_job_id=batch_job.id,
                 filters=batch_job.filters,
             )
+            end_cancelled_ab_test(team_id=self.team_id, batch_job_id=str(batch_job.id))
 
         batch_job = get_batch_job(team_id=self.team_id, hog_flow_id=hog_flow.id, batch_job_id=str(batch_job.id))
         self._report_workflow_action(
@@ -9716,6 +9719,10 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
             return Response({"error": "Team not found"}, status=404)
 
         new_status = request.data.get("status")
+        if new_status == "pilot_enqueued":
+            # An A/B test pilot was enqueued and its resolver parked, so the judge can start counting.
+            record_pilot_enqueued(team_id=team.id, batch_job_id=batch_job_id)
+            return Response({"id": batch_job_id, "status": new_status, "no_op": False})
         if new_status not in (HogFlowBatchJobState.COMPLETED, HogFlowBatchJobState.FAILED):
             return Response(
                 {"error": "status must be one of: completed, failed"},

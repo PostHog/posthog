@@ -15,8 +15,11 @@ from products.workflows.backend.services.batch_jobs import (
     rate_limit_change_unpaces_batch,
     set_batch_job_status,
 )
+from products.workflows.backend.services.broadcast_ab_test_judge import end_cancelled_ab_test, record_pilot_enqueued
 
 __all__ = [
+    "end_cancelled_ab_test",
+    "record_pilot_enqueued",
     "SnapshotMembers",
     "batch_run_may_send_after_failed_dispatch",
     "create_batch_job",

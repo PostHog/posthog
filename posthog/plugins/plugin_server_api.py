@@ -515,9 +515,12 @@ def prepare_transactional_email_attachment_uploads(
     )
 
 
-def resume_hog_flow_batch_job(team_id: int, hog_flow_id: str, batch_job_id: str) -> requests.Response:
+def resume_hog_flow_batch_job(
+    team_id: int, hog_flow_id: str, batch_job_id: str, release_arm: str | None = None
+) -> requests.Response:
     """Wake a batch run's resolver, parked until its realtime cohort finished calculating. The JSON
-    `outcome` is `resumed` or `already_resumed` on success; a 409 means the resolver isn't parked."""
+    `outcome` is `resumed` or `already_resumed` on success; a 409 means the resolver isn't parked. A
+    `release_arm` wakes an A/B test pilot's resolver to send that arm to its held members."""
     if not WORKFLOWS_RESUME_BATCH_JWT_PURPOSE.enabled():
         raise RuntimeError("WORKFLOWS_STEP_RESUME_JWT_SECRET is not configured — cannot resume a batch run")
     token = WORKFLOWS_RESUME_BATCH_JWT_PURPOSE.mint(
@@ -525,7 +528,7 @@ def resume_hog_flow_batch_job(team_id: int, hog_flow_id: str, batch_job_id: str)
     )
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/batch_jobs/{batch_job_id}/resume",
-        json={},
+        json={} if release_arm is None else {"release_arm": release_arm},
         headers={"Authorization": f"Bearer {token}"},
         timeout=10,
     )

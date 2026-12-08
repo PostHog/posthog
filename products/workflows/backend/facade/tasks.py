@@ -1,4 +1,4 @@
-from products.workflows.backend.tasks.ab_tests import autoship_workflow_ab_tests_task
+from products.workflows.backend.tasks.ab_tests import autoship_workflow_ab_tests_task, sweep_broadcast_ab_tests_task
 from products.workflows.backend.tasks.batch_jobs import (
     resume_batch_jobs_waiting_for_realtime_cohort,
     schedule_batch_run_settle,
@@ -23,6 +23,7 @@ from products.workflows.backend.tasks.workflow_email_health import (
 )
 
 __all__ = [
+    "sweep_broadcast_ab_tests_task",
     "autoship_workflow_ab_tests_task",
     "capture_workflow_first_real_sends",
     "check_ses_sender_health",

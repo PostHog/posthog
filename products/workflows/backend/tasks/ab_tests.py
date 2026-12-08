@@ -23,6 +23,7 @@ from products.notifications.backend.facade.api import (
 )
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.services.ab_test_autoship import autoship_workflow_ab_tests
+from products.workflows.backend.services.broadcast_ab_test_judge import sweep_broadcast_ab_tests
 
 logger = get_logger(__name__)
 
@@ -49,6 +50,12 @@ def autoship_workflow_ab_tests_task() -> None:
             )
     finally:
         cache.delete(SCAN_LOCK_KEY)
+
+
+@shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)
+@skip_team_scope_audit
+def sweep_broadcast_ab_tests_task() -> None:
+    sweep_broadcast_ab_tests(timezone.now())
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
