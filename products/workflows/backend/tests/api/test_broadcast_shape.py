@@ -52,7 +52,7 @@ AB_TEST = {
         "mode": "split",
     },
 }
-AB_TEST_EDGES = [
+AB_TEST_EDGES: list[dict] = [
     {"from": "trigger_node", "to": "ab_test_node", "type": "continue"},
     {"from": "ab_test_node", "to": "email_node", "type": "branch", "index": 0},
     {"from": "ab_test_node", "to": "email_2", "type": "branch", "index": 1},
