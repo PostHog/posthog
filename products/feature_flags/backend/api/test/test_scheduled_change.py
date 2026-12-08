@@ -107,23 +107,53 @@ class TestScheduledChange(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["code"] == "unsupported_config_version"
 
-    def test_a_v1_target_leaves_a_payload_that_is_not_an_object_to_the_applier(self):
+    @parameterized.expand([("approvals_disabled", False), ("approvals_enabled", True)])
+    def test_a_v1_target_leaves_a_payload_that_is_not_an_object_to_the_applier(self, _name, approvals_enabled):
         flag = FeatureFlag.objects.create(
             team=self.team, created_by=self.user, key="v1", filters={"groups": [{"properties": []}]}
         )
 
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/scheduled_changes/",
-            data={
-                "record_id": str(flag.id),
-                "model_name": "FeatureFlag",
-                "scheduled_at": "2030-01-01T00:00:00Z",
-                "payload": [],
-            },
-            format="json",
-        )
+        with patch("products.approvals.backend.decorators._is_approvals_enabled", return_value=approvals_enabled):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/scheduled_changes/",
+                data={
+                    "record_id": str(flag.id),
+                    "model_name": "FeatureFlag",
+                    "scheduled_at": "2030-01-01T00:00:00Z",
+                    "payload": [],
+                },
+                format="json",
+            )
 
         assert response.status_code == status.HTTP_201_CREATED, response.json()
+
+    @parameterized.expand([("approvals_disabled", False), ("approvals_enabled", True)])
+    def test_resending_a_payload_that_no_longer_merges_into_the_flag_is_refused(self, _name, approvals_enabled):
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="v1", filters={"groups": []})
+        payload = {"operation": "add_release_condition", "value": {"groups": [{"properties": []}]}}
+        scheduled_at = timezone.now() + timedelta(days=1)
+        scheduled = ScheduledChange.objects.create(
+            team=self.team,
+            record_id=str(flag.id),
+            model_name="FeatureFlag",
+            payload=payload,
+            scheduled_at=scheduled_at,
+            created_by=self.user,
+        )
+        flag.filters = {"groups": None}
+        flag.save()
+
+        with patch("products.approvals.backend.decorators._is_approvals_enabled", return_value=approvals_enabled):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/scheduled_changes/{scheduled.id}/",
+                {"payload": payload, "scheduled_at": (scheduled_at + timedelta(hours=1)).isoformat()},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "schedule_cannot_apply"
+        scheduled.refresh_from_db()
+        assert scheduled.scheduled_at == scheduled_at
 
     def test_cannot_create_scheduled_change_without_feature_flag_edit_permission(self):
         """Test that users without edit permissions cannot create scheduled changes for feature flags"""

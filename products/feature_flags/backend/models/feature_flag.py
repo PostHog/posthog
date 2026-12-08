@@ -53,7 +53,7 @@ def default_filters() -> dict:
     return {"groups": []}
 
 
-def build_scheduled_change_serializer_data(flag: "FeatureFlag", payload: dict[str, Any]) -> Optional[dict[str, Any]]:
+def build_scheduled_change_serializer_data(flag: "FeatureFlag", payload: Any) -> Optional[dict[str, Any]]:
     """Shape a scheduled-change payload into the serializer data applying it would produce.
 
     Single source of truth for both the creation-time approval gate
@@ -63,7 +63,7 @@ def build_scheduled_change_serializer_data(flag: "FeatureFlag", payload: dict[st
     and the deep-copy-before-mutating fix had to be patched into both separately.
 
     Returns ``{"active": ...}`` / ``{"filters": ...}`` for a recognized payload, or ``None`` when
-    the payload is malformed (missing ``operation``/``value``) or its operation is unrecognized.
+    the payload is malformed (not an object, or missing ``operation``/``value``) or its operation is unrecognized.
     Callers decide what ``None`` means: the gate declines to gate an uninterpretable change; the
     dispatcher raises. Apply-time-only validation (variant rollout sums, payload-key matching)
     stays in the dispatcher.
@@ -72,6 +72,8 @@ def build_scheduled_change_serializer_data(flag: "FeatureFlag", payload: dict[st
     whose ``filters`` is not config version 1. ``update_status`` never reads ``filters``, so it
     never raises.
     """
+    if not isinstance(payload, dict):
+        return None
     operation = payload.get("operation")
     if operation is None or "value" not in payload:
         return None

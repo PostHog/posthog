@@ -18,7 +18,11 @@ from products.approvals.backend.models import ChangeRequest, ChangeRequestState
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.approvals.backend.scheduled_changes import gate_scheduled_change
 from products.approvals.backend.serializers import ChangeRequestSummarySerializer
-from products.feature_flags.backend.api.feature_flag import CanEditFeatureFlag, reject_unreadable_scheduled_change
+from products.feature_flags.backend.api.feature_flag import (
+    CanEditFeatureFlag,
+    reject_unmergeable_scheduled_change,
+    reject_unreadable_scheduled_change,
+)
 from products.feature_flags.backend.facade.config import detect_config_format
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
@@ -369,6 +373,10 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
         # Dict equality treats 2 and 2.0 as equal. They name different properties, "2" and "2.0".
         if json.dumps(validated_data["payload"], sort_keys=True) != json.dumps(instance.payload, sort_keys=True):
             reject_unreadable_scheduled_change(feature_flag, validated_data["payload"], self.context["request"].user)
+        else:
+            # The flag can change after the schedule is saved.
+            # An unchanged payload can then fail to merge into the flag.
+            reject_unmergeable_scheduled_change(feature_flag, validated_data["payload"])
 
         # Re-gate (which can mint a fresh CR) and bind it in one transaction, mirroring create(): if
         # the row update fails after the new CR is created, the CR — and the old-CR expiry — roll
