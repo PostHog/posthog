@@ -494,13 +494,20 @@ class TestDataWarehouseSavedQueryFolderAccessControl(WarehouseAccessControlTestM
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()[0]["view_count"], 1)
 
-    def test_folder_delete_is_refused_when_it_holds_a_denied_view(self):
+    @parameterized.expand(
+        [
+            ("authored_view", DataWarehouseSavedQuery.Origin.DATA_WAREHOUSE),
+            ("endpoint_view", DataWarehouseSavedQuery.Origin.ENDPOINT),
+        ]
+    )
+    def test_folder_delete_is_refused_when_it_holds_a_denied_view(self, _name, origin):
         denied = DataWarehouseSavedQuery.objects.create(
             team=self.team,
             name="denied_view",
             query={"kind": "HogQLQuery", "query": "select 1"},
             created_by=self.user,
             folder=self.folder,
+            origin=origin,
         )
         self._create_access_control(self.editor_user, resource="warehouse_objects", access_level="editor")
         self._create_access_control(
@@ -513,6 +520,7 @@ class TestDataWarehouseSavedQueryFolderAccessControl(WarehouseAccessControlTestM
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
         denied.refresh_from_db()
         self.assertFalse(denied.deleted)
+        self.assertEqual(denied.folder_id, self.folder.id)
         self.assertTrue(DataWarehouseSavedQueryFolder.objects.filter(id=self.folder.id).exists())
         self.assertNotIn("denied_view", response.content.decode())
 

@@ -26,6 +26,11 @@ class DeleteScannerScheduleActivityInputs(BaseModel, frozen=True):
     scanner_id: UUID
 
 
+class ScannerScheduleOpsPlan(BaseModel, frozen=True):
+    upserts: list[UpsertScannerScheduleActivityInputs] = []
+    deletes: list[UUID] = []
+
+
 class ReconcileScannerSchedulesInputs(BaseModel, frozen=True):
     pass
 
