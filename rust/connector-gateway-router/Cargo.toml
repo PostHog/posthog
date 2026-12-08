@@ -7,10 +7,6 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
-[[bin]]
-name = "connector-gateway-router"
-path = "src/main.rs"
-
 [dependencies]
 async-trait = { workspace = true }
 axum = { workspace = true }

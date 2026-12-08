@@ -350,7 +350,8 @@ jobs:
         needs: changes
         # Skipped on master push: the merge queue already ran this for every landed
         # commit, and the hourly scheduled run keeps master coverage.
-        if: needs.changes.outputs.python == 'true' && github.event_name != 'push'
+        # The connector gateway worker tests run in this job, so its filter also starts it.
+        if: (needs.changes.outputs.python == 'true' || needs.changes.outputs.connector_gateway == 'true') && github.event_name != 'push'
         timeout-minutes: 30
 
         name: Python code quality (depot-ubuntu-24.04-4)
@@ -1001,12 +1002,12 @@ jobs:
             # The router's Rust copy of the connector gateway contract is generated from the Python
             # contract. Backend CI selects tests from Python imports, so it misses an edit to the Rust
             # file alone. The warehouse_sources filter covers that file, and this step checks it.
+            # Only a branch without the table skips; with the table, a missing test fails the step.
             - name: Check the connector gateway contract table
               if: steps.select.outputs.mode == 'full'
               run: |
-                  contract_test=products/warehouse_sources/backend/connector_gateway/tests/test_contract_table.py
-                  [ -f "$contract_test" ] || { echo "connector gateway contract not on this branch yet — skipping"; exit 0; }
-                  pytest -p no:cacheprovider "$contract_test" --tb=short
+                  [ -f rust/connector-gateway-router/src/contract_table.rs ] || { echo "connector gateway contract table not on this branch yet — skipping"; exit 0; }
+                  pytest -p no:cacheprovider products/warehouse_sources/backend/connector_gateway/tests/test_contract_table.py --tb=short
 
             - name: Run vendor tests
               if: steps.select.outputs.mode == 'full' || steps.select.outputs.vendors != ''

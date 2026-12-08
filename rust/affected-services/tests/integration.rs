@@ -117,9 +117,6 @@ fn every_deployable_binary_has_an_image_entry() {
         "personhog-stateright",   // model-checker explorer CLI, not a service
         "personhog-test-harness", // e2e load/correctness harness CLI, not a service
         "reconcile_dispatch",     // operator-invoked cohort reconcile dispatcher CLI, not a service
-        // Not deployed yet; the deploy PR adds its image to rust-images.yml
-        // with its Depot project and ECR repos, and removes this entry.
-        "connector-gateway-router",
     ]
     .into();
 
@@ -207,13 +204,9 @@ fn proto_build_scripts_are_in_determinator_rules() {
             continue;
         }
         let content = std::fs::read_to_string(&build_rs).unwrap_or_default();
-        // A build script that compiles only protos vendored inside its own
-        // crate never reads the shared tree, so `../proto/**` cannot change it.
-        let reads_shared_tree = content.contains("PROTO_ROOT") || content.contains("../proto");
         if (content.contains("tonic_build")
             || content.contains("prost_build")
             || content.contains("protobuf_codegen"))
-            && reads_shared_tree
             && !proto_rule_crates.contains(member.name())
         {
             missing.push(member.name().to_string());
