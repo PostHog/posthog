@@ -10,7 +10,8 @@ DEFINITION_FIELDS = ("check_type", "column_name", "config", "fingerprint")
 def record_the_creator_as_definition_author(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:
     DataQualityCheck = apps.get_model("data_quality", "DataQualityCheck")
     ActivityLog = apps.get_model("posthog", "ActivityLog")
-    checks = DataQualityCheck.objects.order_by("id")
+    db_alias = schema_editor.connection.alias
+    checks = DataQualityCheck.objects.using(db_alias).order_by("id")
     last_id = None
     while True:
         page = checks.filter(id__gt=last_id) if last_id is not None else checks
@@ -26,7 +27,8 @@ def record_the_creator_as_definition_author(apps: StateApps, schema_editor: Base
         if not candidates:
             continue
         edited = set(
-            ActivityLog.objects.filter(
+            ActivityLog.objects.using(db_alias)
+            .filter(
                 team_id__in=set(candidates.values()),
                 scope="DataQualityCheck",
                 item_id__in=list(candidates),
@@ -34,7 +36,7 @@ def record_the_creator_as_definition_author(apps: StateApps, schema_editor: Base
             .filter(_changes_any_of(DEFINITION_FIELDS))
             .values_list("item_id", flat=True)
         )
-        DataQualityCheck.objects.filter(
+        DataQualityCheck.objects.using(db_alias).filter(
             id__in=[check_id for check_id in candidates if check_id not in edited], definition_author__isnull=True
         ).update(definition_author_id=F("created_by_id"))
 
@@ -47,6 +49,8 @@ def _changes_any_of(fields: tuple[str, ...]) -> Q:
 
 
 class Migration(migrations.Migration):
+    atomic = False
+
     dependencies = [
         ("data_quality", "0017_squash_2026_11_02_schema_addons"),
     ]
