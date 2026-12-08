@@ -150,9 +150,11 @@ class TestSearchTerms(SimpleTestCase):
     @parameterized.expand(
         [
             ("splits_on_whitespace", "refund  for\tjohn", ["refund", "for", "john"]),
-            ("drops_repeated_words", "Refund refund john", ["refund", "john"]),
+            ("drops_repeated_words", "Refund refund john", ["Refund", "john"]),
+            ("keeps_the_typed_case", "İpek REFUND", ["İpek", "REFUND"]),
             ("drops_short_words_next_to_long_ones", "how do i export", ["how", "export"]),
-            ("keeps_the_whole_text_when_every_word_is_short", "a b", ["a b"]),
+            ("drops_punctuation_next_to_words", "refund ... ----", ["refund"]),
+            ("keeps_the_whole_text_when_no_word_is_indexed", "a b ...", ["a b ..."]),
             ("blank", "   ", []),
             ("stops_at_the_term_limit", " ".join(f"word{i}" for i in range(12)), [f"word{i}" for i in range(8)]),
         ]
@@ -977,6 +979,7 @@ class TestTicketAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("anonymous_name", {"anonymous_traits": {"name": "Alice Wonder"}}, "alice"),
+            ("name_with_a_dotted_capital_i", {"anonymous_traits": {"name": "İpek Wonder"}}, "İpek"),
             ("anonymous_email", {"anonymous_traits": {"email": "bob@example.com"}}, "bob@example"),
             ("email_subject", {"email_subject": "Billing issue", "channel_source": Channel.EMAIL}, "billing"),
         ]

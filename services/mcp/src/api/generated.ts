@@ -93026,7 +93026,7 @@ export namespace Schemas {
       /** Sort order for the ticket list. */
       sorting?: TicketViewSorting | null;
       /**
-         * Free-text search. A numeric value matches a ticket number exactly. Otherwise the text is split into words, and a ticket matches when every word appears in the customer's name or email, the email subject, or a message, in any order. Words shorter than 3 characters are ignored when a longer word is present.
+         * Free-text search. A numeric value matches a ticket number exactly. Otherwise the text is split into words, and a ticket matches when every word appears in the customer's name or email, the email subject, or a message, in any order. Punctuation and words shorter than 3 characters are ignored when a longer word is present.
          * @maxLength 200
          */
       search?: string;
@@ -151226,7 +151226,7 @@ export namespace Schemas {
      */
     priority?: string;
     /**
-     * Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number exactly. Otherwise the text is split into words, and a ticket matches when every word appears in the customer's name or email, the email subject, or a message (case-insensitive, partial match, any order). Words shorter than 3 characters are ignored when a longer word is present.
+     * Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number exactly. Otherwise the text is split into words, and a ticket matches when every word appears in the customer's name or email, the email subject, or a message (case-insensitive, partial match, any order). Punctuation and words shorter than 3 characters are ignored when a longer word is present.
      */
     search?: string;
     /**
@@ -151324,7 +151324,7 @@ export namespace Schemas {
      */
     priority?: string;
     /**
-     * Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number exactly. Otherwise the text is split into words, and a ticket matches when every word appears in the customer's name or email, the email subject, or a message (case-insensitive, partial match, any order). Words shorter than 3 characters are ignored when a longer word is present.
+     * Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number exactly. Otherwise the text is split into words, and a ticket matches when every word appears in the customer's name or email, the email subject, or a message (case-insensitive, partial match, any order). Punctuation and words shorter than 3 characters are ignored when a longer word is present.
      */
     search?: string;
     };

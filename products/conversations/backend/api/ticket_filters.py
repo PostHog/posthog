@@ -10,6 +10,7 @@ query params (`query_params_to_view_filters`).
 
 from __future__ import annotations
 
+import re
 import json
 import uuid
 from collections.abc import Mapping
@@ -39,9 +40,9 @@ MAX_ASSIGNEE_FILTER_ENTRIES = 100
 MAX_SEARCH_LENGTH = 200
 # Each search term adds one scan of the team's ticket messages, so the count is bounded.
 MAX_SEARCH_TERMS = 8
-# pg_trgm builds its index from three-character sequences. A shorter term cannot use the
+# pg_trgm indexes runs of three letters or digits. A term without such a run cannot use the
 # message content index, and Postgres reads every ticket message of the team instead.
-MIN_INDEXED_SEARCH_TERM_LENGTH = 3
+_INDEXED_SEARCH_TERM = re.compile(r"[^\W_]{3}")
 
 SLA_FILTER_VALUES = ["breached", "at-risk", "on-track"]
 AI_TRIAGE_FILTER_VALUES = [
@@ -245,8 +246,8 @@ class TicketViewFiltersSerializer(serializers.Serializer):
         max_length=MAX_SEARCH_LENGTH,
         help_text="Free-text search. A numeric value matches a ticket number exactly. Otherwise the text is "
         "split into words, and a ticket matches when every word appears in the customer's name or email, "
-        "the email subject, or a message, in any order. Words shorter than 3 characters are ignored when "
-        "a longer word is present.",
+        "the email subject, or a message, in any order. Punctuation and words shorter than 3 characters "
+        "are ignored when a longer word is present.",
     )
 
 
@@ -477,8 +478,13 @@ def is_ticket_number_search(search: str) -> bool:
 
 def search_terms(search: str) -> list[str]:
     """Split a free-text search into the terms that each have to match a ticket."""
-    terms = list(dict.fromkeys(search.lower().split()))
-    indexed_terms = [term for term in terms if len(term) >= MIN_INDEXED_SEARCH_TERM_LENGTH]
+    # Terms keep the typed text: lowercasing "İ" in Python gives a sequence that Postgres
+    # does not uppercase back to "İ", and the term then misses the text it was copied from.
+    first_by_folded: dict[str, str] = {}
+    for term in search.split():
+        first_by_folded.setdefault(term.casefold(), term)
+    terms = list(first_by_folded.values())
+    indexed_terms = [term for term in terms if _INDEXED_SEARCH_TERM.search(term)]
     if not indexed_terms:
         # No term can use the index, so one scan for the whole text costs less than one per term.
         return [" ".join(terms)] if terms else []
@@ -490,8 +496,6 @@ def _apply_search(queryset: QuerySet, search: str, team: Team) -> QuerySet:
         return queryset.filter(ticket_number=int(search.removeprefix("#")))
 
     queryset = queryset.alias(id_text=Cast("id", output_field=CharField()))
-    # Each term is its own filter, so two terms can match in different fields or in
-    # different messages of the same ticket.
     for term in search_terms(search):
         # Comment match as a non-correlated subquery: self-contained, so Postgres hashes
         # it once per query (scanning posthog_comment through its trigram index) instead
