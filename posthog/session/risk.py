@@ -177,8 +177,8 @@ class RiskFlags:
     session_end: bool
 
 
-# Staff sessions get every protection without a flag lookup. The flags live in a project that staff
-# can edit, and a flag that fails to load evaluates to off, so neither case may weaken a staff session.
+# Staff sessions get every protection without a flag lookup, so a flag change or a flag that fails to load
+# (which evaluates to off) cannot weaken a staff session.
 STAFF_RISK_FLAGS = RiskFlags(detection=True, step_up=True, session_end=True)
 
 
