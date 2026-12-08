@@ -41134,6 +41134,7 @@ export namespace Schemas {
     export const HedgehogActorAccessoryOption = {
       Beret: 'beret',
       Cap: 'cap',
+      CatherineWheel: 'catherine-wheel',
       Chef: 'chef',
       Cowboy: 'cowboy',
       Eyepatch: 'eyepatch',
@@ -41166,6 +41167,12 @@ export namespace Schemas {
       Rainbow: 'rainbow',
     } as const;
 
+    export interface HedgehogActorAccessory1 {
+      /** One of the hedgehog's colours; see accessory-colors.ts. */
+      color?: HedgehogActorColorOption | null;
+      id: HedgehogActorAccessoryOption;
+    }
+
     export type HedgehogActorSkinOption = typeof HedgehogActorSkinOption[keyof typeof HedgehogActorSkinOption];
 
 
@@ -41179,7 +41186,8 @@ export namespace Schemas {
     } as const;
 
     export interface MinimalHedgehogConfig {
-      accessories?: HedgehogActorAccessoryOption[] | null;
+      /** Read with `wornAccessories`, write with `toAccessory`. */
+      accessories?: (HedgehogActorAccessoryOption | HedgehogActorAccessory1)[] | null;
       color?: HedgehogActorColorOption | null;
       skin?: HedgehogActorSkinOption | null;
       use_as_profile: boolean;
