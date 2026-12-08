@@ -64,6 +64,7 @@ from products.session_replay.backend.facade.testing import (
     add_legacy_playlist_item,
     create_playlist_row,
     create_recording_row,
+    throttle_recordings_listing,
 )
 
 
@@ -745,34 +746,16 @@ class TestDashboardRunWidgets(APIBaseTest):
         count_query = mock_runner_cls.call_args_list[1].kwargs["query"]
         self.assertEqual(count_query.limit, ACTIVITY_EVENTS_MAX_LIMIT)
 
-    @patch(
-        "products.session_replay.backend.presentation.rate_limits.ListingSustainedRateThrottle.allow_request",
-        return_value=True,
-    )
-    @patch(
-        "products.session_replay.backend.presentation.rate_limits.ListingBurstRateThrottle.allow_request",
-        return_value=False,
-    )
-    @patch(
-        "products.session_replay.backend.presentation.rate_limits.ListingBurstRateThrottle.wait",
-        return_value=30,
-    )
     @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
-    def test_run_widgets_applies_replay_listing_throttles(
-        self,
-        mock_list_recordings: MagicMock,
-        _mock_wait: MagicMock,
-        _mock_burst_allow: MagicMock,
-        _mock_sustained_allow: MagicMock,
-    ) -> None:
-        mock_list_recordings.return_value = _empty_listing_result()
+    def test_run_widgets_applies_replay_listing_throttles(self, mock_list_recordings: MagicMock) -> None:
         dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "dash"})
         _, dashboard_json = self.dashboard_api.create_widget_tile(
             dashboard_id, widget_type="session_replay_list", config={"limit": 10}
         )
         tile_id = dashboard_json["tiles"][0]["id"]
 
-        body = self._run(dashboard_id, [tile_id])
+        with throttle_recordings_listing(retry_after_seconds=30):
+            body = self._run(dashboard_id, [tile_id])
 
         self.assertEqual(body["results"][0]["error"], "Rate limit exceeded. Expected available in 30 seconds.")
         mock_list_recordings.assert_not_called()
