@@ -30,7 +30,7 @@ def _wait_for_release(args: dict[str, Any]) -> JsonValue:
     return {"released": True}
 
 
-def _limits() -> JsonValue:
+def _limits() -> dict[str, Any]:
     status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
     return {
         "no_new_privs": status["NoNewPrivs"].strip(),

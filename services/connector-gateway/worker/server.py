@@ -1,8 +1,10 @@
 """The connector gateway worker's Arrow Flight server.
 
 Each call is a Flight DoAction. The action type is the `ConnectorAction`, the body is an encoded
-`ActionRequest`, and the one result is an encoded `ActionResponse`. Every failure, a refused call included,
-is an `ActionResponse` with a `GatewayError`, so the caller always gets a typed error.
+`ActionRequest`, and the one result is an encoded `ActionResponse`. A failure is an `ActionResponse` with a
+`GatewayError`, so the caller gets a typed error. The exception is a call that no process started (the worker is
+busy or draining): it fails with gRPC UNAVAILABLE and the status details `connector-gateway-refused:<kind>`, so
+the router retries it on another worker.
 
 Run it with `python -m worker.server`, with `services/connector-gateway` and the repo root on `PYTHONPATH`.
 
@@ -12,10 +14,13 @@ must let only the router reach the Flight port. The size check here is a second 
 """
 
 import os
+import sys
 import json
 import math
 import time
+import shutil
 import signal
+import tempfile
 import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -47,8 +52,9 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
 )
 
 from . import metrics
-from .actions import REGISTRY, Deadline
-from .dispatch import Dispatcher, InlineDispatcher, error_response
+from .actions import Deadline
+from .dispatch import CallBounced, Dispatcher, ForkserverDispatcher, InlineDispatcher, error_response
+from .isolation import FORKSERVER_MODULE, ForkserverConfig, ForkserverProcess, load_actions_registry, make_undumpable
 from .probes import ProbeServer
 from .settings import WorkerSettings
 from .state import Admission, WorkerState
@@ -190,6 +196,10 @@ class ConnectorGatewayServer(flight.FlightServerBase):
         labels = _CallLabels(action=_action_label(action.type))
         try:
             encoded = self._handle(context, action, started, labels)
+        except CallBounced as bounced:
+            self._record(labels, str(bounced.kind), started)
+            # pyarrow sends `extra_info` as the gRPC status details, where the router reads the marker.
+            raise flight.FlightUnavailableError(bounced.detail, bounced.marker)
         except _Rejected as rejection:
             encoded = self._encode(rejection.response(_elapsed_ms(started)))
         except Exception as error:
@@ -216,7 +226,7 @@ class ConnectorGatewayServer(flight.FlightServerBase):
                 f"the request is {action.body.size} bytes, the limit is {MAX_REQUEST_BYTES}",
             )
         if self._state.draining:
-            raise _Rejected(GatewayErrorKind.DRAINING, "the worker is shutting down", expected=True)
+            raise CallBounced(GatewayErrorKind.DRAINING, "the worker is shutting down")
 
         middleware = _headers(context)
         body = action.body.to_pybytes()
@@ -250,10 +260,10 @@ class ConnectorGatewayServer(flight.FlightServerBase):
     def _dispatch(self, request: ActionRequest, deadline: Deadline) -> _EncodedResponse:
         admission = self._state.try_acquire()
         if admission is Admission.DRAINING:
-            raise _Rejected(GatewayErrorKind.DRAINING, "the worker is shutting down", expected=True)
+            raise CallBounced(GatewayErrorKind.DRAINING, "the worker is shutting down")
         if admission is Admission.BUSY:
             metrics.BUSY_TOTAL.inc()
-            raise _Rejected(GatewayErrorKind.BUSY, "every call slot of the worker is in use", expected=True)
+            raise CallBounced(GatewayErrorKind.BUSY, "every call slot of the worker is in use")
         metrics.IN_FLIGHT.inc()
         try:
             # Encoding copies the result, so it stays inside the slot: the capacity also bounds that memory.
@@ -339,10 +349,49 @@ def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-def main() -> None:
+# A forkserver that drains stops once its children end. Draining waited for them already, so this is short.
+_FORKSERVER_STOP_SECONDS = 5.0
+
+
+def start_forkservers(settings: WorkerSettings, socket_dir: str, module: str) -> list[ForkserverProcess]:
+    configs = [
+        ForkserverConfig(
+            socket_path=f"{socket_dir}/forkserver-{index}.sock",
+            load_sources=settings.load_sources,
+            warmups=settings.warmups,
+            memory_headroom_bytes=settings.child_memory_headroom_mb * 1024 * 1024,
+            open_files=settings.child_open_files,
+            max_children=settings.capacity,
+        )
+        for index in range(settings.forkservers)
+    ]
+    # Every forkserver loads Django and the sources, so they start together.
+    forkservers = [ForkserverProcess.launch(config, module=module) for config in configs]
+    try:
+        for forkserver in forkservers:
+            forkserver.wait_ready()
+    except BaseException:
+        for forkserver in forkservers:
+            forkserver.stop(timeout=_FORKSERVER_STOP_SECONDS)
+        raise
+    return forkservers
+
+
+def main(*, forkserver_module: str = FORKSERVER_MODULE) -> None:
     settings = WorkerSettings.from_env()
     state = WorkerState(settings.capacity)
-    dispatcher = InlineDispatcher(REGISTRY, setup_django=True)
+    socket_dir = tempfile.mkdtemp(prefix="connector-gateway-")
+    forkservers: list[ForkserverProcess] = []
+    dispatcher: Dispatcher
+    if settings.isolation == "forkserver":
+        # The Flight process holds the token keys. A connector child runs as the same user, and must not read
+        # them from this process's environment or memory.
+        make_undumpable()
+        forkservers = start_forkservers(settings, socket_dir, forkserver_module)
+        actions = [ConnectorAction(action) for action in forkservers[0].describe()["actions"]]
+        dispatcher = ForkserverDispatcher([forkserver.endpoint for forkserver in forkservers], actions)
+    else:
+        dispatcher = InlineDispatcher(load_actions_registry(), setup_django=settings.load_sources)
     tls = TlsMaterial.from_settings(settings)
     server = ConnectorGatewayServer(
         flight_location(settings.flight_host, settings.flight_port, tls=tls is not None),
@@ -358,19 +407,29 @@ def main() -> None:
         "connector_gateway_started",
         flight_port=server.port,
         http_port=probes.port,
+        isolation=settings.isolation,
+        forkservers=[forkserver.pid for forkserver in forkservers],
         transport="tls" if tls else "plaintext",
     )
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
+    exit_code = 0
     # A short wait timeout lets the main thread run the signal handlers.
     while not stop.wait(timeout=1):
-        pass
+        if not all(forkserver.alive() for forkserver in forkservers):
+            # Calls to a dead forkserver fail, so the pod restarts.
+            logger.error("connector_gateway_forkserver_died")
+            exit_code = 1
+            break
 
     state.begin_drain()
     drained = state.wait_idle(settings.drain_seconds)
     logger.info("connector_gateway_stopping", drained=drained, in_flight=state.in_flight)
+    for forkserver in forkservers:
+        forkserver.stop(timeout=_FORKSERVER_STOP_SECONDS)
+    shutil.rmtree(socket_dir, ignore_errors=True)
     probes.stop()
     # `shutdown` waits for every call in flight, so it runs in a thread that `main` stops waiting for.
     stopper = threading.Thread(target=server.shutdown, name="flight-shutdown", daemon=True)
@@ -379,6 +438,7 @@ def main() -> None:
     if stopper.is_alive():
         logger.warning("connector_gateway_forced_exit", in_flight=state.in_flight)
         os._exit(1)
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

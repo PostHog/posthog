@@ -204,7 +204,8 @@ def _load_sources() -> None:
     # worker runs uses clickhouse_connect's polars support, so clickhouse_connect loads with polars hidden.
     hide_polars = "polars" not in sys.modules
     if hide_polars:
-        sys.modules["polars"] = None  # type: ignore[assignment]
+        # A None entry makes `import polars` raise ImportError, which is how clickhouse_connect checks for it.
+        sys.modules["polars"] = None  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     try:
         import clickhouse_connect.driver.options  # noqa: F401, PLC0415
     finally:
