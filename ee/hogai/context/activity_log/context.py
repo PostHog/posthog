@@ -10,6 +10,7 @@ from posthog.api.advanced_activity_logs.viewset import (
     exclude_loop_activity,
     restrict_canvas_activity,
     restrict_dashboard_v2_activity,
+    restrict_feature_flag_activity,
 )
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import (
@@ -139,6 +140,7 @@ class ActivityLogContext:
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self._team.id, self._user)
         queryset = restrict_dashboard_v2_activity(queryset, self._team.id, self._user)
+        queryset = restrict_feature_flag_activity(queryset, self._team.id, self._user)
 
         if scope:
             queryset = queryset.filter(scope=scope)

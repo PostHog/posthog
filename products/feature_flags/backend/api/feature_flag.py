@@ -7411,9 +7411,7 @@ class FeatureFlagViewSet(
         activity_page = load_activity(
             scope="FeatureFlag",
             team_id=self.team_id,
-            item_ids=None
-            if is_service_auth(request)
-            else readable_flag_item_ids(team_id=self.team_id, user_id=cast(User, request.user).id),
+            item_ids=readable_flag_item_ids(team_id=self.team_id, user_id=cast(User, request.user).id),
             limit=limit,
             page=page,
         )

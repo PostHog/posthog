@@ -48,6 +48,7 @@ from posthog.api.tagged_item import replace_tags_on_object
 from posthog.api.utils import ServiceRequest
 from posthog.constants import AvailableFeature
 from posthog.models import TaggedItem, User
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.group.util import create_group, raw_create_group_ch
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
@@ -4517,6 +4518,15 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         )
         keys_by_item_id = {str(flag.id): key for key, flag in flags.items()}
         flags["hard-deleted"].delete()
+        ActivityLog.objects.create(
+            team_id=self.team.id,
+            organization_id=self.organization.id,
+            user=self.user,
+            scope="Dashboard",
+            activity="updated",
+            item_id="example-dashboard",
+            detail={"name": "example"},
+        )
 
         self.client.force_login(caller)
         response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/activity", {"limit": 100})
@@ -4524,11 +4534,14 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual({keys_by_item_id[entry["item_id"]] for entry in response.json()["results"]}, expected_keys)
         for audit_log in ("activity_log", "advanced_activity_logs"):
-            audit_response = self.client.get(f"/api/projects/{self.team.id}/{audit_log}/", {"scopes": "FeatureFlag"})
+            audit_response = self.client.get(f"/api/projects/{self.team.id}/{audit_log}/")
             self.assertEqual(audit_response.status_code, status.HTTP_200_OK)
+            entries = audit_response.json()["results"]
             self.assertEqual(
-                {keys_by_item_id[entry["item_id"]] for entry in audit_response.json()["results"]}, expected_keys
+                {keys_by_item_id[entry["item_id"]] for entry in entries if entry["scope"] == "FeatureFlag"},
+                expected_keys,
             )
+            self.assertIn(("Dashboard", "example-dashboard"), {(entry["scope"], entry["item_id"]) for entry in entries})
         flag_list = self.client.get(f"/api/projects/{self.team.id}/feature_flags/")
         self.assertEqual(
             {flag["key"] for flag in flag_list.json()["results"]}, expected_keys - {"soft-deleted", "hard-deleted"}

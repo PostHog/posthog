@@ -10,7 +10,13 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.models import User
 from posthog.models.activity_logging.activity_log import ActivityLog, activity_log_created
+from posthog.sync import database_sync_to_async
+from posthog.test.project_access import enable_access_control
+
+from products.access_control.backend.facade import testing as access_control_testing
+from products.feature_flags.backend.facade import api as feature_flags_api
 
 from ee.hogai.context.activity_log.context import MAX_VALUE_LENGTH, ActivityLogContext, humanize_scope
 from ee.hogai.context.activity_log.prompts import ACTIVITY_LOG_NO_RESULTS
@@ -617,6 +623,26 @@ class TestActivityLogContextVisibility(ActivityLogTestBase):
         result = await context.fetch_and_format()
 
         assert "logged_in" in result
+
+    def _deny_one_flag_to_a_member(self) -> tuple[User, int, int]:
+        enable_access_control(self.organization, role_based=True)
+        member = self._create_user("member@posthog.com")
+        open_flag = feature_flags_api.create_flag({"key": "open-flag"}, team=self.team, user=self.user)
+        denied_flag = feature_flags_api.create_flag({"key": "denied-flag"}, team=self.team, user=self.user)
+        access_control_testing.create_access_control(
+            team_id=self.team.id, resource="feature_flag", resource_id=str(denied_flag.id), access_level="none"
+        )
+        return member, open_flag.id, denied_flag.id
+
+    async def test_hides_entries_of_flags_the_flag_list_hides(self):
+        member, open_flag_id, denied_flag_id = await database_sync_to_async(self._deny_one_flag_to_a_member)()
+        await self._create_log(item_id=str(open_flag_id), detail={"name": "open-flag-history"})
+        await self._create_log(item_id=str(denied_flag_id), detail={"name": "denied-flag-history"})
+
+        result = await self._create_context(user=member).fetch_and_format()
+
+        assert "open-flag-history" in result
+        assert "denied-flag-history" not in result
 
     @patch("ee.hogai.context.activity_log.context.get_activity_log_lookback_restriction")
     async def test_lookback_restriction_applied(self, mock_lookback):
