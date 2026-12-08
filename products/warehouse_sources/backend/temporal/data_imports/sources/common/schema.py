@@ -78,6 +78,11 @@ class SourceSchema:
     # append. Sources set it when only a full refresh keeps the table equal to the origin, for
     # example file imports, where the other sync types keep the rows of files deleted upstream.
     prefers_full_refresh: bool = False
+    # Days of history a resync re-imports, for a table whose sync with no cursor starts a fixed window
+    # back from today. A resync deletes the table first, so it loses every older row, and the resync
+    # dialogs name the window. The API reads it from the credential-free catalog, so only a source
+    # with `lists_tables_without_credentials` surfaces it.
+    resync_history_limit_days: int | None = None
     # True when the source reads each table's key from the table's definition, such as a REST manifest,
     # so a table defined without a key gets none from the source. Discovery reads no columns for such a
     # table, so nothing else shows that it has no key.

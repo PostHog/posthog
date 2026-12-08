@@ -949,7 +949,7 @@ fn to_proto_message(message: &SerializedKafkaMessage) -> KafkaMessage {
 }
 
 /// Derive the worker's gRPC address from its HTTP URL: same host, gRPC port.
-/// Worker URLs are `http://<host-or-ip>:<port>` (see `discovery::addr_to_worker`).
+/// Worker URLs are `http://<host-or-ip>:<port>` (see `common_worker_routing::discovery::addr_to_worker`).
 fn grpc_url(worker_url: &str, grpc_port: GrpcPort) -> String {
     let without_scheme = worker_url
         .strip_prefix("http://")

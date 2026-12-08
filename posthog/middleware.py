@@ -26,7 +26,6 @@ from django.db import (
 )
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseNotFound, JsonResponse
-from django.middleware.csrf import CsrfViewMiddleware
 from django.shortcuts import redirect, render
 from django.urls import Resolver404, resolve
 from django.utils.cache import add_never_cache_headers
@@ -96,8 +95,6 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.facade.mcp_intents import buffer_mcp_intent
-
-from .auth import PersonalAPIKeyAuthentication
 
 logger = structlog.get_logger(__name__)
 oidc_logger = structlog.get_logger("posthog.auth.oidc")
@@ -375,24 +372,6 @@ class OAuthCorsPreflightMiddleware:
             return response
 
         return self.get_response(request)
-
-
-class CsrfOrKeyViewMiddleware(CsrfViewMiddleware):
-    """Middleware accepting requests that either contain a valid CSRF token or a personal API key."""
-
-    def process_view(self, request, callback, callback_args, callback_kwargs):
-        result = super().process_view(request, callback, callback_args, callback_kwargs)  # None if request accepted
-        # Admin pages authenticate by session only, so a personal API key never stands in for their CSRF token.
-        if request.path.startswith("/admin/"):
-            return result
-        # if super().process_view did not find a valid CSRF token, try looking for a personal API key
-        if result is not None and PersonalAPIKeyAuthentication.find_key_with_source(request) is not None:
-            return self._accept(request)
-        return result
-
-    def _accept(self, request):
-        request.csrf_processing_done = True
-        return None
 
 
 # Work around cloudflare by default caching csv files
@@ -696,7 +675,8 @@ class CHQueries:
             is_impersonated=is_impersonated_session(request) if user.is_authenticated else None,
             client_query_id=self._get_param(request, "client_query_id"),
             session_id=self._get_param(request, "session_id"),
-            http_referer=request.headers.get("referer"),
+            # The query string can carry filter values a user picked, such as an email.
+            http_referer=(request.headers.get("referer") or "").split("?", 1)[0] or None,
             http_user_agent=request.headers.get("user-agent"),
             source=get_event_source(request),
             **get_mcp_properties(request),
@@ -756,9 +736,14 @@ class CHQueries:
         if request.resolver_match is not None:
             tag_queries(route_id=request.resolver_match.route)
 
-    def _get_param(self, request: HttpRequest, name: str):
+    def _get_param(self, request: HttpRequest, name: str) -> str | None:
         if name in request.GET:
             return request.GET[name]
+        # This runs on every request before URL resolution, so it reads only the urlencoded form, which
+        # DATA_UPLOAD_MAX_MEMORY_SIZE bounds. Reading a multipart form would parse every part and spool its
+        # files to disk for any URL, and no client sends these tags in a multipart body.
+        if request.content_type != "application/x-www-form-urlencoded":
+            return None
         try:
             if name in request.POST:
                 return request.POST[name]

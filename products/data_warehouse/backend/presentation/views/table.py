@@ -43,6 +43,7 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.data_modeling.backend.facade.api import table_backs_endpoint_view
 from products.data_warehouse.backend.facade.api import get_s3_client
 from products.data_warehouse.backend.presentation.table_activity import log_table_activity, snapshot_table
 from products.warehouse_sources.backend.facade.api import (
@@ -121,9 +122,17 @@ _EVENT_SOURCE_TO_CREATED_VIA = {
 }
 
 
+TABLE_NAME_PATTERN = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
+TABLE_NAME_PATTERN_ERROR = (
+    "Table names must start with a letter or underscore and contain only alphanumeric characters or underscores."
+)
+
 SELF_MANAGED_CREATE_BLOCKED_MESSAGE = (
     "PostHog no longer links tables that read your bucket directly. "
     "Add an Amazon S3, Google Cloud Storage, Azure Blob or Cloudflare R2 source instead."
+)
+ENDPOINT_BACKING_TABLE_REFUSAL = (
+    "This table holds an endpoint's materialized results. Make this change from the endpoint instead."
 )
 
 
@@ -455,7 +464,7 @@ class TableSerializer(UserAccessControlSerializerMixin, serializers.ModelSeriali
             raise serializers.ValidationError("Options must be a JSON object.")
         return options
 
-    def validate_name(self, name):
+    def validate_name(self, name: str) -> str:
         if self.instance and self.instance.name == name:
             return name
         is_direct = (
@@ -465,6 +474,8 @@ class TableSerializer(UserAccessControlSerializerMixin, serializers.ModelSeriali
         )
         if is_reserved_models_name(name) and not is_direct:
             raise serializers.ValidationError(MODELS_NAMESPACE_TABLE_ERROR)
+        if not is_direct and not TABLE_NAME_PATTERN.fullmatch(name):
+            raise serializers.ValidationError(TABLE_NAME_PATTERN_ERROR)
         if not self.instance or self.instance.name != name:
             # has_table covers system/posthog tables and warehouse objects the requesting user can see;
             # it's user-filtered, so also resolve the name team-wide using get_view_or_table_by_name.
@@ -595,10 +606,8 @@ class CreateTableFromUploadSerializer(UploadedFileSerializer):
     table_name = serializers.CharField(help_text="Name the resulting table is queried by in HogQL.")
 
     def validate_table_name(self, table_name: str) -> str:
-        if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", table_name):
-            raise serializers.ValidationError(
-                "Table names must start with a letter or underscore and contain only alphanumeric characters or underscores."
-            )
+        if not TABLE_NAME_PATTERN.fullmatch(table_name):
+            raise serializers.ValidationError(TABLE_NAME_PATTERN_ERROR)
         if is_reserved_models_name(table_name):
             raise serializers.ValidationError(MODELS_NAMESPACE_TABLE_ERROR)
         return table_name
@@ -694,6 +703,7 @@ class TableViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.M
                 status=status.HTTP_400_BAD_REQUEST,
                 data={"message": "This table is imported from an uploaded file. Delete its source to delete it."},
             )
+        self._refuse_endpoint_backing_table(instance)
 
         instance.soft_delete()
         log_table_activity(instance, "deleted")
@@ -701,8 +711,13 @@ class TableViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.M
 
         return response.Response(status=status.HTTP_204_NO_CONTENT)
 
-    def perform_update(self, serializer):
-        instance = serializer.instance
+    def _refuse_endpoint_backing_table(self, table: DataWarehouseTable) -> None:
+        if table_backs_endpoint_view(self.team_id, table.pk):
+            raise serializers.ValidationError(ENDPOINT_BACKING_TABLE_REFUSAL)
+
+    def perform_update(self, serializer: serializers.BaseSerializer) -> None:
+        instance = cast(DataWarehouseTable, serializer.instance)
+        self._refuse_endpoint_backing_table(instance)
         validated_data = serializer.validated_data
         before = snapshot_table(instance)
 
@@ -768,6 +783,7 @@ class TableViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.M
             return response.Response(
                 status=status.HTTP_400_BAD_REQUEST, data={"message": "The table must be a manually linked table"}
             )
+        self._refuse_endpoint_backing_table(table)
 
         before = snapshot_table(table)
         columns = table.columns or {}
@@ -882,6 +898,7 @@ class TableViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.M
     @action(methods=["POST"], detail=True, required_scopes=["warehouse_table:write"])
     def refresh_schema(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         table: DataWarehouseTable = self.get_object()
+        self._refuse_endpoint_backing_table(table)
         before = snapshot_table(table)
 
         # get_columns surfaces read failures as a plain Exception carrying a user-facing message.

@@ -6,7 +6,7 @@ import { LemonButton, Popover } from '@posthog/lemon-ui'
 
 import { IconTextSize } from 'lib/lemon-ui/icons'
 
-import { EMAIL_BLOCK_OPTIONS, EmailBlockOption } from '../emailBlockCatalog'
+import { blockOptionsFor, EMAIL_BLOCK_OPTIONS, EmailBlockOption } from '../emailBlockCatalog'
 import { startBlockOptionDrag } from '../emailDragDrop'
 import { useEmailEditorContext } from '../emailEditorContext'
 import { EmailBlockPalette } from './EmailBlockPalette'
@@ -23,7 +23,7 @@ const SQUARE_BUTTON = {
 } as const
 
 export function EmailInsertToolbar({ editor }: { editor: Editor }): JSX.Element {
-    const { pickImage, variableOptions } = useEmailEditorContext()
+    const { pickImage, variableOptions, variableSyntax } = useEmailEditorContext()
     const [blocksOpen, setBlocksOpen] = useState(false)
     const [draggingBlock, setDraggingBlock] = useState(false)
     const [variablesOpen, setVariablesOpen] = useState(false)
@@ -71,7 +71,7 @@ export function EmailInsertToolbar({ editor }: { editor: Editor }): JSX.Element 
                 overlay={
                     <EmailBlockPalette
                         editor={editor}
-                        options={EMAIL_BLOCK_OPTIONS.filter(
+                        options={blockOptionsFor(variableSyntax).filter(
                             (option) => option.key !== 'paragraph' && option.key !== 'image'
                         )}
                         onInsert={(option) => {

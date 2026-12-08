@@ -191,6 +191,7 @@ class TestClusterViewSets(_VisionAPITestCase):
             ("cross_scanner_30d", "", {"date_from": "-30d"}, 200),
             ("cross_scanner_90d", "", {"date_from": "-90d"}, 400),
             ("past_the_cap", "checkout", {"date_from": "-120d"}, 400),
+            ("overlong_date", "checkout", {"date_from": "1" * 8000}, 400),
         ]
     )
     def test_window_cap(self, _name: str, scanner: str, params: dict[str, str], status: int) -> None:

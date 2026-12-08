@@ -101,12 +101,14 @@ describe('getSurveyWithTranslatedContent', () => {
             submitButtonText: 'Submit',
             allowGoBack: true,
             backButtonText: 'Back',
+            skipButtonText: 'Skip',
         }
         survey.translations = {
             fr: {
                 ...survey.translations?.fr,
                 submitButtonText: 'Envoyer',
                 backButtonText: 'Retour',
+                skipButtonText: 'Passer',
             },
         }
 
@@ -114,6 +116,7 @@ describe('getSurveyWithTranslatedContent', () => {
 
         expect(translatedSurvey.appearance?.submitButtonText).toBe('Envoyer')
         expect(translatedSurvey.appearance?.backButtonText).toBe('Retour')
+        expect(translatedSurvey.appearance?.skipButtonText).toBe('Passer')
     })
 
     it.each(['introScreenHeader', 'introScreenDescription', 'introScreenButtonText'] as const)(

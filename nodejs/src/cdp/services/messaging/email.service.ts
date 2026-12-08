@@ -392,7 +392,20 @@ const sesCopyTokensTotal = new Counter({
     labelNames: ['outcome'],
 })
 
+const sesTestSendTokensTotal = new Counter({
+    name: 'cdp_email_ses_test_send_tokens_total',
+    help: 'Global SES bucket tokens for the to, cc and bcc recipients of live editor test sends, claimed right before the SES call. outcome is charged when the bucket granted them, rejected when it was too low or the send has more recipients than the bucket holds and the test send was refused, shadow when metering is off, unconfigured when metering is on but the pod has no SES rate limiter Valkey so the test send proceeded unmetered, and error when Valkey failed or lost its reply, so the test send proceeded without a confirmed claim and the bucket may or may not have taken its tokens.',
+    labelNames: ['outcome'],
+})
+
 const SES_MAX_RECIPIENTS_PER_SEND = 50
+
+export type SesTestSendMetering = SesBucket | 'unconfigured' | null
+
+function sesRecipientCount({ Destination }: SesEmail): number {
+    const { ToAddresses = [], CcAddresses = [], BccAddresses = [] } = Destination ?? {}
+    return ToAddresses.length + CcAddresses.length + BccAddresses.length
+}
 
 function pickTokenBucketRetryDelayMs(refillPerSecond: number): number {
     // Wake around when the next token accrues. The 1x-2x jitter spreads a queued backlog's
@@ -802,7 +815,8 @@ export class EmailService {
         private workflowEmailRateLimiter: RateLimiterService | null = null,
         private teamEmailRateLimiter: RateLimiterService | null = null,
         private attachmentStore: AttachmentStore | null = null,
-        private sesCopyBucket: SesBucket | null = null
+        private sesCopyBucket: SesBucket | null = null,
+        private sesTestSendMetering: SesTestSendMetering = null
     ) {
         this.sesTransport = this.sesConfig.sesRegion
             ? new SesTransport({
@@ -1068,6 +1082,37 @@ export class EmailService {
         const { limiter, key, capacity, refillPerSecond } = this.sesCopyBucket
         const charged = await limiter.chargeWithDebt({ key, requested: copies, capacity, refillPerSecond })
         sesCopyTokensTotal.inc({ outcome: charged ? 'charged' : 'error' }, copies)
+    }
+
+    private async claimTestSendTokens(recipients: number): Promise<void> {
+        if (recipients <= 0 || recipients > SES_MAX_RECIPIENTS_PER_SEND) {
+            return
+        }
+        if (this.sesTestSendMetering === null || this.sesTestSendMetering === 'unconfigured') {
+            sesTestSendTokensTotal.inc({ outcome: this.sesTestSendMetering ?? 'shadow' }, recipients)
+            return
+        }
+        const { limiter, key, capacity, refillPerSecond } = this.sesTestSendMetering
+        const claim = await limiter.claimAllOrNothingUnreserved({
+            key,
+            requested: recipients,
+            capacity,
+            refillPerSecond,
+        })
+        const outcome = { granted: 'charged', denied: 'rejected', exceeds_capacity: 'rejected', unavailable: 'error' }[
+            claim
+        ]
+        sesTestSendTokensTotal.inc({ outcome }, recipients)
+        if (claim === 'denied') {
+            throw new Error(
+                'The test email was not sent because email sending is at its rate limit. Try again in a few seconds.'
+            )
+        }
+        if (claim === 'exceeds_capacity') {
+            throw new Error(
+                'The test email was not sent because it has more recipients than the sending rate limit allows at once. Remove some recipients and try again.'
+            )
+        }
     }
 
     private parkOnTeamSendingLimit(
@@ -1934,6 +1979,9 @@ export class EmailService {
                   email: sendEmailParams,
                   mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled',
               }
+        if (isTest) {
+            await this.claimTestSendTokens(sesRecipientCount(sendEmailParams))
+        }
         const outcome = await this.sesTransport.send(send)
         if (!isTest && (outcome.kind === 'accepted' || outcome.kind === 'unknown')) {
             const { CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}

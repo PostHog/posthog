@@ -58,7 +58,7 @@ from products.exports.backend.tasks.failure_handler import (
     classify_failure_type,
     is_reportable_export_failure,
 )
-from products.exports.backend.tasks.image_size import fit_image_to_size
+from products.exports.backend.tasks.image_size import MAX_EXPORT_VIEWPORT_PIXELS, fit_image_to_size
 from products.exports.backend.url_security import is_heatmap_url_allowed, is_render_request_allowed
 from products.product_analytics.backend.facade.api import insight_variables_for_team, map_stale_to_latest
 
@@ -410,8 +410,7 @@ def _export_rendered_asset(
                 f"token={access_token}&t={exported_asset.export_context.get('timestamp') or 0}&fullscreen=true"
             )
             wait_for_css_selector = exported_asset.export_context.get("css_selector", REPLAY_WRAPPER_SELECTOR)
-            screenshot_width = exported_asset.export_context.get("width", 1400)
-            screenshot_height = exported_asset.export_context.get("height", 600)
+            screenshot_width, screenshot_height = _requested_viewport(exported_asset.export_context)
 
             logger.info(
                 "exporting_replay",
@@ -436,8 +435,7 @@ def _export_rendered_asset(
             encoded_data_url = quote(exported_asset.export_context.get("heatmap_data_url") or "", safe="")
             url_to_render = _exporter_url(f"token={access_token}&pageURL={encoded_page_url}&dataURL={encoded_data_url}")
             wait_for_css_selector = exported_asset.export_context.get("css_selector", ".heatmaps-ready")
-            screenshot_width = exported_asset.export_context.get("width", 1400)
-            screenshot_height = exported_asset.export_context.get("height", 600)
+            screenshot_width, screenshot_height = _requested_viewport(exported_asset.export_context)
             # Heatmaps wait for the data fetch to complete (`.heatmaps-ready` is added
             # by HeatmapCanvas after heatmapDataLogic loads the data), which can take a while.
             page_load_timeout = 100
@@ -542,6 +540,26 @@ def _redact_browserless_token(message: str) -> str:
     if not token:
         return message
     return message.replace(token, "***").replace(quote_plus(token), "***")
+
+
+def _viewport_dimension(value: object, default: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return default
+    try:
+        pixels = round(float(value))
+    except (ValueError, OverflowError):
+        return default
+    return min(pixels, maximum) if pixels >= 1 else default
+
+
+def _requested_viewport(export_context: dict) -> tuple[int, int]:
+    # The browser lays out the whole viewport at 2x before the screenshot caps apply, so bound it
+    # here. The API rejects larger values, but system exports skip the API. A width over
+    # MAX_WIDTH_PIXELS can't reach the image anyway, because the screenshot is cut to that width.
+    return (
+        _viewport_dimension(export_context.get("width"), 1400, MAX_WIDTH_PIXELS),
+        _viewport_dimension(export_context.get("height"), 600, MAX_EXPORT_VIEWPORT_PIXELS),
+    )
 
 
 def _effective_max_height(max_height_pixels: Optional[int]) -> int:

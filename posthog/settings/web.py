@@ -230,7 +230,7 @@ MIDDLEWARE = [
     # resolution so the /api/environments → /api/projects rewrite is in place before the
     # request is routed and authenticated.
     "posthog.middleware.EnvironmentsRewriteMiddleware",
-    "posthog.middleware.CsrfOrKeyViewMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
     "posthog.middleware.QueryTimeCountingMiddleware",
     "posthog.middleware.AuthenticationMiddleware",
     # Must run immediately after AuthenticationMiddleware so downstream middleware
@@ -410,6 +410,7 @@ SESSION_FRESH_REAUTH_AGE = get_from_env("SESSION_FRESH_REAUTH_AGE", 60 * 5, type
 
 SESSION_COOKIE_NAME = get_from_env("SESSION_COOKIE_NAME", "sessionid")
 CSRF_COOKIE_NAME = "posthog_csrftoken"
+CSRF_FAILURE_VIEW = "posthog.csrf_failure.csrf_failure"
 CSRF_COOKIE_AGE = get_from_env("CSRF_COOKIE_AGE", SESSION_COOKIE_AGE, type_cast=int)
 
 # The total time allowed for an impersonated session
@@ -1067,6 +1068,17 @@ FIRECRAWL_EGRESS_PER_MINUTE_BUDGET = get_from_env("FIRECRAWL_EGRESS_PER_MINUTE_B
 FIRECRAWL_EGRESS_HOURLY_BUDGET = get_from_env("FIRECRAWL_EGRESS_HOURLY_BUDGET", 1000, type_cast=int)
 
 ####
+# DataForSEO, on PostHog's own account (see posthog/egress/dataforseo/)
+DATAFORSEO_LOGIN = get_from_env("DATAFORSEO_LOGIN", "")
+DATAFORSEO_PASSWORD = get_from_env("DATAFORSEO_PASSWORD", "")
+# Sized to DataForSEO's limit of 30 simultaneous requests per account, which binds long before its per-minute one.
+DATAFORSEO_EGRESS_PER_MINUTE_BUDGET = get_from_env("DATAFORSEO_EGRESS_PER_MINUTE_BUDGET", 60, type_cast=int)
+DATAFORSEO_EGRESS_HOURLY_BUDGET = get_from_env("DATAFORSEO_EGRESS_HOURLY_BUDGET", 2000, type_cast=int)
+DATAFORSEO_EGRESS_DAILY_BUDGET = get_from_env("DATAFORSEO_EGRESS_DAILY_BUDGET", 10000, type_cast=int)
+# One project's daily share of the account: two full runs of a 100-prompt set on five engines. 0 sends none.
+DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET = get_from_env("DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET", 1000, type_cast=int)
+
+####
 # TypeSafe (System One judgments from the Jev model, see posthog/egress/typesafe/)
 TYPESAFE_API_KEY = get_from_env("TYPESAFE_API_KEY", "")
 # Half of TypeSafe's published per-minute request limit, which can change without notice.
@@ -1593,6 +1605,11 @@ AEO_ANTHROPIC_MODEL = get_from_env("AEO_ANTHROPIC_MODEL", "claude-sonnet-5")
 # Setup's site research and prompt writing. A faster model than the Claude engine's, since a person waits on it.
 AEO_SETUP_MODEL = get_from_env("AEO_SETUP_MODEL", "claude-haiku-5-5")
 AEO_OPENAI_MODEL = get_from_env("AEO_OPENAI_MODEL", "gpt-6-luna")
+AEO_GEMINI_MODEL = get_from_env("AEO_GEMINI_MODEL", "gemini-4-neon")
+# One fixed market for every project, so nothing about a project reaches the provider. 2840 is the United States.
+AEO_DATAFORSEO_LOCATION_CODE = get_from_env("AEO_DATAFORSEO_LOCATION_CODE", 2840, type_cast=int)
+AEO_DATAFORSEO_LANGUAGE_CODE = get_from_env("AEO_DATAFORSEO_LANGUAGE_CODE", "en")
+AEO_DATAFORSEO_COUNTRY_ISO_CODE = get_from_env("AEO_DATAFORSEO_COUNTRY_ISO_CODE", "US")
 # A full daily run covers the whole prompt set, so the cap only guards against a runaway import.
 AEO_MAX_PROMPTS_PER_RUN = get_from_env("AEO_MAX_PROMPTS_PER_RUN", 2000, type_cast=int)
 AEO_RUN_CONCURRENCY = get_from_env("AEO_RUN_CONCURRENCY", 16, type_cast=int)

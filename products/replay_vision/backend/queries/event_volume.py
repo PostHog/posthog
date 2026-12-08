@@ -4,15 +4,13 @@ from collections.abc import Sequence
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.parser import parse_select
-from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.workload import Workload
 from posthog.models import Team
 
-# The same window the visited pages and the matched actions use, so one briefing can put a page, an
-# action and an event next to each other and have their counts mean the same thing.
-_EVENT_WINDOW_DAYS = 7
+from products.replay_vision.backend.queries.execution import BRIEFING_WINDOW_DAYS, run_query
+
 # Events are counted in one query, so the whole measurement shares this budget.
 _EVENT_QUERY_MAX_EXECUTION_SECONDS = 5
 
@@ -21,7 +19,7 @@ def recent_event_sessions(
     *,
     team: Team,
     event_names: Sequence[str],
-    window_days: int = _EVENT_WINDOW_DAYS,
+    window_days: int = BRIEFING_WINDOW_DAYS,
     ch_user: ClickHouseUser = ClickHouseUser.APP,
 ) -> dict[str, int]:
     """How many sessions each event fired in over a recent window, keyed by event name.
@@ -63,11 +61,12 @@ def recent_event_sessions(
         },
     )
 
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
-    response = execute_hogql_query(
-        query=query,
+    rows = run_query(
+        query,
         team=team,
         query_type="ReplayVisionEventVolumeQuery",
+        # DEFAULT, so a draft through an API key lands on the offline cluster and an app draft on the online one.
+        workload=Workload.DEFAULT,
         # "throw", not "break": a partial aggregate reads as a busy event that went quiet, which is
         # the distinction this query exists to make.
         settings=HogQLGlobalSettings(
@@ -75,4 +74,4 @@ def recent_event_sessions(
         ),
         ch_user=ch_user,
     )
-    return {str(name): int(sessions) for name, sessions in (response.results or [])}
+    return {str(name): int(sessions) for name, sessions in rows}

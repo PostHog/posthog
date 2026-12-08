@@ -145,9 +145,9 @@ _NAMED_INSTANCE_MESSAGE = (
     "and the TCP port that the instance listens on, then try again."
 )
 _REDIRECT_MESSAGE = (
-    "Your SQL Server redirects connections to another host, and PostHog does not follow redirects. Enter the "
-    "host of the server that holds the database. On Azure SQL, set the connection policy to Proxy. For an "
-    "availability group, enter the listener or the primary replica. Then try again."
+    "Your SQL Server redirects connections to another host, and PostHog can't follow this redirect. Enter the "
+    "host of the server that holds the database. On Azure SQL through an SSH tunnel, set the connection policy "
+    "to Proxy. For an availability group, enter the listener or the primary replica. Then try again."
 )
 
 # SQL Server error 1222 — the same transient, customer-side lock contention `get_retryable_errors`

@@ -19,6 +19,9 @@ from posthog.models.team import Team
 from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.event_definitions.backend.models import EventDefinition
 from products.experiments.backend.facade.replay import targetable_experiments
 from products.replay_vision.backend.queries.action_volume import recent_action_sessions
@@ -364,7 +367,7 @@ def scopes_allow_read(allowed_scopes: list[str] | None, resource: APIScopeObject
     return "*" in allowed_scopes or f"{resource}:read" in allowed_scopes or f"{resource}:write" in allowed_scopes
 
 
-def readable_entity_kinds(user_access_control: UserAccessControl, allowed_scopes: list[str] | None) -> set[str]:
+def readable_entity_kinds(*, team_id: int, subject: Subject, allowed_scopes: list[str] | None) -> set[str]:
     """The kinds of team entity the caller may read: by role for the access-controlled kinds, and by
     token scope for every kind, since a draft has no viewset to enforce `required_scopes`.
 
@@ -372,15 +375,15 @@ def readable_entity_kinds(user_access_control: UserAccessControl, allowed_scopes
     check each one.
     """
 
-    def _readable(resource: APIScopeObject) -> bool:
-        return user_access_control.check_access_level_for_resource(  # nosemgrep: authorization-through-sdk
-            resource, required_level="viewer"
-        ) or user_access_control.has_any_specific_access_for_resource(  # nosemgrep: authorization-through-sdk
-            resource, required_level="viewer"
-        )
+    def _readable(kind: APIScopeObject) -> bool:
+        resource = Resource(type=ResourceType(kind), project_id=team_id)
+        if authorization.check(resource=resource, action=Action.VIEW, subject=subject):
+            return True
+        granted = authorization.list_objects(resource=resource, action=Action.VIEW, subject=subject)
+        return granted.complete and not granted.excluded and bool(granted.ids)
 
     acl_kinds: tuple[APIScopeObject, ...] = ("survey", "action", "experiment")
-    kinds: set[str] = {kind for kind in acl_kinds if _readable(kind) and scopes_allow_read(allowed_scopes, kind)}
+    kinds: set[str] = {kind for kind in acl_kinds if scopes_allow_read(allowed_scopes, kind) and _readable(kind)}
     # Cohorts are team-scoped only, not in ACCESS_CONTROL_RESOURCES, so they get no resource gate,
     # but a scoped token still must hold cohort:read to receive them.
     if scopes_allow_read(allowed_scopes, "cohort"):
@@ -421,7 +424,9 @@ def _goal_entity_matches(
     if not terms:
         return _GoalEntityMatches(surveys=[], actions=[], cohorts=[], experiments=[])
 
-    kinds = readable_entity_kinds(user_access_control, allowed_scopes)
+    kinds = readable_entity_kinds(
+        team_id=team.id, subject=Subject(user_id=user_access_control.user.pk), allowed_scopes=allowed_scopes
+    )
     # `search_entities` builds its result by unioning one queryset per kind, then orders by the rank
     # those querysets annotate. With no kind it orders an empty base queryset by a column that was
     # never added, which raises.
