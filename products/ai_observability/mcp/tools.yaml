@@ -942,8 +942,8 @@ tools:
         title: Test LLM judge
         description: >
             Run an unsaved llm_judge on up to 3 units and return each verdict, its reasoning, and its pass or fail
-            `outcome`. Saves nothing and records no '$ai_evaluation' results. Use it to check a judge prompt before
-            you create or enable it, or to check whether an evaluation would have caught a known past failure: pass the
+            `outcome`. Saves nothing and records no '$ai_evaluation' results. Use it to check a judge prompt before you
+            create or enable it, or to check whether an evaluation would have caught a known past failure: pass the
             failing trace IDs, generation UUIDs, or session IDs (matching `target`) in `sample_ids`, with the same
             evaluation_config, model_configuration, output_type, output_config, and target as the evaluation. Without
             `sample_ids` it judges the latest units that match `conditions`. Only units from the last 7 days can be
