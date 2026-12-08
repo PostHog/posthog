@@ -62,8 +62,8 @@ def _client_query_id(recalculation_id: str, metric_uuid: str, attempt: int) -> s
     sides must derive it the same way.
 
     The attempt keeps one attempt's cancellation off another attempt's query, which matters when Temporal
-    re-dispatches an activity whose previous attempt is still draining. It is zero-padded because the kill
-    matches the id as a LIKE prefix, where an unpadded "1" would also match attempt 12.
+    re-dispatches an activity whose previous attempt is still draining. The kill matches the whole id, so
+    attempt 1 never matches attempt 12.
 
     `get_live_query_progress` matches on the recalculation id, which sits before this suffix, so its prefix
     still matches.
