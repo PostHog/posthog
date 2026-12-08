@@ -472,15 +472,30 @@ describe('RateLimiterService', () => {
             expect(claim.retryAfterMs).toBeGreaterThan(340_000)
         })
 
-        it('waits no longer than one full bucket of refill after a backward clock step of an hour', async () => {
-            const slow = { capacity: 10, refillPerSecond: 1 }
-            await seed({ pool: 0, cap: 10, lcap: 10, lrate: 1, msAgo: -3_600_000 })
+        it.each([
+            ['no earlier slot', null],
+            ['an earlier slot that expired before the step', 10_000],
+        ])(
+            'refills again within one full bucket of refill after a backward clock step of an hour, with %s',
+            async (_case, resvBeforeTs) => {
+                const slow = { capacity: 10, refillPerSecond: 1 }
+                const ts = await seed({ pool: 1, cap: 10, lcap: 10, lrate: 1, msAgo: -3_600_000 })
+                if (resvBeforeTs !== null) {
+                    await redis.useClient({ name: 'test-seed' }, (client) =>
+                        client.hset(key, { resv: String(ts - resvBeforeTs) })
+                    )
+                }
 
-            const claim = await limiter.claimOrReserve({ key, requested: 1, ...slow }, 3_600_000)
+                expect(await limiter.claimOrReserve({ key, requested: 1, ...slow }, 3_600_000)).toMatchObject({
+                    granted: 1,
+                })
+                const denied = await limiter.claimOrReserve({ key, requested: 1, ...slow }, 3_600_000)
 
-            expect(claim).toMatchObject({ granted: 0, reserved: true })
-            expect(claim.retryAfterMs).toBeLessThanOrEqual(11_000)
-        })
+                expect(denied).toMatchObject({ granted: 0, reserved: true })
+                expect(denied.retryAfterMs).toBeGreaterThan(5_000)
+                expect(denied.retryAfterMs).toBeLessThanOrEqual(11_000)
+            }
+        )
 
         it('cold-starts at its own capacity, and the worker adds the rest of its own', async () => {
             expect(await testSendClaims(3, { refillPerSecond: 0 })).toBe('granted')
