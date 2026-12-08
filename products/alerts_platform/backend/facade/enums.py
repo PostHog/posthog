@@ -66,6 +66,19 @@ class PlatformAlertState(LabeledStrEnum):
     BROKEN = "broken", "Broken"
 
 
+class PlatformAlertConfigurationStatus(LabeledStrEnum):
+    """Where a configuration stands in the alerts list: turned off, not checked yet, or the state of
+    its most urgent instance. Instance states run from most to least urgent."""
+
+    BROKEN = "broken", "Broken"
+    ERRORED = "errored", "Errored"
+    FIRING = "firing", "Firing"
+    SNOOZED = "snoozed", "Snoozed"
+    NOT_FIRING = "not_firing", "Not firing"
+    NOT_CHECKED = "not_checked", "Not checked yet"
+    DISABLED = "disabled", "Disabled"
+
+
 class PlatformAlertCheckStatus(LabeledStrEnum):
     """Whether a configuration's checks succeed. It holds for every instance of the configuration,
     because a failed check returns no group to attribute the failure to."""

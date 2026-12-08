@@ -67,6 +67,7 @@ const platformAlertsList = (): ToolBase<
                 limit: params.limit,
                 offset: params.offset,
                 source_kind: params.source_kind,
+                status: params.status,
             },
         })
         const filtered = {

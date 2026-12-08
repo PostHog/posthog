@@ -63,6 +63,7 @@ from products.alerts_platform.backend.facade.contracts import (
 from products.alerts_platform.backend.facade.enums import (
     HoldRelease,
     HoldReleasedBy,
+    PlatformAlertConfigurationStatus,
     PlatformAlertOwner,
     PlatformAlertState,
 )
@@ -226,11 +227,13 @@ def list_configurations(
     configuration_ids: Collection[UUID] | None = None,
     created_by_uuid: UUID | None = None,
     held_only: bool = False,
+    status: PlatformAlertConfigurationStatus | None = None,
     reader: PlatformAlertReader | None = None,
 ) -> PlatformAlertConfigurationPage:
     """One page of configurations a caller may read, with the total behind it. With a
     `legacy_configuration_id`, only the copy of that source row. With `configuration_ids`, only those.
-    With `created_by_uuid`, only the ones that user created. With `held_only`, only the ones whose
+    With `created_by_uuid`, only the ones that user created. With `status`, only the ones the list
+    shows in that status. With `held_only`, only the ones whose
     settings the platform holds: those with no source row, and the copies it owns. With a `reader`,
     only the ones whose watched object the reader may view, for a kind with `object_access`, and only
     the held ones, for a `read_only` kind."""
@@ -243,6 +246,7 @@ def list_configurations(
         configuration_ids=configuration_ids,
         created_by_uuid=created_by_uuid,
         held_only=held_only,
+        status=status,
         reader=reader,
     )
 

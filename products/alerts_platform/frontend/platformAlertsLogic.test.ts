@@ -10,11 +10,12 @@ import { initKeaTests } from '~/test/init'
 
 import { platformAlertsList, platformAlertsPartialUpdate, platformAlertsSnoozeCreate } from './generated/api'
 import { PlatformAlertApi, PlatformAlertConfigurationApi } from './generated/api.schemas'
+import { PlatformAlertFilterParam } from './platformAlertFacets'
 import { platformAlertsLogic } from './platformAlertsLogic'
 
 jest.mock('posthog-js')
 jest.mock('./generated/api', () => ({
-    platformAlertsFacetsRetrieve: jest.fn().mockResolvedValue({ source_kinds: [] }),
+    platformAlertsFacetsRetrieve: jest.fn().mockResolvedValue({ source_kinds: [], statuses: [] }),
     platformAlertsList: jest.fn(),
     platformAlertsPartialUpdate: jest.fn(),
     platformAlertsSnoozeCreate: jest.fn(),
@@ -224,15 +225,37 @@ describe('platformAlertsLogic', () => {
         expect(listed(SNOOZED.id)?.snooze_until).toBeNull()
     })
 
-    it.each([
-        ['a new type replaces the chosen one', ['logs', 'metrics'], { source_kind: 'metrics' }],
-        ['choosing the chosen type again clears it', ['metrics', 'metrics'], {}],
-    ])('lists from the first page when %s', async (_, kinds, filter) => {
+    it.each<[string, [PlatformAlertFilterParam, string][], Record<string, string>]>([
+        [
+            'a new type replaces the chosen one',
+            [
+                ['source_kind', 'logs'],
+                ['source_kind', 'metrics'],
+            ],
+            { source_kind: 'metrics' },
+        ],
+        [
+            'choosing the chosen type again clears it',
+            [
+                ['source_kind', 'metrics'],
+                ['source_kind', 'metrics'],
+            ],
+            {},
+        ],
+        [
+            'a state and a type both apply',
+            [
+                ['status', 'firing'],
+                ['source_kind', 'logs'],
+            ],
+            { status: 'firing', source_kind: 'logs' },
+        ],
+    ])('lists from the first page when %s', async (_, toggles, filter) => {
         logic.actions.setPage(2)
         await expectLogic(logic).toFinishAllListeners()
 
-        for (const kind of kinds) {
-            logic.actions.toggleFilterValue('source_kind', kind)
+        for (const [param, value] of toggles) {
+            logic.actions.toggleFilterValue(param, value)
         }
         await expectLogic(logic).toFinishAllListeners()
 
@@ -246,13 +269,15 @@ describe('platformAlertsLogic', () => {
         teamLogic.actions.loadCurrentTeamSuccess(teamLogic.values.currentTeam)
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(logic.values.filters).toEqual({ source_kind: ['metrics'] })
+        expect(logic.values.filters).toEqual({ source_kind: ['metrics'], status: [] })
         expect(mockList).toHaveBeenLastCalledWith(
             expect.any(String),
             expect.objectContaining({ source_kind: 'metrics' })
         )
         // The facets mock has no metrics alerts, so the chosen type keeps a row only to be cleared from.
-        expect(logic.values.railFacets[0].options).toEqual([{ value: 'metrics', label: 'Metrics', count: 0 }])
+        expect(logic.values.railFacets.find(({ param }) => param === 'source_kind')?.options).toEqual([
+            { value: 'metrics', label: 'Metrics', count: 0 },
+        ])
     })
 
     it('disables the alert and shows it in the reloaded list', async () => {
