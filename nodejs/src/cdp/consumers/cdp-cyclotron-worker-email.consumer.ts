@@ -88,12 +88,17 @@ export class CdpCyclotronWorkerEmail extends CdpCyclotronWorkerHogFlow {
         )
         const hogFlows = withFiles.length ? await this.workflowsWithHeartbeat(invocations, withFiles) : {}
         withFiles.forEach((invocation) => this.workflowAtAdmission.set(invocation, hogFlows[invocation.functionId]))
+        const deactivatedTeams = this.organizationAdmission.deactivatedTeams(
+            withFiles.map((invocation) => invocation.teamId),
+            'hog_flow_dispatch'
+        )
         for (const invocation of invocations) {
             const files = filesOf(invocation)
             if (
                 files === null ||
                 exceedsLargestSend(declaredFileBytes(files)) ||
                 invocation.cancelRequestedAt ||
+                deactivatedTeams.has(invocation.teamId) ||
                 hogFlows[invocation.functionId]?.status !== 'active' ||
                 !sendStepAhead(invocation, hogFlows[invocation.functionId])
             ) {

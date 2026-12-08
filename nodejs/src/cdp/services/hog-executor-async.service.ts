@@ -1,5 +1,3 @@
-import { DateTime } from 'luxon'
-
 import { instrumented } from '~/common/tracing/tracing-utils'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
@@ -106,28 +104,12 @@ export class HogExecutorAsyncService {
         private organizationAdmission?: OrganizationAdmission
     ) {}
 
-    private canceledIfDeactivated(
-        invocation: CyclotronJobInvocationHogFunction
-    ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
-        if (!this.organizationAdmission?.cancels(invocation.teamId, 'hog_function_dispatch')) {
-            return
-        }
-        const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation, {}, { finished: true })
-        result.canceled = true
-        result.logs.push({
-            level: 'info',
-            timestamp: DateTime.now(),
-            message: 'Run canceled: the organization is deactivated',
-        })
-        return result
-    }
-
     @instrumented('hog-executor.executeWithAsyncFunctions')
     async executeWithAsyncFunctions(
         invocation: CyclotronJobInvocationHogFunction,
         options?: HogExecutorExecuteAsyncOptions
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
-        const canceled = this.canceledIfDeactivated(invocation)
+        const canceled = this.organizationAdmission?.canceledRun(invocation)
         if (canceled) {
             return canceled
         }
@@ -271,7 +253,7 @@ export class HogExecutorAsyncService {
         // run at most one async step per execute() call already, so a no-op budget is safe there.
         consumeInlineAsyncBudget: () => void = () => {}
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
-        const canceled = this.canceledIfDeactivated(invocation)
+        const canceled = this.organizationAdmission?.canceledRun(invocation)
         if (canceled) {
             return canceled
         }

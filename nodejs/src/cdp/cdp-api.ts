@@ -73,6 +73,7 @@ import {
 } from './services/monitoring/hog-watcher.service'
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
+import { OrganizationAdmission } from './services/organization-admission'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
@@ -231,6 +232,7 @@ export class CdpApi {
     private liquidValidateJwt: ScopedServiceJwt
     private resumeBatchJwt: ScopedServiceJwt
     private transactionalEmail: TransactionalEmailRouter
+    private organizationAdmission: OrganizationAdmission
 
     constructor(
         private config: PluginsServerConfig,
@@ -253,6 +255,7 @@ export class CdpApi {
         this.hogWatcherMirror = services.hogWatcherMirror
         this.invocationResultsService = services.invocationResultsService
         this.workflowsActivationReporter = services.workflowsActivationReporter
+        this.organizationAdmission = services.organizationAdmission
 
         // API-only services. The hog-transformer's monitoring service reuses the same
         // resolved outputs registry as the core CDP services — no separate construction.
@@ -336,6 +339,7 @@ export class CdpApi {
     async start(): Promise<void> {
         // CdpSourceWebhooksConsumer.start() calls startAsProducer on both queues
         await this.cdpSourceWebhooksConsumer.start()
+        await this.organizationAdmission.start()
 
         // Rerun endpoints don't run the work — they just enqueue a wrapper
         // job onto the cyclotron-v2 'rerun' queue. A dedicated consumer
@@ -361,6 +365,7 @@ export class CdpApi {
             this.rerunJobManager?.disconnect() ?? Promise.resolve(),
             this.cdpUsageReporter.shutdown(),
             this.invocationResultsService.stop(),
+            this.organizationAdmission.stop(),
         ])
     }
 

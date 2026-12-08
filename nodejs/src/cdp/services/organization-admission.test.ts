@@ -262,6 +262,31 @@ describe('OrganizationAdmission', () => {
             expect(deactivated(teams)).toEqual(teams.map((team) => team.id))
         })
 
+        it('refreshes only on its timer, never from a check', async () => {
+            let clock = 0
+            jest.spyOn(performance, 'now').mockImplementation(() => clock)
+            const team = await teamWithOrganization(false)
+            await admission.start()
+            const query = jest.spyOn(admission as any, 'query')
+
+            clock = SNAPSHOT_MAX_AGE_MS - 1
+            const checked = deactivated([team])
+
+            expect(checked).toEqual([team.id])
+            expect(query).not.toHaveBeenCalled()
+        })
+
+        it('runs no shadow lookup', async () => {
+            const team = await teamWithOrganization(false)
+            await admission.start()
+            const query = jest.spyOn(admission as any, 'query')
+
+            admission.count([team], (item) => item.id, STAGE)
+            await admission.settled()
+
+            expect(query).not.toHaveBeenCalled()
+        })
+
         it('fails open and counts every check before the first snapshot loads', async () => {
             const team = await teamWithOrganization(false)
             jest.spyOn(admission as any, 'query').mockRejectedValue(new Error('primary unavailable'))

@@ -1,3 +1,4 @@
+import { DateTime } from 'luxon'
 import { QueryResult, QueryResultRow, escapeLiteral } from 'pg'
 import { Counter } from 'prom-client'
 
@@ -6,6 +7,9 @@ import { LazyLoader } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { isValidTeamId } from '~/common/utils/team-manager'
 import { Team } from '~/types'
+
+import { CyclotronJobInvocationHogFunction, CyclotronJobInvocationResult } from '../types'
+import { createInvocationResult } from '../utils/invocation-utils'
 
 export type DeactivatedOrganizationsMode = 'off' | 'shadow' | 'enforce'
 
@@ -40,6 +44,7 @@ const MIN_LOOKUP_TIMEOUT_MS = 100
 const MAX_LOOKUP_TIMEOUT_MS = 60_000
 export const SNAPSHOT_MAX_AGE_MS = 5_000
 export const SNAPSHOT_REFRESH_MS = 2_000
+export const DEACTIVATED_RUN_CANCELED = 'Run canceled: the organization is deactivated'
 
 export function parseLookupTimeoutMs(value: string): number {
     if (!/^\d+$/.test(value.trim())) {
@@ -120,6 +125,18 @@ export class OrganizationAdmission {
         return this.skips(this.deactivatedTeams([teamId], stage).has(teamId), stage)
     }
 
+    public canceledRun(
+        invocation: CyclotronJobInvocationHogFunction
+    ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
+        if (!this.cancels(invocation.teamId, 'hog_function_dispatch')) {
+            return
+        }
+        const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation, {}, { finished: true })
+        result.canceled = true
+        result.logs.push({ level: 'info', timestamp: DateTime.now(), message: DEACTIVATED_RUN_CANCELED })
+        return result
+    }
+
     private skips(deactivated: boolean, stage: AdmissionStage): boolean {
         if (this.mode !== 'enforce' || !deactivated) {
             return false
@@ -144,9 +161,6 @@ export class OrganizationAdmission {
         }
         const snapshot = this.snapshot
         const age = snapshot ? performance.now() - snapshot.takenAt : Infinity
-        if (age >= SNAPSHOT_REFRESH_MS) {
-            void this.refreshSnapshot()
-        }
         if (!snapshot || age > SNAPSHOT_MAX_AGE_MS) {
             deactivatedOrganizationCountSkipped.inc({ stage }, validTeamIds.length)
             return new Set()
@@ -155,7 +169,7 @@ export class OrganizationAdmission {
     }
 
     public count<T>(items: T[], teamIdOf: (item: T) => number, stage: AdmissionStage): void {
-        if (this.mode === 'off') {
+        if (this.mode !== 'shadow') {
             return
         }
         const teamIds = items.map(teamIdOf).filter(isValidTeamId)

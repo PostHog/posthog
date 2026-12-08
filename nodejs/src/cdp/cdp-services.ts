@@ -819,8 +819,8 @@ export function createCdpCoreServices(
         outputs
     )
 
-    const nativeDestinationExecutorService = new NativeDestinationExecutorService(config)
-    const segmentDestinationExecutorService = new SegmentDestinationExecutorService(config)
+    const nativeDestinationExecutorService = new NativeDestinationExecutorService(config, organizationAdmission)
+    const segmentDestinationExecutorService = new SegmentDestinationExecutorService(config, organizationAdmission)
 
     return {
         redis,

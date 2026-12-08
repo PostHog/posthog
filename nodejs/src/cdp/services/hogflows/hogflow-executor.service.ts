@@ -34,7 +34,7 @@ import { HogExecutorExecuteAsyncOptions } from '../hog-executor-async.service'
 import { EmailStatusService } from '../messaging/email-status.service'
 import { EmailValidationService } from '../messaging/email-validation.service'
 import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
-import { OrganizationAdmission } from '../organization-admission'
+import { DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from '../organization-admission'
 import { CdpUsageReporterService } from '../usage/cdp-usage-reporter.service'
 import { ABTestAssignmentService } from './ab-test-assignment.service'
 import { ABTestHandler } from './actions/ab_test'
@@ -352,12 +352,9 @@ export class HogFlowExecutorService {
     async execute(
         invocation: CyclotronJobInvocationHogFlow
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
-        if (this.organizationAdmission?.cancels(invocation.teamId, 'hog_flow_dispatch')) {
-            return createCanceledInvocationResult(
-                invocation,
-                'Run canceled: the organization is deactivated',
-                invocation.hogFlow
-            ) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+        const canceled = this.canceledIfDeactivated(invocation)
+        if (canceled) {
+            return canceled
         }
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> | null = null
         const metrics: MinimalAppMetric[] = []
@@ -759,6 +756,19 @@ export class HogFlowExecutorService {
         return earlyExitResult
     }
 
+    private canceledIfDeactivated(
+        invocation: CyclotronJobInvocationHogFlow
+    ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> | undefined {
+        if (!this.organizationAdmission?.cancels(invocation.teamId, 'hog_flow_dispatch')) {
+            return
+        }
+        return createCanceledInvocationResult(
+            invocation,
+            DEACTIVATED_RUN_CANCELED,
+            invocation.hogFlow
+        ) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+    }
+
     public async executeCurrentAction(
         invocation: CyclotronJobInvocationHogFlow,
         options?: {
@@ -766,6 +776,11 @@ export class HogFlowExecutorService {
             emailSentEarlierInDequeue?: boolean
         }
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
+        const canceled = this.canceledIfDeactivated(invocation)
+        if (canceled) {
+            canceled.skipped = true
+            return canceled
+        }
         // queuePriority is carried over explicitly: createInvocationResult resets it to
         // 0, and the email routing downstream stashes the entry priority as the value to
         // restore when a job leaves the email queue — a reset here would stash 0 for any

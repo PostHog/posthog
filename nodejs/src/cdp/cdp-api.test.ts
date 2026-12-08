@@ -1,17 +1,22 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
+import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 
+import { Server } from 'http'
 import { randomUUID } from 'node:crypto'
 import supertest from 'supertest'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
-import { HOG_EXAMPLES, HOG_FILTERS_EXAMPLES } from '~/cdp/_tests/examples'
+import { HOG_EXAMPLES, HOG_FILTERS_EXAMPLES, HOG_INPUTS_EXAMPLES } from '~/cdp/_tests/examples'
+import { insertHogFunction } from '~/cdp/_tests/fixtures'
 import { insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
 import { CdpApi } from '~/cdp/cdp-api'
 import { CdpConsumerBaseDeps } from '~/cdp/consumers/cdp-base.consumer'
+import { DEACTIVATED_RUN_CANCELED } from '~/cdp/services/organization-admission'
 import { HogFunctionInvocationGlobals } from '~/cdp/types'
 import { setupExpressApp } from '~/common/api/router'
 import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture, insertRow } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
@@ -278,5 +283,107 @@ describe('CdpApi.stop()', () => {
             server.close()
             await usageIngestion.stop()
         }
+    })
+})
+
+describe('CdpApi in enforce mode', () => {
+    let hub: Hub
+    let team: Team
+    let api: CdpApi
+    let server: Server
+    const app = setupExpressApp()
+
+    const globals: Partial<HogFunctionInvocationGlobals> = {
+        groups: {},
+        person: { id: '123', name: 'Jane Doe', url: 'https://example.com/person/123', properties: {} },
+        event: {
+            uuid: 'b3a1fe86-b10c-43cc-acaf-d208977608d0',
+            event: '$pageview',
+            elements_chain: '',
+            distinct_id: '123',
+            timestamp: '2021-09-28T14:00:00Z',
+            url: 'https://example.com/events/b3a1fe86-b10c-43cc-acaf-d208977608d0/2021-09-28T14:00:00Z',
+            properties: {},
+        },
+    }
+
+    beforeAll(async () => {
+        hub = await createHub({ SITE_URL: 'http://localhost:8000', CDP_FREQUENCY_CAP_VALKEY_HOST: '' })
+        api = new CdpApi({ ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce' }, createCdpConsumerDeps(hub), {
+            hogQueue: createMockJobQueue(),
+            hogflowQueue: createMockJobQueue(),
+        })
+        app.use('/', api.router())
+        server = app.listen(0, () => {})
+        team = (await createTestTeamFixture(hub.postgres)).team
+        await hub.postgres.query(
+            PostgresUse.COMMON_WRITE,
+            'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+            [team.organization_id],
+            'deactivateOrganization'
+        )
+        await api.start()
+    })
+
+    afterAll(async () => {
+        await api.stop()
+        server.close()
+        await closeHub(hub)
+    })
+
+    beforeEach(() => {
+        mockFetch.mockClear()
+    })
+
+    it.each(['template-webhook', 'native-webhook', 'segment-actions-amplitude'])(
+        'cancels the test run of a %s destination',
+        async (template_id) => {
+            const hogFunction = await insertHogFunction(hub.postgres, team.id, {
+                ...HOG_EXAMPLES.simple_fetch,
+                ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                ...HOG_FILTERS_EXAMPLES.no_filters,
+                template_id,
+            })
+            api['hogFunctionManager']['onHogFunctionsReloaded'](team.id, [hogFunction.id])
+
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/hog_functions/${hogFunction.id}/invocations`)
+                .send({ globals, mock_async_functions: false })
+
+            expect(res.status).toBe(200)
+            expect(res.body.logs.map((log: any) => log.message)).toEqual([DEACTIVATED_RUN_CANCELED])
+            expect(mockFetch).not.toHaveBeenCalled()
+        }
+    )
+
+    it('skips the step test of a workflow', async () => {
+        const res = await supertest(app)
+            .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
+            .send({
+                globals,
+                mock_async_functions: false,
+                current_action_id: 'delay_node',
+                configuration: {
+                    name: 'Workflow',
+                    actions: [
+                        {
+                            id: 'trigger_node',
+                            name: 'Trigger',
+                            type: 'trigger',
+                            config: { type: 'event', filters: {} },
+                        },
+                        { id: 'delay_node', name: 'Delay', type: 'delay', config: { delay_duration: '1h' } },
+                        { id: 'exit_node', name: 'Exit', type: 'exit', config: {} },
+                    ],
+                    edges: [
+                        { from: 'trigger_node', to: 'delay_node', type: 'continue' },
+                        { from: 'delay_node', to: 'exit_node', type: 'continue' },
+                    ],
+                },
+            })
+
+        expect(res.status).toBe(200)
+        expect([res.body.status, res.body.nextActionId]).toEqual(['skipped', null])
+        expect(res.body.logs.map((log: any) => log.message)).toContain(DEACTIVATED_RUN_CANCELED)
     })
 })

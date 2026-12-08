@@ -803,7 +803,29 @@ describe('CdpCyclotronWorker', () => {
         })
 
         it('cancels each invocation of a deactivated organization in enforce mode before it runs, and runs the rest of its batch', async () => {
+            const destinationOf = (template_id: string): Promise<HogFunctionType> =>
+                insertHogFunction(
+                    hub.postgres,
+                    team.id,
+                    createHogFunction({
+                        ...HOG_EXAMPLES.simple_fetch,
+                        ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                        ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                        template_id,
+                    })
+                )
+            const nativeFn = await destinationOf('native-webhook')
+            const segmentFn = await destinationOf('segment-actions-amplitude')
+            mockFetch.mockResolvedValueOnce({
+                status: 500,
+                json: () => Promise.resolve({}),
+                text: () => Promise.resolve(JSON.stringify({})),
+                headers: {},
+                dump: () => Promise.resolve(),
+            } as any)
+            const [firstStep] = await workerIn('off').processInvocations([createExampleInvocation(fn, globals)])
             await setOrganizationActive(false)
+            mockFetch.mockClear()
             const activeTeam = (await createTestTeamFixture(hub.postgres)).team
             const activeFn = await insertHogFunction(
                 hub.postgres,
@@ -818,13 +840,7 @@ describe('CdpCyclotronWorker', () => {
                 const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
                 return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
             }
-            const skipped = [
-                queuedFor(fn),
-                {
-                    ...queuedFor(fn),
-                    queueParameters: { type: 'fetch', url: 'https://example.com/resumed', method: 'POST' },
-                },
-            ] as CyclotronJobInvocationHogFunction[]
+            const skipped = [queuedFor(fn), firstStep.invocation, queuedFor(nativeFn), queuedFor(segmentFn)]
             const active = queuedFor(activeFn)
             const countBefore = await deactivatedWorkCount()
 
@@ -837,8 +853,10 @@ describe('CdpCyclotronWorker', () => {
                 ...skipped.map((x) => [x.id, true, true]),
                 [active.id, true, false],
             ])
+            expect(firstStep.finished).toBe(false)
+            expect(firstStep.invocation.queueParameters?.type).toEqual('fetch')
             expect(mockFetch).toHaveBeenCalledTimes(1)
-            expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(4)
         })
 
         it.each(['on', 'enforcing', ''])('refuses to start in mode "%s"', (mode) => {

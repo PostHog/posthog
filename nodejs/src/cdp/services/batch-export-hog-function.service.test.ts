@@ -298,7 +298,7 @@ describe('BatchExportHogFunctionService', () => {
                 [team.organization_id],
                 'setOrganizationActive'
             )
-            await enforcingApi['hogExecutorAsync']['organizationAdmission']!.refreshSnapshot()
+            await enforcingApi.start()
 
             const res = await supertest(enforcingApp).post(invocationUrl()).send({ clickhouse_event: clickhouseEvent })
 

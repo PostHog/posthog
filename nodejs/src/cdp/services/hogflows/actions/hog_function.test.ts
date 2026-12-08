@@ -17,6 +17,7 @@ import { workflowStepDispatchKeyFromInvocation } from '~/cdp/utils/workflow-step
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { UsageIngestionClient, UsageRecordInput } from '~/common/usage-ingestion/client'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 import { FakeSes } from '~/tests/helpers/fake-ses'
@@ -37,6 +38,7 @@ import { EmailService } from '../../messaging/email.service'
 import { EmailTrackingCodeSigner } from '../../messaging/helpers/tracking-code'
 import { RecipientPreferencesService } from '../../messaging/recipient-preferences.service'
 import { RecipientTokensService } from '../../messaging/recipient-tokens.service'
+import { OrganizationAdmission } from '../../organization-admission'
 import { CdpUsageReporterService } from '../../usage/cdp-usage-reporter.service'
 import { HogFlowFunctionsService } from '../hogflow-functions.service'
 import { TRANSACTIONAL_EMAIL_EVENT } from '../hogflow-sensitivity'
@@ -259,6 +261,29 @@ describe('HogFunctionHandler', () => {
         expect(handlerResult.nextAction?.id).toBe('exit')
         expect(invocationResult.logs).toHaveLength(1)
         expect(invocationResult.logs[0].message).toContain('[Action:function] Function completed')
+    })
+
+    it('ends the run as canceled, without advancing or billing, when its function step was canceled', async () => {
+        const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+        mockHogFunctionExecutor['organizationAdmission'] = admission
+        await hub.postgres.query(
+            PostgresUse.COMMON_WRITE,
+            'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+            [team.organization_id],
+            'setOrganizationActive'
+        )
+        await admission.refreshSnapshot()
+        const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+            queue: 'hog',
+            queuePriority: 0,
+        })
+
+        const handlerResult = await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
+
+        expect(handlerResult).toEqual({})
+        expect([invocationResult.finished, invocationResult.canceled]).toEqual([true, true])
+        expect(invocationResult.metrics.map((x) => x.metric_name)).not.toContain('billable_invocation')
+        expect(mockFetch).not.toHaveBeenCalled()
     })
 
     describe('with groups', () => {

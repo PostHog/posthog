@@ -299,6 +299,12 @@ export class HogFunctionHandler implements ActionHandler {
             })
         })
 
+        if (functionResult.canceled) {
+            result.finished = true
+            result.canceled = true
+            return {}
+        }
+
         // Collect captured PostHog events and metrics from the function execution
         result.capturedPostHogEvents = [...result.capturedPostHogEvents, ...functionResult.capturedPostHogEvents]
         // Collect warehouse webhook payloads
