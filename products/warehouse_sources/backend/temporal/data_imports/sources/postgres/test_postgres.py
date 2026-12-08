@@ -3,7 +3,7 @@ import errno
 import socket
 import threading
 from collections.abc import Generator, Iterable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -125,7 +125,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.p
     _check_keyset_page_plan,
     _connect_to_postgres,
     _connect_with_dropped_retry,
-    _declares_primary_key,
     _fetch_rows_for,
     _full_table_timeout_error,
     _get_estimated_row_count_for_partitioned_table,
@@ -150,6 +149,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.p
     _next_recovery_conflict_chunk_size,
     _normalize_function_names,
     _open_connection,
+    _parent_primary_key,
     _pk_uniqueness_probe_timeout_error,
     _raise_if_setup_connection_broken,
     _recovery_conflict_abort_error,
@@ -4796,6 +4796,9 @@ class TestChunkedRereadAfterRecoveryConflict:
     """
 
     _CONFLICT = "canceling statement due to conflict with recovery"
+    _PARTITION = ChildPartition(
+        oid=1, schema="public", name="companies_2026", partbound="FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')"
+    )
     _ROWS: list[tuple[int, ...]] = [(1,), (2,), (3,), (4,), (5,), (6,)]
     # An xmin read projects the cursor ahead of the row. One bulk load gives every row the same
     # cursor, and the trailing row sits below the window a resumed page still has to apply.
@@ -4931,6 +4934,7 @@ class TestChunkedRereadAfterRecoveryConflict:
         is_duckdb: bool = False,
         child_partitions: list[ChildPartition] | None = None,
         partition_strategy: PartitionStrategy | None = None,
+        parent_primary_key: list[str] | None = None,
         text_ids: list[str] | None = None,
         worker_deaths: int = 0,
     ) -> list[int | str]:
@@ -4973,6 +4977,7 @@ class TestChunkedRereadAfterRecoveryConflict:
             patch(f"{module}._has_duplicate_primary_keys", return_value=has_duplicate_pks),
             patch(f"{module}._is_partitioned_table", return_value=child_partitions is not None),
             patch(f"{module}.list_child_partitions", return_value=child_partitions or []),
+            patch(f"{module}._parent_primary_key", return_value=parent_primary_key),
             patch(f"{module}.get_partition_strategy", return_value=partition_strategy),
             patch(
                 f"{module}._get_table_chunk_size",
@@ -5166,19 +5171,32 @@ class TestChunkedRereadAfterRecoveryConflict:
         # The table is fully read, so the next scheduled sync starts at the top, not mid-table.
         manager.clear_state.assert_called_once()
 
-    def test_a_seeking_run_reports_that_it_can_resume(self):
+    @pytest.mark.parametrize(
+        "child_partitions,parent_primary_key,seeks",
+        [
+            (None, None, True),
+            ([_PARTITION], ["id"], True),
+            ([_PARTITION], None, False),
+        ],
+        ids=["plain_table", "partitioned_parent_with_declared_key", "partitioned_parent_with_children_only_key"],
+    )
+    def test_a_seeking_run_reports_that_it_can_resume(self, child_partitions, parent_primary_key, seeks):
         manager = MagicMock()
         manager.can_resume.return_value = False
 
-        self._read_ids(
-            should_use_incremental_field=False,
-            rows_before_conflict=0,
-            primary_keys=["id"],
-            activity_attempt=2,
-            resumable_source_manager=manager,
-        )
+        # The fake replica cancels a server cursor at once, so a run that does not seek ends there.
+        with nullcontext() if seeks else pytest.raises(Exception, match="no key that can resume"):
+            self._read_ids(
+                should_use_incremental_field=False,
+                rows_before_conflict=0,
+                primary_keys=["id"],
+                activity_attempt=2,
+                resumable_source_manager=manager,
+                child_partitions=child_partitions,
+                parent_primary_key=parent_primary_key,
+            )
 
-        assert self.last_response.supports_resume is True
+        assert self.last_response.supports_resume is seeks
 
     @pytest.mark.parametrize(
         "kwargs,reason",
@@ -9170,7 +9188,6 @@ class TestGetPrimaryKeys:
             result = _get_primary_keys(cast(Any, dj_cursor), "public", "test_partitioned_parent_pk", logger)
             assert result is not None
             assert result == ["id", "created_at"]
-            assert _declares_primary_key(cast(Any, dj_cursor), "public", "test_partitioned_parent_pk") is True
 
     @pytest.mark.django_db
     def test_returns_primary_keys_for_partitioned_parent_when_only_children_have_pk(self):
@@ -9207,7 +9224,6 @@ class TestGetPrimaryKeys:
             result = _get_primary_keys(cast(Any, dj_cursor), "public", "test_partitioned_parent_no_pk", logger)
             assert result is not None
             assert result == ["order_id"]
-            assert _declares_primary_key(cast(Any, dj_cursor), "public", "test_partitioned_parent_no_pk") is False
 
     @pytest.mark.django_db
     def test_returns_none_for_partitioned_parent_with_inconsistent_child_pks(self):
@@ -9242,6 +9258,53 @@ class TestGetPrimaryKeys:
 
             result = _get_primary_keys(cast(Any, dj_cursor), "public", "test_partitioned_inconsistent_pk", logger)
             assert result is None
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        "key_clause,ddl,expected",
+        [
+            ("PRIMARY KEY (id, created_at)", [], ["id", "created_at"]),
+            ("PRIMARY KEY (id, created_at) INCLUDE (note)", [], ["id", "created_at"]),
+            # `ALTER TABLE ONLY` leaves the parent key invalid until each child index is attached.
+            ("", ["ALTER TABLE ONLY {t} ADD PRIMARY KEY (created_at, id)"], None),
+            (
+                "",
+                [
+                    "ALTER TABLE ONLY {t} ADD PRIMARY KEY (created_at, id)",
+                    "ALTER TABLE ONLY {t}_2026 ADD CONSTRAINT {t}_2026_pkey PRIMARY KEY (created_at, id)",
+                    "ALTER INDEX {t}_pkey ATTACH PARTITION {t}_2026_pkey",
+                ],
+                ["created_at", "id"],
+            ),
+            ("", ["ALTER TABLE ONLY {t}_2026 ADD PRIMARY KEY (id)"], None),
+        ],
+        ids=[
+            "declared",
+            "include_column_left_out",
+            "staged_parent_key_not_yet_valid",
+            "staged_parent_key_once_attached",
+            "children_only",
+        ],
+    )
+    def test_parent_primary_key_counts_only_a_valid_key_the_parent_declares(self, key_clause, ddl, expected):
+        table = "test_parent_primary_key"
+        with django_connection.cursor() as dj_cursor:
+            dj_cursor.execute(f"""
+                CREATE TABLE {table} (
+                    id INTEGER NOT NULL,
+                    created_at DATE NOT NULL,
+                    note TEXT{"," if key_clause else ""}
+                    {key_clause}
+                ) PARTITION BY RANGE (created_at)
+            """)
+            dj_cursor.execute(f"""
+                CREATE TABLE {table}_2026 PARTITION OF {table}
+                FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')
+            """)
+            for statement in ddl:
+                dj_cursor.execute(statement.format(t=table))
+
+            assert _parent_primary_key(cast(Any, dj_cursor), "public", table) == expected
 
     @parameterized.expand(
         [

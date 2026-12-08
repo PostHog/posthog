@@ -23,7 +23,7 @@ def _resolve(
     primary_keys: list[str],
     *,
     is_partitioned: bool = False,
-    parent_declares_primary_key: bool = False,
+    parent_primary_key: list[str] | None = None,
 ) -> Any:
     table = Table(
         name="orders",
@@ -36,7 +36,7 @@ def _resolve(
         used_id_pk_fallback=False,
         has_duplicate_primary_keys=False,
         is_partitioned=is_partitioned,
-        parent_declares_primary_key=parent_declares_primary_key,
+        parent_primary_key=parent_primary_key,
         should_use_incremental_field=False,
         is_xmin=False,
         is_duckdb=False,
@@ -62,23 +62,30 @@ def test_uuid_key_can_checkpoint_and_text_key_cannot(columns, primary_keys, chec
 
 
 @pytest.mark.parametrize(
-    "is_partitioned,parent_declares_primary_key,columns,reason",
+    "is_partitioned,primary_keys,parent_primary_key,seek_columns",
     [
-        (True, True, ["id", "created_at"], None),
-        (True, False, None, "partitioned_parent"),
-        (False, False, ["id", "created_at"], None),
+        (True, ["id", "created_at"], ["id", "created_at"], ["id", "created_at"]),
+        # The key came from the children only, so it is unique only within each child.
+        (True, ["id", "created_at"], None, None),
+        # `_get_primary_keys` reads INCLUDE columns too, and `note` is no part of the enforced key.
+        (True, ["id", "created_at", "note"], ["id", "created_at"], None),
+        # The parent key changed between the two catalog reads.
+        (True, ["id"], ["id", "created_at"], None),
+        (False, ["id", "created_at"], None, ["id", "created_at"]),
     ],
+    ids=["declared_parent_key", "children_only_key", "include_column", "key_changed_between_reads", "plain_table"],
 )
-def test_partitioned_parent_seeks_only_on_a_key_it_declares(
-    is_partitioned, parent_declares_primary_key, columns, reason
+def test_partitioned_parent_seeks_only_on_the_key_it_declares(
+    is_partitioned, primary_keys, parent_primary_key, seek_columns
 ):
     keyset = _resolve(
-        [("id", "uuid"), ("created_at", "timestamp with time zone")],
-        ["id", "created_at"],
+        [("id", "uuid"), ("created_at", "timestamp with time zone"), ("note", "integer")],
+        primary_keys,
         is_partitioned=is_partitioned,
-        parent_declares_primary_key=parent_declares_primary_key,
+        parent_primary_key=parent_primary_key,
     )
-    assert (keyset.columns, keyset.reason) == (columns, reason)
+    assert keyset.columns == seek_columns
+    assert (keyset.reason == "partitioned_parent") is (seek_columns is None)
 
 
 def test_uuid_key_returns_from_the_checkpoint_as_text():
