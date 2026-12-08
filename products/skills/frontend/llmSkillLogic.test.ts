@@ -121,7 +121,9 @@ describe('llmSkillLogic', () => {
 
         it('opens the review modal on requestPublish and sends the version description on publish', async () => {
             const scout = { id: 'scout-1', skill_name: 'my-test-skill', display_name: 'Checkout errors' }
-            mockPublishHandover.mockResolvedValue({ scouts: [scout] })
+            mockPublishHandover.mockImplementation(async (_, params) => ({
+                scouts: params.skill_name === 'my-test-skill' ? [scout] : [],
+            }))
             mockResolve.mockResolvedValue(resolveResponse(mockSkill))
             mockPartialUpdate.mockResolvedValue({
                 ...mockSkill,
@@ -144,7 +146,6 @@ describe('llmSkillLogic', () => {
             expect(mockPartialUpdate).not.toHaveBeenCalled()
             // The review names the scouts this publish hands to the user before they confirm it.
             await expectLogic(logic).toDispatchActions(['loadScoutHandoverSuccess'])
-            expect(mockPublishHandover).toHaveBeenCalledWith(expect.anything(), { skill_name: 'my-test-skill' })
             expect(logic.values.scoutHandover).toEqual([scout])
 
             logic.actions.setVersionDescription('Added a troubleshooting section')

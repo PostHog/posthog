@@ -102,6 +102,21 @@ function diffFiles(baseline: SkillFormFileValues[], current: SkillFormFileValues
     return { added, removed, changed }
 }
 
+function ScoutHandoverNotice(): JSX.Element | null {
+    const { scoutHandover } = useValues(llmSkillLogic)
+    if (scoutHandover.length === 0) {
+        return null
+    }
+    const [first] = scoutHandover
+    return (
+        <LemonBanner type="warning">
+            {scoutHandover.length === 1
+                ? `Publishing makes the scout "${first.display_name || first.skill_name}" run as you. It keeps its current write access, report actions and custom image.`
+                : `Publishing makes ${scoutHandover.length} scouts run as you. They keep their current write access, report actions and custom image.`}
+        </LemonBanner>
+    )
+}
+
 export function SkillPublishReviewModal(): JSX.Element | null {
     const {
         isPublishReviewOpen,
@@ -111,7 +126,6 @@ export function SkillPublishReviewModal(): JSX.Element | null {
         nextVersion,
         isSkillFormSubmitting,
         versionDescription,
-        scoutHandover,
     } = useValues(llmSkillLogic)
     const { closePublishReview, submitSkillForm, setVersionDescription } = useActions(llmSkillLogic)
 
@@ -156,13 +170,7 @@ export function SkillPublishReviewModal(): JSX.Element | null {
             }
         >
             <div className="space-y-3">
-                {scoutHandover.length > 0 ? (
-                    <LemonBanner type="warning">
-                        {scoutHandover.length === 1
-                            ? `Publishing makes the scout "${scoutHandover[0].display_name || scoutHandover[0].skill_name}" run as you. It keeps its current write access, report actions and custom image.`
-                            : `Publishing makes ${scoutHandover.length} scouts run as you. They keep their current write access, report actions and custom image.`}
-                    </LemonBanner>
-                ) : null}
+                <ScoutHandoverNotice />
                 <div className="overflow-hidden rounded border" data-attr="llma-skill-publish-review-diff">
                     <Suspense
                         fallback={
