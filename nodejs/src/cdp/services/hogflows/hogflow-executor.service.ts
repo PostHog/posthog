@@ -95,6 +95,7 @@ const PER_SEND_METADATA_KEYS = [
     'ownershipCheckRetries',
     'teamBudgetClaimed',
     'workflowRateClaimed',
+    'delivery',
 ] as const
 
 const SEND_WITH_FILES_METADATA_KEYS = ['attachmentDueAt', 'attachmentDeferrals'] as const

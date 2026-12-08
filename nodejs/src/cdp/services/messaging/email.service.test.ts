@@ -75,7 +75,6 @@ import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitor
 import { MAX_PENDING_EMAIL_REPORTS, WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
 import { RateLimiterService } from '../rate-limiter/rate-limiter.service'
 import { AttachmentStore } from './attachment-store'
-import { MAX_DELIVERY_RETRIES } from './delivery-fence'
 import { selectEmailSenderIntegrationId } from './email-sender-selection'
 import { EmailStatus, EmailStatusService } from './email-status.service'
 import { EmailSuppressionService, emailSuppressionConfigFromEnv } from './email-suppression.service'
@@ -95,6 +94,7 @@ import { InFlightRegistry } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
 import { MessageDelivery } from './message-delivery'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
+import { deliveryKeyOf } from './message-id'
 import { RecipientTokensService } from './recipient-tokens.service'
 
 async function metricValue(name: string, labels: Record<string, string | number>, metricName = name): Promise<number> {
@@ -1991,12 +1991,12 @@ describe('EmailService', () => {
                 )
 
             const rowOf = async (
-                messageId: string
+                sent: CyclotronJobInvocationHogFunction
             ): Promise<{ state: string; attempt_token: string; provider_message_id: string | null } | undefined> =>
                 (
                     await cyclotron.query(
                         'SELECT state, attempt_token, provider_message_id FROM cyclotron_email_deliveries WHERE message_id = $1',
-                        [messageId]
+                        [deliveryKeyOf(sent)]
                     )
                 ).rows[0]
 
@@ -2009,7 +2009,7 @@ describe('EmailService', () => {
                     `INSERT INTO cyclotron_email_deliveries
                      (message_id, team_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at, provider_message_id)
                      VALUES ($1, $2, $3, $4, 1, NOW(), ${deadline}, NOW() + interval '1 day', $5)`,
-                    [invocation.id, team.id, randomUUID(), state, providerMessageId]
+                    [deliveryKeyOf(invocation), team.id, randomUUID(), state, providerMessageId]
                 )
 
             const fenceCount = (mode: string, result: string): Promise<number> =>
@@ -2021,7 +2021,7 @@ describe('EmailService', () => {
                 const first = await sender.executeSendEmail(invocation)
                 const retry = await sender.executeSendEmail(invocation)
 
-                const row = await rowOf(invocation.id)
+                const row = await rowOf(invocation)
                 expect({
                     first: [first.finished, first.error],
                     retry: [retry.finished, retry.error, retry.metrics.map((metric) => metric.metric_name)],
@@ -2033,7 +2033,49 @@ describe('EmailService', () => {
                     sent: 1,
                     row: 'sent',
                 })
-                expect(ses.sent[0].tags).toMatchObject({ ph_msg: invocation.id, ph_tok: row!.attempt_token })
+                expect(ses.sent[0].tags).toMatchObject({
+                    ph_msg: invocation.id,
+                    ph_dlv: deliveryKeyOf(invocation),
+                    ph_tok: row!.attempt_token,
+                })
+            })
+
+            it.each<[string, (sent: CyclotronJobInvocationHogFunction) => void, FakeSesFault | null, number]>([
+                [
+                    'the next email step of a transactional run',
+                    (sent) => {
+                        sent.state.actionId = 'email-2'
+                        sent.state.actionStepCount = 2
+                    },
+                    null,
+                    2,
+                ],
+                [
+                    'a rerun of an email that SES refused',
+                    (sent) => {
+                        sent.state.rerunAttempts = 1
+                    },
+                    { status: 400, type: 'MessageRejected', message: 'Rejected' },
+                    1,
+                ],
+            ])('sends %s', async (_, nextSend, firstFault, accepted) => {
+                invocation.state.globals.event.event = TRANSACTIONAL_EMAIL_EVENT
+                invocation.state.actionId = 'email-1'
+                invocation.state.actionStepCount = 1
+                if (firstFault) {
+                    ses.failOnce(firstFault)
+                }
+                const sender = recording('enforce')
+
+                await sender.executeSendEmail(invocation)
+                nextSend(invocation)
+                const next = await sender.executeSendEmail(invocation)
+
+                expect({ finished: next.finished, error: next.error, accepted: ses.sent.length }).toEqual({
+                    finished: true,
+                    error: undefined,
+                    accepted,
+                })
             })
 
             it('fails without a resend when an earlier attempt may have sent the email', async () => {
@@ -2050,19 +2092,30 @@ describe('EmailService', () => {
                 })
             })
 
-            it('carries a throttled attempt to its retry, which sends the email', async () => {
+            it('carries a throttled attempt it could not record to its retry, which sends the email', async () => {
                 ses.failOnce({ status: 429, type: 'TooManyRequestsException', message: 'Too many requests' })
                 const sender = recording('enforce')
+                await cyclotron.query(`CREATE FUNCTION refuse_settle() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'settle refused by the test'; END $$`)
+                await cyclotron.query(`CREATE TRIGGER refuse_settle BEFORE UPDATE ON cyclotron_email_deliveries
+                    FOR EACH ROW WHEN (NEW.state = 'not_sent') EXECUTE FUNCTION refuse_settle()`)
 
-                const throttled = await sender.executeSendEmail(invocation)
+                let throttled: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
+                try {
+                    throttled = await sender.executeSendEmail(invocation)
+                } finally {
+                    await cyclotron.query('DROP TRIGGER refuse_settle ON cyclotron_email_deliveries')
+                    await cyclotron.query('DROP FUNCTION refuse_settle()')
+                }
+                const unsettled = (await rowOf(invocation))?.state
                 const retry = await sender.executeSendEmail(throttled.invocation)
 
                 expect({
                     throttled: throttled.finished,
                     retry: [retry.finished, retry.error],
                     sent: ses.sent.length,
-                    row: (await rowOf(invocation.id))?.state,
-                }).toEqual({ throttled: false, retry: [true, undefined], sent: 1, row: 'sent' })
+                    rows: [unsettled, (await rowOf(invocation))?.state],
+                }).toEqual({ throttled: false, retry: [true, undefined], sent: 1, rows: ['attempt_started', 'sent'] })
             })
 
             it('waits for another attempt that still runs, without a send', async () => {
@@ -2094,7 +2147,7 @@ describe('EmailService', () => {
                 expect({ finished: result.finished, error: result.error, runs, sent: ses.sent.length }).toEqual({
                     finished: true,
                     error: 'Another attempt of this email is still running, and it ran out of retries, so it was not sent',
-                    runs: MAX_DELIVERY_RETRIES + 1,
+                    runs: 11,
                     sent: 0,
                 })
             })
@@ -2106,11 +2159,21 @@ describe('EmailService', () => {
                 ses.failOnce(sesFailure)
                 const unfenced = await createService().executeSendEmail(invocation)
                 ses.failOnce(sesFailure)
+                const record = deliveryOn()
                 const reconciling: Pick<MessageDelivery, 'deliverOnce'> = {
-                    deliverOnce: async (_attempt, call) => {
-                        await call(AbortSignal.timeout(10_000), randomUUID())
-                        return { kind: 'attempted', outcome: { kind: 'accepted', messageId: 'ses-from-a-notice' } }
-                    },
+                    deliverOnce: (attempt, call) =>
+                        record.deliverOnce(attempt, async (deadline, attemptToken) => {
+                            const sent = await call(deadline, attemptToken)
+                            await record.reconcileSesNotice({
+                                messageId: attempt.messageId,
+                                attemptToken,
+                                teamId: attempt.teamId,
+                                providerMessageId: 'ses-from-a-notice',
+                                mailTimestamp: new Date(),
+                                eventType: 'Send',
+                            })
+                            return sent
+                        }),
                 }
 
                 const shadowed = await createService(
@@ -2121,6 +2184,7 @@ describe('EmailService', () => {
 
                 expect([shadowed.finished, shadowed.error]).toEqual([unfenced.finished, unfenced.error])
                 expect(shadowed.error).toBeDefined()
+                expect((await rowOf(invocation))?.provider_message_id).toBe('ses-from-a-notice')
             })
 
             it.each<[string, () => Promise<unknown>, string]>([
@@ -2147,7 +2211,7 @@ describe('EmailService', () => {
             it('sends an editor test send without a record', async () => {
                 const result = await recording('enforce').executeSendEmail(invocation, true)
 
-                expect({ error: result.error, sent: ses.sent.length, row: await rowOf(invocation.id) }).toEqual({
+                expect({ error: result.error, sent: ses.sent.length, row: await rowOf(invocation) }).toEqual({
                     error: undefined,
                     sent: 1,
                     row: undefined,

@@ -2125,12 +2125,12 @@ describe('EmailTrackingService', () => {
                 const service = consumer['emailTrackingService']
                 const record = service.recordQueuedSesNotification.bind(service)
                 let failed = false
-                jest.spyOn(service, 'recordQueuedSesNotification').mockImplementation((envelope) => {
+                jest.spyOn(service, 'recordQueuedSesNotification').mockImplementation((envelope, reconcileDeadline) => {
                     if (envelope.MessageId === failingId && !failed) {
                         failed = true
                         return Promise.reject(new Error('datastore down'))
                     }
-                    return record(envelope)
+                    return record(envelope, reconcileDeadline)
                 })
                 const batch = queuedSesNotifications()
 
@@ -2891,7 +2891,7 @@ describe('EmailTrackingService', () => {
                 sesMessageId = 'ses-message-1',
                 code = 'signed',
                 isTest = false,
-                reconcileDeadline,
+                reconcileDeadline = AbortSignal.timeout(10_000),
             }: Notification
         ): Promise<unknown> => {
             const invocation = { functionId: new UUIDT().toString(), id: new UUIDT().toString(), teamId: team.id }
@@ -2924,7 +2924,8 @@ describe('EmailTrackingService', () => {
 
         type Ids = { messageId: string; attemptToken: string }
         const tagged = ({ messageId, attemptToken }: Ids): Record<string, string[]> => ({
-            ph_msg: [messageId],
+            ph_msg: [new UUIDT().toString()],
+            ph_dlv: [messageId],
             ph_tok: [attemptToken],
         })
 
@@ -2957,7 +2958,7 @@ describe('EmailTrackingService', () => {
             ),
             [
                 'a Send without an attempt token',
-                ({ messageId }) => ({ eventType: 'Send', tags: { ph_msg: [messageId] } }),
+                ({ messageId }) => ({ eventType: 'Send', tags: { ph_dlv: [messageId] } }),
                 TOPIC,
             ],
             [
@@ -2974,8 +2975,8 @@ describe('EmailTrackingService', () => {
                 TOPIC,
             ],
             [
-                'a Send with a message id that is not a UUID',
-                (ids) => ({ eventType: 'Send', tags: { ...tagged(ids), ph_msg: ['not-a-uuid'] } }),
+                'a Send with a delivery key that is not a UUID',
+                (ids) => ({ eventType: 'Send', tags: { ...tagged(ids), ph_dlv: ['not-a-uuid'] } }),
                 TOPIC,
             ],
             [
@@ -3032,7 +3033,7 @@ describe('EmailTrackingService', () => {
 
             const recording = await record(tracking, {
                 eventType: 'Bounce',
-                tags: { ph_msg: [new UUIDT().toString()], ph_tok: [new UUIDT().toString()] },
+                tags: { ph_dlv: [new UUIDT().toString()], ph_tok: [new UUIDT().toString()] },
             })
 
             expect(recording).toMatchObject({ outcome: 'recorded' })

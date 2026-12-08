@@ -659,7 +659,7 @@ export class EmailTrackingService {
     // The signature was verified on the request that queued this envelope.
     public async recordQueuedSesNotification(
         envelope: SnsEnvelope,
-        reconcileDeadline: AbortSignal = AbortSignal.timeout(DELIVERY_RECONCILE_BUDGET_MS)
+        reconcileDeadline: AbortSignal
     ): Promise<SesRecordingOutcome> {
         const recording = await this.recordSesNotification(envelope, reconcileDeadline)
         if (recording.outcome === 'recorded') {

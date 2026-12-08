@@ -4,6 +4,7 @@ import { SesEventRecord } from './ses-events'
 
 export const SES_MESSAGE_ID_TAG = 'ph_msg'
 export const SES_ATTEMPT_TOKEN_TAG = 'ph_tok'
+export const SES_DELIVERY_KEY_TAG = 'ph_dlv'
 
 type AcceptanceRecord = Extract<SesEventRecord, { eventType: 'Send' | 'Delivery' | 'Bounce' }>
 
@@ -43,7 +44,7 @@ export const parseSesDeliveryNotice = (rec: SesEventRecord, signedTeamId: string
     if (!isProviderAcceptance(rec)) {
         return null
     }
-    const messageId = uuidTag(rec.mail.tags, SES_MESSAGE_ID_TAG)
+    const messageId = uuidTag(rec.mail.tags, SES_DELIVERY_KEY_TAG)
     const attemptToken = uuidTag(rec.mail.tags, SES_ATTEMPT_TOKEN_TAG)
     const teamId = teamIdOf(signedTeamId)
     const providerMessageId = rec.mail.messageId.trim()

@@ -5,7 +5,7 @@ import type { ValueMatcher } from '~/types'
 
 import { CyclotronJobInvocationHogFunction } from '../../types'
 import { DeliveryCarry, DeliveryResult, MessageDelivery } from './message-delivery'
-import { messageIdOf } from './message-id'
+import { deliveryKeyOf } from './message-id'
 import { SesSendOutcome } from './ses-transport'
 
 export type DeliveryFenceMode = 'off' | 'shadow' | 'enforce'
@@ -26,7 +26,7 @@ const TEAM_ID = /^[1-9][0-9]*$/
 
 const deliveryFenceTotal = new Counter({
     name: 'cdp_email_delivery_fence_total',
-    help: 'Email sends that went through the delivery record, by mode (shadow or enforce) and result. In shadow mode every result other than attempted_* is a send that enforce mode would have held back or stopped, and error is a record failure that shadow mode sent past.',
+    help: 'Email sends that went through the delivery record, by mode (shadow or enforce) and result. In shadow mode every result other than attempted_* and skipped_files is a send that enforce mode would have held back or stopped. claim_failed is a record failure, error is a send that threw, and skipped_files is a shadow send with files that skipped the record so it keeps its whole attachment deadline.',
     labelNames: ['mode', 'result'],
 })
 
@@ -146,11 +146,15 @@ export class DeliveryFence {
     async send(
         invocation: CyclotronJobInvocationHogFunction,
         storedProgress: unknown,
-        isTest: boolean,
+        { isTest, withFiles }: { isTest: boolean; withFiles: boolean },
         call: FencedProviderCall
     ): Promise<FencedSend> {
         const mode = this.modeFor(invocation.teamId, isTest)
         if (mode === 'off' || !this.delivery) {
+            return { kind: 'outcome', outcome: await call(null, null) }
+        }
+        if (mode === 'shadow' && withFiles) {
+            deliveryFenceTotal.inc({ mode, result: 'skipped_files' })
             return { kind: 'outcome', outcome: await call(null, null) }
         }
         return mode === 'shadow'
@@ -163,7 +167,7 @@ export class DeliveryFence {
         invocation: CyclotronJobInvocationHogFunction,
         call: FencedProviderCall
     ): Promise<FencedSend> {
-        const messageId = messageIdOf(invocation)
+        const messageId = deliveryKeyOf(invocation)
         let called = false
         let sent: SesSendOutcome | undefined
         let result: DeliveryResult
@@ -199,7 +203,7 @@ export class DeliveryFence {
         storedProgress: unknown,
         call: FencedProviderCall
     ): Promise<FencedSend> {
-        const messageId = messageIdOf(invocation)
+        const messageId = deliveryKeyOf(invocation)
         const progress = progressFor(storedProgress, messageId)
         const result = await delivery.deliverOnce(
             {
@@ -280,7 +284,7 @@ function logResult(
         teamId: invocation.teamId,
         workflowId: invocation.functionId,
         actionId: invocation.state?.actionId,
-        messageId,
+        deliveryKey: messageId,
         ...(error === undefined ? {} : { error: String(error) }),
     })
 }

@@ -55,7 +55,7 @@ import { plainTextFromHtml } from './helpers/email-text'
 import { makeUnlayerColumnsFluid } from './helpers/fluid-columns'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
 import { SES_EMAIL_STATUS_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
-import { SES_ATTEMPT_TOKEN_TAG, SES_MESSAGE_ID_TAG } from './helpers/ses-delivery-notice'
+import { SES_ATTEMPT_TOKEN_TAG, SES_DELIVERY_KEY_TAG, SES_MESSAGE_ID_TAG } from './helpers/ses-delivery-notice'
 import {
     parseAddressList as parseMailboxList,
     quoteMailbox,
@@ -84,7 +84,7 @@ import {
 import { MessageAssetsService } from './message-assets.service'
 import { MessageDelivery } from './message-delivery'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
-import { messageIdOf } from './message-id'
+import { deliveryKeyOf, messageIdOf } from './message-id'
 import {
     PreferencesTokenSource,
     RecipientTokensService,
@@ -1968,7 +1968,11 @@ export class EmailService {
             const email = attemptToken
                 ? {
                       ...sendEmailParams,
-                      EmailTags: [...emailTags, { Name: SES_ATTEMPT_TOKEN_TAG, Value: attemptToken }],
+                      EmailTags: [
+                          ...emailTags,
+                          { Name: SES_DELIVERY_KEY_TAG, Value: deliveryKeyOf(result.invocation) },
+                          { Name: SES_ATTEMPT_TOKEN_TAG, Value: attemptToken },
+                      ],
                   }
                 : sendEmailParams
             if (deadline) {
@@ -1983,21 +1987,22 @@ export class EmailService {
         const fenced = await this.deliveryFence.send(
             result.invocation,
             storedDelivery,
-            isTest,
-            (attemptToken, fenceDeadline) => {
+            { isTest, withFiles: files.length > 0 },
+            async (attemptToken, fenceDeadline) => {
                 const send = sendFor(attemptToken, fenceDeadline)
                 mode = sesClientMode(send)
-                return sesTransport.send(send)
+                const sent = await sesTransport.send(send)
+                if (!isTest && (sent.kind === 'accepted' || sent.kind === 'unknown')) {
+                    const { CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}
+                    void this.chargeSesCopies(CcAddresses.length + BccAddresses.length)
+                }
+                return sent
             }
         )
         if (fenced.kind === 'already_sent') {
             return fenced.providerMessageId ?? undefined
         }
         const { outcome } = fenced
-        if (!isTest && (outcome.kind === 'accepted' || outcome.kind === 'unknown')) {
-            const { CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}
-            void this.chargeSesCopies(CcAddresses.length + BccAddresses.length)
-        }
         let messageId: string
         try {
             messageId = messageIdOrSendError(outcome, from.email)

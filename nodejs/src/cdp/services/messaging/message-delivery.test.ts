@@ -1175,6 +1175,50 @@ describe('MessageDelivery', () => {
             expect(await stateOf(messageId)).toMatchObject({ state: 'unknown' })
         })
 
+        it('skips the follow-up read when the deadline passes while its update waits', async () => {
+            const messageId = await settledWith(UNKNOWN)
+            const notice = await noticeFor(messageId, { providerMessageId: 'ses-2' })
+            const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1_000 })
+            tappedPools.push(pool)
+            const patient = delivery({
+                pool,
+                attemptTimeoutMs: 1_000,
+                statementTimeoutMs: 5_000,
+                observerMarginMs: 10_000,
+            })
+            const deadline = new AbortController()
+            const before = await countsByLabel()
+            const holder = await db.connect()
+            let call: Promise<void> = Promise.resolve()
+            try {
+                await holder.query('BEGIN')
+                await holder.query(
+                    `UPDATE cyclotron_email_deliveries SET state = 'sent', provider_message_id = 'ses-1'
+                      WHERE message_id = $1`,
+                    [messageId]
+                )
+                call = patient.reconcileSesNotice(notice, deadline.signal)
+                const holderPid = await pidOf(holder)
+                for (let tries = 0; tries < 2_000; tries++) {
+                    const { rows } = await db.query<{ waiting: number }>(
+                        'SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))',
+                        [holderPid]
+                    )
+                    if (rows[0].waiting > 0) {
+                        break
+                    }
+                }
+                deadline.abort()
+                await holder.query('COMMIT')
+            } finally {
+                holder.release(true)
+                await Promise.allSettled([call])
+            }
+
+            await call
+            expect(await outcomesSince(before)).toEqual(['skipped Send'])
+        })
+
         it('answers a repeated notice as a duplicate and leaves the row as the first notice left it', async () => {
             const messageId = await settledWith(UNKNOWN)
             const notice = await noticeFor(messageId)

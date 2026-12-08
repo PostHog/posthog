@@ -44,7 +44,7 @@ export type SweepCursor = { expiresAt: string; messageId: string }
 
 export type SweepResult = { purged: number; resolved: number; next: SweepCursor | null }
 
-type NoticeOutcome = 'reconciled' | 'duplicate' | 'conflict' | 'unexpected_state' | 'ignored'
+type NoticeOutcome = 'reconciled' | 'duplicate' | 'conflict' | 'unexpected_state' | 'ignored' | 'skipped'
 
 type DeliveryState = 'attempt_started' | 'sent' | 'not_sent' | 'failed' | 'unknown'
 
@@ -383,7 +383,7 @@ export class MessageDelivery {
         }
         let outcome: NoticeOutcome
         try {
-            outcome = await this.reconcile(notice)
+            outcome = await this.reconcile(notice, deadline)
         } catch (error) {
             deliveryNoticesCounter.inc({ outcome: 'error', event_type: notice.eventType })
             throw error
@@ -391,11 +391,14 @@ export class MessageDelivery {
         deliveryNoticesCounter.inc({ outcome, event_type: notice.eventType })
     }
 
-    private async reconcile(notice: SesDeliveryNotice): Promise<NoticeOutcome> {
+    private async reconcile(notice: SesDeliveryNotice, deadline?: AbortSignal): Promise<NoticeOutcome> {
         const match = [notice.messageId, notice.teamId, notice.attemptToken, notice.mailTimestamp.toISOString()]
         const updated = await this.statement(this.statementSlots, RECONCILE_SQL, [...match, notice.providerMessageId])
         if (updated.rowCount === 1) {
             return 'reconciled'
+        }
+        if (deadline?.aborted) {
+            return 'skipped'
         }
         const { rows } = await this.statement<NoticeRow>(this.statementSlots, NOTICE_ROW_SQL, match)
         const outcome = outcomeOfNoticeRow(rows[0], notice.providerMessageId)
