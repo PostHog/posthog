@@ -155,6 +155,15 @@ class TestNotionClient(SimpleTestCase):
         assert self.notion_client.page_markdown("page-1") == "Hello"
         assert len(responses.calls) == 2
 
+    @parameterized.expand([("redirect_not_followed", 304), ("outside_http_range", 600)])
+    @responses.activate
+    def test_status_outside_2xx_is_not_read_as_a_result(self, _name: str, status: int) -> None:
+        url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
+        responses.add(responses.GET, url, status=status, json={"object": "error"})
+
+        with self.assertRaises(notion.NotionError):
+            self.notion_client.page_markdown("page-1")
+
     @parameterized.expand(
         [
             (401, notion.INVALID_TOKEN_MESSAGE),

@@ -402,7 +402,9 @@ class NotionClient:
                 raise NotionAuthError(MISSING_CAPABILITIES_MESSAGE)
             if response.status_code in (400, 404):
                 raise NotionNotFoundError("Notion could not read this content.")
-            if not response.ok:
+            # requests counts any status under 400 as ok, including one outside HTTP's range. Only a
+            # 2xx carries a Notion result, and reading another as one could empty a listing.
+            if not 200 <= response.status_code < 300:
                 raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
             return self._read_json(response)
 
