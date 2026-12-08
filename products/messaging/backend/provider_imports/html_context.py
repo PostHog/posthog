@@ -32,6 +32,7 @@ _RAW_ELEMENTS = frozenset(
 _HTML_SPACE = frozenset("\t\n\f\r ")
 # Long enough to hold the longest closing tag or comment end that a search could split.
 _SEARCH_OVERLAP = 16
+_COMMENT_END = re.compile(r"--!?>")
 
 
 class HtmlContext:
@@ -50,6 +51,8 @@ class HtmlContext:
         self._after_foreign = False
         # A `<` at the end of what was fed, with what follows it so far. The next text decides whether it opens a tag.
         self.partial = ""
+        # Nothing of the comment is read yet, so a `>` or `->` here closes it the way a browser reads `<!-->`.
+        self._comment_opened = False
 
     def snapshot(self) -> "Place":
         """Where the text is now, so two branches of a condition can be compared. Outside a tag the last tag's name
@@ -76,6 +79,7 @@ class HtmlContext:
         self.state, self.attribute, self.tag_name = place.state, place.attribute, place.tag_name
         self.closing, self.raw_element, self.partial = place.closing, place.raw_element, place.partial
         self.text, self.position = place.unread, 0
+        self._comment_opened = False
 
     def feed(self, chunk: str) -> None:
         if self.position > _SEARCH_OVERLAP:
@@ -119,13 +123,30 @@ class HtmlContext:
                     break
                 self.position = found + 2
                 self.state, self.tag_name, self.closing = "tag_name", "", True
-            elif state in ("comment", "bogus"):
-                end = "-->" if state == "comment" else ">"
-                found = text.find(end, i)
+            elif state == "comment":
+                if self._comment_opened:
+                    start = text[i : i + 2]
+                    if start in ("", "-") and i + len(start) >= target:
+                        break
+                    self._comment_opened = False
+                    if start[:1] == ">" or start == "->":
+                        self.position = i + (1 if start[:1] == ">" else 2)
+                        self.state = "text"
+                        continue
+                # A browser also ends a comment at `--!>`. One search finds whichever comes first, so a template full of
+                # comments isn't read again for each one.
+                comment_end = _COMMENT_END.search(text, i)
+                if comment_end is None:
+                    self.position = max(i, target - _SEARCH_OVERLAP)
+                    break
+                self.position = comment_end.end()
+                self.state = "text"
+            elif state == "bogus":
+                found = text.find(">", i)
                 if found < 0:
                     self.position = max(i, target - _SEARCH_OVERLAP)
                     break
-                self.position = found + len(end)
+                self.position = found + 1
                 self.state = "text"
             elif state in ("dq", "sq"):
                 found = text.find('"' if state == "dq" else "'", i, target)
@@ -146,6 +167,7 @@ class HtmlContext:
         if rest.startswith("!--"):
             self.position = at + 3 - len(before)
             self.state = "comment"
+            self._comment_opened = True
         elif rest[:1].isalpha():
             self.state, self.tag_name, self.closing = "tag_name", "", False
         elif rest[:1] == "/" and rest[1:2].isalpha():

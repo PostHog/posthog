@@ -532,6 +532,7 @@ export type ProviderImportRunApiSettings = { [key: string]: string }
  * * `mailgun` - Mailgun
  * * `mailchimp` - Mailchimp
  * * `loops` - Loops
+ * * `brevo` - Brevo
  */
 export type ImportProviderKeyEnumApi = (typeof ImportProviderKeyEnumApi)[keyof typeof ImportProviderKeyEnumApi]
 
@@ -543,6 +544,7 @@ export const ImportProviderKeyEnumApi = {
     Mailgun: 'mailgun',
     Mailchimp: 'mailchimp',
     Loops: 'loops',
+    Brevo: 'brevo',
 } as const
 
 /**
@@ -674,7 +676,8 @@ export interface ProviderImportRunApi {
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
-     * * `loops` - Loops */
+     * * `loops` - Loops
+     * * `brevo` - Brevo */
     provider: ImportProviderKeyEnumApi
     /** `queued` until the first step starts, `running`, then `completed` when every step completed or `failed` when any step failed.
      *
@@ -715,7 +718,8 @@ export interface StartProviderImportApi {
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
-     * * `loops` - Loops */
+     * * `loops` - Loops
+     * * `brevo` - Brevo */
     provider: ImportProviderKeyEnumApi
     /**
      * Keys of the steps to run, from the `providers` endpoint. They run in the provider's order, whatever order you send.
@@ -724,7 +728,7 @@ export interface StartProviderImportApi {
      */
     steps: string[]
     /**
-     * The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time.
+     * The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time. Only someone signed in to PostHog or a personal API key can send a key. OAuth and other delegated tokens, such as an agent or MCP client uses, get a 400 and can only reuse a stored Customer.io key.
      * @maxLength 512
      */
     api_key?: string
@@ -746,10 +750,11 @@ export interface CheckDomainSetupApi {
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
-     * * `loops` - Loops */
+     * * `loops` - Loops
+     * * `brevo` - Brevo */
     provider: ImportProviderKeyEnumApi
     /**
-     * The provider's API key, the same one you'd start the import with. It isn't stored.
+     * The provider's API key, the same one you'd start the import with. It isn't stored. Only a request from someone signed in to PostHog can send a key.
      * @maxLength 512
      */
     api_key: string
@@ -817,7 +822,8 @@ export interface ImportProviderOptionApi {
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
      * * `mailchimp` - Mailchimp
-     * * `loops` - Loops */
+     * * `loops` - Loops
+     * * `brevo` - Brevo */
     key: ImportProviderKeyEnumApi
     /** Display name of the provider. */
     label: string
