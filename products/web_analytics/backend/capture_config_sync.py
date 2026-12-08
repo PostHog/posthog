@@ -30,7 +30,12 @@ def detect_default_list_change(
 
 @receiver(post_save, sender=SavedHeatmap)
 def rebuild_sdk_config(sender: type[SavedHeatmap], instance: SavedHeatmap, **kwargs: object) -> None:
-    if instance.__dict__.pop(CHANGED_ATTR, False):
-        from posthog.tasks.remote_config import update_team_remote_config
+    if not instance.__dict__.pop(CHANGED_ATTR, False):
+        return
 
+    from posthog.tasks.remote_config import update_team_remote_config
+
+    from products.web_analytics.backend.capture_settings import uses_saved_heatmap_default
+
+    if uses_saved_heatmap_default(instance.team):
         transaction.on_commit(partial(update_team_remote_config.delay, instance.team_id))

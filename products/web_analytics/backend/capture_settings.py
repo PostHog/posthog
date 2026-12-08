@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from django.db import transaction
-from django.db.models import Min
+from django.db.models import Min, Value
+from django.db.models.functions import Coalesce, NullIf
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
@@ -71,10 +72,11 @@ def saved_heatmap_capture_url(data_url: str | None, url: str) -> str | None:
 def oldest_saved_heatmap_rows(team: "Team") -> Iterator[tuple[str | None, str]]:
     heatmaps = (
         SavedHeatmap.objects.filter(team=team, deleted=False, is_prewarm=False)
-        .values("data_url", "url")
-        .annotate(first_created_at=Min("created_at"))
-        .order_by("first_created_at", "url", "data_url")
-        .values_list("data_url", "url")
+        .annotate(selector=Coalesce(NullIf("data_url", Value("")), "url"))
+        .values("selector")
+        .annotate(first_created_at=Min("created_at"), page_url=Min("url"))
+        .order_by("first_created_at", "selector")
+        .values_list("selector", "page_url")
     )
     for start in count(0, SAVED_HEATMAP_PAGE_SIZE):
         page = list(heatmaps[start : start + SAVED_HEATMAP_PAGE_SIZE])
@@ -90,6 +92,15 @@ def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_UR
 
 def has_saved_capture_settings(team: "Team") -> bool:
     return HeatmapCaptureConfigVersion.objects.for_team(team.pk).exists()
+
+
+def uses_saved_heatmap_default(team: "Team") -> bool:
+    if is_capture_all_urls_entitled(team):
+        return False
+    if not has_saved_capture_settings(team):
+        return True
+    config = TeamHeatmapConfig.objects.filter(team=team).first()
+    return config is None or config.capture_mode != TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST
 
 
 def effective_capture_settings(team: "Team", config: TeamHeatmapConfig | None) -> EffectiveCaptureSettings:
