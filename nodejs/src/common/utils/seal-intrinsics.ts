@@ -1,4 +1,4 @@
-export const SEALED_PROTOTYPES: readonly object[] = [
+const SEALED_PROTOTYPES: readonly object[] = [
     Object.prototype,
     Array.prototype,
     Function.prototype,
@@ -6,25 +6,26 @@ export const SEALED_PROTOTYPES: readonly object[] = [
     Number.prototype,
     Boolean.prototype,
     Promise.prototype,
-    Map.prototype,
-    Set.prototype,
     Error.prototype,
     Symbol.prototype,
 ]
 
-export const LOCKED_PROTOTYPE_METHODS: readonly (readonly [object, readonly PropertyKey[]])[] = [
+const LOCKED_PROTOTYPE_METHODS: readonly (readonly [object, readonly PropertyKey[]])[] = [
     [
         Object.prototype,
         [
+            'hasOwnProperty',
             'isPrototypeOf',
             'propertyIsEnumerable',
+            'toString',
+            'valueOf',
             '__defineGetter__',
             '__defineSetter__',
             '__lookupGetter__',
             '__lookupSetter__',
         ],
     ],
-    [Function.prototype, ['call', 'apply']],
+    [Function.prototype, ['call', 'apply', 'bind']],
     [
         Array.prototype,
         [
@@ -35,7 +36,6 @@ export const LOCKED_PROTOTYPE_METHODS: readonly (readonly [object, readonly Prop
             'findIndex',
             'flat',
             'flatMap',
-            'forEach',
             'includes',
             'indexOf',
             'join',
@@ -54,12 +54,10 @@ export const LOCKED_PROTOTYPE_METHODS: readonly (readonly [object, readonly Prop
             'unshift',
         ],
     ],
-    [Map.prototype, ['clear', 'delete', 'entries', 'forEach', 'get', 'has', 'keys', 'set', 'values']],
-    [Set.prototype, ['add', 'clear', 'delete', 'entries', 'forEach', 'has', 'keys', 'values']],
-    [Promise.prototype, ['catch', 'finally']],
+    [Promise.prototype, ['then', 'catch', 'finally']],
 ]
 
-export const READONLY_DATA_PROTOTYPE_METHODS: readonly (readonly [object, readonly PropertyKey[]])[] = [
+const READONLY_DATA_PROTOTYPE_METHODS: readonly (readonly [object, readonly PropertyKey[]])[] = [
     [
         String.prototype,
         [
@@ -92,7 +90,6 @@ export const READONLY_DATA_PROTOTYPE_METHODS: readonly (readonly [object, readon
     ],
 ]
 
-const HOSTED_CLOUD_DEPLOYMENTS = new Set(['EU', 'US', 'DEV'])
 const { create, defineProperty, getOwnPropertyDescriptor, seal } = Object
 
 function isObjectOrFunction(value: unknown): value is object {
@@ -140,16 +137,8 @@ function createOverrideSafeDescriptor(
     return descriptor
 }
 
-export function shouldSealIntrinsics(env: NodeJS.ProcessEnv = process.env): boolean {
-    const cloudDeployment = env.CLOUD_DEPLOYMENT?.trim().toUpperCase() ?? ''
-    if (HOSTED_CLOUD_DEPLOYMENTS.has(cloudDeployment)) {
-        return true
-    }
-    const nodeEnv = env.NODE_ENV?.toLowerCase() ?? ''
-    if (nodeEnv.startsWith('test') || nodeEnv.startsWith('dev')) {
-        return env.SEAL_INTRINSICS !== 'false'
-    }
-    return true
+function shouldSealIntrinsics(env: NodeJS.ProcessEnv = process.env): boolean {
+    return env.SEAL_INTRINSICS !== 'false'
 }
 
 function lockPrototypeMethods(): void {

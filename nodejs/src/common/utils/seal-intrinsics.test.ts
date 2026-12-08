@@ -8,10 +8,23 @@ import { PluginEvent } from '~/plugin-scaffold'
 import { InternalPerson } from '~/types'
 
 import { parseJSON } from './json-parse'
-import './seal-intrinsics'
 import { cloneObject } from './utils'
 
 const modulePath = path.resolve(__dirname, 'seal-intrinsics.ts')
+
+const ensureSealedInTestProcess = (): void => {
+    const previous = process.env.SEAL_INTRINSICS
+    delete process.env.SEAL_INTRINSICS
+    try {
+        jest.isolateModules(() => {
+            require('./seal-intrinsics')
+        })
+    } finally {
+        if (previous !== undefined) {
+            process.env.SEAL_INTRINSICS = previous
+        }
+    }
+}
 
 const runInFreshProcess = (env: Record<string, string | undefined>, script: string) => {
     const childEnv: Record<string, string> = {}
@@ -33,8 +46,10 @@ const runInFreshProcess = (env: Record<string, string | undefined>, script: stri
 }
 
 describe('seal-intrinsics', () => {
-    it('seals standard built-in prototypes and blocks property addition and critical method overrides in a fresh process', () => {
-        const script = `
+    it('blocks property addition on sealed built-in prototypes', () => {
+        const result = runInFreshProcess(
+            { NODE_ENV: 'production' },
+            `
             await import(${JSON.stringify(modulePath)});
             const prototypes = {
                 Object: Object.prototype,
@@ -44,33 +59,39 @@ describe('seal-intrinsics', () => {
                 Number: Number.prototype,
                 Boolean: Boolean.prototype,
                 Promise: Promise.prototype,
-                Map: Map.prototype,
-                Set: Set.prototype,
                 Error: Error.prototype,
                 Symbol: Symbol.prototype,
             };
-            const unsealed = Object.entries(prototypes)
-                .filter(([, proto]) => !Object.isSealed(proto))
-                .map(([name]) => name);
-            const allowedAdditions = [];
+            const failures = [];
             for (const [name, proto] of Object.entries(prototypes)) {
                 try {
                     proto.addedKey = 'value';
-                    allowedAdditions.push(name);
+                    failures.push(name + ':added');
                 } catch (err) {
                     if (!(err instanceof TypeError)) {
-                        allowedAdditions.push(name + ':non-typeerror');
+                        failures.push(name + ':non-typeerror');
                     }
                 }
             }
+            process.stdout.write(JSON.stringify({ failures }));
+            `
+        )
+        expect(result.status).toBe(0)
+        expect(result.stderr).toBe('')
+        expect(parseJSON(result.stdout)).toEqual({ failures: [] })
+    })
+
+    it('rejects direct and indirect overwrites of locked prototype methods', () => {
+        const result = runInFreshProcess(
+            { NODE_ENV: 'production' },
+            `
+            await import(${JSON.stringify(modulePath)});
             const requiredLocks = [
-                ['Object', Object.prototype, ['isPrototypeOf', 'propertyIsEnumerable', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']],
-                ['Function', Function.prototype, ['call', 'apply']],
-                ['Array', Array.prototype, ['concat', 'filter', 'forEach', 'includes', 'join', 'map', 'pop', 'push', 'reduce', 'slice', 'splice']],
+                ['Object', Object.prototype, ['hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toString', 'valueOf', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']],
+                ['Function', Function.prototype, ['call', 'apply', 'bind']],
+                ['Array', Array.prototype, ['concat', 'filter', 'includes', 'join', 'map', 'pop', 'push', 'reduce', 'slice', 'splice']],
                 ['String', String.prototype, ['includes', 'indexOf', 'match', 'replace', 'replaceAll', 'slice', 'split', 'startsWith', 'toLowerCase', 'trim']],
-                ['Map', Map.prototype, ['clear', 'delete', 'entries', 'forEach', 'get', 'has', 'keys', 'set', 'values']],
-                ['Set', Set.prototype, ['add', 'clear', 'delete', 'entries', 'forEach', 'has', 'keys', 'values']],
-                ['Promise', Promise.prototype, ['catch', 'finally']],
+                ['Promise', Promise.prototype, ['then', 'catch', 'finally']],
             ];
             const unlocked = [];
             for (const [name, proto, keys] of requiredLocks) {
@@ -85,12 +106,57 @@ describe('seal-intrinsics', () => {
                     }
                 }
             }
-            const plain = {};
-            plain.toString = () => 'custom-object';
+            const indirectFailures = [];
+            for (const [label, fn] of [
+                ['dunder-proto', () => { ({}).__proto__.hasOwnProperty = () => true; }],
+                ['defineProperty', () => { Object.defineProperty(Object.prototype, 'isPrototypeOf', { value: 1 }); }],
+                ['delete', () => { delete Object.prototype.isPrototypeOf; }],
+                ['proxy', () => { new Proxy(Object.prototype, {}).toString = () => 'x'; }],
+                ['frozen-instance', () => { Object.freeze({}).isPrototypeOf = 'x'; }],
+                ['primitive-receiver', () => { 'abc'.slice = () => 'x'; }],
+            ]) {
+                try {
+                    fn();
+                    indirectFailures.push(label);
+                } catch (err) {
+                    if (!(err instanceof TypeError)) {
+                        indirectFailures.push(label + ':non-typeerror');
+                    }
+                }
+            }
+            process.stdout.write(JSON.stringify({ unlocked, indirectFailures }));
+            `
+        )
+        expect(result.status).toBe(0)
+        expect(result.stderr).toBe('')
+        expect(parseJSON(result.stdout)).toEqual({ unlocked: [], indirectFailures: [] })
+    })
+
+    it('preserves own-property overrides on instances without affecting built-in prototypes', () => {
+        const result = runInFreshProcess(
+            { NODE_ENV: 'production' },
+            `
+            await import(${JSON.stringify(modulePath)});
+            const plain = Object.assign({}, {
+                hasOwnProperty: 'custom-has',
+                isPrototypeOf: 'custom-proto',
+                propertyIsEnumerable: 'custom-enum',
+                toString: () => 'custom-object',
+                valueOf: () => 42,
+                __defineGetter__: 'v1',
+                __defineSetter__: 'v2',
+                __lookupGetter__: 'v3',
+                __lookupSetter__: 'v4',
+            });
             const err = new Error('sample');
             err.toString = () => 'custom-error';
-            const list = [1, 2];
-            list.toString = () => 'custom-array';
+            const list = Object.assign([1, 2], { map: 1, toString: () => 'custom-array' });
+            function requestFn() {}
+            requestFn.call = 'custom-call';
+            requestFn.bind = () => 'custom-bind';
+            const promise = Promise.resolve(1);
+            promise.then = () => 'custom-then';
+            promise.catch = () => 'custom-catch';
             function SubRegExp(pattern, flags) {
                 return Reflect.construct(RegExp, [pattern, flags], SubRegExp);
             }
@@ -98,188 +164,154 @@ describe('seal-intrinsics', () => {
             SubRegExp.prototype.exec = function customExec(input) {
                 return RegExp.prototype.exec.call(this, input);
             };
-            function requestFn() {}
-            requestFn.bind = () => 'custom-bind';
-            const subMatch = new SubRegExp('(?<word>hi)').exec('hi')?.groups?.word;
-            const instanceOverrides = {};
-            const plainWithLocked = Object.assign({}, {
-                isPrototypeOf: 'v1',
-                propertyIsEnumerable: 'v2',
-                __defineGetter__: 'v3',
-                __defineSetter__: 'v4',
-                __lookupGetter__: 'v5',
-                __lookupSetter__: 'v6',
-            });
-            instanceOverrides.plain = plainWithLocked.isPrototypeOf === 'v1' && plainWithLocked.__lookupSetter__ === 'v6';
-            const arrayWithLocked = Object.assign([1, 2], { map: 1 });
-            instanceOverrides.array = arrayWithLocked.map === 1 && [1, 2].map((x) => x * 2).join(',') === '2,4';
-            const fnWithLocked = function sample() {};
-            fnWithLocked.call = 'custom-call';
-            instanceOverrides.fn = fnWithLocked.call === 'custom-call' && typeof Function.prototype.call === 'function';
-            const mapWithLocked = new Map([['a', 1]]);
-            mapWithLocked.get = () => 99;
-            instanceOverrides.map = mapWithLocked.get('a') === 99 && new Map([['a', 1]]).get('a') === 1;
-            const setWithLocked = new Set(['a']);
-            setWithLocked.has = () => false;
-            instanceOverrides.set = setWithLocked.has('a') === false && new Set(['a']).has('a') === true;
-            const regexWithLocked = /a/;
-            regexWithLocked.test = () => false;
-            instanceOverrides.regex = regexWithLocked.test('a') === false && /a/.test('a') === true;
-            const promiseWithLocked = Promise.resolve(1);
-            promiseWithLocked.catch = () => 'custom-catch';
-            instanceOverrides.promise = promiseWithLocked.catch() === 'custom-catch' && typeof Promise.prototype.catch === 'function';
-            const blockedIndirect = [];
-            for (const [label, fn] of [
-                ['dunder-proto', () => { ({}).__proto__.isPrototypeOf = () => true; }],
-                ['defineProperty', () => { Object.defineProperty(Object.prototype, 'isPrototypeOf', { value: 1 }); }],
-                ['delete', () => { delete Object.prototype.isPrototypeOf; }],
-                ['proxy', () => { new Proxy(Object.prototype, {}).isPrototypeOf = () => true; }],
-                ['frozen-instance', () => { Object.freeze({}).isPrototypeOf = 'x'; }],
-                ['primitive-receiver', () => { 'abc'.slice = () => 'x'; }],
-            ]) {
-                try {
-                    fn();
-                    blockedIndirect.push(label + ':allowed');
-                } catch (err) {
-                    if (!(err instanceof TypeError)) {
-                        blockedIndirect.push(label + ':non-typeerror');
-                    }
-                }
-            }
+            process.stdout.write(JSON.stringify({
+                plainStr: String(plain),
+                plainVal: Number(plain),
+                plainHas: plain.hasOwnProperty,
+                plainLookup: plain.__lookupSetter__,
+                errStr: String(err),
+                listStr: String(list),
+                listMap: list.map,
+                otherMap: [1, 2].map((x) => x * 2).join(','),
+                fnCall: requestFn.call,
+                fnBind: requestFn.bind(),
+                promiseThen: promise.then(),
+                promiseCatch: promise.catch(),
+                subMatch: new SubRegExp('(?<word>hi)').exec('hi')?.groups?.word,
+            }));
+            `
+        )
+        expect(result.status).toBe(0)
+        expect(result.stderr).toBe('')
+        expect(parseJSON(result.stdout)).toEqual({
+            plainStr: 'custom-object',
+            plainVal: 42,
+            plainHas: 'custom-has',
+            plainLookup: 'v4',
+            errStr: 'custom-error',
+            listStr: 'custom-array',
+            listMap: 1,
+            otherMap: '2,4',
+            fnCall: 'custom-call',
+            fnBind: 'custom-bind',
+            promiseThen: 'custom-then',
+            promiseCatch: 'custom-catch',
+            subMatch: 'hi',
+        })
+    })
+
+    it('keeps get-intrinsic, @google-cloud/storage, and ent working after sealing', () => {
+        const result = runInFreshProcess(
+            { NODE_ENV: 'production' },
+            `
+            await import(${JSON.stringify(modulePath)});
             const { createRequire } = await import('module');
             const req = createRequire(${JSON.stringify(modulePath)});
             const storageModule = req('@google-cloud/storage');
             const entModule = req(req.resolve('ent', { paths: [req.resolve('@google-cloud/storage')] }));
-            const intrinsicCompat = {
-                regExpUnsealed: !Object.isSealed(RegExp.prototype),
-                stringIsDataDescriptor: 'value' in Object.getOwnPropertyDescriptor(String.prototype, 'replace'),
-                getterHasOriginalValue: Object.getOwnPropertyDescriptor(Array.prototype, 'map').get.originalValue === Array.prototype.map,
-                gcsLoaded: typeof storageModule.Storage === 'function',
-                entDecoded: entModule.decode('a&amp;b') === 'a&b',
-            };
+            const getIntrinsic = req('get-intrinsic');
+            const arrayMap = getIntrinsic('%Array.prototype.map%');
+            const fnCall = getIntrinsic('%Function.prototype.call%');
+            const objHasOwn = getIntrinsic('%Object.prototype.hasOwnProperty%');
             process.stdout.write(JSON.stringify({
-                unsealed,
-                allowedAdditions,
-                unlocked,
-                compat: [String(plain), String(err), String(list), subMatch, requestFn.bind()],
-                instanceOverrides,
-                intrinsicCompat,
-                blockedIndirect,
+                gcsLoaded: typeof storageModule.Storage === 'function',
+                entDecoded: entModule.decode('a&amp;b'),
+                mapped: fnCall.call(arrayMap, [1, 2, 3], (x) => x + 1),
+                hasOwn: fnCall.call(objHasOwn, { a: 1 }, 'a'),
             }));
-        `
-        const result = runInFreshProcess({ NODE_ENV: 'production' }, script)
+            `
+        )
         expect(result.status).toBe(0)
         expect(result.stderr).toBe('')
         expect(parseJSON(result.stdout)).toEqual({
-            unsealed: [],
-            allowedAdditions: [],
-            unlocked: [],
-            compat: ['custom-object', 'custom-error', 'custom-array', 'hi', 'custom-bind'],
-            instanceOverrides: {
-                plain: true,
-                array: true,
-                fn: true,
-                map: true,
-                set: true,
-                regex: true,
-                promise: true,
-            },
-            intrinsicCompat: {
-                regExpUnsealed: true,
-                stringIsDataDescriptor: true,
-                getterHasOriginalValue: true,
-                gcsLoaded: true,
-                entDecoded: true,
-            },
-            blockedIndirect: [],
+            gcsLoaded: true,
+            entDecoded: 'a&b',
+            mapped: [2, 3, 4],
+            hasOwn: true,
         })
     })
 
-    it('allows person and group property updates whose keys match locked Object.prototype methods', () => {
-        expect(Object.isSealed(Object.prototype)).toBe(true)
+    describe('ingestion property updates with locked Object.prototype keys', () => {
         const lockedObjectKeys = [
+            'hasOwnProperty',
             'isPrototypeOf',
             'propertyIsEnumerable',
+            'toString',
+            'valueOf',
             '__defineGetter__',
             '__defineSetter__',
             '__lookupGetter__',
             '__lookupSetter__',
         ]
-        const incoming = Object.fromEntries(lockedObjectKeys.map((key) => [key, `value-${key}`]))
-        const event: PluginEvent = {
-            distinct_id: 'user-1',
-            ip: null,
-            site_url: 'https://example.com',
-            team_id: 1,
-            now: '2026-12-08T12:00:00.000Z',
-            event: 'custom_event',
-            uuid: '00000000-0000-0000-0000-000000000001',
-            properties: {
-                $set: incoming,
-            },
-        }
-        const ops = extractEventOps(event)
-        const person: InternalPerson = {
-            id: '1',
-            team_id: 1,
-            uuid: '00000000-0000-0000-0000-000000000002',
-            properties: {},
-            is_user_id: 0,
-            is_identified: false,
-            created_at: DateTime.fromISO('2026-12-08T11:00:00.000Z', { zone: 'utc' }),
-            version: 0,
-            last_seen_at: null,
-        }
 
-        const projected = projectEventOps(ops, person)
-        const recloned = cloneObject(projected)
-        const groupUpdate = calculateUpdate({}, incoming)
-        const groupRepeat = calculateUpdate(groupUpdate.properties, { isPrototypeOf: 'updated' })
+        beforeAll(() => {
+            ensureSealedInTestProcess()
+        })
 
-        for (const key of lockedObjectKeys) {
-            expect(projected.properties[key]).toBe(`value-${key}`)
-            expect(recloned.properties[key]).toBe(`value-${key}`)
-            expect(groupUpdate.properties[key]).toBe(`value-${key}`)
-            expect(typeof (Object.prototype as Record<string, unknown>)[key]).toBe('function')
-        }
-        expect(groupUpdate.updated).toBe(true)
-        expect(groupRepeat.properties.isPrototypeOf).toBe('updated')
+        it('projects person properties whose keys match locked Object.prototype methods', () => {
+            const incoming = Object.fromEntries(lockedObjectKeys.map((k) => [k, `val-${k}`]))
+            const event: PluginEvent = {
+                distinct_id: 'user-1',
+                ip: null,
+                site_url: 'https://example.com',
+                team_id: 1,
+                now: '2026-12-08T12:00:00.000Z',
+                event: 'custom_event',
+                uuid: '00000000-0000-0000-0000-000000000001',
+                properties: { $set: incoming },
+            }
+            const person: InternalPerson = {
+                id: '1',
+                team_id: 1,
+                uuid: '00000000-0000-0000-0000-000000000002',
+                properties: {},
+                is_user_id: 0,
+                is_identified: false,
+                created_at: DateTime.fromISO('2026-12-08T11:00:00.000Z', { zone: 'utc' }),
+                version: 0,
+                last_seen_at: null,
+            }
+            const projected = projectEventOps(extractEventOps(event), person)
+            for (const key of lockedObjectKeys) {
+                expect(projected.properties[key]).toBe(`val-${key}`)
+            }
+        })
+
+        it('clones objects whose keys match locked Object.prototype methods', () => {
+            const source = { properties: Object.fromEntries(lockedObjectKeys.map((k) => [k, `cloned-${k}`])) }
+            const cloned = cloneObject(source)
+            for (const key of lockedObjectKeys) {
+                expect(cloned.properties[key]).toBe(`cloned-${key}`)
+            }
+        })
+
+        it('updates group properties whose keys match locked Object.prototype methods', () => {
+            const incoming = Object.fromEntries(lockedObjectKeys.map((k) => [k, `group-${k}`]))
+            const first = calculateUpdate({}, incoming)
+            const repeat = calculateUpdate(first.properties, { isPrototypeOf: 'updated' })
+            expect(first.updated).toBe(true)
+            for (const key of lockedObjectKeys) {
+                expect(first.properties[key]).toBe(`group-${key}`)
+            }
+            expect(repeat.properties.isPrototypeOf).toBe('updated')
+        })
     })
 
     it.each([
-        ['NODE_ENV=production', { NODE_ENV: 'production', SEAL_INTRINSICS: 'false' }, true],
-        ['unset NODE_ENV', { SEAL_INTRINSICS: 'false' }, true],
-        ['padded NODE_ENV', { NODE_ENV: ' development ', SEAL_INTRINSICS: 'false' }, true],
-        ['padded test NODE_ENV', { NODE_ENV: ' test ', SEAL_INTRINSICS: 'false' }, true],
+        ['default production', { NODE_ENV: 'production' }, true],
+        ['default test', { NODE_ENV: 'test' }, true],
+        ['opt-out in production', { NODE_ENV: 'production', SEAL_INTRINSICS: 'false' }, false],
         [
-            'CLOUD_DEPLOYMENT=US with NODE_ENV=development',
-            { NODE_ENV: 'development', CLOUD_DEPLOYMENT: 'US', SEAL_INTRINSICS: 'false' },
-            true,
-        ],
-        [
-            'CLOUD_DEPLOYMENT=EU with NODE_ENV=test',
-            { NODE_ENV: 'test', CLOUD_DEPLOYMENT: 'EU', SEAL_INTRINSICS: 'false' },
-            true,
-        ],
-        [
-            'CLOUD_DEPLOYMENT=DEV with NODE_ENV=development',
-            { NODE_ENV: 'development', CLOUD_DEPLOYMENT: 'DEV', SEAL_INTRINSICS: 'false' },
-            true,
-        ],
-        [
-            'CLOUD_DEPLOYMENT=E2E with NODE_ENV=production',
-            { NODE_ENV: 'production', CLOUD_DEPLOYMENT: 'E2E', SEAL_INTRINSICS: 'false' },
-            true,
-        ],
-        [
-            'CLOUD_DEPLOYMENT=E2E with NODE_ENV=test',
-            { NODE_ENV: 'test', CLOUD_DEPLOYMENT: 'E2E', SEAL_INTRINSICS: 'false' },
+            'opt-out with CLOUD_DEPLOYMENT=US',
+            { NODE_ENV: 'production', CLOUD_DEPLOYMENT: 'US', SEAL_INTRINSICS: 'false' },
             false,
         ],
-        ['NODE_ENV=test', { NODE_ENV: 'test', SEAL_INTRINSICS: 'false' }, false],
-        ['NODE_ENV=development', { NODE_ENV: 'development', SEAL_INTRINSICS: 'false' }, false],
-    ])('sets prototype sealing under %s', (_, env, expectedSealed) => {
-        const script = `
+        ['opt-out in test', { NODE_ENV: 'test', SEAL_INTRINSICS: 'false' }, false],
+        ['opt-out in development', { NODE_ENV: 'development', SEAL_INTRINSICS: 'false' }, false],
+    ])('honors SEAL_INTRINSICS=false under %s', (_, env, expectedBlocked) => {
+        const result = runInFreshProcess(
+            env,
+            `
             await import(${JSON.stringify(modulePath)});
             const originalCall = Function.prototype.call;
             let callBlocked = false;
@@ -292,21 +324,18 @@ describe('seal-intrinsics', () => {
                     Function.prototype.call = originalCall;
                 }
             }
-            process.stdout.write(JSON.stringify({
-                objectSealed: Object.isSealed(Object.prototype),
-                stringSealed: Object.isSealed(String.prototype),
-                mapSealed: Object.isSealed(Map.prototype),
-                callBlocked,
-            }));
-        `
-        const result = runInFreshProcess(env, script)
+            let addBlocked = false;
+            try {
+                Object.prototype.__sealProbe__ = 1;
+                delete Object.prototype.__sealProbe__;
+            } catch (err) {
+                addBlocked = err instanceof TypeError;
+            }
+            process.stdout.write(JSON.stringify({ callBlocked, addBlocked }));
+            `
+        )
         expect(result.status).toBe(0)
         expect(result.stderr).toBe('')
-        expect(parseJSON(result.stdout)).toEqual({
-            objectSealed: expectedSealed,
-            stringSealed: expectedSealed,
-            mapSealed: expectedSealed,
-            callBlocked: expectedSealed,
-        })
+        expect(parseJSON(result.stdout)).toEqual({ callBlocked: expectedBlocked, addBlocked: expectedBlocked })
     })
 })
