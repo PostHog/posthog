@@ -15,7 +15,8 @@ import { formatMetricValue, type MetricOptions, thresholdColor } from './metricS
 import { useElementSize } from './useElementSize'
 
 const SUMMARY_VALUE = { latest: latestValue, average: averageValue, total: totalValue }
-const SUMMARY_SUBTITLE = { latest: undefined, average: 'Average', total: 'Total' }
+// A total can be an average over the whole range, such as session duration, so its subtitle names the range, not a sum.
+const SUMMARY_SUBTITLE = { latest: undefined, average: 'Average', total: 'For selected period' }
 
 /**
  * The latest, average or total value of the first frame as a metric card, over a sparkline of the whole range when the
