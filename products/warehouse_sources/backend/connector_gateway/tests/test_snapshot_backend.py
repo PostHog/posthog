@@ -123,17 +123,54 @@ class TestSnapshotBackend(SimpleTestCase):
         sensitive_config = {"refresh_token": SECRET_REFRESH_TOKEN}
         if stale_access_token != "":
             sensitive_config["access_token"] = SECRET_TOKEN
-        self._install(
+        backend = self._install(
             _snapshot(
                 config={"expires_in": 3600, "refreshed_at": int(time.time()) - refreshed_ago},
                 sensitive_config=sensitive_config,
             )
         )
+        assert backend.refresh_requested_ids == frozenset()
 
         with pytest.raises(TokenRefreshRequired) as error:
             IntegrationManager.resend.oauth.refresh_access_token(TEAM_ID, 11, stale_access_token=stale_access_token)
 
         assert error.value.integration_id == 11
+        assert backend.refresh_requested_ids == frozenset({11})
+
+    @parameterized.expand(
+        [
+            ("past_half_of_its_lifetime", 2000, None),
+            ("refused_by_the_provider", 10, SECRET_TOKEN),
+        ]
+    )
+    def test_refresh_of_a_row_whose_refresh_failed_returns_the_failed_row(
+        self, _name: str, refreshed_ago: int, stale_access_token: str | None
+    ) -> None:
+        backend = self._install(
+            _snapshot(
+                config={"expires_in": 3600, "refreshed_at": int(time.time()) - refreshed_ago},
+                errors="TOKEN_REFRESH_FAILED",
+            )
+        )
+
+        record = IntegrationManager.resend.oauth.refresh_access_token(
+            TEAM_ID, 11, stale_access_token=stale_access_token
+        )
+
+        assert (record.access_token, record.errors) == (SECRET_TOKEN, "TOKEN_REFRESH_FAILED")
+        assert backend.refresh_requested_ids == frozenset()
+
+    def test_a_refresh_request_that_the_connector_swallows_is_still_recorded(self) -> None:
+        backend = self._install(_snapshot(config={"expires_in": 3600, "refreshed_at": int(time.time()) - 2000}))
+        record = IntegrationManager.resend.oauth.get(TEAM_ID, 11)
+
+        try:
+            OauthIntegration(record).refresh_access_token()
+        except Exception:
+            # Some connectors turn every exception into a failed validation.
+            pass
+
+        assert backend.refresh_requested_ids == frozenset({11})
 
     @parameterized.expand([("no_held_token", None), ("another_token_was_refused", "an-older-token")])
     def test_refresh_of_a_fresh_token_returns_the_snapshot(self, _name: str, stale_access_token: str | None) -> None:
