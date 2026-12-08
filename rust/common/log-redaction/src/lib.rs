@@ -329,12 +329,7 @@ fn assignment(
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
         // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-        let mut scanned = cookie_pairs_end(text, end);
-        if text[..name.start()].ends_with('\'') {
-            if let Some(closing) = text[end..scanned].find('\'') {
-                scanned = end + closing;
-            }
-        }
+        let scanned = cookie_pairs_end(text, end);
         end = if value_start >= *rewound_end {
             open_pair_start(text, value_start, scanned).unwrap_or(scanned)
         } else {
@@ -380,7 +375,12 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
     let name = percent_decode(name).to_ascii_lowercase();
     let cut_short = value.is_empty()
         || value == REDACTED
-        || (value.starts_with(['"', '\'', '\\']) && !value.ends_with('"'))
+        || (value.starts_with(['"', '\'', '\\'])
+            && !value
+                .trim_start_matches('\\')
+                .chars()
+                .skip(1)
+                .any(|ch| ch == '"'))
         || (AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
             && !starts_field(&text[end..]))
         || matches!(name.as_str(), "authorization" | "proxy-authorization");
@@ -420,7 +420,7 @@ fn starts_field(rest: &str) -> bool {
 }
 
 // A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
-// a space, punctuation or the end closes a quoted log string.
+// a space, punctuation, a `name:` field or the end closes a quoted log string.
 fn cookie_pairs_end(text: &str, from: usize) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
@@ -453,14 +453,37 @@ fn cookie_value_end(text: &str, from: usize) -> usize {
     let mut chars = text[from..].char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
         let closes_quote = ch == '\''
-            && chars.peek().is_none_or(|&(_, after)| {
+            && (chars.peek().is_none_or(|&(_, after)| {
                 after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
-            });
+            }) || starts_field_name(&text[from + offset + 1..]));
         if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
             return from + offset;
         }
     }
     text.len()
+}
+
+fn starts_field_name(rest: &str) -> bool {
+    let rest = rest.as_bytes();
+    let lead = rest
+        .iter()
+        .take(9)
+        .position(|&b| {
+            b.is_ascii_alphanumeric()
+                || b == b'_'
+                || b.is_ascii_whitespace()
+                || matches!(b, b';' | b',' | b'"' | b'\'')
+        })
+        .unwrap_or(9);
+    if lead > 8 || !rest.get(lead).is_some_and(u8::is_ascii_alphabetic) {
+        return false;
+    }
+    let name = rest[lead..]
+        .iter()
+        .take(49)
+        .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        .count();
+    name < 49 && rest.get(lead + name) == Some(&b':')
 }
 
 // A quote that never closes, as in a cut header, counts as part of the value.
@@ -505,7 +528,11 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
     let ends_value = bytes.get(end).is_none_or(|&after| {
         after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
     });
-    let unspaced = !bytes[from..at].iter().any(u8::is_ascii_whitespace);
+    let unspaced = !bytes[from..at].iter().any(u8::is_ascii_whitespace)
+        && !bytes[at + close.len()..]
+            .iter()
+            .find(|&&b| b.is_ascii_whitespace() || matches!(b, b';' | b',' | b'"' | b'\\'))
+            .is_some_and(|&b| b == b'"');
     (bytes[at..].starts_with(close) && (ends_value || unspaced)).then_some(end)
 }
 

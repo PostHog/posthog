@@ -42,10 +42,10 @@ _PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-
 _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-# any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
+# any character RFC 6265 allows. A `'` before a space, punctuation, a `name:` field or the end closes a quoted log string.
 # A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|\\?\"[^\"\s;,\\]*+\\?\"|\\?\"(?=[^\s;,\"'\\]))"
-_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z))*+"
+_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|\\?\"[^\"\s;,\\]*+\\?\"(?![^\s;,\"\\]*+\")|\\?\"(?=[^\s;,\"'\\]))"
+_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z|[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:))*+"
 _COOKIE_REST = re.compile(
     rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
 )
@@ -126,9 +126,6 @@ def _redact_assignments(text: str) -> str:
             # A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
             rest = _COOKIE_REST.match(text, value.end())
             scanned = rest.end() if rest else value.end()
-            if text[match.start("name") - 1 : match.start("name")] == "'":
-                closing = text.find("'", value.end(), scanned)
-                scanned = scanned if closing < 0 else closing
             pair_start = _open_pair_start(text, position, scanned) if position >= rewound_end else None
             end = scanned if pair_start is None else pair_start
             if end < scanned:
@@ -157,7 +154,7 @@ def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
     if not equals or (
         value
         and value != REDACTED
-        and not (value.startswith(('"', "'", "\\")) and not value.endswith('"'))
+        and not (value.startswith(('"', "'", "\\")) and '"' not in value.lstrip("\\")[1:])
         and not (_SCHEME_WORD.match(value) and not _FIELD_START.match(text, end))
         and unquote(name).lower() not in _SCHEMED_NAMES
     ):

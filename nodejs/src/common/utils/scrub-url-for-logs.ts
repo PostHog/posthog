@@ -76,10 +76,10 @@ const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-// any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
-const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$))*`
+// any character RFC 6265 allows. A `'` before a space, punctuation, a `name:` field or the end closes a quoted log string.
+const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:))*`
 // A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|\\?"[^"\s;,\\]*\\?"|\\?"(?=[^\s;,"'\\]))`
+const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|\\?"[^"\s;,\\]*\\?"(?![^\s;,"\\]*")|\\?"(?=[^\s;,"'\\]))`
 const COOKIE_VALUE = String.raw`${COOKIE_QUOTED}?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
     String.raw`(?:(?<==)${COOKIE_QUOTED})?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
@@ -169,17 +169,10 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
     return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
-const cookieEnd = (
-    text: string,
-    nameStart: number,
-    valueStart: number,
-    from: number,
-    rewind: boolean
-): [number, number] => {
+const cookieEnd = (text: string, valueStart: number, from: number, rewind: boolean): [number, number] => {
     COOKIE_REST.lastIndex = from
     COOKIE_REST.test(text)
-    const closing = text[nameStart - 1] === "'" ? text.indexOf("'", from) : -1
-    const end = closing >= 0 && closing < COOKIE_REST.lastIndex ? closing : COOKIE_REST.lastIndex
+    const end = COOKIE_REST.lastIndex
     return [(rewind ? openPairStart(text, valueStart, end) : null) ?? end, end]
 }
 
@@ -206,7 +199,7 @@ const openPairStart = (text: string, valueStart: number, end: number): number | 
     }
     const value = text.slice(equals + 1, end)
     const name = decodeOnce(text.slice(nameStart, equals)).toLowerCase()
-    const openQuote = /^["'\\]/.test(value) && !value.endsWith('"')
+    const openQuote = /^["'\\]/.test(value) && !value.replace(/^\\+/, '').slice(1).includes('"')
     if (
         value &&
         value !== REDACTED &&
@@ -267,7 +260,7 @@ const redactAssignments = (text: string): string => {
             valueEnd = secondWordEnd(text, end, VALUE.lastIndex)
         } else if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
             // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-            const [cookieValueEnd, scanned] = cookieEnd(text, run.index, end, VALUE.lastIndex, end >= rewoundEnd)
+            const [cookieValueEnd, scanned] = cookieEnd(text, end, VALUE.lastIndex, end >= rewoundEnd)
             if (cookieValueEnd < scanned) {
                 rewoundEnd = scanned
             }
