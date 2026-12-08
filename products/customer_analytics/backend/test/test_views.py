@@ -531,12 +531,14 @@ class TestAccountViewSet(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("admin_of_environment_only", False, status.HTTP_403_FORBIDDEN),
-            ("admin_of_parent_project", True, status.HTTP_201_CREATED),
+            ("create_environment_admin", "post", False, status.HTTP_403_FORBIDDEN),
+            ("create_parent_admin", "post", True, status.HTTP_201_CREATED),
+            ("update_environment_admin", "patch", False, status.HTTP_404_NOT_FOUND),
+            ("update_parent_admin", "patch", True, status.HTTP_404_NOT_FOUND),
         ]
     )
-    def test_create_through_environment_checks_parent_project_admin(
-        self, _name: str, admin_of_parent_project: bool, expected_status: int
+    def test_account_writes_through_environment_check_parent_project_admin(
+        self, _name: str, method: str, admin_of_parent_project: bool, expected_status: int
     ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
@@ -545,6 +547,13 @@ class TestAccountViewSet(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save(update_fields=["level"])
         environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Environment")
+        AccessControl.objects.create(
+            team=environment,
+            resource="project",
+            resource_id=str(environment.id),
+            access_level="admin",
+            organization_member=self.organization_membership,
+        )
         AccessControl.objects.create(
             team=self.team, resource="project", resource_id=str(self.team.id), access_level="member"
         )
@@ -557,15 +566,29 @@ class TestAccountViewSet(APIBaseTest):
                 organization_member=self.organization_membership,
             )
 
-        response = self.client.post(
-            f"/api/projects/{environment.id}/accounts/",
+        endpoint = f"/api/projects/{environment.id}/accounts/"
+        if method == "patch":
+            account = create_account(team_id=self.team.id, name="Matching Account")
+            endpoint += f"{account.pk}/"
+        response = getattr(self.client, method)(
+            endpoint,
             {"name": "Matching Account", "properties": {"known_emails": ["person@example.com"]}},
             format="json",
         )
 
         self.assertEqual(expected_status, response.status_code, response.json())
-        stored = Account.objects.for_team(self.team.id).filter(name="Matching Account").exists()
-        self.assertEqual(expected_status == status.HTTP_201_CREATED, stored)
+        stored = Account.objects.for_team(self.team.id).filter(name="Matching Account").first()
+        self.assertEqual(
+            expected_status in (status.HTTP_200_OK, status.HTTP_201_CREATED),
+            bool(stored and stored.properties.known_emails),
+        )
+        if method == "patch":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/accounts/{account.pk}/",
+                {"properties": {"known_emails": ["person@example.com"]}},
+                format="json",
+            )
+            self.assertEqual(200 if admin_of_parent_project else 403, response.status_code, response.json())
 
     @parameterized.expand(
         [

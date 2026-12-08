@@ -1187,7 +1187,12 @@ describe('CDP API', () => {
         it('resolves groups from the event when none are provided', async () => {
             const res = await supertest(app)
                 .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
-                .send({ globals: groupGlobals, mock_async_functions: true, configuration: {} })
+                .send({
+                    globals: groupGlobals,
+                    mock_async_functions: true,
+                    account_action_user_id: 123,
+                    configuration: { account_action_user_id: 999 },
+                })
 
             expect(res.status).toEqual(200)
             expect(getGroupsSpy).toHaveBeenCalledWith(
@@ -1199,6 +1204,10 @@ describe('CDP API', () => {
             const invocation = executeSpy.mock.calls[0][0]
             expect(invocation.filterGlobals.group_0).toEqual({ properties: { plan: 'enterprise' } })
             expect(invocation.filterGlobals.$group_0).toEqual('org-1')
+            expect(executeSpy.mock.calls[0][1].hogExecutorOptions).toMatchObject({
+                isTest: true,
+                accountActionUserId: 123,
+            })
         })
 
         it('does not override groups provided in the payload', async () => {

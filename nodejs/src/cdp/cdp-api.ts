@@ -1110,6 +1110,9 @@ export class CdpApi {
                 sensitiveValues
             )
             options.isTest = true
+            options.accountActionUserId = Number.isSafeInteger(req.body.account_action_user_id)
+                ? req.body.account_action_user_id
+                : undefined
             const result = await recordRequestOrigins(requestOrigins, () =>
                 this.hogFlowExecutor.executeCurrentAction(invocation, { hogExecutorOptions: options })
             )

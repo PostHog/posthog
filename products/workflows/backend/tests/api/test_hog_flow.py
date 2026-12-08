@@ -37,6 +37,7 @@ from products.access_control.backend.facade.testing import create_property_acces
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
+from products.authorization.backend.facade.enums import Action
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.flag_gated_templates import gated_template_enabled
@@ -105,6 +106,9 @@ BACKFILLED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 class _StubAccountAudienceProvider:
+    def can_use_accounts(self, team: Team, user: User, action: Action, *, delegating: bool) -> bool:
+        return False
+
     def __init__(self, group_type: str | None):
         self.group_type = group_type
 

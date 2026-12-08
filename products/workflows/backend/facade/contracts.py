@@ -35,6 +35,8 @@ if TYPE_CHECKING:
     from posthog.models.team.team import Team
     from posthog.models.user import User
 
+    from products.authorization.backend.facade.enums import Action
+
 
 @frozen
 class WorkflowViewAccess:
@@ -298,6 +300,8 @@ class AccountAudienceFilters:
 
 
 class AccountAudienceProvider(Protocol):
+    def can_use_accounts(self, team: "Team", user: "User", action: "Action", *, delegating: bool) -> bool: ...
+
     def count_accounts(self, team: "Team", filters: AccountAudienceFilters) -> int: ...
 
     def list_account_external_ids(

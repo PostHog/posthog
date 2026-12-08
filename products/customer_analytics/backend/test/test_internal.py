@@ -13,13 +13,17 @@ from rest_framework.test import APIClient
 
 from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience
-from posthog.models import Team
+from posthog.models import Team, User
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.utils import generate_random_token_secret
 from posthog.scoped_service_jwt import ScopedServiceJwtPurpose
 from posthog.test.authentication_checks import covers_authentication
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.customer_analytics.backend.facade import contracts
 from products.customer_analytics.backend.facade.api import AccountConflictError
 from products.customer_analytics.backend.models import Account, CustomPropertyValue
@@ -54,7 +58,50 @@ class TestInternalAccountAPI(APIBaseTest):
         self.addCleanup(csp_enabled.stop)
 
     def _claims(self, external_id: str = "acme-1") -> dict:
-        return {"team_id": self.team.id, "external_id": external_id, "hog_flow_id": self.workflow.id}
+        return {
+            "team_id": self.team.id,
+            "external_id": external_id,
+            "hog_flow_id": self.workflow.id,
+            "execution_mode": "workflow",
+        }
+
+    @parameterized.expand(
+        [("denied", "none", False, 403), ("allowed", "viewer", False, 200), ("hidden", "viewer", True, 403)]
+    )
+    def test_live_account_action_uses_test_callers_access(
+        self, _name: str, level: str, hidden: bool, expected: int
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        caller = User.objects.create_and_join(self.organization, "tester@example.com", None)
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=caller)
+        AccessControl.objects.create(
+            team=self.team, resource="customer_analytics", access_level=level, organization_member=membership
+        )
+        if hidden:
+            AccessControl.objects.create(
+                team=self.team,
+                resource="account",
+                resource_id=str(self.account.pk),
+                access_level="none",
+                organization_member=membership,
+            )
+        claims = {**self._claims(), "execution_mode": "test", "actor_user_id": str(caller.pk)}
+
+        response = self.client.get(self.url, {"external_id": "acme-1"}, **self._headers(claims))
+
+        self.assertEqual(expected, response.status_code, response.json())
+
+    @parameterized.expand([("missing", None), ("invalid", "other"), ("test_without_actor", "test")])
+    def test_account_action_requires_execution_identity(self, _name: str, execution_mode: str | None) -> None:
+        claims = {**self._claims("acme-new"), "execution_mode": execution_mode}
+
+        response = self.client.post(self.url, {"external_id": "acme-new"}, format="json", **self._headers(claims))
+
+        self.assertEqual(403, response.status_code, response.json())
+        self.assertFalse(Account.objects.for_team(self.team.id).filter(external_id="acme-new").exists())
 
     def _set_account_access(self, access_level: str) -> None:
         self.organization.available_product_features = [
@@ -145,7 +192,12 @@ class TestInternalAccountAPI(APIBaseTest):
             team=environment, resource="project", resource_id=str(environment.id), access_level="member"
         )
         workflow = create_workflow_for_test(team_id=environment.id, created_by_id=self.user.id)
-        claims = {"team_id": environment.id, "external_id": external_id, "hog_flow_id": workflow.id}
+        claims = {
+            "team_id": environment.id,
+            "external_id": external_id,
+            "hog_flow_id": workflow.id,
+            "execution_mode": "workflow",
+        }
 
         response = self.client.post(
             f"/api/projects/{environment.id}/internal/customer_analytics/account",
@@ -200,7 +252,9 @@ class TestInternalAccountAPI(APIBaseTest):
             organization_member=self.organization_membership,
         )
 
-        response = getattr(self.client, method)(f"{self.url}{suffix}", {"external_id": "acme-1"}, **self._headers())
+        response = getattr(self.client, method)(
+            f"{self.url}{suffix}", {"external_id": "acme-1", "properties": {}}, format="json", **self._headers()
+        )
 
         self.assertEqual(status.HTTP_403_FORBIDDEN, response.status_code, response.json())
 
@@ -209,7 +263,10 @@ class TestInternalAccountAPI(APIBaseTest):
         self._set_account_access("viewer")
 
         response = self.client.patch(
-            f"{self.url}{suffix}", {"external_id": "acme-1", "tags": ["vip"]}, format="json", **self._headers()
+            f"{self.url}{suffix}",
+            {"external_id": "acme-1", "tags": ["vip"], "properties": {}},
+            format="json",
+            **self._headers(),
         )
 
         self.assertEqual(status.HTTP_403_FORBIDDEN, response.status_code, response.json())
@@ -218,14 +275,23 @@ class TestInternalAccountAPI(APIBaseTest):
     def test_concurrent_create_checks_existing_account_visibility(self) -> None:
         self._set_account_access("editor")
 
-        def create_concurrently(*args, **kwargs):
+        def create_concurrently(*args: object, **kwargs: object) -> None:
+            authorization.check(
+                resource=Resource(type=ResourceType.ACCOUNT, project_id=self.team.id, id=str(self.account.pk)),
+                action=Action.VIEW,
+                subject=Subject(user_id=self.user.pk),
+            )
             account = create_account(team_id=self.team.id, external_id="acme-new")
-            AccessControl.objects.create(
-                team=self.team,
-                resource="account",
-                resource_id=str(account.pk),
-                access_level="none",
-                organization_member=self.organization_membership,
+            AccessControl.objects.bulk_create(
+                [
+                    AccessControl(
+                        team=self.team,
+                        resource="account",
+                        resource_id=str(account.pk),
+                        access_level="none",
+                        organization_member=self.organization_membership,
+                    )
+                ]
             )
             raise AccountConflictError()
 
@@ -238,6 +304,61 @@ class TestInternalAccountAPI(APIBaseTest):
             )
 
         self.assertEqual(status.HTTP_403_FORBIDDEN, response.status_code, response.json())
+
+    @parameterized.expand([("missing", False), ("different", True)])
+    def test_account_activity_uses_verified_workflow(self, _name: str, include_header: bool) -> None:
+        headers = self._headers(self._claims("attributed"))
+        if include_header:
+            headers["HTTP_X_POSTHOG_HOG_FLOW_ID"] = str(uuid4())
+
+        response = self.client.post(self.url, {"external_id": "attributed"}, format="json", **headers)
+
+        self.assertEqual(201, response.status_code, response.json())
+        log = ActivityLog.objects.get(team_id=self.team.id, scope="Account", activity="created")
+        assert log.detail is not None
+        self.assertEqual(self.workflow.id, log.detail["trigger"]["job_id"])
+
+    @parameterized.expand([("get", ""), ("post", ""), ("patch", ""), ("patch", "/custom_property_values")])
+    def test_account_action_checks_the_row_used_by_the_handler(self, method: str, suffix: str) -> None:
+        self._set_account_access("editor")
+        replacement = create_account(team_id=self.team.id, external_id="replacement")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="account",
+            resource_id=str(replacement.pk),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        with patch(
+            "products.customer_analytics.backend.facade.api._get_external_account_by_external_id",
+            return_value=replacement,
+        ):
+            response = getattr(self.client, method)(
+                f"{self.url}{suffix}",
+                {"external_id": "acme-1", "tags": ["vip"], "properties": {}},
+                format="json",
+                **self._headers(),
+            )
+
+        self.assertEqual(status.HTTP_403_FORBIDDEN, response.status_code, response.json())
+        self.assertEqual(replacement.tagged_items.count(), 0)
+
+    def test_create_rechecks_permission_when_existing_account_disappears(self) -> None:
+        self._set_account_access("viewer")
+
+        def remove_existing_account(*args: object, **kwargs: object) -> None:
+            self.account.delete()
+            return None
+
+        with patch(
+            "products.customer_analytics.backend.facade.api._get_external_account_by_external_id",
+            side_effect=remove_existing_account,
+        ):
+            response = self.client.post(self.url, {"external_id": "acme-1"}, format="json", **self._headers())
+
+        self.assertEqual(status.HTTP_403_FORBIDDEN, response.status_code, response.json())
+        self.assertFalse(Account.objects.for_team(self.team.id).filter(external_id="acme-1").exists())
 
     def test_patch_updates_account(self):
         response = self.client.patch(

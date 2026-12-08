@@ -15,8 +15,9 @@ from uuid import UUID
 
 from rest_framework import exceptions
 
-from posthog.models.team.team import Team
+from posthog.models import Team, User
 
+from products.authorization.backend.facade.enums import Action
 from products.workflows.backend.facade.contracts import (
     AccountAssignmentStatus,
     AccountAudienceCustomPropertyFilter,
@@ -57,6 +58,10 @@ _provider: AccountAudienceProvider | None = None
 def register_account_audience_provider(provider: AccountAudienceProvider) -> None:
     global _provider
     _provider = provider
+
+
+def can_use_accounts(*, team: Team, user: User, action: Action, delegating: bool) -> bool:
+    return _provider is not None and _provider.can_use_accounts(team, user, action, delegating=delegating)
 
 
 def _require_provider() -> AccountAudienceProvider:

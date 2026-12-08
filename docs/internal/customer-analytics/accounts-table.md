@@ -5,7 +5,11 @@
 Account creation requires account-create permission in the owning project, including when the request comes from an environment.
 Setting email domains or known emails also requires project admin access, as it does for updates.
 External account actions require a secret key from the owning project.
-Workflow account actions use the workflow owner's current project and account permissions.
+Scheduled workflow account actions use the active workflow owner's current project and account permissions.
+Live tests use the tester's own account permissions.
+Saving or publishing a workflow with account steps requires the editor's account permissions in the owning project.
+The editor's rules must cover all accounts the steps may resolve, including object restrictions.
+Existing scheduled runs keep the workflow owner's authority.
 They require read access to return an existing account and editor access to create or change accounts.
 Workflow actions cannot set email matching properties.
 

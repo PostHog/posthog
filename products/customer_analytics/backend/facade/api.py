@@ -618,11 +618,25 @@ def _get_external_account_by_external_id(team_id: int, external_id: str) -> Acco
         return None
 
 
-def get_external_account(team_id: int, external_id: str) -> contracts.ExternalAccount | None:
+def _authorize_external_account(account: Account, user: "User | None", action: Action) -> None:
+    if user is None:
+        return
+    # Concurrent creates can add object rules after project authorization has cached them.
+    access = UserAccessControl(user=user, team=account.team)
+    if not access.has_project_access or not access.check_access_level_for_object(
+        account, "viewer" if action == Action.VIEW else "editor"
+    ):
+        raise ResourceForbiddenError
+
+
+def get_external_account(
+    team_id: int, external_id: str, *, authorized_by: "User | None" = None
+) -> contracts.ExternalAccount | None:
     """Fetch the team's account by external id for the external API, or None."""
     account = _get_external_account_by_external_id(team_id, external_id)
     if account is None:
         return None
+    _authorize_external_account(account, authorized_by, Action.VIEW)
     return _to_external_account(account)
 
 
@@ -679,6 +693,7 @@ def create_external_account(
     properties: dict | None = None,
     workflow_id: str | None = None,
     allow_matching_properties: bool = False,
+    authorized_by: "User | None" = None,
 ) -> tuple[contracts.ExternalAccount, bool]:
     """Get-or-create an account by external id for the external API. Returns the account and
     whether it was created; an existing account is returned untouched, so a supplied ``name``
@@ -691,7 +706,10 @@ def create_external_account(
     ``ResourceForbiddenError`` when ``properties`` sets email matching the caller did not allow."""
     existing = _get_external_account_by_external_id(team.pk, external_id)
     if existing is not None:
+        _authorize_external_account(existing, authorized_by, Action.VIEW)
         return _to_external_account(existing), False
+    if authorized_by is not None and not can_create_account(team=team, user=authorized_by):
+        raise ResourceForbiddenError
     trigger = Trigger(job_type="hog_flow", job_id=workflow_id, payload={}) if workflow_id else None
     account = create_account(
         team=team,
@@ -890,6 +908,7 @@ def update_external_account(
     churned_at: datetime | None = None,
     churned_at_provided: bool = False,
     workflow_id: str | None = None,
+    authorized_by: "User | None" = None,
 ) -> contracts.ExternalAccountUpdateResult:
     """Apply relationship assignments, tags, and churn state to an account,
     transactionally, for the external API.
@@ -902,6 +921,7 @@ def update_external_account(
     account = _get_external_account_by_external_id(team_id, external_id)
     if account is None:
         return contracts.ExternalAccountUpdateResult(error=contracts.ExternalAccountUpdateError.NOT_FOUND)
+    _authorize_external_account(account, authorized_by, Action.EDIT)
 
     # Stored properties are re-serialized onto the success response, so reject accounts
     # whose stored JSON no longer validates before writing anything.
@@ -938,6 +958,7 @@ def set_external_account_custom_properties(
     properties: dict[str, Any],
     created_by_id: int | None = None,
     workflow_id: str | None = None,
+    authorized_by: "User | None" = None,
 ) -> contracts.ExternalAccountCustomPropertiesResult:
     """Set or clear custom property values on an account by definition id, for the external API.
 
@@ -952,6 +973,7 @@ def set_external_account_custom_properties(
         return contracts.ExternalAccountCustomPropertiesResult(
             error=contracts.ExternalAccountCustomPropertiesError.ACCOUNT_NOT_FOUND
         )
+    _authorize_external_account(account, authorized_by, Action.EDIT)
 
     source_backed = _source_backed_definition_ids(team_id, list(properties.keys()))
     if source_backed:

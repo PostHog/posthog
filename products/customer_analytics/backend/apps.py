@@ -1,4 +1,11 @@
+from typing import TYPE_CHECKING
+
 from django.apps import AppConfig
+
+if TYPE_CHECKING:
+    from posthog.models import Team, User
+
+    from products.authorization.backend.facade.enums import Action
 
 
 class CustomerAnalyticsConfig(AppConfig):
@@ -23,6 +30,18 @@ class CustomerAnalyticsConfig(AppConfig):
         from products.workflows.backend.facade.contracts import AccountAudienceFilters
 
         class _Provider:
+            def can_use_accounts(self, team: "Team", user: "User", action: "Action", *, delegating: bool) -> bool:
+                from products.customer_analytics.backend.facade.workflow_accounts import (  # noqa: PLC0415 -- keeps authorization off django.setup()
+                    ResourceForbiddenError,
+                    require_workflow_account_permission,
+                )
+
+                try:
+                    require_workflow_account_permission(team=team, user=user, action=action, delegating=delegating)
+                except ResourceForbiddenError:
+                    return False
+                return True
+
             def count_accounts(self, team, filters: AccountAudienceFilters) -> int:
                 from products.customer_analytics.backend.facade import api  # noqa: PLC0415
 

@@ -78,6 +78,7 @@ export interface HogExecutorAsyncDependencies {
 }
 
 export type HogExecutorExecuteAsyncOptions = HogExecutorExecuteOptions & {
+    accountActionUserId?: number
     maxAsyncFunctions?: number
     maxFetchRetries?: number
     admissionStage?: AdmissionStage
@@ -301,6 +302,8 @@ export class HogExecutorAsyncService {
                             internalApiBaseUrl: this.config.internalApiBaseUrl,
                             conversationsTicketsJwt: this.deps.conversationsTicketsJwt,
                             customerAnalyticsAccountsJwt: this.deps.customerAnalyticsAccountsJwt,
+                            isTest: options.isTest,
+                            accountActionUserId: options.accountActionUserId,
                             consumeInlineAsyncBudget,
                         },
                         result

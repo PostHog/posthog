@@ -15,7 +15,7 @@ from rest_framework import serializers, status
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.models import Team
+from posthog.models import Team, User
 
 from products.customer_analytics.backend.facade import (
     api as facade,
@@ -39,10 +39,11 @@ HOG_FLOW_ID_HEADER = "X-PostHog-Hog-Flow-Id"
 def _workflow_id_from_request(request: Request) -> str | None:
     """The originating HogFlow workflow id, when the request comes from a workflow step.
 
-    The header is caller-supplied, so only a well-formed UUID is accepted; worst case is a
-    token holder attributing a write to another workflow id within its own team.
+    JWT routes use the verified workflow claim. External keys retain their header attribution.
     """
-    hog_flow_id = request.headers.get(HOG_FLOW_ID_HEADER)
+    hog_flow_id = (
+        request.auth.get("hog_flow_id") if isinstance(request.auth, dict) else request.headers.get(HOG_FLOW_ID_HEADER)
+    )
     if not hog_flow_id:
         return None
     try:
@@ -243,15 +244,17 @@ def _custom_properties_error_response(result: contracts.ExternalAccountCustomPro
     return Response({"error": message}, status=code)
 
 
-def handle_account_get(team: Team, external_id: str) -> Response:
-    account = facade.get_external_account(team.id, external_id)
+def handle_account_get(team: Team, external_id: str, *, authorized_by: User | None = None) -> Response:
+    account = facade.get_external_account(team.id, external_id, authorized_by=authorized_by)
     if account is None:
         return Response({"error": "Account not found"}, status=status.HTTP_404_NOT_FOUND)
 
     return Response(_external_account_body(account))
 
 
-def handle_account_create(request: Request, team: Team, *, allow_matching_properties: bool) -> Response:
+def handle_account_create(
+    request: Request, team: Team, *, allow_matching_properties: bool, authorized_by: User | None = None
+) -> Response:
     serializer = ExternalAccountCreateSerializer(data=request.data)
     if not serializer.is_valid():
         return Response({"error": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
@@ -269,17 +272,18 @@ def handle_account_create(request: Request, team: Team, *, allow_matching_proper
             properties=data.get("properties"),
             workflow_id=_workflow_id_from_request(request),
             allow_matching_properties=allow_matching_properties,
+            authorized_by=authorized_by,
         )
     except facade.AccountPropertiesValidationError as exc:
         return Response({"error": f"Invalid account properties: {exc}"}, status=status.HTTP_400_BAD_REQUEST)
     except facade.ResourceForbiddenError:
         return Response(
-            {"error": "This route cannot set email_domains or known_emails. Remove them from properties."},
+            {"error": "This route does not allow the requested account operation or email matching properties."},
             status=status.HTTP_403_FORBIDDEN,
         )
     except facade.AccountConflictError:
         # Lost a concurrent-create race; the account exists now, so honor no-op semantics.
-        existing = facade.get_external_account(team.id, external_id)
+        existing = facade.get_external_account(team.id, external_id, authorized_by=authorized_by)
         if existing is None:
             return Response({"error": "Failed to create account"}, status=status.HTTP_400_BAD_REQUEST)
         account, created = existing, False
@@ -290,7 +294,7 @@ def handle_account_create(request: Request, team: Team, *, allow_matching_proper
     )
 
 
-def handle_account_update(request: Request, team: Team) -> Response:
+def handle_account_update(request: Request, team: Team, *, authorized_by: User | None = None) -> Response:
     serializer = ExternalAccountUpdateSerializer(data=request.data)
     if not serializer.is_valid():
         return Response({"error": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
@@ -309,6 +313,7 @@ def handle_account_update(request: Request, team: Team) -> Response:
         churned_at=data.get("churned_at"),
         churned_at_provided="churned_at" in data,
         workflow_id=_workflow_id_from_request(request),
+        authorized_by=authorized_by,
     )
     if result.account is None:
         return _update_error_response(result)
@@ -316,7 +321,7 @@ def handle_account_update(request: Request, team: Team) -> Response:
     return Response(_external_account_body(result.account))
 
 
-def handle_account_set_properties(request: Request, team: Team) -> Response:
+def handle_account_set_properties(request: Request, team: Team, *, authorized_by: User | None = None) -> Response:
     serializer = ExternalAccountCustomPropertiesSerializer(data=request.data)
     if not serializer.is_valid():
         return Response({"error": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
@@ -327,7 +332,11 @@ def handle_account_set_properties(request: Request, team: Team) -> Response:
         return Response({"error": "external_id is required"}, status=status.HTTP_400_BAD_REQUEST)
 
     result = facade.set_external_account_custom_properties(
-        team.id, external_id, properties=data["properties"], workflow_id=_workflow_id_from_request(request)
+        team.id,
+        external_id,
+        properties=data["properties"],
+        workflow_id=_workflow_id_from_request(request),
+        authorized_by=authorized_by,
     )
     if result.values is None:
         return _custom_properties_error_response(result)

@@ -1385,6 +1385,7 @@ describe('Hog Executor', () => {
                 const claims = verifyAccountClaims(options.headers as Record<string, string>)
                 expect(claims.external_id).toEqual('acme-1')
                 expect(claims.hog_flow_id).toEqual('flow-123')
+                expect(claims.execution_mode).toEqual('workflow')
             })
 
             it('postHogSetAccountProperties sends an explicit property clear as API null', async () => {
@@ -1403,6 +1404,23 @@ describe('Hog Executor', () => {
                 )
                 expect(options.method).toEqual('PATCH')
                 expect(options.body).toEqual(JSON.stringify({ external_id: 'acme-1', properties: { 'def-1': null } }))
+            })
+
+            it('postHogGetAccount pins the live test caller from execution options', async () => {
+                const fetchSpy = jest
+                    .spyOn(requestModule, 'internalFetch')
+                    .mockResolvedValue(mockInternalResponse(200, { external_id: 'acme-1' }))
+                mockExecHogForAsyncFunction('postHogGetAccount', [{ external_id: 'acme-1', actor_user_id: 999 }])
+                const invocation = createAccountInvocation()
+                ;(invocation as any).hogFlow = { id: 'flow-123' }
+
+                await executor.executeWithAsyncFunctions(invocation, { isTest: true, accountActionUserId: 123 })
+
+                const [, options] = fetchSpy.mock.calls[0] as unknown as [string, FetchOptions]
+                const claims = verifyAccountClaims(options.headers as Record<string, string>)
+                expect(claims.execution_mode).toEqual('test')
+                expect(claims.actor_user_id).toEqual('123')
+                expect(claims.hog_flow_id).toEqual('flow-123')
             })
 
             it('postHogCreateAccount posts the claimed external_id with workflow attribution', async () => {

@@ -12,6 +12,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from rest_framework import status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -19,12 +20,11 @@ from rest_framework.views import APIView
 
 from posthog.auth import ScopedServiceJWTAuthentication
 from posthog.jwt import PosthogJwtAudience
-from posthog.models import Team
+from posthog.models import Team, User
 from posthog.scoped_service_jwt import ScopedServiceJwtPurpose
 
-from products.authorization.backend.facade.enums import Action
 from products.customer_analytics.backend.facade.api import ResourceForbiddenError
-from products.customer_analytics.backend.facade.workflow_accounts import authorize_workflow_account_operation
+from products.customer_analytics.backend.facade.workflow_accounts import get_workflow_account_actor
 from products.customer_analytics.backend.presentation.views.account_actions import (
     ACCOUNT_ACTION_AUTH_COUNTER,
     handle_account_create,
@@ -45,7 +45,17 @@ class CustomerAnalyticsAccountJWTAuthentication(ScopedServiceJWTAuthentication):
     purpose = CUSTOMER_ANALYTICS_ACCOUNTS_PURPOSE
 
 
-class InternalAccountView(APIView):
+class InternalAccountAPIView(APIView):
+    authentication_classes = [CustomerAnalyticsAccountJWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def handle_exception(self, exc: Exception) -> Response:
+        if isinstance(exc, ResourceForbiddenError):
+            exc = PermissionDenied("This account action does not have permission for the requested operation.")
+        return super().handle_exception(exc)
+
+
+class InternalAccountView(InternalAccountAPIView):
     """
     GET /api/projects/<team_id>/internal/customer_analytics/account?external_id=<id> — Fetch account data
     POST /api/projects/<team_id>/internal/customer_analytics/account — Create an account (no-op if it exists)
@@ -56,59 +66,47 @@ class InternalAccountView(APIView):
     rejects tokens whose team differs from the URL's.
     """
 
-    authentication_classes = [CustomerAnalyticsAccountJWTAuthentication]
-    permission_classes = [IsAuthenticated]
-
     def get(self, request: Request, team_id: str) -> Response:
         external_id = request.query_params.get("external_id", "").strip()
-        team, error = _check_account_access(request, external_id, Action.VIEW)
+        team, actor, error = _check_account_access(request, external_id)
         if error:
             return error
-        assert team is not None
+        assert team is not None and actor is not None
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="get").inc()
-        return handle_account_get(team, external_id)
+        return handle_account_get(team, external_id, authorized_by=actor)
 
     def post(self, request: Request, team_id: str) -> Response:
-        team, error = _check_account_access(request, _external_id_from_body(request), Action.CREATE)
+        team, actor, error = _check_account_access(request, _external_id_from_body(request))
         if error:
             return error
-        assert team is not None
+        assert team is not None and actor is not None
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="post").inc()
         # A project member writes the workflow that sends this request, and email matching needs a
         # project admin, so this route never sets it.
-        response = handle_account_create(request, team, allow_matching_properties=False)
-        if response.status_code == status.HTTP_200_OK:
-            # A concurrent create can return an account with different object permissions.
-            _, error = _check_account_access(request, _external_id_from_body(request), Action.VIEW)
-            if error:
-                return error
-        return response
+        return handle_account_create(request, team, allow_matching_properties=False, authorized_by=actor)
 
     def patch(self, request: Request, team_id: str) -> Response:
-        team, error = _check_account_access(request, _external_id_from_body(request), Action.EDIT)
+        team, actor, error = _check_account_access(request, _external_id_from_body(request))
         if error:
             return error
-        assert team is not None
+        assert team is not None and actor is not None
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="patch").inc()
-        return handle_account_update(request, team)
+        return handle_account_update(request, team, authorized_by=actor)
 
 
-class InternalAccountCustomPropertiesView(APIView):
+class InternalAccountCustomPropertiesView(InternalAccountAPIView):
     """
     PATCH /api/projects/<team_id>/internal/customer_analytics/account/custom_property_values — Set an
     account's custom property values. Same auth model as InternalAccountView.
     """
 
-    authentication_classes = [CustomerAnalyticsAccountJWTAuthentication]
-    permission_classes = [IsAuthenticated]
-
     def patch(self, request: Request, team_id: str) -> Response:
-        team, error = _check_account_access(request, _external_id_from_body(request), Action.EDIT)
+        team, actor, error = _check_account_access(request, _external_id_from_body(request))
         if error:
             return error
-        assert team is not None
+        assert team is not None and actor is not None
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="patch").inc()
-        return handle_account_set_properties(request, team)
+        return handle_account_set_properties(request, team, authorized_by=actor)
 
 
 def _external_id_from_body(request: Request) -> str:
@@ -116,9 +114,7 @@ def _external_id_from_body(request: Request) -> str:
     return external_id.strip() if isinstance(external_id, str) else ""
 
 
-def _check_account_access(
-    request: Request, external_id: str, action: Action
-) -> tuple[Team, None] | tuple[None, Response]:
+def _check_account_access(request: Request, external_id: str) -> tuple[Team, User, None] | tuple[None, None, Response]:
     """Enforce the entity claim, workflow-owner permissions, and product gate after JWT authentication.
 
     The worker mints each token for one specific account external_id (create pins the id
@@ -134,8 +130,12 @@ def _check_account_access(
     if not isinstance(claim_external_id, str):
         claim_external_id = None
     if not external_id or claim_external_id is None or claim_external_id.strip() != external_id:
-        return None, Response(
-            {"error": "Service token does not grant access to this account"}, status=status.HTTP_403_FORBIDDEN
+        return (
+            None,
+            None,
+            Response(
+                {"error": "Service token does not grant access to this account"}, status=status.HTTP_403_FORBIDDEN
+            ),
         )
 
     # The auth class already verified the team claim exists, matches the URL, and names a real
@@ -144,18 +144,33 @@ def _check_account_access(
     try:
         team = Team.objects.get(id=claims["team_id"])
     except Team.DoesNotExist:
-        return None, Response({"error": "Team not found"}, status=status.HTTP_404_NOT_FOUND)
+        return None, None, Response({"error": "Team not found"}, status=status.HTTP_404_NOT_FOUND)
     if not _customer_analytics_enabled(team):
-        return None, Response(
-            {"error": "Customer analytics is not enabled for this team"}, status=status.HTTP_403_FORBIDDEN
+        return (
+            None,
+            None,
+            Response({"error": "Customer analytics is not enabled for this team"}, status=status.HTTP_403_FORBIDDEN),
         )
 
     try:
         workflow_id = UUID(str(claims.get("hog_flow_id")))
-        authorize_workflow_account_operation(team=team, workflow_id=workflow_id, external_id=external_id, action=action)
+        execution_mode = claims.get("execution_mode")
+        if execution_mode not in ("workflow", "test"):
+            raise ValueError
+        caller_id = None
+        if execution_mode == "test":
+            caller_claim = claims.get("actor_user_id")
+            if not isinstance(caller_claim, str) or not caller_claim.isdecimal() or int(caller_claim) <= 0:
+                raise ValueError
+            caller_id = int(caller_claim)
+        actor = get_workflow_account_actor(team=team, workflow_id=workflow_id, caller_id=caller_id)
     except (ValueError, WorkflowNotFound, ResourceForbiddenError):
-        return None, Response(
-            {"error": "The workflow owner does not have access to this account operation."},
-            status=status.HTTP_403_FORBIDDEN,
+        return (
+            None,
+            None,
+            Response(
+                {"error": "This account action does not have permission for the requested operation."},
+                status=status.HTTP_403_FORBIDDEN,
+            ),
         )
-    return team, None
+    return team, actor, None

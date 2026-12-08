@@ -171,6 +171,7 @@ from products.workflows.backend.facade.ab_tests import (
     validate_ab_test_flow,
     validate_ab_test_step,
 )
+from products.workflows.backend.facade.account_audience import can_use_accounts
 from products.workflows.backend.facade.activity import (
     bulk_delete_archived_workflows,
     log_workflow_activity,
@@ -795,6 +796,48 @@ def _replay_vision_step_error(request: Request | None, team: Team, inputs: Any) 
     return cache[scanner_id]
 
 
+_ACCOUNT_STEP_ACTIONS = {
+    "template-posthog-get-account": Action.VIEW,
+    "template-posthog-create-account": Action.CREATE,
+    "template-posthog-update-account": Action.EDIT,
+    "template-posthog-tag-account": Action.EDIT,
+    "template-posthog-update-account-relationships": Action.EDIT,
+    "template-posthog-update-account-property": Action.EDIT,
+}
+
+
+def _get_account_step_actions(actions: Any) -> set[Action]:
+    required_actions: set[Action] = set()
+    for step in actions if isinstance(actions, list) else []:
+        config = (step.get("config") or {}) if isinstance(step, dict) else {}
+        template_id = config.get("template_id")
+        action = _ACCOUNT_STEP_ACTIONS.get(template_id) if isinstance(template_id, str) else None
+        if action is not None:
+            required_actions.add(action)
+    return required_actions
+
+
+def _require_account_step_caller_access(request: Request | None, team: Team, actions: Any, *, delegating: bool) -> None:
+    if request is None:
+        return
+    user = getattr(request, "user", None)
+    scopes = get_authenticator_scopes(request.successful_authenticator)
+    scoped_team_ids = get_authenticator_scoped_team_ids(request.successful_authenticator)
+    for required_action in _get_account_step_actions(actions):
+        scope = "account:read" if required_action == Action.VIEW else "account:write"
+        if scopes is not None and not {"*", scope, "account:write"}.intersection(scopes):
+            raise InsufficientScope([scope])
+        if scoped_team_ids is not None and (team.parent_team_id or team.id) not in scoped_team_ids:
+            raise exceptions.PermissionDenied("The key must cover the account's owning project.")
+        if not can_use_accounts(
+            team=team,
+            user=cast(User, user),
+            action=Action.VIEW if required_action == Action.CREATE and not delegating else required_action,
+            delegating=delegating,
+        ):
+            raise exceptions.PermissionDenied("You need account access in the owning project to use this step.")
+
+
 def _require_replay_vision_editor_access(request: Request | None, context: dict[str, Any], actions: Any) -> None:
     get_team = context.get("get_team")
     if get_team is None:
@@ -806,6 +849,21 @@ def _require_replay_vision_editor_access(request: Request | None, context: dict[
         error = _replay_vision_step_error(request, get_team(), config.get("inputs"))
         if error is not None:
             raise serializers.ValidationError({"variables": error})
+
+
+def _require_account_editor_access(
+    context: dict[str, Any], data: dict[str, Any], stored: WorkflowEditState | None, actions: Any
+) -> None:
+    if getattr(context.get("view"), "action", None) not in WORKFLOW_SAVE_ACTIONS:
+        return
+    get_team = context.get("get_team")
+    if get_team is None:
+        return
+    _require_account_step_caller_access(context.get("request"), get_team(), actions, delegating=True)
+    if stored and "actions" not in data:
+        _require_account_step_caller_access(
+            context.get("request"), get_team(), (stored.draft or {}).get("actions"), delegating=True
+        )
 
 
 REPOSITORY_SHAPE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -4648,7 +4706,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError("A code send key's workflow is made by its first send.")
         return value
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         instance = cast(Optional[WorkflowEditState], self.instance)
         is_draft = self.context.get("is_draft")
 
@@ -4665,6 +4723,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
 
         stored = instance or self.context.get("instance")
         actions = data.get("actions", instance.actions if instance else [])
+        _require_account_editor_access(self.context, data, stored, actions)
         origin_product = stored.origin_product if stored else data.get("origin_product")
         if origin_product and any(
             isinstance(action, dict) and action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
@@ -6645,7 +6704,7 @@ class HogFlowViewSet(
         responses={200: HogInvocationRerunResponseSerializer, 400: HogInvocationRerunResponseSerializer},
     )
     @action(detail=True, methods=["POST"])
-    def rerun(self, request: Request, *args, **kwargs) -> Response:
+    def rerun(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """
         Rerun past invocations of this hog flow from their stored payloads.
 
@@ -6660,7 +6719,7 @@ class HogFlowViewSet(
         hog_flow = self._workflow_ref()
         serializer = HogInvocationRerunRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        self._require_replay_vision_caller_access(request, self._edit_state().actions)
+        self._require_workflow_step_caller_access(request, self._edit_state().actions)
 
         # `serializer.data` runs `to_representation`, which converts the
         # `DateTimeField`s on `filter.window_start` / `filter.window_end` to
@@ -7962,7 +8021,8 @@ class HogFlowViewSet(
         except Exception as error:
             capture_exception(error)
 
-    def _require_replay_vision_caller_access(self, request: Request, actions: Any) -> None:
+    def _require_workflow_step_caller_access(self, request: Request, actions: Any, *, is_test: bool = False) -> None:
+        _require_account_step_caller_access(request, self.team, actions, delegating=not is_test)
         # A live test or a manual run starts the Replay Vision step as the workflow's owner, on sessions the caller
         # can pick, so the caller needs the access that saving the step needs.
         missing_scopes = _replay_vision_missing_scopes(request)
@@ -8066,7 +8126,7 @@ class HogFlowViewSet(
         if not payload.get("mock_async_functions", True):
             if hog_flow is None:
                 self._require_project_wide_editor_access_to_test_unsaved_workflows()
-            self._require_replay_vision_caller_access(request, actions)
+            self._require_workflow_step_caller_access(request, actions, is_test=True)
             step_ids = [
                 step_id for step_id in _test_sender_step_ids(actions) if step_id == payload.get("current_action_id")
             ]
@@ -8081,6 +8141,7 @@ class HogFlowViewSet(
                 encrypted_inputs=hog_flow.encrypted_inputs if hog_flow and "actions" not in configuration else None,
             )
 
+        payload["account_action_user_id"] = request.user.pk
         res = create_hog_flow_invocation_test(
             team_id=self.team_id,
             hog_flow_id=str(hog_flow.id) if hog_flow else "new",
@@ -8922,7 +8983,7 @@ class HogFlowViewSet(
     # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
     # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
-    def batch_jobs(self, request: Request, *args, **kwargs) -> Response:
+    def batch_jobs(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         try:
             hog_flow = self._workflow_ref()
         except (Http404, exceptions.NotFound):
@@ -8954,7 +9015,7 @@ class HogFlowViewSet(
             audience_cohort = realtime_audience_cohort(self.team.project_id, hog_flow.trigger_filters)
             if audience_cohort is not None and not audience_cohort.can_finish:
                 raise exceptions.ValidationError(realtime_cohort_cant_finish_error(audience_cohort))
-            self._require_replay_vision_caller_access(request, self._edit_state().actions)
+            self._require_workflow_step_caller_access(request, self._edit_state().actions)
 
             batch_job_id = UUIDT()
 
@@ -9093,7 +9154,7 @@ class HogFlowViewSet(
     # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
     # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
-    def schedules(self, request: Request, *args, **kwargs) -> Response:
+    def schedules(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         hog_flow = self._workflow_ref()
 
         if request.method == "POST":
@@ -9121,7 +9182,7 @@ class HogFlowViewSet(
 
             serializer = HogFlowScheduleSerializer(data=request.data, context=self.get_serializer_context())
             serializer.is_valid(raise_exception=True)
-            self._require_replay_vision_caller_access(request, self._edit_state().actions)
+            self._require_workflow_step_caller_access(request, self._edit_state().actions)
             try:
                 schedule = create_schedule(
                     team_id=self.team_id, hog_flow_id=hog_flow.id, fields=serializer.validated_data
@@ -9150,7 +9211,7 @@ class HogFlowViewSet(
         extensions=_BROADCAST_DOCS,
     )
     @action(detail=True, methods=["PATCH", "DELETE"], url_path="schedules/(?P<schedule_id>[^/.]+)")
-    def schedule_detail(self, request: Request, schedule_id: str, *args, **kwargs) -> Response:
+    def schedule_detail(self, request: Request, schedule_id: str, *args: Any, **kwargs: Any) -> Response:
         hog_flow = self._workflow_ref()
         try:
             schedule = get_schedule(team_id=self.team_id, hog_flow_id=hog_flow.id, schedule_id=schedule_id)
@@ -9169,7 +9230,7 @@ class HogFlowViewSet(
         )
         serializer.is_valid(raise_exception=True)
         if "variables" in serializer.validated_data:
-            self._require_replay_vision_caller_access(request, self._edit_state().actions)
+            self._require_workflow_step_caller_access(request, self._edit_state().actions)
         previous = schedule
         try:
             schedule = update_schedule(
@@ -9192,7 +9253,7 @@ class HogFlowViewSet(
         },
     )
     @action(detail=True, methods=["POST"])
-    def run(self, request: Request, *args, **kwargs) -> Response:
+    def run(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """
         Run a workflow with a `schedule` or `manual` trigger now, once.
 
@@ -9232,7 +9293,7 @@ class HogFlowViewSet(
 
         serializer = HogFlowRunRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        self._require_replay_vision_caller_access(request, self._edit_state().actions)
+        self._require_workflow_step_caller_access(request, self._edit_state().actions)
 
         variables = cast(dict[str, object], {var.get("key"): var.get("default") for var in hog_flow.variables or []})
         variables.update(serializer.validated_data["variables"])
