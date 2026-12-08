@@ -8004,7 +8004,7 @@ Note (2026-11-19): Re-read the live swagger.json and listed every GET and POST p
 
 ## Invoiced — gaps
 
-Today (13): `coupons`, `credit_balance_adjustments`, `credit_notes`, `customers`, `estimates`, `events`, `invoices`, `items`, `payments`, `plans`, `subscriptions`, `tasks`, `tax_rates`
+Today (17): `contacts`, `coupons`, `credit_balance_adjustments`, `credit_notes`, `customers`, `estimates`, `events`, `invoices`, `items`, `notes`, `payment_plans`, `payments`, `pending_line_items`, `plans`, `subscriptions`, `tasks`, `tax_rates`
 
 Diffed against: <https://developer.invoiced.com/api/coupons>
 
@@ -8012,10 +8012,10 @@ Diffed against: <https://developer.invoiced.com/api/coupons>
 - [x] `GET /tax_rates` — lookup table resolving the tax rate IDs carried on invoices, items and line items we already sync (high)
 - [x] `GET /credit_balance_adjustments` — customer credit balance transactions, missing from the AR picture (medium)
 - [x] `GET /tasks` — AR collection tasks and chasing cadence per customer (medium)
-- [ ] `GET /customers/{id}/contacts` — contact-level lookup for the customers we sync (billing vs technical recipients) (medium)
-- [ ] `GET /customers/{id}/pending_line_items` — metered billing usage accrued but not yet invoiced (medium)
-- [ ] `GET /invoices/{id}/payment_plan` — installment schedule attached to an invoice; explains partial payments (medium)
-- [ ] `GET /notes` — customer and invoice notes used for collections context (low)
+- [x] `GET /customers/{id}/contacts` — contact-level lookup for the customers we sync (billing vs technical recipients) (medium). Added as `contacts`.
+- [x] `GET /customers/{id}/pending_line_items` — metered billing usage accrued but not yet invoiced (medium). Added as `pending_line_items`; the documented path is `GET /customers/{id}/line_items`.
+- [x] `GET /invoices/{id}/payment_plan` — installment schedule attached to an invoice; explains partial payments (medium). Added as `payment_plans`, requested only for invoices whose `payment_plan` id is set.
+- [x] `GET /notes` — customer and invoice notes used for collections context (low). Added as `notes`.
 - [ ] `GET /customers/{id}/payment_sources` — payment method mix per customer (low)
 
 Note: Docs are HTML only (no sitemap, no llms.txt, no OpenAPI); the resource list came from the docs nav on the coupons page and each resource page was fetched to confirm GET endpoints. Charges and refunds are POST-only (POST /charges, POST /charges/{id}/refund) with no list endpoint, so they are not syncable.

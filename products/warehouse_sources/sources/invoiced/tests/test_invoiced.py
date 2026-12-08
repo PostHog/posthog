@@ -17,7 +17,13 @@ from products.warehouse_sources.sources.invoiced.invoiced import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.invoiced.source import InvoicedSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    always,
+    scripted_network,
+)
 
 
 class TestToUnixTimestamp:
@@ -55,6 +61,7 @@ class TestSourcePagination:
     @parameterized.expand(
         [
             ("tasks", "updated_at asc"),
+            ("notes", "updated_at asc"),
             ("credit_balance_adjustments", None),
             ("events", None),
         ]
@@ -108,6 +115,140 @@ class TestSourcePagination:
 
         assert isinstance(result.raised, InvoicedUntrustedURLError)
         assert result.requests == []
+
+
+def _driver() -> SourceDriver:
+    return SourceDriver(InvoicedSource(), InvoicedSourceConfig(api_key="api-key"))
+
+
+def _link(url: str) -> dict[str, str]:
+    return {"Link": f'<{url}>; rel="next"'}
+
+
+def _customer_fanout_script(child_suffix: str, *, missing_parent: int | None = None):
+    customers_page2 = f"{INVOICED_BASE_URL}/customers?per_page=100&page=2"
+    child_page2 = f"{INVOICED_BASE_URL}/customers/1/{child_suffix}?per_page=100&page=2"
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        page = request.param("page")
+        if request.path == "/customers":
+            if page == "2":
+                return ScriptedResponse(json=[{"id": 2}])
+            return ScriptedResponse(json=[{"id": 1}], headers=_link(customers_page2))
+        for customer_id in (1, 2):
+            if request.path == f"/customers/{customer_id}/{child_suffix}":
+                if customer_id == missing_parent:
+                    return ScriptedResponse(status=404, json={"type": "invalid_request", "message": "not found"})
+                if customer_id == 1 and page != "2":
+                    return ScriptedResponse(json=[{"id": 10}], headers=_link(child_page2))
+                return ScriptedResponse(json=[{"id": 10 + customer_id}])
+        raise AssertionError(f"unexpected request {request.url}")
+
+    return respond
+
+
+_CUSTOMER_FANOUT_CASES = [
+    ("contacts", "contacts"),
+    ("pending_line_items", "line_items"),
+]
+
+
+class TestCustomerFanout:
+    @parameterized.expand(_CUSTOMER_FANOUT_CASES)
+    def test_walks_every_customer_and_child_page(self, endpoint: str, child_suffix: str) -> None:
+        result = _driver().run(endpoint, _customer_fanout_script(child_suffix))
+
+        assert result.raised is None
+        assert sorted((row["customer_id"], row["id"]) for row in result.rows) == [(1, 10), (1, 11), (2, 12)]
+
+    @parameterized.expand(_CUSTOMER_FANOUT_CASES)
+    def test_customer_deleted_mid_sync_is_skipped(self, endpoint: str, child_suffix: str) -> None:
+        result = _driver().run(endpoint, _customer_fanout_script(child_suffix, missing_parent=2))
+
+        assert result.raised is None
+        assert sorted((row["customer_id"], row["id"]) for row in result.rows) == [(1, 10), (1, 11)]
+
+    @parameterized.expand(
+        [
+            ("completed_customer", {"completed": ["/customers/1/contacts"], "current": None, "child_state": None}),
+            (
+                "saved_customer_page",
+                {
+                    "completed": [],
+                    "current": None,
+                    "child_state": None,
+                    "parent": {"next_url": f"{INVOICED_BASE_URL}/customers?per_page=100&page=2"},
+                },
+            ),
+        ]
+    )
+    def test_resume_skips_finished_work(self, _name: str, fanout_state: dict[str, Any]) -> None:
+        result = _driver().run(
+            "contacts",
+            _customer_fanout_script("contacts"),
+            resume_state=InvoicedResumeConfig(fanout_state=fanout_state),
+        )
+
+        assert result.raised is None
+        assert [(row["customer_id"], row["id"]) for row in result.rows] == [(2, 12)]
+        assert "/customers/1/contacts" not in result.paths
+
+    @parameterized.expand(
+        [
+            ("foreign_host", "https://evil.example.com/customers/1/contacts?page=2"),
+            ("http_downgrade", "http://api.invoiced.com/customers/1/contacts?page=2"),
+        ]
+    )
+    def test_untrusted_child_next_url_is_rejected(self, _name: str, next_url: str) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/customers":
+                return ScriptedResponse(json=[{"id": 1}])
+            return ScriptedResponse(json=[{"id": 10}], headers=_link(next_url))
+
+        result = _driver().run("contacts", respond)
+
+        assert isinstance(result.raised, InvoicedUntrustedURLError)
+        assert all(request.origin == INVOICED_BASE_URL for request in result.requests)
+
+    def test_untrusted_resumed_child_url_is_rejected(self) -> None:
+        resume = InvoicedResumeConfig(
+            fanout_state={
+                "completed": [],
+                "current": "/customers/1/contacts",
+                "child_state": {"next_url": "https://evil.example.com/customers/1/contacts?page=2"},
+            }
+        )
+
+        result = _driver().run("contacts", _customer_fanout_script("contacts"), resume_state=resume)
+
+        assert isinstance(result.raised, InvoicedUntrustedURLError)
+        assert all(request.origin == INVOICED_BASE_URL for request in result.requests)
+
+
+class TestPaymentPlans:
+    def test_requests_plans_only_for_invoices_that_have_one(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/invoices":
+                return ScriptedResponse(
+                    json=[
+                        {"id": 101, "payment_plan": 7},
+                        {"id": 102, "payment_plan": None},
+                        {"id": 103},
+                        {"id": 104, "payment_plan": 8},
+                    ]
+                )
+            if request.path == "/invoices/101/payment_plan":
+                return ScriptedResponse(json={"id": 7, "object": "payment_plan", "status": "active"})
+            if request.path == "/invoices/104/payment_plan":
+                # The invoice listing still showed a plan that was cancelled before this request.
+                return ScriptedResponse(status=404, json={"type": "invalid_request", "message": "not found"})
+            raise AssertionError(f"unexpected request {request.url}")
+
+        result = _driver().run("payment_plans", respond)
+
+        assert result.raised is None
+        assert [(row["invoice_id"], row["id"], row["status"]) for row in result.rows] == [(101, 7, "active")]
+        assert result.paths == ["/invoices", "/invoices/101/payment_plan", "/invoices/104/payment_plan"]
 
 
 class TestValidatePaginationUrl:

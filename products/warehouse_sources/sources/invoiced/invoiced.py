@@ -1,16 +1,23 @@
 import dataclasses
+from collections.abc import Callable
 from datetime import UTC, date, datetime
-from typing import Any, Optional
+from typing import Any, Optional, cast
 from urllib.parse import urlsplit
 
-from products.warehouse_sources.sources.invoiced.settings import INVOICED_ENDPOINTS
+from requests import Response
+
+from products.warehouse_sources.sources.invoiced.settings import INVOICED_ENDPOINTS, InvoicedEndpointConfig
 from products.warehouse_sources.sources.sdk import (
+    ClientConfig,
     Endpoint,
     HeaderLinkPaginator,
     HttpBasicAuth,
+    IncrementalField,
+    Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
+    build_dependent_resource,
     make_tracked_session,
     rest_api_resource,
     validate_via_probe,
@@ -43,12 +50,44 @@ def _validate_pagination_url(url: str) -> str:
     return url
 
 
+class InvoicedLinkPaginator(HeaderLinkPaginator):
+    """`HeaderLinkPaginator` that pins every followed or resumed next-page URL to the Invoiced API.
+
+    Fan-out resume state nests the parent and child URLs, so they are checked here rather than in
+    the checkpoint hook. Rejecting a URL in `update_state` keeps it out of the saved state too.
+    """
+
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        super().update_state(response, data)
+        if self._has_next_page and self._next_url:
+            _validate_pagination_url(self._next_url)
+
+    def set_resume_state(self, state: dict[str, Any]) -> None:
+        next_url = state.get("next_url")
+        if next_url is not None:
+            _validate_pagination_url(next_url)
+        super().set_resume_state(state)
+
+
 @dataclasses.dataclass(frozen=False)
 class InvoicedResumeConfig:
     # Full URL of the next page, taken verbatim from the Link header's rel="next". It carries
     # the original request's per_page/sort/updated_after params, so a crashed sync resumes from
     # the page after the last one yielded; merge dedupes the re-pulled page on `id`.
     next_url: str | None = None
+    # Fan-out endpoints only: the framework's per-parent checkpoint.
+    fanout_state: dict[str, Any] | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _FanoutEndpoint:
+    """The endpoint shape `build_dependent_resource` reads. Fan-out children are full refresh."""
+
+    name: str
+    path: str
+    page_size: int = PAGE_SIZE
+    incremental_fields: list[IncrementalField] = dataclasses.field(default_factory=list)
+    default_incremental_field: str | None = None
 
 
 def _to_unix_timestamp(value: Any) -> int:
@@ -61,6 +100,92 @@ def _to_unix_timestamp(value: Any) -> int:
     return int(value)
 
 
+def _client_config(api_key: str) -> ClientConfig:
+    return {
+        "base_url": INVOICED_BASE_URL,
+        "headers": {"Accept": "application/json"},
+        # Invoiced authenticates via HTTP Basic with the API key as the username and a blank
+        # password. The framework applies (and redacts) it, so no hand-built Authorization header.
+        "auth": HttpBasicAuth(username=api_key, password=""),
+        # Pin every request — including paginator next-page links and seeded resume URLs — to the
+        # Invoiced API host, and reject any 3xx, so a spoofed link or redirect can't retarget the
+        # authenticated request at another origin (SSRF). The scheme/host guard on resume URLs
+        # adds the https-downgrade rejection host-pinning alone would miss.
+        "allowed_hosts": [],
+        "allow_redirects": False,
+    }
+
+
+def _skip_parents_without(field: str) -> Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]:
+    def _keep(row: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
+        return row if row.get(field) is not None else []
+
+    return _keep
+
+
+def _fanout_source(
+    api_key: str,
+    endpoint: str,
+    config: InvoicedEndpointConfig,
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[InvoicedResumeConfig],
+) -> SourceResponse:
+    """Walk the parent collection, then request this endpoint once per parent row (full refresh)."""
+    assert config.fanout is not None
+    parent_name = config.fanout.parent_name
+
+    initial_paginator_state: Optional[dict[str, Any]] = None
+    if resumable_source_manager.can_resume():
+        resume = resumable_source_manager.load_state()
+        if resume is not None and resume.fanout_state:
+            initial_paginator_state = resume.fanout_state
+
+    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
+        resumable_source_manager.save_state(InvoicedResumeConfig(fanout_state=state))
+
+    child_endpoint_extra: Endpoint = (
+        {"paginator": "single_page"}
+        if config.single_object
+        else {"paginator": InvoicedLinkPaginator(), "data_selector_required": True}
+    )
+
+    resource = cast(
+        Resource,
+        build_dependent_resource(
+            endpoint_configs={
+                parent_name: _FanoutEndpoint(name=parent_name, path=INVOICED_ENDPOINTS[parent_name].path),
+                endpoint: _FanoutEndpoint(name=endpoint, path=config.path),
+            },
+            child_endpoint=endpoint,
+            fanout=config.fanout,
+            client_config=_client_config(api_key),
+            path_format_values={},
+            team_id=team_id,
+            job_id=job_id,
+            db_incremental_field_last_value=None,
+            page_size_param="per_page",
+            parent_endpoint_extra={"paginator": InvoicedLinkPaginator(), "data_selector_required": True},
+            child_endpoint_extra=child_endpoint_extra,
+            parent_data_map=_skip_parents_without(config.parent_required_field)
+            if config.parent_required_field
+            else None,
+            resume_hook=save_checkpoint,
+            initial_paginator_state=initial_paginator_state,
+            # Saves the parent listing's page, so a checkpoint stays small and a resume skips the
+            # parent pages it already walked.
+            resume_parent_pagination=True,
+        ),
+    )
+    return SourceResponse(
+        name=endpoint,
+        items=lambda: resource,
+        primary_keys=config.primary_keys,
+        partition_count=1,
+        partition_size=1,
+    )
+
+
 def invoiced_source(
     api_key: str,
     endpoint: str,
@@ -71,6 +196,8 @@ def invoiced_source(
     db_incremental_field_last_value: Optional[Any] = None,
 ) -> SourceResponse:
     config = INVOICED_ENDPOINTS[endpoint]
+    if config.fanout is not None:
+        return _fanout_source(api_key, endpoint, config, team_id, job_id, resumable_source_manager)
 
     # An explicit ascending updated_at sort keeps page traversal deterministic and lets the
     # pipeline checkpoint the incremental watermark per batch (sort_mode="asc"). Only endpoints
@@ -102,19 +229,7 @@ def invoiced_source(
         }
 
     rest_config: RESTAPIConfig = {
-        "client": {
-            "base_url": INVOICED_BASE_URL,
-            "headers": {"Accept": "application/json"},
-            # Invoiced authenticates via HTTP Basic with the API key as the username and a blank
-            # password. The framework applies (and redacts) it, so no hand-built Authorization header.
-            "auth": HttpBasicAuth(username=api_key, password=""),
-            # Pin every request — including paginator next-page links and seeded resume URLs — to the
-            # Invoiced API host, and reject any 3xx, so a spoofed link or redirect can't retarget the
-            # authenticated request at another origin (SSRF). The scheme/host guard in the resume hook
-            # below adds the https-downgrade rejection host-pinning alone would miss.
-            "allowed_hosts": [],
-            "allow_redirects": False,
-        },
+        "client": _client_config(api_key),
         "resources": [
             {
                 "name": endpoint,
