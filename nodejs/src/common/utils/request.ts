@@ -482,8 +482,7 @@ class InsecureAgent extends Agent {
 const proxyUrl =
     process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.https_proxy || process.env.http_proxy || ''
 
-// The egress sidecar reads the client's role from the proxy username, and only its ACL defines `destination`, the
-// role that lets CDP destination calls reach any host a customer configures.
+// Only the local sidecar's ACL defines `destination`, the proxy-username role that may reach any customer host.
 const LOCAL_SIDECAR_HOST = '127.0.0.1'
 const DESTINATION_PROXY_ROLE = 'destination'
 const destinationProxyUrl = localSidecarUrlWithRole(proxyUrl, DESTINATION_PROXY_ROLE)
@@ -541,8 +540,7 @@ function useProxyForTeam(): boolean {
 
 type SecureRoute = 'proxy' | 'direct'
 
-// A ProxyAgent sends the same Proxy-Authorization on every tunnel it opens, so each proxy role needs its own
-// dispatchers.
+// A ProxyAgent sends one Proxy-Authorization on every tunnel it opens, so each proxy role needs its own dispatchers.
 type SecurePool = 'direct' | 'proxy' | 'destination_proxy'
 
 function securePoolFor(useProxy: boolean): SecurePool {
