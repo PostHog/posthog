@@ -13,6 +13,8 @@ REPO_LIST_PARAMS: dict[str, Any] = {"sort": "createdAt", "direction": 1, "limit"
 
 REPO_KINDS = ("models", "datasets", "spaces")
 REPO_TYPES = {"models": "model", "datasets": "dataset", "spaces": "space"}
+# The refs endpoint groups refs under plural keys; rows carry the singular kind.
+REF_TYPES = {"branches": "branch", "tags": "tag", "converts": "convert", "pullRequests": "pull_request"}
 
 
 @dataclass(frozen=True)
@@ -27,9 +29,9 @@ class HuggingFaceEndpointConfig:
     # in the path or the endpoint is Hub-wide.
     author_param: str | None = "author"
     params: dict[str, Any] = field(default_factory=lambda: dict(REPO_LIST_PARAMS))
-    # "list" pages a list endpoint, "tags" flattens a tags-by-type lookup, "discussions" and
-    # "commits" fan out over every repo of the namespace.
-    kind: Literal["list", "tags", "discussions", "commits"] = "list"
+    # "list" pages a list endpoint, "tags" flattens a tags-by-type lookup, "discussions",
+    # "commits" and "refs" fan out over every repo of the namespace.
+    kind: Literal["list", "tags", "discussions", "commits", "refs"] = "list"
     # Endpoints that filter rows after paging (likes, collections) can return a short or empty page
     # while a next link remains, so they must follow the Link header to its end.
     stop_on_empty_page: bool = True
@@ -37,6 +39,8 @@ class HuggingFaceEndpointConfig:
     flatten_repo: bool = False
     # Treat a 404 as an empty table rather than a failed sync.
     ignore_not_found: bool = False
+    # Response fields left out of the table.
+    drop_fields: tuple[str, ...] = ()
 
 
 HUGGING_FACE_ENDPOINTS: dict[str, HuggingFaceEndpointConfig] = {
@@ -65,6 +69,25 @@ HUGGING_FACE_ENDPOINTS: dict[str, HuggingFaceEndpointConfig] = {
         author_param=None,
         params={"limit": PAGE_SIZE},
         kind="commits",
+    ),
+    "refs": HuggingFaceEndpointConfig(
+        name="refs",
+        path="/api/{repo_kind}/{repo_id}/refs",
+        partition_key=None,
+        # The full ref name (`refs/heads/main`, `refs/pr/3`) is unique within a repo.
+        primary_keys=["repo_type", "repo_name", "ref"],
+        author_param=None,
+        params={"include_prs": 1},
+        kind="refs",
+    ),
+    "jobs": HuggingFaceEndpointConfig(
+        name="jobs",
+        path="/api/jobs/{author}",
+        author_param=None,
+        params={},
+        # Plain environment values, which can hold credentials a user passed with `-e`. Secrets
+        # passed with `-s` are listed by name only in `secrets`.
+        drop_fields=("environment",),
     ),
     "organization_members": HuggingFaceEndpointConfig(
         name="organization_members",
