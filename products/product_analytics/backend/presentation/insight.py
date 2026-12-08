@@ -542,6 +542,13 @@ class InsightBasicSerializer(
         # upgrade the query to the latest version
         representation["query"] = upgrade(instance.query)
 
+        # A shared render goes to anonymous viewers, and the author records carry a teammate's
+        # name and email. The `hideExtraDetails` share setting is off by default, so it can't be
+        # what keeps them out.
+        if self.context.get("is_shared"):
+            representation.pop("created_by", None)
+            representation.pop("last_modified_by", None)
+
         return representation
 
     @memoize_last_call

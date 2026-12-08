@@ -403,6 +403,37 @@ class TestSharing(APIBaseTest):
         assert self.client.patch(url, {"settings": {}}, format="json").status_code == 200
         assert logs.count() == 1
 
+    @parameterized.expand([("insight",), ("notebook_embedding_the_insight",)])
+    def test_shared_page_omits_author_emails_with_default_settings(self, kind: str) -> None:
+        Insight.objects.filter(pk=self.insight.pk).update(last_modified_by=self.user)
+        if kind == "insight":
+            config = SharingConfiguration.objects.create(team=self.team, insight=self.insight, enabled=True)
+        else:
+            notebook = Notebook.objects.create(
+                team=self.team,
+                created_by=self.user,
+                last_modified_by=self.user,
+                content={
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "ph-query",
+                            "attrs": {"query": {"kind": "SavedInsightNode", "shortId": self.insight.short_id}},
+                        }
+                    ],
+                },
+            )
+            config = SharingConfiguration.objects.create(team=self.team, notebook=notebook, enabled=True)
+        self.client.logout()
+
+        response = self.client.get(f"/shared/{config.access_token}.json")
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        exported = response.json()
+        insight_data = exported["insight"] if kind == "insight" else exported["insights"][self.insight.short_id]
+        assert insight_data["short_id"] == self.insight.short_id
+        assert self.user.email not in response.content.decode()
+
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
     def test_can_edit_enabled_state_for_insight(self, patched_exporter_task: Mock):
         assert ActivityLog.objects.filter(scope="SharingConfiguration").count() == 0

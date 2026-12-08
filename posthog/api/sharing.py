@@ -1409,6 +1409,9 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
             # `text_content` is a search-only plain-text projection that may include fragments of
             # the now-stripped nodes.
             notebook_data["text_content"] = None
+            # Anonymous viewers get no author name or email, the same as on a shared dashboard.
+            notebook_data.pop("created_by", None)
+            notebook_data.pop("last_modified_by", None)
             exported_data.update({"notebook": notebook_data})
             exported_data.update({"themes": get_themes_for_team(resource.team)})
 

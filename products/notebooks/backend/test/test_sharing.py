@@ -619,6 +619,25 @@ class TestNotebookSharingConfiguration(APIBaseTest):
         self.assertNotIn("cachedResults", raw)
         self.assertIsNone(body["notebook"]["text_content"])
 
+    def test_shared_notebook_leaves_reply_authors_out_but_stored_content_keeps_them(self) -> None:
+        reply = {"id": "r1", "text": "Looks right", "author": "Ada", "authorId": 7, "at": "2026-01-01T00:00:00Z"}
+        markdown = "\n\n".join(["hello", f'<Comment ref="a1" replies={{{json.dumps([reply])}}} />'])
+        self.notebook.content = _markdown_doc(markdown)
+        self.notebook.save()
+        self.client.patch(self._sharing_url(), {"enabled": True}, format="json")
+        config = SharingConfiguration.objects.get(notebook=self.notebook, expires_at__isnull=True)
+
+        self.client.logout()
+        response = self.client.get(f"/shared/{config.access_token}.json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+
+        shared_markdown = response.json()["notebook"]["content"]["content"][0]["attrs"]["markdown"]
+        self.assertIn("Looks right", shared_markdown)
+        self.assertNotIn("Ada", shared_markdown)
+        self.assertNotIn("authorId", shared_markdown)
+        self.notebook.refresh_from_db()
+        self.assertIn('"author": "Ada"', self.notebook.content["content"][0]["attrs"]["markdown"])
+
     def test_deleted_notebook_404s_on_shared_endpoint(self) -> None:
         self.client.patch(self._sharing_url(), {"enabled": True}, format="json")
         config = SharingConfiguration.objects.get(notebook=self.notebook, expires_at__isnull=True)
@@ -637,7 +656,9 @@ class TestNotebookSharingGrantsInsightAccess(APIBaseTest):
 
     def setUp(self) -> None:
         super().setUp()
-        self.referenced_insight = Insight.objects.create(team=self.team, name="Referenced", short_id="ref0001")
+        self.referenced_insight = Insight.objects.create(
+            team=self.team, name="Referenced", short_id="ref0001", created_by=self.user, last_modified_by=self.user
+        )
         self.unreferenced_insight = Insight.objects.create(team=self.team, name="Unreferenced", short_id="unr0001")
         self.notebook = Notebook.objects.create(
             team=self.team,
@@ -696,6 +717,7 @@ class TestNotebookSharingGrantsInsightAccess(APIBaseTest):
         body = response.json()
         self.assertEqual(len(body["results"]), 1)
         self.assertEqual(body["results"][0]["short_id"], self.referenced_insight.short_id)
+        self.assertNotIn(self.user.email, response.content.decode())
 
     def test_shared_notebook_renders_when_inline_query_execution_fails(self) -> None:
         """If a single inline query fails server-side it must NOT 404 the whole notebook payload.
