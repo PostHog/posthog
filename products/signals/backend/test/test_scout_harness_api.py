@@ -2208,17 +2208,29 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            # The runs act as whoever authored the scout body, so that person keeps the lifecycle.
-            ("scout_author", True, False, status.HTTP_200_OK),
-            ("project_admin", False, True, status.HTTP_200_OK),
-            ("plain_member", False, False, status.HTTP_403_FORBIDDEN),
+            # The runs act as whoever authored the latest scout body, so that person keeps the lifecycle.
+            ("scout_author", ("me",), False, status.HTTP_200_OK),
+            ("latest_editor", ("other", "me"), False, status.HTTP_200_OK),
+            ("creator_after_a_teammate_edit", ("me", "other"), False, status.HTTP_403_FORBIDDEN),
+            ("project_admin", ("other",), True, status.HTTP_200_OK),
+            ("plain_member", ("other",), False, status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_pausing_a_locked_scout_needs_the_acting_user_or_an_admin(
-        self, _name: str, is_author: bool, is_admin: bool, expected: int
+        self, _name: str, authors: tuple[str, ...], is_admin: bool, expected: int
     ) -> None:
         config = self._config(lifecycle_locked=True)
-        self._authored_by(self.user if is_author else self._other_member())
+        other = self._other_member()
+        for version, author in enumerate(authors, start=1):
+            LLMSkill.objects.create(
+                team=self.team,
+                name="signals-scout-hygiene",
+                description="",
+                body=f"v{version}",
+                version=version,
+                is_latest=version == len(authors),
+                created_by=self.user if author == "me" else other,
+            )
         if is_admin:
             self._become_admin()
 

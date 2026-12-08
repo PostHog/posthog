@@ -180,6 +180,14 @@ def resolve_skill_owner_user_uuids(team: Team, skill_name: str) -> list[str]:
     ]
 
 
+def latest_scout_version_author_id(team: Team, skill_name: str, *, version: int | None = None) -> int | None:
+    """Author of the latest live version with a known author, at or before `version`, member or not."""
+    versions = LLMSkill.objects.filter(team=team, name=skill_name, deleted=False, created_by__isnull=False)
+    if version is not None:
+        versions = versions.filter(version__lte=version)
+    return versions.order_by("-version", "-created_at").values_list("created_by_id", flat=True).first()
+
+
 def resolve_scout_acting_user_id(
     team: Team, skill_name: str, config: SignalScoutConfig | None, *, version: int | None = None
 ) -> int | None:
@@ -206,13 +214,11 @@ def resolve_scout_acting_user_id(
     reviewers for).
 
     Every path restricts to `team.all_users_with_access()` (active members only), because the run
-    mints a sandbox token as this user. Returns None when no path resolves a member; the runner
-    then falls back to the team-level default (`resolve_acting_user_id_for_team`).
+    mints a sandbox token as this user. Returns None when no path resolves a member. The runner then
+    falls back to the team-level default (`resolve_acting_user_id_for_team`), unless the author of
+    the body left the project, in which case it skips the run.
     """
-    versions = LLMSkill.objects.filter(team=team, name=skill_name, deleted=False, created_by__isnull=False)
-    if version is not None:
-        versions = versions.filter(version__lte=version)
-    author_id = versions.order_by("-version", "-created_at").values_list("created_by_id", flat=True).first()
+    author_id = latest_scout_version_author_id(team, skill_name, version=version)
     if author_id is not None:
         return author_id if team.all_users_with_access().filter(id=author_id).exists() else None
     if config is None:

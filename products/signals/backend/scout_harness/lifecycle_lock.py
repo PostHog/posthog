@@ -96,6 +96,9 @@ def lock_protected_changes(requested: object, *, config: SignalScoutConfig | Non
 def _resolve_scout_lifecycle_owner_ids(team: Team, configs: Mapping[str, SignalScoutConfig]) -> dict[str, int | None]:
     """The person the lock protects: the acting user, also after the skill is archived.
 
+    Same rule as `resolve_scout_acting_user_id`: the latest authored version names the owner, and
+    nobody holds the claim when that author lost access.
+
     The delete flow archives the skill before it deletes the config. The acting-user lookup reads
     live versions only, so without this fallback the skill author loses the claim between the two
     steps and gets a refusal for their own scout. Only the most recent archive counts: an archive
@@ -105,14 +108,18 @@ def _resolve_scout_lifecycle_owner_ids(team: Team, configs: Mapping[str, SignalS
     versions = LLMSkill.objects.filter(team=team, name__in=configs)
     live_names = set(versions.filter(deleted=False).values_list("name", flat=True))
     last_archive = versions.filter(name=OuterRef("name"), deleted=True).order_by("-updated_at").values("updated_at")[:1]
-    owners: dict[str, int | None] = dict(
+    authors: dict[str, int] = dict(
         versions.filter(Q(deleted=False) | Q(deleted=True, updated_at=Subquery(last_archive)))
         .exclude(deleted=True, name__in=live_names)
-        .filter(created_by__in=team.all_users_with_access())
-        .order_by("name", "created_at", "id")
+        .filter(created_by__isnull=False)
+        .order_by("name", "-version", "-created_at")
         .distinct("name")
         .values_list("name", "created_by_id")
     )
+    author_members = set(team.all_users_with_access().filter(id__in=authors.values()).values_list("id", flat=True))
+    owners: dict[str, int | None] = {
+        name: author_id if author_id in author_members else None for name, author_id in authors.items()
+    }
     missing = {name: config for name, config in configs.items() if name not in owners}
     if missing:
         candidate_ids = {

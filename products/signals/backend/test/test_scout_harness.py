@@ -78,6 +78,7 @@ from products.signals.backend.scout_experiments import (
     ScoutPromptSection,
 )
 from products.signals.backend.scout_harness import prompt as scout_prompt
+from products.signals.backend.scout_harness.acting_user import ScoutActingUser, resolve_scout_run_acting_user
 from products.signals.backend.scout_harness.derived_metadata import DERIVED_METADATA_KEY
 from products.signals.backend.scout_harness.lazy_seed import HARNESS_SEEDED_BY, _compute_row_hash
 from products.signals.backend.scout_harness.limits import (
@@ -410,7 +411,7 @@ class TestSkillLoader(BaseTest):
     @parameterized.expand(
         [
             ("system_version_after_the_edit_keeps_the_editor", True),
-            ("editor_without_access_does_not_fall_back_to_the_creator", False),
+            ("editor_without_access_skips_the_run", False),
         ]
     )
     def test_acting_user_after_a_teammate_edit(self, _name: str, editor_keeps_access: bool) -> None:
@@ -424,8 +425,8 @@ class TestSkillLoader(BaseTest):
         else:
             OrganizationMembership.objects.filter(user=ben).delete()
 
-        acting_user_id = resolve_scout_acting_user_id(self.team, "signals-scout-errors", self._create_config())
-        assert acting_user_id == (ben.id if editor_keeps_access else None)
+        acting_user = resolve_scout_run_acting_user(self.team, "signals-scout-errors", self._create_config())
+        assert acting_user == (ScoutActingUser(user_id=ben.id) if editor_keeps_access else None)
 
     def test_acting_user_falls_back_to_config_enabler_for_authorless_skill(self) -> None:
         # A pristine canonical scout's versions are all system-authored, so without the config
