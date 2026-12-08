@@ -53,13 +53,14 @@ def recording_viewer_access(user: User | None, team: Team) -> UserAccessControl 
     access = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
     if not access.has_project_access:
         return None
-    authorization.reuse_current_rules(access)
-    if not authorization.check(
-        resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team.id),
-        action=Action.VIEW,
-        subject=Subject(user_id=user.pk),
-    ):
-        return None
+    with authorization.authorization_session():
+        authorization.reuse_current_rules(access)
+        if not authorization.check(
+            resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team.id),
+            action=Action.VIEW,
+            subject=Subject(user_id=user.pk),
+        ):
+            return None
     return access
 
 

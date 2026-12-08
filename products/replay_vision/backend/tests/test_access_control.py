@@ -24,6 +24,7 @@ from products.replay_vision.backend.models.replay_scanner import (
     SweepPauseReason,
 )
 from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
+from products.replay_vision.backend.scanner_access import recording_viewer_access
 from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
@@ -71,6 +72,19 @@ class _AccessControlTestCase(_VisionAPITestCase):
 
 
 class TestReplayScannerAccessControl(_AccessControlTestCase):
+    def test_background_recording_access_uses_the_loaded_user_and_team(self) -> None:
+        with CaptureQueriesContext(connection) as queries:
+            access = recording_viewer_access(self.other_user, self.team)
+
+        self.assertIsNotNone(access)
+        self.assertFalse(
+            [
+                query["sql"]
+                for query in queries
+                if 'FROM "posthog_user" WHERE' in query["sql"] or 'FROM "posthog_team" WHERE' in query["sql"]
+            ]
+        )
+
     def test_resource_default_none_blocks_list_and_retrieve(self) -> None:
         scanner = self._create_scanner()
         self._set_resource_default("replay_scanner", "none")
