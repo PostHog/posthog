@@ -66,6 +66,7 @@ from .utils import (
     clear_node_suspension_for_engine,
     maybe_suspend_node_for_engine,
     retire_orphaned_endpoint_saved_query,
+    strip_hostname_from_error,
 )
 
 LOGGER = get_logger(__name__)
@@ -272,11 +273,11 @@ def _resolve_managed_warehouse_job(job_id: str, result: "ManagedWarehouseShadowR
     elif result.skipped:
         job.status = DataModelingJobStatus.SKIPPED
         job.rows_materialized = 0
-        job.error = result.error
+        job.error = strip_hostname_from_error(result.error)
     else:
         job.status = DataModelingJobStatus.FAILED
         job.rows_materialized = 0
-        job.error = result.error
+        job.error = strip_hostname_from_error(result.error)
     completed_at = dt.datetime.now(dt.UTC)
     job.read_bytes = result.read_bytes
     job.cpu_microseconds = result.cpu_microseconds
