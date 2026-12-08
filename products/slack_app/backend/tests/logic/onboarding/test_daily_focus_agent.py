@@ -5,6 +5,8 @@ import pytest
 import time_machine
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from slack_sdk.errors import SlackApiError
+
 from posthog.models.integration import Integration
 
 from products.slack_app.backend.logic.daily_focus import DAILY_FOCUS_OFF_ACTION_ID, resolve_daily_focus
@@ -30,12 +32,13 @@ from products.slack_app.backend.services.workspace_integrations import (
     WorkspaceIntegration,
     require_workspace_integration,
 )
-from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID, SLACK_USER_ID
+from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID, SLACK_USER_ACCESS_TOKEN, SLACK_USER_ID
 from products.slack_app.backend.tests.helpers import action_ids, all_block_text
 from products.tasks.backend.facade.profiles import GithubAccess
 
 AGENT = "products.slack_app.backend.logic.onboarding.daily_focus_agent"
 WORK_FOCUS = "products.slack_app.backend.logic.onboarding.work_focus"
+THREADS = "products.slack_app.backend.logic.onboarding.daily_focus_threads"
 SINCE = datetime(2026, 11, 6, 8, 0, tzinfo=UTC)
 RUN_AT = datetime(2026, 11, 9, 8, 0, tzinfo=UTC)
 PRAGUE = ZoneInfo("Europe/Prague")
@@ -324,6 +327,75 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(
         assert captured.call_args.kwargs["engine"] == "agent"
     else:
         assert posts == []
+
+
+@pytest.mark.parametrize(
+    "slack, posthog_context, expected, agent_runs",
+    [
+        ("moved", False, "sent", True),
+        ("quiet", False, "nothing_actionable", False),
+        ("quiet", True, "sent", True),
+        ("refused", False, "slack_unavailable", False),
+    ],
+    ids=[
+        "threads go in the prompt",
+        "quiet day starts no agent",
+        "quiet day still reads posthog",
+        "slack refused the search",
+    ],
+)
+@pytest.mark.django_db
+def test_the_light_run_reads_slack_with_the_link_token_and_mounts_no_slack_mcp(
+    slack, posthog_context, expected, agent_runs, org_team_user, link_user
+) -> None:
+    _, team, user = org_team_user
+    integration = _install(team)
+    link_user(user, user_scopes="search:read.public,users:read")
+    _turn_on_daily(integration)
+    session = MagicMock(end=AsyncMock())
+    # An agent with the threads in its prompt has no Slack tools that can fail, so the field does not stop the DM.
+    answer = DailyFocusAgentOutput(slack_unavailable="other", intro="👀 Release day.", suggestions=[_offer(1)])
+    hit = {
+        "channel_id": "C1",
+        "channel_name": "launches",
+        "message_ts": "1794000000.000100",
+        "author_user_id": "U_ANA",
+        "content": "Can someone check the export numbers?",
+        "permalink": f"https://{HOST}/archives/C1/p1794000000000100",
+    }
+
+    with (
+        patch(f"{AGENT}.agent_owner_id", return_value=user.id),
+        patch(f"{AGENT}.is_slack_daily_focus_agent_light_enabled", return_value=True),
+        patch(f"{AGENT}.slack_mcp_installation_id", return_value=None),
+        patch(f"{AGENT}.is_slack_app_daily_focus_posthog_context_enabled", return_value=posthog_context),
+        patch(f"{AGENT}.MultiTurnSession.start", new=AsyncMock(return_value=(session, answer))) as start,
+        patch(f"{THREADS}.SlackWebClient") as slack_client,
+        patch(f"{WORK_FOCUS}.SlackIntegration") as bot,
+        patch(f"{AGENT}.SlackIntegration") as workspace,
+        patch(f"{WORK_FOCUS}.capture_slack_event"),
+        time_machine.travel(datetime(2026, 11, 9, 9, 0, tzinfo=UTC), tick=False),
+    ):
+        workspace.return_value.client.auth_test.return_value = {"url": f"https://{HOST}/"}
+        search = slack_client.return_value.api_call
+        if slack == "refused":
+            search.side_effect = SlackApiError("refused", {"ok": False, "error": "missing_scope"})
+        else:
+            search.return_value = {"ok": True, "results": {"messages": [hit] if slack == "moved" else []}}
+        outcome = run_daily_focus_agent(integration, SLACK_USER_ID, since=SINCE, run_at=RUN_AT, zone=PRAGUE)
+
+    assert outcome == expected
+    # The search runs with the token of the person's own account link, not with the bot's.
+    assert slack_client.call_args.kwargs["token"] == SLACK_USER_ACCESS_TOKEN
+    assert start.call_count == int(agent_runs)
+    if agent_runs:
+        run = start.call_args.kwargs
+        assert run["before_task_dispatch"]("run-id")["config_snapshot"] == {"connectors": {"mcp_installation_ids": []}}
+        assert ("Can someone check the export numbers?" in run["prompt"]) == (slack == "moved")
+        assert ("no thread moved" in run["prompt"]) == (slack == "quiet")
+        assert "Slack tools fail" not in run["prompt"] and "Slack tools" not in run["json_retry_prompt"]
+    if expected != "sent":
+        assert bot.return_value.client.chat_postMessage.call_args_list == []
 
 
 @pytest.mark.parametrize("post_fails", [False, True], ids=["sends once", "send timed out"])
