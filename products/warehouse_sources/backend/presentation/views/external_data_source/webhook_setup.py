@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 from drf_spectacular.utils import extend_schema
@@ -18,12 +18,14 @@ from products.cdp.backend.facade.api import HogFunctionSerializer
 from products.cdp.backend.facade.models import HogFunction
 from products.cdp.backend.presentation.serializers import InputsSerializer
 from products.data_warehouse.backend.facade.api import (
-    create_and_register_webhook,
     delete_webhook_and_hog_function,
     get_or_create_webhook_hog_function,
     get_webhook_url,
+    store_webhook_extra_inputs,
     sync_external_data_job_workflow,
 )
+from products.data_warehouse.backend.facade.contracts import WebhookHogFunctionCreateResult
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.facade.source_management import (
@@ -189,6 +191,14 @@ class DeleteWebhookResponseSerializer(serializers.Serializer):
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class _WebhookRegistration:
+    success: bool
+    webhook_url: str
+    error: str | None
+    pending_inputs: list[str]
+
+
 class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
     def _auto_register_webhook(
         self,
@@ -250,11 +260,10 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
             if hog_fn_result.error or hog_fn_result.hog_function_id is None:
                 return failure(hog_fn_result.error)
 
-            registration = create_and_register_webhook(
+            registration = self._register_webhook(
                 source,
                 source_config,
                 hog_fn_result,
-                self.team_id,
                 api_version=source.resolve_api_version(instance.api_version),
             )
         except Exception as e:
@@ -291,6 +300,43 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
             "error": None,
             "pending_inputs": list(registration.pending_inputs),
         }
+
+    def _register_webhook(
+        self,
+        source: WebhookSource,
+        config: Config,
+        hog_fn_result: WebhookHogFunctionCreateResult,
+        api_version: str | None,
+    ) -> _WebhookRegistration:
+        """Create the external webhook and save any extra inputs (e.g. signing secret) onto the HogFunction."""
+        assert hog_fn_result.hog_function_id is not None
+
+        result = get_executor(self.team_id).create_webhook(
+            source.source_type, config, self.team_id, hog_fn_result.webhook_url, api_version=api_version
+        )
+        if result.success and result.extra_inputs:
+            store_webhook_extra_inputs(hog_fn_result.hog_function_id, self.team_id, result.extra_inputs)
+
+        return _WebhookRegistration(
+            success=result.success,
+            webhook_url=hog_fn_result.webhook_url,
+            error=result.error,
+            pending_inputs=list(result.pending_inputs),
+        )
+
+    def _delete_external_webhook(
+        self, source: WebhookSource, config: Config, api_version: str | None
+    ) -> Callable[[str], tuple[bool, str | None]]:
+        """The call that removes the webhook from the external service, for the HogFunction cleanup helper."""
+        executor = get_executor(self.team_id)
+
+        def delete_external(webhook_url: str) -> tuple[bool, str | None]:
+            result = executor.delete_webhook(
+                source.source_type, config, self.team.pk, webhook_url, api_version=api_version
+            )
+            return result.success, result.error
+
+        return delete_external
 
     def _compute_missing_webhook_events(
         self,
@@ -397,8 +443,12 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
             source_inputs = SourceInputsStore.load(instance)
             if source_inputs:
                 config = source.parse_config(source_inputs)
-                external_status = source.get_external_webhook_info(
-                    config, webhook_url, self.team_id, api_version=source.resolve_api_version(instance.api_version)
+                external_status = get_executor(self.team_id).get_webhook_info(
+                    source_type,
+                    config,
+                    self.team_id,
+                    webhook_url,
+                    api_version=source.resolve_api_version(instance.api_version),
                 )
                 missing_events = self._compute_missing_webhook_events(source, config, instance, external_status)
         except Exception as e:
@@ -469,7 +519,9 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
         effective_api_version = source.resolve_api_version(instance.api_version)
         try:
             config = source.parse_config(source_inputs)
-            source_schemas = source.get_schemas(config, self.team_id, api_version=effective_api_version)
+            source_schemas = get_executor(self.team_id).get_schemas(
+                source_type, config, self.team_id, api_version=effective_api_version
+            )
         except ValidationError as e:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -520,9 +572,7 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
                 ).data,
             )
 
-        result = create_and_register_webhook(
-            source, config, hog_fn_result, self.team_id, api_version=effective_api_version
-        )
+        result = self._register_webhook(source, config, hog_fn_result, api_version=effective_api_version)
 
         return Response(
             status=status.HTTP_200_OK,
@@ -617,10 +667,11 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
         }
         hog_function.save(update_fields=["inputs", "encrypted_inputs"])
 
-        success, error = source.webhook_inputs_updated(
+        success, error = get_executor(self.team_id).webhook_inputs_updated(
+            source_type,
             config,
-            get_webhook_url(hog_function.id),
             self.team.pk,
+            get_webhook_url(hog_function.id),
             inputs,
             api_version=source.resolve_api_version(instance.api_version),
         )
@@ -695,12 +746,14 @@ class ExternalDataSourceWebhookSetupMixin(base.ExternalDataSourceViewSetBase):
                 data={"message": "Failed to parse source configuration"},
             )
 
+        api_version = source.resolve_api_version(instance.api_version)
         result = delete_webhook_and_hog_function(
             team=self.team,
             source=source,
             config=config,
             source_id=str(instance.pk),
-            api_version=source.resolve_api_version(instance.api_version),
+            api_version=api_version,
+            delete_external=self._delete_external_webhook(source, config, api_version),
         )
 
         return Response(
