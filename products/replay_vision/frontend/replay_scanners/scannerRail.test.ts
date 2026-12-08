@@ -1,5 +1,5 @@
 import type { ReplayScannerApi } from '../generated/api.schemas'
-import { type ScannerRailSort, arrangeScannerRail, scannerRailEntries } from './scannerRail'
+import { type ScannerRailSort, arrangeScannerRail, scannerRailEntries, scannerRailView } from './scannerRail'
 
 function scanner(id: string, createdAt: string, overrides: Partial<ReplayScannerApi> = {}): ReplayScannerApi {
     return {
@@ -64,5 +64,22 @@ describe('scannerRailEntries', () => {
             'Scanner 2',
             'Scanner 10',
         ])
+    })
+
+    test.each([
+        ['some of them are mine', 'me', true, true],
+        ['none are mine', 'someone-else', false, false],
+        ['the viewer is unknown', null, false, false],
+    ])('offers only mine when %s', (_, viewer, canFilterMine, showsFilter) => {
+        const view = scannerRailView(arrangeable, viewer, { onlyMine: true, sort: 'newest' })
+        expect([view.canFilterMine, view.onlyMine, view.showsFilter]).toEqual([
+            canFilterMine,
+            canFilterMine,
+            showsFilter,
+        ])
+    })
+
+    test('falls back to newest for a saved sort that no longer exists', () => {
+        expect(scannerRailView(arrangeable, null, { onlyMine: false, sort: 'retired' }).sort).toBe('newest')
     })
 })

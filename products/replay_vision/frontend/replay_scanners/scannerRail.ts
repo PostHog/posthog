@@ -50,3 +50,31 @@ export function arrangeScannerRail(
             return kept
     }
 }
+
+export interface ScannerRailView {
+    sort: ScannerRailSort
+    onlyMine: boolean
+    canFilterMine: boolean
+    showsFilter: boolean
+    arranged: ScannerRailEntry[]
+}
+
+/** What the rail shows for this viewer, given their saved filter and sort. */
+export function scannerRailView(
+    entries: ScannerRailEntry[],
+    viewerUuid: string | null,
+    saved: { onlyMine: boolean; sort: string }
+): ScannerRailView {
+    const sort = knownRailSort(saved.sort)
+    const mineCount = viewerUuid ? entries.filter((entry) => entry.scanner.created_by?.uuid === viewerUuid).length : 0
+    // "Only mine" means something only when the viewer made some of the scanners but not all of them.
+    const canFilterMine = mineCount > 0 && mineCount < entries.length
+    const onlyMine = saved.onlyMine && canFilterMine
+    return {
+        sort,
+        onlyMine,
+        canFilterMine,
+        showsFilter: canFilterMine || sort !== 'newest' || entries.length > SCANNER_RAIL_LIMIT,
+        arranged: arrangeScannerRail(entries, { onlyCreatedBy: onlyMine ? viewerUuid : null, sort }),
+    }
+}

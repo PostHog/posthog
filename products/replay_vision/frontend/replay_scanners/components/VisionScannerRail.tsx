@@ -15,10 +15,9 @@ import {
     SCANNER_RAIL_LIMIT,
     type ScannerRailEntry,
     type ScannerRailSort,
-    arrangeScannerRail,
-    knownRailSort,
     scannerName,
     scannerRailEntries,
+    scannerRailView,
 } from '../scannerRail'
 import { scannerRailLogic } from '../scannerRailLogic'
 import { AllScannersPanel } from './AllScannersPanel'
@@ -106,15 +105,9 @@ export function VisionScannerRail({
     )
 
     const { user } = useValues(userLogic)
-    const { onlyMine: wantsOnlyMine, sort: storedSort } = useValues(scannerRailLogic)
-    const sort = knownRailSort(storedSort)
+    const saved = useValues(scannerRailLogic)
     const { setOnlyMine, setSort } = useActions(scannerRailLogic)
-    const mineCount = entries.filter((entry) => entry.scanner.created_by?.uuid === user?.uuid).length
-    // "Only mine" means something only when the viewer made some of the scanners but not all of them.
-    const canFilterMine = mineCount > 0 && mineCount < entries.length
-    const onlyMine = wantsOnlyMine && canFilterMine
-    const arranged = arrangeScannerRail(entries, { onlyCreatedBy: onlyMine ? (user?.uuid ?? null) : null, sort })
-    const showsFilter = canFilterMine || sort !== 'newest' || entries.length > SCANNER_RAIL_LIMIT
+    const { sort, onlyMine, canFilterMine, showsFilter, arranged } = scannerRailView(entries, user?.uuid ?? null, saved)
 
     const shown = arranged.slice(0, SCANNER_RAIL_LIMIT)
     const overflow = arranged.slice(SCANNER_RAIL_LIMIT)
