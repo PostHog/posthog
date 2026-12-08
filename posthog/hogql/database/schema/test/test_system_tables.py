@@ -2248,10 +2248,10 @@ class TestSystemTablesActivityLogsFlagAccess(NonAtomicBaseTest):
         } == expected_rule_flags
 
 
-class TestSystemTablesActivityLogsFlagAccessForProjectKeys(NonAtomicBaseTest):
+class TestSystemTablesActivityLogsFlagAccessForUserlessReads(NonAtomicBaseTest):
     CLASS_DATA_LEVEL_SETUP = False
 
-    def test_project_secret_key_keeps_the_history_of_a_hard_deleted_flag(self):
+    def test_a_read_with_no_user_keeps_the_history_of_a_hard_deleted_flag(self):
         flag = FeatureFlag.objects.create(team=self.team, key="gone")
         ActivityLog.objects.create(
             team_id=self.team.pk,
@@ -2263,17 +2263,12 @@ class TestSystemTablesActivityLogsFlagAccessForProjectKeys(NonAtomicBaseTest):
         )
         flag_id = str(flag.id)
         flag.delete()
-        psak = ProjectSecretAPIKey.objects.create(
-            team=self.team,
-            label="flag-history",
-            secure_value="sha256$" + "f" * 64,
-            scopes=["activity_log:read", "feature_flag:read"],
-        )
+        database = Database.create_for(team=self.team, allowed_system_tables={"activity_logs", "feature_flags"})
 
         response = execute_hogql_query(
             "SELECT item_id FROM system.activity_logs WHERE scope = 'FeatureFlag'",
             team=self.team,
-            user=ProjectSecretAPIKeyUser(psak),
+            context=HogQLContext(team_id=self.team.pk, enable_select_queries=True, database=database),
         )
 
         assert {row[0] for row in response.results} == {flag_id}

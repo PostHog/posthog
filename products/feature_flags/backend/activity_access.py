@@ -39,10 +39,16 @@ def readable_flag_item_ids(*, team_id: int, user_id: int) -> QuerySet | None:
     # role or member rule. It refuses anyone else before it applies the creator exemption.
     resource = Resource(type=ResourceType.FEATURE_FLAG, project_id=team_id)
     subject = Subject(user_id=user_id)
-    access = UserAccessControl(user=User.objects.get(pk=user_id), team=Team.objects.get(pk=team_id))
-    if authorization.check(
-        resource=resource, action=Action.VIEW, subject=subject
-    ) or access.has_any_specific_access_for_resource("feature_flag", "viewer"):
+    team = Team.objects.filter(pk=team_id).first()
+    user = User.objects.filter(pk=user_id).first()
+    if (
+        team is not None
+        and user is not None
+        and (
+            authorization.check(resource=resource, action=Action.VIEW, subject=subject)
+            or UserAccessControl(user=user, team=team).has_any_specific_access_for_resource("feature_flag", "viewer")
+        )
+    ):
         flags = filter_visible_project_objects(flags, team_id=team_id, include_all_if_admin=True, user_id=user_id)
     else:
         flags = flags.none()
