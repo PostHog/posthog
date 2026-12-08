@@ -522,10 +522,6 @@ class SessionRecordingViewSet(
                 f"Cannot process more than {recording_serializers.MAX_RECORDINGS_PER_BULK_DELETE} recordings at once"
             )
 
-        if not date_from:
-            retention_period = self.team.session_recording_retention_period or "90d"
-            date_from = f"-{retention_period}"
-
         query_data = {
             "session_ids": session_recording_ids,
             "date_from": date_from,
@@ -535,7 +531,14 @@ class SessionRecordingViewSet(
             "limit": len(session_recording_ids),
         }
         query = RecordingsQuery.model_validate(query_data)
-        listing_result = session_replay_api.list_recordings(team=self.team, user=None, query=query)
+        listing_result = session_replay_api.list_recordings(
+            team=self.team,
+            user=None,
+            query=query,
+            # Each recording expires by the retention stored on it, not by the team's current setting,
+            # so a window from the team's setting misses recordings kept from a longer setting.
+            bypass_date_window_for_session_ids=not date_from,
+        )
         # The edit check reads each recording's team while the delete acts on the request's, so they must agree.
         if any(recording.team_id != self.team.id for recording in listing_result.recordings):
             raise NotFound("Recording not found")

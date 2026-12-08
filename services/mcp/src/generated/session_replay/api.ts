@@ -209,6 +209,6 @@ export const SessionRecordingsBulkDeleteCreateBody = () => zod.object({
         .string()
         .nullish()
         .describe(
-            "Earliest start time of the recordings, as an ISO date or a relative offset like '-30d'. Providing this narrows the lookup and speeds up the request; defaults to the project's recording retention period."
+            "Earliest start time of the recordings, as an ISO date or a relative offset like '-30d'. Providing this narrows the lookup and speeds up the request. Recordings that started before it are not deleted. When omitted, every recording that has not expired is searched."
         ),
 })

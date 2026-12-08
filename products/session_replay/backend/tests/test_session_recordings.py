@@ -2192,6 +2192,12 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
                 15,
                 "Regression test: recordings older than 7 days should be found with 90 day retention",
             ),
+            (
+                "recording_older_than_team_retention_but_not_expired",
+                "30d",
+                60,
+                "A recording kept from a longer retention setting is found after the team setting is lowered",
+            ),
         ]
     )
     @patch(
