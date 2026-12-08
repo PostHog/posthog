@@ -501,24 +501,6 @@ database "posthog" {
       default = "now() + toIntervalDay(7)"
     }
   }
-  table "_web_bot_definition_columns" {
-    abstract = true
-    column "id" {
-      type = "UInt64"
-    }
-    column "parent_id" {
-      type = "UInt64"
-    }
-    column "regexp" {
-      type = "String"
-    }
-    column "keys" {
-      type = "Array(String)"
-    }
-    column "values" {
-      type = "Array(String)"
-    }
-  }
   table "_web_sessions_dimensional_preaggregated_columns" {
     abstract = true
     column "team_id" {
@@ -1359,15 +1341,6 @@ database "posthog" {
       sharding_key    = "sipHash64(job_id)"
     }
   }
-  table "web_bot_definition" {
-    extend = "_web_bot_definition_columns"
-    engine "distributed" {
-      cluster_name    = "aux"
-      remote_database = "posthog"
-      remote_table    = "sharded_web_bot_definition"
-      sharding_key    = "sipHash64(id)"
-    }
-  }
   table "web_sessions_dimensional_preaggregated" {
     extend = "_web_sessions_dimensional_preaggregated_columns"
     engine "distributed" {
@@ -1429,35 +1402,6 @@ database "posthog" {
       remote_database = "posthog"
       remote_table    = "sharded_web_vitals_paths_preaggregated"
       sharding_key    = "sipHash64(job_id)"
-    }
-  }
-  dictionary "web_bot_definition_dict" {
-    primary_key = ["regexp"]
-    lifetime {
-      min = 3000
-      max = 3600
-    }
-    attribute "regexp" {
-      type = "String"
-    }
-    attribute "name" {
-      type = "String"
-    }
-    attribute "category" {
-      type = "String"
-    }
-    attribute "traffic_type" {
-      type = "String"
-    }
-    attribute "operator" {
-      type = "String"
-    }
-    source "clickhouse" {
-      user  = "default"
-      db    = "posthog"
-      table = "web_bot_definition"
-    }
-    layout "regexp_tree" {
     }
   }
   table "warehouse_object_reads_daily" {

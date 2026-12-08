@@ -1596,13 +1596,6 @@ CREATE TABLE posthog.warehouse_object_reads_daily (
   read_bytes_quantiles AggregateFunction(quantiles(0.5, 0.9), UInt64),
   max_event_time SimpleAggregateFunction(max, DateTime)
 ) ENGINE = Distributed('aux', 'posthog', 'sharded_warehouse_object_reads_daily');
-CREATE TABLE posthog.web_bot_definition (
-  id UInt64,
-  parent_id UInt64,
-  regexp String,
-  keys Array(String),
-  values Array(String)
-) ENGINE = Distributed('aux', 'posthog', 'sharded_web_bot_definition', sipHash64(id));
 CREATE TABLE posthog.web_bounces_dimensional_preaggregated (
   team_id Int64,
   job_id UUID,
@@ -3200,7 +3193,6 @@ CREATE OR REPLACE DICTIONARY posthog.channel_definition_dict (`domain` String, `
 CREATE OR REPLACE DICTIONARY posthog.exchange_rate_dict (`currency` String, `start_date` Date, `end_date` Nullable(Date), `rate` Decimal64(10)) PRIMARY KEY currency SOURCE(CLICKHOUSE(USER 'default' QUERY 'SELECT currency, date AS start_date, leadInFrame(date::Nullable(Date), 1, NULL::Nullable(Date)) OVER w AS end_date, argMax(rate, version) AS rate FROM `posthog`.`exchange_rate` GROUP BY date, currency WINDOW w AS ( PARTITION BY currency ORDER BY date ASC ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING )')) LAYOUT(COMPLEX_KEY_RANGE_HASHED(RANGE_LOOKUP_STRATEGY 'max')) LIFETIME(MIN 3000 MAX 3600) RANGE(MIN start_date MAX end_date);
 CREATE OR REPLACE DICTIONARY posthog.person_distinct_id_overrides_dict (`team_id` Int64, `distinct_id` String, `person_id` UUID) PRIMARY KEY team_id, distinct_id SOURCE(CLICKHOUSE(USER 'default' QUERY 'SELECT team_id, distinct_id, argMax(person_id, version) AS person_id FROM posthog.person_distinct_id_overrides GROUP BY team_id, distinct_id')) LAYOUT(COMPLEX_KEY_HASHED()) LIFETIME(MIN 3600 MAX 18000);
 CREATE OR REPLACE DICTIONARY posthog.person_overrides_dict (`team_id` INT, `old_person_id` UUID, `override_person_id` UUID) PRIMARY KEY team_id, old_person_id SOURCE(CLICKHOUSE(USER 'default' QUERY '\nSELECT\n    team_id,\n    old_person_id,\n    argMax(override_person_id, version)\nFROM\n    `posthog`.`person_overrides` AS overrides\nGROUP BY\n    team_id,\n    old_person_id\n')) LAYOUT(COMPLEX_KEY_HASHED(PREALLOCATE 1)) LIFETIME(MIN 5 MAX 10);
-CREATE OR REPLACE DICTIONARY posthog.web_bot_definition_dict (`regexp` String, `name` String, `category` String, `traffic_type` String, `operator` String) PRIMARY KEY regexp SOURCE(CLICKHOUSE(USER 'default' DB 'posthog' TABLE 'web_bot_definition')) LAYOUT(REGEXP_TREE()) LIFETIME(MIN 3000 MAX 3600);
 CREATE OR REPLACE DICTIONARY posthog.web_pre_aggregated_teams_dict (`team_id` UInt64) PRIMARY KEY team_id SOURCE(CLICKHOUSE(USER 'default' QUERY 'SELECT     team_id FROM     `posthog`.`web_pre_aggregated_teams` FINAL WHERE version > 0')) LAYOUT(HASHED()) LIFETIME(MIN 3000 MAX 3600);
 CREATE TABLE posthog.app_metrics (
   team_id Int64,
