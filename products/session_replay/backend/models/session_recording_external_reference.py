@@ -22,7 +22,7 @@ class SessionRecordingExternalReference(UUIDModel):
     integration = models.ForeignKey(
         Integration,
         on_delete=models.CASCADE,
-        related_name="external_references",
+        related_name="+",
     )
     # Stores provider-specific data like issue ID, repository name, etc.
     # Examples:

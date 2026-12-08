@@ -43,8 +43,6 @@ from posthog.personhog_client.proto import (
     DELETE_PERSON_OUTCOME_DELETED,
     DELETE_PERSON_OUTCOME_NOT_FOUND,
     DELETE_PERSON_OUTCOME_SKIPPED_CONFLICT,
-    AckedPersonTombstone,
-    AckPersonTombstonesRequest,
     DeletePersonOutcome,
     DistinctIdRow,
     EnsurePersonVersionFloorsRequest,
@@ -60,7 +58,6 @@ from posthog.personhog_client.proto import (
     LifecycleDeletePersonResult,
     LifecycleDeletePersonsRequest,
     ListPersonsForTeamRequest,
-    ListPersonTombstoneQueueRequest,
     PersonListEntry,
     PersonVersionFloor as PersonVersionFloorProto,
     RaisePersonVersionRequest,
@@ -820,14 +817,6 @@ def tombstone_persons_via_lifecycle(
     return LifecycleDeleteOutcome(deleted=deleted, conflicts=conflicts, not_found=not_found)
 
 
-@frozen
-class QueuedPersonTombstone:
-    team_id: int
-    person_uuid: UUID
-    person_version: int
-    tombstoned_at_ms: int
-
-
 def get_person_tombstones(team_id: int, person_uuids: list[UUID]) -> list[PersonTombstone]:
     def personhog_fn() -> list[PersonTombstone]:
         tombstones: list[PersonTombstone] = []
@@ -876,50 +865,6 @@ def list_persons_for_team(
     return personhog_call("list_persons_for_team", personhog_fn)
 
 
-def list_person_tombstone_queue(
-    after: tuple[int, UUID] | None, limit: int, team_id: int | None = None
-) -> list[QueuedPersonTombstone]:
-    def personhog_fn() -> list[QueuedPersonTombstone]:
-        request = ListPersonTombstoneQueueRequest(
-            after_team_id=after[0] if after else 0,
-            after_person_uuid=str(after[1]) if after else "",
-            limit=limit,
-        )
-        if team_id is not None:
-            request.team_id = team_id
-        response = _get_client().list_person_tombstone_queue(request)
-        return [
-            QueuedPersonTombstone(
-                team_id=int(e.team_id),
-                person_uuid=UUID(e.person_uuid),
-                person_version=int(e.person_version),
-                tombstoned_at_ms=int(e.tombstoned_at),
-            )
-            for e in response.entries
-        ]
-
-    return personhog_call("list_person_tombstone_queue", personhog_fn)
-
-
-def ack_person_tombstones(team_id: int, acked: list[tuple[UUID, int]]) -> int:
-    def personhog_fn() -> int:
-        cleared = 0
-        for i in range(0, len(acked), 1000):
-            response = _get_client().ack_person_tombstones(
-                AckPersonTombstonesRequest(
-                    team_id=team_id,
-                    tombstones=[
-                        AckedPersonTombstone(person_uuid=str(uuid), version=version)
-                        for uuid, version in acked[i : i + 1000]
-                    ],
-                )
-            )
-            cleared += int(response.cleared_count)
-        return cleared
-
-    return personhog_call("ack_person_tombstones", personhog_fn)
-
-
 def publish_person_tombstone(
     team_id: int, tombstone: PersonTombstone, created_at: Optional[datetime.datetime] = None
 ) -> list[ProduceResult]:
@@ -949,18 +894,9 @@ TOMBSTONE_DELIVERY_TIMEOUT_SECONDS = 10
 
 PERSON_TOMBSTONE_DELIVERY_WAIT_SECONDS = Histogram(
     "posthog_person_tombstone_delivery_wait_seconds",
-    "Time a caller waits for Kafka to deliver the ClickHouse tombstones it published, before acking the queue.",
+    "Time a caller waits for Kafka to deliver the ClickHouse tombstones it published.",
     labelnames=["source"],
     buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, float("inf")),
-)
-
-# Acks go out in calls of 1000 persons, the RPC maximum. "acked" counts queue rows a call cleared, which
-# can be fewer than the persons sent because an ack is idempotent. "ack_failed" counts the persons in a
-# call that raised; they stay queued for the weekly sweep, and earlier calls' rows stay counted as acked.
-PERSON_TOMBSTONE_ACKS_COUNTER = Counter(
-    "posthog_person_tombstone_acks_total",
-    "Tombstone queue rows cleared after Kafka delivery, or persons left queued because the ack call failed.",
-    labelnames=["outcome"],
 )
 
 
@@ -972,15 +908,13 @@ class PersonTombstonePublishFailure:
 
 @frozen(frozen=False)
 class PersonTombstonePublication:
-    """ClickHouse tombstone rows produced for one team, waiting for delivery and the queue ack.
+    """ClickHouse tombstone rows produced for one team, waiting for delivery.
 
     ``publish`` produces the rows for a batch of tombstones and returns without waiting.
-    ``await_and_ack`` waits once for Kafka to deliver everything produced so far, then acks
-    the delivered persons off the tombstone queue. Publish every batch first and wait once,
-    so a request pays the delivery timeout once instead of once per batch.
+    ``await_delivery`` waits once for Kafka to deliver everything produced so far. Publish every
+    batch first and wait once, so a caller pays the delivery timeout once instead of once per batch.
 
-    A person that fails to produce or deliver is reported in ``failures`` and stays queued for
-    the weekly sweep. A failed ack is only logged, because the sweep republishes those rows too.
+    A person whose rows fail to produce or deliver is reported in ``failures``.
     """
 
     team_id: int
@@ -997,7 +931,7 @@ class PersonTombstonePublication:
                 continue
             self._pending.append((tombstone, results))
 
-    def await_and_ack(self) -> None:
+    def await_delivery(self) -> None:
         pending, self._pending = self._pending, []
         if not pending:
             return
@@ -1007,26 +941,12 @@ class PersonTombstonePublication:
             _flush_person_producers(TOMBSTONE_DELIVERY_TIMEOUT_SECONDS)
         PERSON_TOMBSTONE_DELIVERY_WAIT_SECONDS.labels(source=self.source).observe(time.monotonic() - started)
 
-        delivered: list[tuple[UUID, int]] = []
         for tombstone, results in pending:
             try:
                 for result in results:
                     result.get(timeout=0)
             except Exception as exc:
                 self.failures.append(PersonTombstonePublishFailure(person_uuid=tombstone.uuid, error=exc))
-                continue
-            delivered.append((tombstone.uuid, tombstone.version))
-        for i in range(0, len(delivered), 1000):
-            chunk = delivered[i : i + 1000]
-            try:
-                cleared = ack_person_tombstones(self.team_id, chunk)
-            except Exception:
-                PERSON_TOMBSTONE_ACKS_COUNTER.labels(outcome="ack_failed").inc(len(chunk))
-                logger.warning(
-                    "person_tombstones.ack_failed", team_id=self.team_id, person_count=len(chunk), exc_info=True
-                )
-                continue
-            PERSON_TOMBSTONE_ACKS_COUNTER.labels(outcome="acked").inc(cleared)
 
 
 def _flush_person_producers(timeout: float) -> None:

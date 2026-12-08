@@ -235,12 +235,12 @@ from products.dashboards.backend.presentation.widget_openapi_serializers import 
     BreakdownColorConfigSerializer,
     DashboardTileGroupSerializer,
     DashboardWidgetConfigField,
-    DashboardWidgetType,
     PatchedDashboardOpenApiSerializer,
     UpdateDashboardWidgetRequestOpenApi,
     WidgetCatalogResponseSerializer,
 )
 from products.dashboards.backend.presentation.widget_query_throttle import get_dashboard_widget_query_throttle_error
+from products.dashboards.backend.presentation.widget_rate_limits import get_widget_rate_limit_error
 from products.dashboards.backend.presentation.widgets import get_widget_api_scope_error, parse_widget_type_filter
 from products.mcp_analytics.backend.facade import api as mcp_analytics_api
 from products.notifications.backend.facade.api import (
@@ -263,7 +263,6 @@ from products.product_analytics.backend.presentation.insight import (
     memoize_last_call,
     viewable_insight_or_404,
 )
-from products.session_replay.backend.facade import api as session_replay_api
 from products.subscriptions.backend.facade.api import dashboard_ids_with_subscriptions
 
 from ee.hogai.utils.aio import async_to_sync
@@ -4666,11 +4665,7 @@ class DashboardsViewSet(
                 widget_product_access_error(widget_type=plan.widget_type, user_access_control=user_access_control)
                 or get_widget_api_scope_error(plan.required_scopes, request)
                 or get_dashboard_widget_query_throttle_error(request, self)
-                or (
-                    session_replay_api.listing_rate_limit_error(request, self)
-                    if plan.widget_type == DashboardWidgetType.SESSION_REPLAY_LIST
-                    else None
-                )
+                or get_widget_rate_limit_error(plan.widget_type, request, self)
             )
             if error:
                 results_by_id[plan.tile_id] = _widget_run_error(plan.tile_id, plan.widget_type, error)

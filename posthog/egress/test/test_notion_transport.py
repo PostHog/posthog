@@ -11,14 +11,11 @@ from prometheus_client import REGISTRY
 
 from posthog.egress.limiter.policies import Priority, resolve_policy
 from posthog.egress.notion.limiter import notion_connection_key
-from posthog.egress.notion.transport import (
-    NOTION_API_URL,
-    NotionEgressBudgetExhausted,
-    notion_request,
-    notion_retry_after_seconds,
-)
+from posthog.egress.notion.transport import NotionEgressBudgetExhausted, notion_request, notion_retry_after_seconds
 from posthog.egress.observability.observability import scope_fingerprint
+from posthog.egress.transport.transport import EgressRedirectRefused
 
+NOTION_API_URL = "https://api.notion.com"
 _TOKEN = "ntn_secret_token_value"
 _BLOCK_ID = "59833787-2cf9-4fdf-8782-e53db20768a5"
 
@@ -82,8 +79,6 @@ class TestNotionTransport(SimpleTestCase):
             ("ok", _BLOCK_ID, 200, {}),
             ("rate_limited", _BLOCK_ID, 429, {"Retry-After": "30"}),
             ("id_not_shaped_like_a_uuid", "page-1", 200, {}),
-            # The fake knows no other URL, so following the redirect would raise.
-            ("redirect_is_not_followed", _BLOCK_ID, 307, {"Location": "https://example.com/elsewhere"}),
         ]
     )
     def test_request_reaches_notion_and_records_on_the_shared_family(
@@ -109,8 +104,26 @@ class TestNotionTransport(SimpleTestCase):
         assert _request_count(str(status)) == before + 1
         assert not any(_TOKEN in value or block_id in value for value in _notion_label_values())
 
+    def test_redirect_is_refused_instead_of_followed(self) -> None:
+        with responses.RequestsMock() as notion:
+            notion.add(
+                responses.GET,
+                f"{NOTION_API_URL}{_children_path(_BLOCK_ID)}",
+                status=307,
+                headers={"Location": "https://example.com/elsewhere"},
+            )
+            with self.assertRaises(EgressRedirectRefused):
+                _get_children(_TOKEN, _BLOCK_ID)
+
+            assert len(notion.calls) == 1
+
     @parameterized.expand(
-        [("relative", "v1/search"), ("other_host", "@example.com/v1/search"), ("no_version", "/search")]
+        [
+            ("relative", "v1/search"),
+            ("other_host", "@example.com/v1/search"),
+            ("no_version", "/search"),
+            ("dot_segment", "/v1/../admin"),
+        ]
     )
     def test_path_outside_the_versioned_api_is_refused_before_sending(self, _name: str, path: str) -> None:
         with responses.RequestsMock() as notion, self.assertRaises(ValueError):

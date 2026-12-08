@@ -18,7 +18,6 @@ import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSett
 import { sessionRecordingPlayerLogic } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
 import { playerSidebarLogic } from 'scenes/session-recordings/player/sidebar/playerSidebarLogic'
 import { useLinkedIssuesAvailable } from 'scenes/session-recordings/player/sidebar/useLinkedIssuesAvailable'
-import { isFeedReplayLayout } from 'scenes/session-recordings/playlist/replayLayout'
 
 import { SessionRecordingSidebarTab } from '~/types'
 
@@ -31,7 +30,7 @@ type PlayerMode = 'watch' | 'debug'
 export function PlayerModeBar(): JSX.Element {
     const { logicProps } = useValues(sessionRecordingPlayerLogic)
     const { currentURL, loading } = useValues(playerMetaLogic(logicProps))
-    const { debugMode, replayLayout, debugHintShown } = useValues(playerSettingsLogic)
+    const { debugMode, debugHintShown } = useValues(playerSettingsLogic)
     const { setDebugMode, dismissDebugHint } = useActions(playerSettingsLogic)
     const [devModeToggleEl, setDevModeToggle] = useState<HTMLElement | null>(null)
     const floatingContainer = useFloatingContainer()
@@ -40,7 +39,6 @@ export function PlayerModeBar(): JSX.Element {
     const debugTabs = debugTabKeys(useLinkedIssuesAvailable())
     const { ref, size } = useResizeBreakpoints({ 0: 'small', 600: 'normal' })
 
-    const controlsBelow = isFeedReplayLayout(replayLayout)
     const setMode = (next: PlayerMode, source?: 'hint'): void => {
         posthog.capture('session recording mode changed', { mode: next, ...(source ? { source } : {}) })
         setDebugMode(next === 'debug')
@@ -84,7 +82,7 @@ export function PlayerModeBar(): JSX.Element {
     return (
         <div ref={ref} data-quill className="PlayerMeta relative text-foreground">
             <div className="flex flex-row items-center gap-x-1 whitespace-nowrap overflow-hidden px-1 py-1 text-xs">
-                {!controlsBelow && <QuillWindowSelect />}
+                <QuillWindowSelect />
                 {loading ? (
                     <Skeleton className="w-1/3 h-4 my-1" />
                 ) : (
@@ -117,7 +115,7 @@ export function PlayerModeBar(): JSX.Element {
                     </>
                 )}
                 <div className="flex-1 min-w-4" />
-                {!controlsBelow && <QuillPlayerActions size={size} />}
+                <QuillPlayerActions size={size} />
                 {devModeToggle}
             </div>
         </div>
