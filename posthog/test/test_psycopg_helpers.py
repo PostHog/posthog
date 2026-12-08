@@ -17,6 +17,7 @@ from posthog.psycopg_helpers import (
     UserServerAsyncCursor,
     UserServerCursor,
     UserServerServerCursor,
+    find_refused_result,
     prefer_routable_addresses,
     resolve_psycopg_hostaddr_with_timeout,
 )
@@ -53,6 +54,41 @@ class TestPreferRoutableAddresses:
     def test_anything_that_is_not_an_ipv6_address_survives(self):
         with patch(f"{_HELPERS}.has_ipv6_route", return_value=False):
             assert prefer_routable_addresses(["db.example.com", _V6[0]]) == ["db.example.com"]
+
+
+def _chained(
+    error: Exception, *, cause: BaseException | None = None, context: BaseException | None = None
+) -> Exception:
+    error.__cause__ = cause
+    error.__context__ = context
+    return error
+
+
+def _context_cycle() -> Exception:
+    first, second = RuntimeError("first"), RuntimeError("second")
+    first.__context__, second.__context__ = second, first
+    return first
+
+
+_REFUSAL = BinaryResultRefusedError(BINARY_RESULT_ERROR)
+
+
+class TestFindRefusedResult:
+    @parameterized.expand(
+        [
+            ("the_refusal_itself", lambda: _REFUSAL, _REFUSAL),
+            ("a_failed_rollback", lambda: _chained(psycopg.OperationalError("rollback"), context=_REFUSAL), _REFUSAL),
+            (
+                "two_errors_deep",
+                lambda: _chained(RuntimeError("outer"), cause=_chained(OSError("close"), context=_REFUSAL)),
+                _REFUSAL,
+            ),
+            ("no_refusal", lambda: _chained(psycopg.OperationalError("rollback"), context=OSError("close")), None),
+            ("a_context_cycle", _context_cycle, None),
+        ]
+    )
+    def test_finds_the_refusal_anywhere_in_the_chain(self, _name, make_error, expected) -> None:
+        assert find_refused_result(make_error()) is expected
 
 
 class TestResolveTemporaryFailure:

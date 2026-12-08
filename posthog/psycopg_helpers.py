@@ -178,6 +178,22 @@ class UnexpectedFetchResultError(BinaryResultRefusedError):
     """
 
 
+def find_refused_result(error: BaseException) -> BinaryResultRefusedError | None:
+    """Return the refused result in the cause or context chain of `error`, or `None` when there is none.
+
+    Cleanup after a refusal, such as a rollback or a cursor close, can fail with its own error. That error then
+    holds the refusal only as its cause or context.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, BinaryResultRefusedError):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
 def _reject_binary_result_formats(result: PGresult | None) -> None:
     if result is None:
         return

@@ -3,11 +3,17 @@ import collections.abc
 from typing import TypeVar
 
 import pytest
+from unittest import mock
 
 import psycopg
 from psycopg import sql
 
-from posthog.psycopg_helpers import BINARY_RESULT_ERROR, BinaryResultRefusedError, UserServerAsyncCursor
+from posthog.psycopg_helpers import (
+    BINARY_RESULT_ERROR,
+    BinaryResultRefusedError,
+    UserServerAsyncCursor,
+    find_refused_result,
+)
 from posthog.test.test_psycopg_helpers import _FakeUserDatabaseServer
 
 from products.batch_exports.backend.temporal.destinations.postgres_batch_export import PostgreSQLClient
@@ -86,6 +92,30 @@ async def test_a_refused_result_ends_the_operation(client_class, server_options,
     async with _client_of_fake_server(client_class, **server_options) as client:
         with pytest.raises(BinaryResultRefusedError):
             await operation(client)
+
+
+@contextlib.asynccontextmanager
+async def _transaction_whose_rollback_fails(*_args, **_kwargs) -> collections.abc.AsyncIterator[None]:
+    try:
+        yield
+    except Exception:
+        raise psycopg.OperationalError("the rollback failed")
+
+
+@pytest.mark.parametrize(
+    "client_class, server_options, operation",
+    [
+        pytest.param(PostgreSQLClient, {"binary_query_prefix": b"SET LOCAL"}, _merge, id="postgres_lock_timeout"),
+        pytest.param(RedshiftClient, {}, _get_isolation_level, id="redshift_isolation_level"),
+    ],
+)
+async def test_a_failed_rollback_keeps_the_refusal(client_class, server_options, operation) -> None:
+    async with _client_of_fake_server(client_class, **server_options) as client:
+        with mock.patch.object(psycopg.AsyncConnection, "transaction", _transaction_whose_rollback_fails):
+            with pytest.raises(Exception) as error:
+                await operation(client)
+
+    assert find_refused_result(error.value) is not None
 
 
 async def test_a_failed_stage_table_cleanup_keeps_the_refusal() -> None:

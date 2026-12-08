@@ -40,7 +40,7 @@ from posthog.models.integration import (
     parse_redshift_host,
     redshift_integration_from_record,
 )
-from posthog.psycopg_helpers import BinaryResultRefusedError, UserServerAsyncClientCursor, UserServerAsyncCursor
+from posthog.psycopg_helpers import UserServerAsyncClientCursor, UserServerAsyncCursor, find_refused_result
 from posthog.storage.customer_s3 import (
     AWSCredentials,
     PolicyStatement,
@@ -496,10 +496,10 @@ class RedshiftClient(PostgreSQLClient):
                         (self.database,),
                     )
                     row = await cursor.fetchone()
-        except BinaryResultRefusedError:
-            # Reading the refusal as an unknown isolation level would merge without the table lock.
-            raise
         except Exception as e:
+            # Reading the refusal as an unknown isolation level would merge without the table lock.
+            if (refused := find_refused_result(e)) is not None:
+                raise refused
             if isinstance(e, psycopg.errors.InsufficientPrivilege):
                 self.logger.warning("Insufficient privileges to get isolation level")
             else:

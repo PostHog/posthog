@@ -25,8 +25,8 @@ from temporalio.common import RetryPolicy
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.integration import MISSING_CERT_PATH, TLS, Authority, Credentials, PostgreSQLIntegration
 from posthog.psycopg_helpers import (
-    BinaryResultRefusedError,
     UserServerAsyncCursor,
+    find_refused_result,
     is_resolvable_hostname,
     resolve_psycopg_hostaddr_with_timeout,
 )
@@ -589,8 +589,8 @@ class PostgreSQLClient:
         refused = False
         try:
             yield table_name
-        except BinaryResultRefusedError:
-            refused = True
+        except Exception as e:
+            refused = find_refused_result(e) is not None
             raise
         finally:
             if delete is True:
@@ -666,10 +666,10 @@ class PostgreSQLClient:
                         await cursor.execute(
                             sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(f"{int(lock_timeout * 1000)}ms"))
                         )
-                except BinaryResultRefusedError:
+                except psycopg.Error as e:
                     # The fallback is for a server that rejects the SET, not for one that sends a refused result.
-                    raise
-                except psycopg.Error:
+                    if (refused := find_refused_result(e)) is not None:
+                        raise refused
                     self.logger.warning("Failed to set lock_timeout for merge", exc_info=True)
 
                 await cursor.execute(merge_query)
@@ -1154,10 +1154,13 @@ async def insert_into_postgres_activity_from_stage(inputs: PostgresInsertInputs)
                         inputs.table_name,
                     )
                     raise
-                except BinaryResultRefusedError:
+                except Exception as e:
+                    refused = find_refused_result(e)
+                    if refused is None:
+                        raise
                     # The merge goes to the same server, and an error from it would replace the refusal.
                     upload_refused = True
-                    raise
+                    raise refused
 
                 finally:
                     if requires_merge and not upload_refused:
