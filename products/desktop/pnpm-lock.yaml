@@ -114,7 +114,7 @@ overrides:
 patchedDependencies:
   app-builder-lib@26.15.3: 4688f96749e3d76cf27bc535d874470bf264610a331db13644df7715d699acf1
   node-pty: 4dfdf785f5ac51a03f5d6032371cebe89036381acd403621f250a896245647c5
-  react-hotkeys-hook: a8cd00b963d4ae6787cc267a2345cc1b32bcba5fa1131328b8017ee0d316ab0e
+  react-hotkeys-hook: 824b96b53a25fa989ea948281729d25869c28b1b5ce3120754ada57f25148c2a
 
 importers:
 
@@ -305,7 +305,7 @@ importers:
         version: 0.2.0(react@19.2.6)
       react-hotkeys-hook:
         specifier: ^4.4.4
-        version: 4.6.2(patch_hash=a8cd00b963d4ae6787cc267a2345cc1b32bcba5fa1131328b8017ee0d316ab0e)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
+        version: 4.6.2(patch_hash=824b96b53a25fa989ea948281729d25869c28b1b5ce3120754ada57f25148c2a)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       react-scan:
         specifier: ^0.5.6
         version: 0.5.7(@opentelemetry/core@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/exporter-trace-otlp-http@0.208.0(@opentelemetry/api@1.9.1))(esbuild@0.28.2)(eslint@10.5.0(jiti@2.7.0)(supports-color@8.1.1))(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(rollup@4.68.8)(supports-color@8.1.1)
@@ -486,7 +486,7 @@ importers:
         version: 19.2.6(react@19.2.6)
       react-hotkeys-hook:
         specifier: ^4.4.4
-        version: 4.6.2(patch_hash=a8cd00b963d4ae6787cc267a2345cc1b32bcba5fa1131328b8017ee0d316ab0e)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
+        version: 4.6.2(patch_hash=824b96b53a25fa989ea948281729d25869c28b1b5ce3120754ada57f25148c2a)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       reflect-metadata:
         specifier: ^0.2.2
         version: 0.2.2
@@ -1021,7 +1021,7 @@ importers:
         version: 0.2.3
       react-hotkeys-hook:
         specifier: ^4.4.4
-        version: 4.6.2(patch_hash=a8cd00b963d4ae6787cc267a2345cc1b32bcba5fa1131328b8017ee0d316ab0e)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
+        version: 4.6.2(patch_hash=824b96b53a25fa989ea948281729d25869c28b1b5ce3120754ada57f25148c2a)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       react-markdown:
         specifier: ^10.1.0
         version: 10.1.0(@types/react@19.2.17)(react@19.2.6)(supports-color@8.1.1)
@@ -23694,7 +23694,7 @@ snapshots:
     optionalDependencies:
       react: 19.2.6
 
-  react-hotkeys-hook@4.6.2(patch_hash=a8cd00b963d4ae6787cc267a2345cc1b32bcba5fa1131328b8017ee0d316ab0e)(react-dom@19.2.6(react@19.2.6))(react@19.2.6):
+  react-hotkeys-hook@4.6.2(patch_hash=824b96b53a25fa989ea948281729d25869c28b1b5ce3120754ada57f25148c2a)(react-dom@19.2.6(react@19.2.6))(react@19.2.6):
     dependencies:
       react: 19.2.6
       react-dom: 19.2.6(react@19.2.6)
