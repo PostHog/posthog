@@ -460,10 +460,16 @@ def _reads_other_inputs(inputs: dict, key: str) -> bool:
 
 
 def _may_set_host_header(inputs: dict, key: str) -> bool:
-    # A shared endpoint that routes by Host would hand the request to another site at the same URL. The worker
-    # merges an extended object's keys into the map, so those could name Host too.
+    # A shared endpoint that routes by Host would hand the request to another site at the same URL. Keys an
+    # extended object merges in, or a prototype passes on, could name Host too, and so could a whole-value
+    # template, which renders to any object.
     value = _input_value(inputs, key)
-    return isinstance(value, dict) and any(str(name).strip().lower() in ("host", EXTEND_OBJECT_KEY) for name in value)
+    if isinstance(value, str):
+        text = value.strip()
+        return text.startswith("{") and text.endswith("}")
+    return isinstance(value, dict) and any(
+        str(name).strip().lower() in ("host", EXTEND_OBJECT_KEY, "__proto__") for name in value
+    )
 
 
 def _input_shape(item: Any, schema: Optional[dict]) -> tuple:

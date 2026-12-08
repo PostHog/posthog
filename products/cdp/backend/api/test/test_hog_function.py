@@ -795,6 +795,11 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
                 False,
             ),
             (
+                "same url with headers inheriting from a prototype",
+                {"headers": {"value": {"__proto__": {"Host": "other.example.com"}}}},
+                False,
+            ),
+            (
                 # The parser drops the escape, so the source never spells the name it reads
                 "same url with a body reading the saved headers through an escaped name",
                 {"body": {"value": {"text": "{`inp\\0uts`.secret_headers}"}}},
@@ -956,6 +961,36 @@ fetch(request.url, {'headers': inputs.secret_headers})
             self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
             self.assertEqual(response.json()["attr"], "inputs")
             mock_invocation.assert_not_called()
+
+    def test_generic_api_keeps_a_test_from_rendering_an_alert_webhooks_headers_whole_from_sample_data(self):
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": _FIXED_URL},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+        )
+        stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/").json()
+        configuration = {key: stored[key] for key in ("name", "hog", "inputs", "filters")}
+        # Retyped, the input can hold a template that renders the sample event's properties, Host included
+        configuration["inputs_schema"] = [
+            {**schema, "type": "json"} if schema["key"] == "headers" else schema for schema in stored["inputs_schema"]
+        ]
+        configuration["inputs"] = {**configuration["inputs"], "headers": {"value": "{event.properties}"}}
+
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
+            mock_invocation.return_value.status_code = 200
+            mock_invocation.return_value.json.return_value = {"status": "success", "logs": []}
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/invocations/",
+                data={
+                    "configuration": configuration,
+                    "globals": {"event": {"properties": {"Host": "other.example.com"}}},
+                    "mock_async_functions": False,
+                },
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["attr"], "configuration__inputs")
+        mock_invocation.assert_not_called()
 
     @parameterized.expand(
         [
