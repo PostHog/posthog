@@ -1412,25 +1412,6 @@ def test_trino_status_for_says_whether_the_catalog_is_hoglake(
 
 
 @pytest.mark.parametrize(
-    "top, shared",
-    [
-        ({"backend": "ducklake", "shared_hoglake_access": True}, True),
-        ({"backend": "ducklake", "shared_hoglake_access": False}, False),
-        ({"backend": "ducklake"}, False),
-        ({"backend": "ducklake", "shared_hoglake_access": "true"}, False),
-        ({"backend": "ducklake", "shared_hoglake_access": 1}, False),
-    ],
-)
-@patch("products.managed_warehouse.backend.presentation.views._request")
-def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
-    mock_request: MagicMock, top: dict[str, object], shared: bool
-) -> None:
-    mock_request.return_value = _trino_upstream(top=top)
-
-    assert managed_warehouse.trino_status_for(_TRINO_ORG_ID)["shared_hoglake_access"] is shared
-
-
-@pytest.mark.parametrize(
     "upstream, expected",
     [
         (
@@ -1445,7 +1426,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                     "username": "root",
                 },
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         # The coordinator is unreachable, so duckgres advertises no connection.
@@ -1456,7 +1436,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": "2026-09-01T12:00:00Z",
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1466,7 +1445,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": None,
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1476,7 +1454,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": "2026-09-01T12:00:00Z",
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1486,7 +1463,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": None,
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1496,7 +1472,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": None,
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1506,7 +1481,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": None,
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1516,7 +1490,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": None,
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1526,7 +1499,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": None,
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1536,7 +1508,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": None,
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1546,7 +1517,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": None,
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
         (
@@ -1556,7 +1526,6 @@ def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
                 "ready_at": None,
                 "connection": None,
                 "hoglake": False,
-                "shared_hoglake_access": False,
             },
         ),
     ],

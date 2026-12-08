@@ -52,8 +52,6 @@ describe('SettingsTab', () => {
                     state: 'ready',
                     ready_at: '2026-09-01T12:00:00Z',
                     hoglake: false,
-                    shared_hoglake_access: false,
-                    shared_hoglake_schema: null,
                     connection: {
                         host: 'my-warehouse.dw.example.com',
                         port: 443,
@@ -112,18 +110,29 @@ describe('SettingsTab', () => {
         })
     })
 
-    describe('shared hoglake catalog', () => {
+    describe('hoglake backend', () => {
+        const hoglake = {
+            enabled: true,
+            state: 'provisioned' as const,
+            ready: false,
+            write_ready: true,
+            status_message: 'Waiting for the catalog to finish.',
+            trino_catalog: 'hoglake',
+            deletion_protected: false,
+            schema: 'team_1',
+        }
+
         it.each([
-            { shared: true, shown: true },
-            { shared: false, shown: false },
-        ])('shared_hoglake_access $shared shows the note: $shown', async ({ shared, shown }) => {
+            { name: 'attached', backends: { ducklake: null, hoglake }, shown: true },
+            { name: 'not attached', backends: { ducklake: null, hoglake: null }, shown: false },
+            { name: 'not reported', backends: null, shown: false },
+        ])('shows its own block when it is $name: $shown', async ({ backends, shown }) => {
             renderWithStatus(
                 warehouseStatusFixture({
                     state: 'ready',
                     connection: null,
+                    backends,
                     trino: trinoStatusFixture({
-                        shared_hoglake_access: shared,
-                        shared_hoglake_schema: shared ? 'team_1' : null,
                         connection: {
                             host: 'my-warehouse.dw.example.com',
                             port: 443,
@@ -135,12 +144,11 @@ describe('SettingsTab', () => {
                 [FEATURE_FLAGS.MANAGED_TRINO_QUERY]
             )
 
-            expect(await screen.findByText('Catalog')).toBeInTheDocument()
-            const pageText = document.body.textContent ?? ''
+            expect(await screen.findByText('Host')).toBeInTheDocument()
+            expect(!!screen.queryByText('Ready for writes')).toBe(shown)
             if (shown) {
-                expect(pageText).toContain("schema team_1 holds this project's events and warehouse source imports.")
-            } else {
-                expect(pageText).not.toContain('can also read the hoglake catalog')
+                expect(screen.getByText('Waiting for the catalog to finish.')).toBeInTheDocument()
+                expect(screen.getByText('PROVISIONED')).toBeInTheDocument()
             }
         })
     })

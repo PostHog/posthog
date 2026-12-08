@@ -34,6 +34,13 @@ class WarehouseTrinoStatusState(models.TextChoices):
     UNAVAILABLE = "unavailable", "unavailable"
 
 
+class WarehouseHoglakeBackendState(models.TextChoices):
+    PENDING = "pending", "pending"
+    PROVISIONED = "provisioned", "provisioned"
+    READY = "ready", "ready"
+    FAILED = "failed", "failed"
+
+
 MANAGED_WAREHOUSE_TRINO_MONITORING_LABELS = {
     "queries_in_flight": frozenset({"state"}),
     "query_rate": frozenset({"status", "error_type"}),

@@ -18,6 +18,11 @@ from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataWarehouseSavedQuery
 from products.data_warehouse.backend.models.team_data_warehouse_config import TeamDataWarehouseConfig
 from products.data_warehouse.backend.presentation.views.data_warehouse import _pipeline_stats_cache_key
+from products.managed_warehouse.backend.facade.contracts import (
+    DuckLakeBackendStatus,
+    HoglakeBackendStatus,
+    WarehouseBackends,
+)
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
     ExternalDataJob,
@@ -25,6 +30,22 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSource,
 )
 from products.warehouse_sources.backend.facade.types import ExternalDataJobStatus
+
+_DUCKLAKE_BACKEND = DuckLakeBackendStatus(
+    enabled=True, state="ready", ready=True, status_message="", trino_catalog="org_acme"
+)
+_BOTH_BACKENDS = WarehouseBackends(
+    ducklake=_DUCKLAKE_BACKEND,
+    hoglake=HoglakeBackendStatus(
+        enabled=True,
+        state="provisioned",
+        ready=False,
+        write_ready=True,
+        status_message="Waiting for the catalog.",
+        trino_catalog="hoglake",
+        deletion_protected=True,
+    ),
+)
 
 _MW = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"
 
@@ -114,7 +135,6 @@ class TestDataWarehouseAPI(APIBaseTest):
                 "username": "root",
             },
             "hoglake": False,
-            "shared_hoglake_access": True,
         }
         with (
             patch(f"{views}.status_for", return_value=Response({"state": "ready", "connection": pgwire}, status=200)),
@@ -130,33 +150,63 @@ class TestDataWarehouseAPI(APIBaseTest):
         body = response.json()
         if variant == "trino":
             self.assertIsNone(body["connection"])
-            self.assertEqual(body["trino"], {**trino_status, "shared_hoglake_schema": f"team_{self.team.id}"})
+            self.assertEqual(body["trino"], trino_status)
             mock_trino_status.assert_called_once_with(self.organization.id)
         else:
             self.assertEqual(body["connection"], pgwire)
             self.assertIsNone(body["trino"])
             mock_trino_status.assert_not_called()
 
-    def test_warehouse_status_sends_no_shared_hoglake_schema_without_access(self) -> None:
-        views = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"
-        trino_status = {
-            "state": "ready",
-            "ready_at": None,
-            "connection": None,
-            "hoglake": False,
-            "shared_hoglake_access": False,
-        }
+    @parameterized.expand(
+        [
+            ("both_backends", _BOTH_BACKENDS, True, True),
+            ("ducklake_only", WarehouseBackends(ducklake=_DUCKLAKE_BACKEND), True, False),
+            ("not_reported", None, False, False),
+        ]
+    )
+    def test_warehouse_status_presents_each_backend_with_its_own_status(
+        self, _name: str, backends: WarehouseBackends | None, reported: bool, has_hoglake: bool
+    ) -> None:
+        views = "products.data_warehouse.backend.presentation.views.data_warehouse"
         with (
-            patch(f"{views}.status_for", return_value=Response({"state": "ready"}, status=200)),
-            patch(f"{views}.team_backfill_state", return_value={"has_backfill": True, "table_suffix": "prod"}),
-            patch(f"{views}.team_onboarding_state", return_value={"team_onboarded": True, "schema_name": "prod"}),
-            patch(f"{views}.ensure_direct_connection_tables"),
-            patch(f"{views}.data_ops_variant", return_value="trino"),
-            patch(f"{views}.trino_status_for", return_value=trino_status),
+            patch(f"{views}.managed_warehouse.status_for", return_value=Response({"state": "ready"}, status=200)),
+            patch(
+                f"{views}.managed_warehouse.team_backfill_state",
+                return_value={"has_backfill": True, "table_suffix": None},
+            ),
+            patch(
+                f"{views}.managed_warehouse.team_onboarding_state",
+                return_value={"team_onboarded": True, "schema_name": "prod"},
+            ),
+            patch(f"{views}.managed_warehouse.ensure_direct_connection_tables"),
+            patch(f"{views}.managed_warehouse.data_ops_variant", return_value="duckdb"),
+            patch(f"{views}.backends_for", return_value=backends),
         ):
             response = self.client.get(f"/api/projects/{self.team.id}/data_warehouse/warehouse_status/")
 
-        self.assertIsNone(response.json()["trino"]["shared_hoglake_schema"])
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        body = response.json()["backends"]
+        if not reported:
+            self.assertIsNone(body)
+            return
+        self.assertEqual(body["ducklake"]["trino_catalog"], "org_acme")
+        self.assertNotIn("connection", body["ducklake"])
+        if has_hoglake:
+            self.assertEqual(
+                body["hoglake"],
+                {
+                    "enabled": True,
+                    "state": "provisioned",
+                    "ready": False,
+                    "write_ready": True,
+                    "status_message": "Waiting for the catalog.",
+                    "trino_catalog": "hoglake",
+                    "deletion_protected": True,
+                    "schema": f"team_{self.team.id}",
+                },
+            )
+        else:
+            self.assertIsNone(body["hoglake"])
 
     @parameterized.expand(
         [
@@ -173,7 +223,6 @@ class TestDataWarehouseAPI(APIBaseTest):
             "ready_at": "2026-09-01T12:00:00Z",
             "connection": {"host": "my-warehouse.dw.example.com", "port": 443, "catalog": catalog, "username": "root"},
             "hoglake": True,
-            "shared_hoglake_access": False,
         }
         with (
             patch(f"{views}.status_for", return_value=Response({"state": "ready"}, status=200)),

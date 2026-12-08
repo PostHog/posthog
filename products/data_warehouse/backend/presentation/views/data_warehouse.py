@@ -64,6 +64,7 @@ from products.data_warehouse.backend.presentation.managed_warehouse_monitoring i
 from products.data_warehouse.backend.presentation.managed_warehouse_trino_monitoring import (
     ManagedWarehouseTrinoMonitoringSeriesQuerySerializer,
     ManagedWarehouseTrinoMonitoringSnapshotResponseSerializer,
+    WarehouseHoglakeBackendState,
     WarehouseTrinoStatusState,
     serialize_trino_monitoring_series,
     serialize_trino_monitoring_snapshot,
@@ -78,6 +79,7 @@ from products.data_warehouse.backend.presentation.pipeline_stats import (
     PipelineRowsStatsResponseSerializer,
     RunningActivityQuerySerializer,
 )
+from products.managed_warehouse.backend.facade.backends import backends_for
 from products.managed_warehouse.backend.facade.backfill_trino import hoglake_schema
 from products.managed_warehouse.backend.presentation import views as managed_warehouse
 from products.warehouse_sources.backend.facade.billing import get_rows_synced_for_team
@@ -1414,6 +1416,13 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             return admin_error
         return managed_warehouse.delete_org(self.team.organization_id, triggered_by=self._audit_principal(request))
 
+    def _presented_backends(self) -> dict[str, Any] | None:
+        # `status_for` has just read the control plane and filled the cache that this read uses.
+        backends = managed_warehouse.present_backends(backends_for(str(self.team.organization_id)))
+        if backends is not None and backends["hoglake"] is not None:
+            return {**backends, "hoglake": {**backends["hoglake"], "schema": hoglake_schema(self.team_id)}}
+        return cast(dict[str, Any] | None, backends)
+
     @extend_schema(
         responses={
             200: inline_serializer(
@@ -1464,16 +1473,6 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                                 help_text="Whether the organization's Trino catalog is backed by hoglake. "
                                 "Hoglake credentials reach nothing otherwise."
                             ),
-                            "shared_hoglake_access": serializers.BooleanField(
-                                help_text="Whether the organization's Trino logins can also read the `hoglake` "
-                                "catalog, read-only, next to their own catalog."
-                            ),
-                            "shared_hoglake_schema": serializers.CharField(
-                                allow_null=True,
-                                read_only=True,
-                                help_text="Schema in the shared `hoglake` catalog that holds this project's events "
-                                "and warehouse source imports. Null unless `shared_hoglake_access` is true.",
-                            ),
                             "connection": inline_serializer(
                                 "WarehouseTrinoConnection",
                                 fields={
@@ -1491,6 +1490,71 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                         required=False,
                         allow_null=True,
                         help_text="Trino status for organizations on the Trino Data ops variant, once the warehouse is ready. Null otherwise.",
+                    ),
+                    "backends": inline_serializer(
+                        "WarehouseBackendsStatus",
+                        fields={
+                            "ducklake": inline_serializer(
+                                "WarehouseDuckLakeBackendStatus",
+                                fields={
+                                    "enabled": serializers.BooleanField(
+                                        help_text="Whether the DuckLake backend is enabled for the organization."
+                                    ),
+                                    "state": serializers.CharField(
+                                        help_text="Lifecycle state of the DuckLake backend, such as `ready`."
+                                    ),
+                                    "ready": serializers.BooleanField(
+                                        help_text="Whether the DuckLake backend is ready to serve queries."
+                                    ),
+                                    "status_message": serializers.CharField(
+                                        help_text="Detail for the current state. Empty when there is nothing to add."
+                                    ),
+                                    "trino_catalog": serializers.CharField(
+                                        help_text="Name of the Trino catalog of the DuckLake backend."
+                                    ),
+                                },
+                                allow_null=True,
+                                help_text="The DuckLake backend. Null when the organization has none.",
+                            ),
+                            "hoglake": inline_serializer(
+                                "WarehouseHoglakeBackendStatus",
+                                fields={
+                                    "enabled": serializers.BooleanField(
+                                        help_text="Whether the Hoglake backend is enabled for the organization."
+                                    ),
+                                    "state": serializers.ChoiceField(
+                                        choices=WarehouseHoglakeBackendState.choices,
+                                        help_text="Lifecycle state of the Hoglake backend.",
+                                    ),
+                                    "ready": serializers.BooleanField(
+                                        help_text="Whether the Hoglake backend is ready to serve queries."
+                                    ),
+                                    "write_ready": serializers.BooleanField(
+                                        help_text="Whether data can be written to the Hoglake backend. Imports "
+                                        "are registered in it only when this is true."
+                                    ),
+                                    "status_message": serializers.CharField(
+                                        help_text="Detail for the current state. Empty when there is nothing to add."
+                                    ),
+                                    "trino_catalog": serializers.CharField(
+                                        help_text="Name of the Trino catalog of the Hoglake backend."
+                                    ),
+                                    "deletion_protected": serializers.BooleanField(
+                                        help_text="Whether the Hoglake backend refuses to be deleted."
+                                    ),
+                                    "schema": serializers.CharField(
+                                        help_text="Schema in the Hoglake catalog that holds this project's events "
+                                        "and warehouse source imports."
+                                    ),
+                                },
+                                allow_null=True,
+                                help_text="The Hoglake backend. Null when the organization has none.",
+                            ),
+                        },
+                        required=False,
+                        allow_null=True,
+                        help_text="The backends the organization has, each with its own status. Null when the "
+                        "control plane does not report them.",
                     ),
                     "has_backfill": serializers.BooleanField(
                         help_text="Whether this project already has a warehouse backfill configured. When true, its "
@@ -1526,6 +1590,7 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             # connection for enrolled projects. Best-effort scheduling coalesces repeated scene loads.
             if resp.data.get("state") == "ready" and onboarding_state["team_onboarded"]:
                 managed_warehouse.ensure_direct_connection_tables(self.team_id, self.team.organization_id)
+            resp.data["backends"] = self._presented_backends()
             if managed_warehouse.data_ops_variant(self.team.organization_id) == "trino":
                 # Users of a Trino organization connect only through Trino.
                 resp.data["connection"] = None
@@ -1535,10 +1600,6 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     if resp.data.get("state") == "ready"
                     else None
                 )
-                if trino is not None:
-                    trino["shared_hoglake_schema"] = (
-                        hoglake_schema(self.team_id) if trino["shared_hoglake_access"] else None
-                    )
                 resp.data["trino"] = trino
                 trino_connection = (trino or {}).get("connection")
                 # The shared hoglake catalog serves every project as team_<id>, whatever

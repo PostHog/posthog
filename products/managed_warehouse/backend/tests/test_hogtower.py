@@ -122,6 +122,25 @@ def _detail(**warehouse_overrides: object) -> tuple[int, dict]:
     return 200, body
 
 
+_DUCKLAKE_BACKEND = {
+    "enabled": True,
+    "state": "ready",
+    "ready": True,
+    "status_message": "",
+    "trino_catalog": "org_acme",
+    "connection": {"host": "acme.example", "port": 5432, "database": "acme", "username": "root"},
+}
+_HOGLAKE_BACKEND = {
+    "enabled": True,
+    "state": "ready",
+    "ready": True,
+    "write_ready": True,
+    "status_message": "",
+    "trino_catalog": "hoglake",
+    "deletion_protected": True,
+}
+
+
 def _mapped(method: str, path: str, **kwargs) -> hogtower.TranslatedResponse:
     return hogtower.request(method, ORG, path, **kwargs)
 
@@ -254,6 +273,42 @@ class TestWarehouseRoutes:
                 "bucket": "posthog-duckling-acme",
             },
         )
+
+    @pytest.mark.parametrize(
+        "backends, ducklake, hoglake",
+        [
+            ({"ducklake": _DUCKLAKE_BACKEND, "hoglake": _HOGLAKE_BACKEND}, True, True),
+            ({"ducklake": _DUCKLAKE_BACKEND}, True, False),
+            ({"hoglake": _HOGLAKE_BACKEND, "future_backend": {"enabled": True}}, False, True),
+            # Reported and empty is not the same as not reported.
+            ({}, False, False),
+            # An entry that cannot be read counts as not attached, and never raises.
+            ({"ducklake": "ready", "hoglake": {**_HOGLAKE_BACKEND, "state": "exploded"}}, False, False),
+            ({"ducklake": {"state": "ready"}, "hoglake": {**_HOGLAKE_BACKEND, "enabled": "yes"}}, False, False),
+            (["ducklake"], None, None),
+            (None, None, None),
+        ],
+    )
+    def test_status_reports_the_backends_the_control_plane_attaches(
+        self, backends: object, ducklake: bool | None, hoglake: bool | None
+    ) -> None:
+        detail = _detail()[1] if backends is None else {**_detail()[1], "backends": backends}
+        with (
+            HOGTOWER,
+            patch(
+                "products.managed_warehouse.backend.presentation.hogtower.internal_requests.request",
+                side_effect=FakeHogtower({("GET", W): (200, detail)}),
+            ),
+        ):
+            parsed = managed_warehouse.cp_backends_for(ORG)
+            body = _mapped("GET", "/warehouse/status").json()
+
+        assert ("backends" in body) is isinstance(backends, dict)
+        if ducklake is None:
+            assert parsed is None
+        else:
+            assert parsed is not None
+            assert (parsed.ducklake is not None, parsed.hoglake is not None) == (ducklake, hoglake)
 
     @_routes(
         {("GET", W): _detail(data_store={"kind": "s3bucket", "bucket_name": "posthog-duckling-acme", "prefix": "lake"})}
@@ -409,7 +464,6 @@ class TestTrinoRoute:
                         "enabled": True,
                         "backend": "ducklake",
                         "hoglake_initialized": False,
-                        "shared_hoglake_access": True,
                     },
                     "live": _TRINO_LIVE,
                 },
@@ -422,7 +476,6 @@ class TestTrinoRoute:
 
         assert body["backend"] == "ducklake"
         assert body["hoglake_initialized"] is False
-        assert body["shared_hoglake_access"] is True
         assert body["status"] == _TRINO_LIVE["status"]
 
     @_routes(
@@ -435,7 +488,6 @@ class TestTrinoRoute:
                         "enabled": True,
                         "backend": "hoglake",
                         "hoglake_initialized": True,
-                        "shared_hoglake_access": "yes",
                     }
                 },
             )
@@ -446,28 +498,6 @@ class TestTrinoRoute:
 
         assert body["backend"] == "hoglake"
         assert body["hoglake_initialized"] is True
-        assert body["shared_hoglake_access"] is False
-
-    @_routes(
-        {
-            ("GET", f"{W}/trino"): (
-                200,
-                {
-                    "trino": {
-                        "org_id": "0194d640-5db4-0000-6cde-000000000001",
-                        "enabled": True,
-                        "backend": "ducklake",
-                        "shared_hoglake_access": True,
-                    },
-                    "live": _TRINO_LIVE,
-                },
-            )
-        }
-    )
-    def test_shared_hoglake_access_of_another_organizations_tenancy_is_ignored(self, fake: FakeHogtower) -> None:
-        body = _mapped("GET", "/trino").json()
-
-        assert body["shared_hoglake_access"] is False
 
     @_routes({("GET", f"{W}/trino"): (200, {"trino": None})})
     def test_no_tenancy_is_disabled(self, fake: FakeHogtower) -> None:

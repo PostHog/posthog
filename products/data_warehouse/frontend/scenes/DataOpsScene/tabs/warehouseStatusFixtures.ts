@@ -18,6 +18,7 @@ export function warehouseStatusFixture(
         failed_at: null,
         connection: null,
         trino: null,
+        backends: null,
         has_backfill: false,
         table_suffix: null,
         team_onboarded: true,
@@ -32,8 +33,7 @@ export function trinoStatusFixture(overrides: Partial<WarehouseTrinoStatusApi> =
         ready_at: '2026-09-01T12:00:00Z',
         connection: null,
         hoglake: false,
-        shared_hoglake_access: false,
-        shared_hoglake_schema: null,
+
         ...overrides,
     }
 }
