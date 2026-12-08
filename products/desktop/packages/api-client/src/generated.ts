@@ -16958,7 +16958,10 @@ export namespace Schemas {
         toolbar_mode?: (ToolbarModeEnum | BlankEnum | NullEnum) | undefined;
         has_password: boolean;
         id: number;
-        is_staff?: boolean | undefined;
+        /**
+         * Designates whether the user can log into this admin site.
+         */
+        is_staff: boolean;
         is_impersonated: boolean | null;
         is_impersonated_until: string | null;
         is_impersonated_read_only: boolean | null;
