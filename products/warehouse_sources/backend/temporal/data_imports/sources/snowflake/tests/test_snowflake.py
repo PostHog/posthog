@@ -722,7 +722,8 @@ class TestBuildPipeline:
 
         streaming_cursor = MagicMock()
         streaming_cursor.__enter__.return_value = streaming_cursor
-        streaming_cursor.fetch_arrow_batches.return_value = iter([b"batch-1", b"batch-2"])
+        batches = [pa.table({"id": [1, 2, 3]}), pa.table({"id": [4, 5]})]
+        streaming_cursor.fetch_arrow_batches.return_value = iter(batches)
 
         cursors = iter([metadata_cursor, streaming_cursor])
 
@@ -738,7 +739,7 @@ class TestBuildPipeline:
             assert response.name == "messages"
             assert response.primary_keys == ["id"]
             assert response.rows_to_sync == 5
-            assert list(response.items()) == [b"batch-1", b"batch-2"]
+            assert list(response.items()) == batches
             # Pin a single timestamp unit so mixed ns/us batches don't break pyarrow assembly.
             streaming_cursor.fetch_arrow_batches.assert_called_once_with(force_microsecond_precision=True)
             # The streaming scan must run with a per-query timeout well above `network_timeout`, or the
@@ -759,7 +760,8 @@ class TestBuildPipeline:
 
         streaming_cursor = MagicMock()
         streaming_cursor.__enter__.return_value = streaming_cursor
-        streaming_cursor.fetch_arrow_batches.return_value = iter([b"batch-1"])
+        batch = pa.table({"id": [1, 2, 3]})
+        streaming_cursor.fetch_arrow_batches.return_value = iter([batch])
 
         cursors = iter([metadata_cursor, streaming_cursor])
         mock_connection = MagicMock()
@@ -770,7 +772,7 @@ class TestBuildPipeline:
             response = impl.build_pipeline(_make_config(schema=""), _make_inputs(schema_name="analytics.users"))
             # Delta subdir keeps the qualified, normalized name so cross-schema duplicates stay distinct.
             assert response.name == "analytics_users"
-            assert list(response.items()) == [b"batch-1"]
+            assert list(response.items()) == [batch]
 
         # PK probe and streaming query both target DB.analytics.users (resolved schema, unqualified table).
         pk_param = metadata_cursor.execute.call_args_list[0].args[1]
