@@ -287,11 +287,12 @@ export function StepTriggerConfiguration({ node }: { node: Node<TriggerAction> }
     const registeredMatch = getRegisteredTriggerTypes().find((t) => t.matchConfig?.(node.data.config))
 
     const handleSelect = (value: string): void => {
+        if (value === displayType) {
+            return
+        }
         // The frequency hash lives on the workflow, not the trigger config, and hashes are
         // trigger-specific ({person.id} vs event-keyed) — a stale one silently disables masking.
-        if (value !== displayType) {
-            setWorkflowValue('trigger_masking', null)
-        }
+        setWorkflowValue('trigger_masking', null)
         const registered = getRegisteredTriggerTypes().find((t) => t.value === value)
         if (registered) {
             setWorkflowActionConfig(node.id, registered.buildConfig())

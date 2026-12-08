@@ -335,7 +335,7 @@ describe('cohortEditLogic', () => {
                 await initCohortLogic({ id: 1 })
                 teamLogic.actions.loadCurrentTeamSuccess({
                     ...teamLogic.values.currentTeam!,
-                    realtime_cohorts: { access, cohorts_used: null, max_cohorts: null },
+                    realtime_cohorts: { access, cohorts_used: access === 'off' ? null : 0, max_cohorts: null },
                 } as TeamType)
                 await expectLogic(logic, () => {
                     logic.actions.setCohort({

@@ -6499,11 +6499,8 @@ class HogFlowViewSet(
         # person:read so a hog_flow:read-only token can't enumerate who got emailed.
         if self.action in ("assets", "asset_content"):
             return ["hog_flow:read", "person:read"]
-        # A test invocation resolves the event's $groups into real group properties server-side, and a
-        # cohort branch reveals the person's membership, so the returned logs/variables would be an
-        # oracle for a hog_flow:write-only token. The worker can run a cached graph that Django never
-        # sees, so person:read is required whatever the saved actions hold. The web builder uses
-        # session auth, so running tests while editing is unaffected.
+        # Returned logs would leak group properties and cohort membership to a hog_flow:write-only token.
+        # person:read holds even without a cohort step, since the worker can run a stale cached graph.
         if self.action == "invocations":
             return ["hog_flow:write", "group:read", "person:read"]
         # Rerun re-executes stored invocations — it replays up to 30 days of
