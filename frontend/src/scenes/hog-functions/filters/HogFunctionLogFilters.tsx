@@ -1,10 +1,27 @@
+import { ExcludedProperties, TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
-import { CyclotronJobFiltersType, FilterLogicalOperator, UniversalFiltersGroup } from '~/types'
+import { CyclotronJobFiltersType, FilterLogicalOperator, PropertyOperator, UniversalFiltersGroup } from '~/types'
 
 import { DropRuleFilterEditor } from 'products/logs/frontend/components/LogsSampling/DropRuleFilterEditor'
 
 const EMPTY_FILTER_GROUP: UniversalFiltersGroup = { type: FilterLogicalOperator.And, values: [] }
+
+// Keep aligned with LOG_TRANSFORMATION_OPERATORS in posthog/models/property/filter_group_validation.py.
+const LOG_TRANSFORMATION_OPERATORS = [
+    PropertyOperator.Exact,
+    PropertyOperator.IsNot,
+    PropertyOperator.IsSet,
+    PropertyOperator.IsNotSet,
+    PropertyOperator.GreaterThan,
+    PropertyOperator.GreaterThanOrEqual,
+    PropertyOperator.LessThan,
+    PropertyOperator.LessThanOrEqual,
+]
+// These keys read the log body, which transformations can't filter on.
+const LOG_TRANSFORMATION_EXCLUDED_PROPERTIES: ExcludedProperties = {
+    [TaxonomicFilterGroupType.Logs]: ['message', 'trace_id', 'span_id'],
+}
 
 // Only a single-group envelope is unwrapped, so API-written roots with several groups survive editing.
 function unwrapFilterGroup(stored: UniversalFiltersGroup | undefined): UniversalFiltersGroup {
@@ -42,6 +59,8 @@ export function HogFunctionLogFilters(): JSX.Element {
                             <p className="mb-0 text-sm text-secondary">Leave empty to transform every log record.</p>
                             <DropRuleFilterEditor
                                 logicKey="hog-function-log-filters"
+                                operatorAllowlist={LOG_TRANSFORMATION_OPERATORS}
+                                excludedProperties={LOG_TRANSFORMATION_EXCLUDED_PROPERTIES}
                                 filterGroup={unwrapFilterGroup(filters.filter_group)}
                                 onChange={(group) => {
                                     const pruned = pruneEmptyGroups(group)

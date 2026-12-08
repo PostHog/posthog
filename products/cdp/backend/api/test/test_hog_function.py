@@ -5221,7 +5221,7 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                 None,
             ),
             (
-                "re2_incompatible_regex_rejected",
+                "regex_rejected",
                 {
                     "filter_group": {
                         "type": "AND",
@@ -5229,7 +5229,7 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                             {
                                 "type": "AND",
                                 "values": [
-                                    {"key": "message", "operator": "regex", "value": "(?<=token=)\\S+", "type": "log"}
+                                    {"key": "env", "operator": "regex", "value": "pro.*", "type": "log_attribute"}
                                 ],
                             }
                         ],
@@ -5239,7 +5239,7 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                 None,
             ),
             (
-                "valid_regex_stored",
+                "icontains_rejected",
                 {
                     "filter_group": {
                         "type": "AND",
@@ -5247,7 +5247,94 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                             {
                                 "type": "AND",
                                 "values": [
-                                    {"key": "message", "operator": "regex", "value": "token=\\S+", "type": "log"}
+                                    {"key": "env", "operator": "icontains", "value": "prod", "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "starts_with_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "env", "operator": "starts_with", "value": "pr", "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "body_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [{"key": "message", "operator": "exact", "value": "x", "type": "log"}],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "message_attribute_reads_body_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "message", "operator": "exact", "value": "x", "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "trace_id_reads_body_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [{"key": "trace_id", "operator": "exact", "value": "x", "type": "log"}],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "severity_and_comparison_stored",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "severity_level", "operator": "exact", "value": "error", "type": "log"},
+                                    {"key": "status", "operator": "gte", "value": "500", "type": "log_attribute"},
                                 ],
                             }
                         ],
@@ -5259,7 +5346,10 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                     "values": [
                         {
                             "type": "AND",
-                            "values": [{"key": "message", "operator": "regex", "value": "token=\\S+", "type": "log"}],
+                            "values": [
+                                {"key": "severity_level", "operator": "exact", "value": "error", "type": "log"},
+                                {"key": "status", "operator": "gte", "value": "500", "type": "log_attribute"},
+                            ],
                         }
                     ],
                 },

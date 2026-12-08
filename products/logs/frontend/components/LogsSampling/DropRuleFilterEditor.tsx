@@ -6,7 +6,11 @@ import { LemonDropdown } from '@posthog/lemon-ui'
 import { InfiniteSelectResults } from 'lib/components/TaxonomicFilter/InfiniteSelectResults'
 import { TaxonomicFilterSearchInput } from 'lib/components/TaxonomicFilter/TaxonomicFilter'
 import { taxonomicFilterLogic } from 'lib/components/TaxonomicFilter/taxonomicFilterLogic'
-import { TaxonomicFilterGroupType, TaxonomicFilterLogicProps } from 'lib/components/TaxonomicFilter/types'
+import {
+    ExcludedProperties,
+    TaxonomicFilterGroupType,
+    TaxonomicFilterLogicProps,
+} from 'lib/components/TaxonomicFilter/types'
 import UniversalFilters from 'lib/components/UniversalFilters/UniversalFilters'
 import { universalFiltersLogic } from 'lib/components/UniversalFilters/universalFiltersLogic'
 import { isUniversalGroupFilterLike } from 'lib/components/UniversalFilters/utils'
@@ -31,6 +35,8 @@ export const DropRuleFilterEditor = memo(function DropRuleFilterEditor({
     onChange,
     logicKey,
     taxonomicGroupTypes = LOG_TAXONOMIC_GROUP_TYPES,
+    operatorAllowlist,
+    excludedProperties,
 }: {
     filterGroup: UniversalFiltersGroup
     onChange: (group: UniversalFiltersGroup) => void
@@ -38,6 +44,9 @@ export const DropRuleFilterEditor = memo(function DropRuleFilterEditor({
     logicKey?: string
     /** Property vocabulary offered. Defaults to the log one; span rules pass the span groups. */
     taxonomicGroupTypes?: TaxonomicFilterGroupType[]
+    /** Operators offered on each chip. The first one is the default for a new chip. */
+    operatorAllowlist?: PropertyOperator[]
+    excludedProperties?: ExcludedProperties
 }): JSX.Element {
     const fallback = useId()
     const rootKey = logicKey ?? `${ROOT_KEY_PREFIX}:${fallback}`
@@ -49,8 +58,13 @@ export const DropRuleFilterEditor = memo(function DropRuleFilterEditor({
             onChange={onChange}
         >
             <div className="space-y-2">
-                <DropRuleFilterSearch logicKey={rootKey} taxonomicGroupTypes={taxonomicGroupTypes} />
-                <DropRuleAppliedFilters />
+                <DropRuleFilterSearch
+                    logicKey={rootKey}
+                    taxonomicGroupTypes={taxonomicGroupTypes}
+                    defaultOperator={operatorAllowlist?.[0] ?? PropertyOperator.IContains}
+                    excludedProperties={excludedProperties}
+                />
+                <DropRuleAppliedFilters operatorAllowlist={operatorAllowlist} />
             </div>
         </UniversalFilters>
     )
@@ -59,9 +73,13 @@ export const DropRuleFilterEditor = memo(function DropRuleFilterEditor({
 function DropRuleFilterSearch({
     logicKey,
     taxonomicGroupTypes,
+    defaultOperator,
+    excludedProperties,
 }: {
     logicKey: string
     taxonomicGroupTypes: TaxonomicFilterGroupType[]
+    defaultOperator: PropertyOperator
+    excludedProperties?: ExcludedProperties
 }): JSX.Element {
     const [visible, setVisible] = useState<boolean>(false)
     const { addGroupFilter, setGroupValues } = useActions(universalFiltersLogic)
@@ -82,6 +100,7 @@ function DropRuleFilterSearch({
         () => ({
             taxonomicFilterLogicKey: logicKey,
             taxonomicGroupTypes,
+            excludedProperties,
             onChange: (taxonomicGroup, value, item) => {
                 if (item.value === undefined) {
                     addGroupFilter(taxonomicGroup, value, item)
@@ -93,7 +112,7 @@ function DropRuleFilterSearch({
                 const newPropertyFilter = {
                     key: item.key,
                     value: item.value,
-                    operator: PropertyOperator.IContains,
+                    operator: defaultOperator,
                     type: item.propertyFilterType,
                 } as AnyPropertyFilter
                 newValues.push(newPropertyFilter)
@@ -106,7 +125,7 @@ function DropRuleFilterSearch({
             },
             autoSelectItem: true,
         }),
-        [addGroupFilter, setGroupValues, logicKey, taxonomicGroupTypes]
+        [addGroupFilter, setGroupValues, logicKey, taxonomicGroupTypes, defaultOperator, excludedProperties]
     )
 
     const showDropdown = useCallback(() => setVisible(true), [])
@@ -153,7 +172,11 @@ function DropRuleFilterSearch({
     )
 }
 
-function DropRuleAppliedFilters(): JSX.Element | null {
+function DropRuleAppliedFilters({
+    operatorAllowlist,
+}: {
+    operatorAllowlist?: PropertyOperator[]
+}): JSX.Element | null {
     const { filterGroup } = useValues(universalFiltersLogic)
     const { replaceGroupValue, removeGroupValue } = useActions(universalFiltersLogic)
     // Chips present on mount came from stored or seeded filters and already hold a complete
@@ -176,7 +199,7 @@ function DropRuleAppliedFilters(): JSX.Element | null {
             {filterGroup.values.map((filterOrGroup, index) => {
                 return isUniversalGroupFilterLike(filterOrGroup) ? (
                     <UniversalFilters.Group index={index} key={index} group={filterOrGroup}>
-                        <DropRuleAppliedFilters />
+                        <DropRuleAppliedFilters operatorAllowlist={operatorAllowlist} />
                     </UniversalFilters.Group>
                 ) : (
                     <UniversalFilters.Value
@@ -185,6 +208,7 @@ function DropRuleAppliedFilters(): JSX.Element | null {
                         filter={filterOrGroup}
                         onRemove={() => removeGroupValue(index)}
                         onChange={(value) => replaceGroupValue(index, value)}
+                        operatorAllowlist={operatorAllowlist}
                         initiallyOpen={index === appendedIndex && filterOrGroup.type !== PropertyFilterType.HogQL}
                     />
                 )

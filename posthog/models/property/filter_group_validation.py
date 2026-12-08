@@ -195,6 +195,34 @@ def log_record_filter_group_error(node: Any) -> str | None:
     return _log_record_leaf_error(node)
 
 
+# Log transformations run on every ingested record, so their filters allow only cheap operators and never read the body.
+LOG_TRANSFORMATION_OPERATORS = frozenset(
+    {"exact", "is_not", "in", "not_in", "is_set", "is_not_set", "gt", "gte", "lt", "lte"}
+)
+# Keep aligned with `lookup_record_value` in `rust/logs-ingestion/src/filter_group.rs`. Other `log` keys read the body.
+_LOG_TRANSFORMATION_LOG_KEYS = frozenset({"severity_level", "severity_text", "level", "service_name", "service.name"})
+
+
+def log_transformation_filter_group_error(node: Any) -> str | None:
+    """Rejects leaves that are too expensive for a log transformation. Call after `log_record_filter_group_error`."""
+    if not isinstance(node, dict):
+        return None
+    values = node.get("values")
+    if isinstance(values, list) and node.get("type") in ("AND", "OR"):
+        for child in values:
+            error = log_transformation_filter_group_error(child)
+            if error:
+                return error
+        return None
+    key = node.get("key")
+    if key == "message" or (node.get("type") == "log" and key not in _LOG_TRANSFORMATION_LOG_KEYS):
+        return "Log transformation filters can't match on the log body. Filter on an attribute instead."
+    operator = node.get("operator") or "exact"
+    if operator not in LOG_TRANSFORMATION_OPERATORS:
+        return f"Operator '{operator}' is not supported in log transformation filters."
+    return None
+
+
 def _log_record_leaf_error(node: dict[str, Any]) -> str | None:
     if node.get("type") not in LOG_RECORD_LEAF_TYPES:
         return f"Filter type '{node.get('type')}' is not supported on log records."

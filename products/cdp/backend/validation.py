@@ -32,6 +32,7 @@ from posthog.models.property.filter_group_validation import (
     filter_group_has_empty_group,
     filter_group_has_leaf,
     log_record_filter_group_error,
+    log_transformation_filter_group_error,
 )
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -1685,7 +1686,11 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
             if filter_group is None:
                 return {}
             # Validate before the empty check: a malformed group must not fall through to "match every record".
-            error = filter_group_error(filter_group) or log_record_filter_group_error(filter_group)
+            error = (
+                filter_group_error(filter_group)
+                or log_record_filter_group_error(filter_group)
+                or log_transformation_filter_group_error(filter_group)
+            )
             if error:
                 raise serializers.ValidationError({"filter_group": error})
             if not filter_group_has_leaf(filter_group):
