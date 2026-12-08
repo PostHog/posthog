@@ -566,18 +566,24 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert flag.filters == stale_flag["filters"]
 
     @parameterized.expand(
-        [("plus_sign", "+{id}", None), ("zero_padded", "0{id}", None), ("flag_key_in_group_condition", "{key}", 0)]
+        [
+            ("plus_sign", "+{id}", None),
+            ("zero_padded", "0{id}", None),
+            ("flag_key_in_group_condition", "{key}", 0),
+            ("numeric_zero_in_group_condition", 0.0, 0),
+        ]
     )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
     def test_stored_non_canonical_reference_does_not_block_a_filter_edit(
-        self, _name: str, template: str, aggregation_group_type_index: int | None
+        self, _name: str, template: str | float, aggregation_group_type_index: int | None
     ) -> None:
         target = self._flag("target", "all")
+        key = template.format(id=target.id, key=target.key) if isinstance(template, str) else template
 
         def depends_on_key(rollout_percentage: int) -> dict:
             filters = _depends_on(target.id, rollout_percentage=rollout_percentage)
             filters["aggregation_group_type_index"] = aggregation_group_type_index
-            filters["groups"][0]["properties"][0]["key"] = template.format(id=target.id, key=target.key)
+            filters["groups"][0]["properties"][0]["key"] = key
             return filters
 
         dependent = self._flag("dependent", "all", filters=depends_on_key(100))
@@ -603,6 +609,26 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         flag.refresh_from_db()
         assert flag.evaluation_runtime == "server"
         assert flag.name == "new"
+
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_stale_description_edit_that_echoes_a_replaced_flag_key_still_saves(self) -> None:
+        target = self._flag("target", "all")
+        repaired = {**_depends_on(target.id), "aggregation_group_type_index": 0}
+        flag = self._flag("flag", "all", filters=repaired)
+        FeatureFlag.objects.filter(pk=flag.pk).update(version=2)
+        stale_filters = {**_depends_on(target.id), "aggregation_group_type_index": 0}
+        stale_filters["groups"][0]["properties"][0]["key"] = target.key
+        stale_filters["groups"][0]["aggregation_group_type_index"] = 0
+
+        response = self._patch(
+            flag,
+            {"version": 1, "name": "new", "filters": stale_filters, "original_flag": {"filters": stale_filters}},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        flag.refresh_from_db()
+        assert flag.name == "new"
+        assert flag.filters == repaired
 
     def test_oversized_and_mixed_case_references(self) -> None:
         dependency = self._flag("dependency", "SERVER")
@@ -790,6 +816,80 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
 
         flag.refresh_from_db()
         assert flag.filters != body["filters"]
+
+    @parameterized.expand(
+        [
+            (
+                "filters_that_put_back_a_flag_key_another_write_replaced",
+                {"active": False},
+                lambda repaired: {"filters": repaired, "active": True},
+                lambda key_filters: {"filters": key_filters},
+            ),
+            (
+                "restore_of_an_active_flag_another_write_deleted",
+                {"active": True},
+                lambda repaired: {"deleted": True},
+                lambda key_filters: {"deleted": False},
+            ),
+        ]
+    )
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_write_without_a_version_checks_flag_keys_against_the_row_it_saves(
+        self, _name: str, stored: dict, other_write: Callable[[dict], dict], body_for: Callable[[dict], dict]
+    ) -> None:
+        from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
+
+        target = self._flag("target", "all")
+        repaired = {**_depends_on(target.id), "aggregation_group_type_index": 0}
+        key_filters = {**_depends_on(target.id), "aggregation_group_type_index": 0}
+        key_filters["groups"][0]["properties"][0]["key"] = target.key
+        flag = self._flag("flag", "all", filters=key_filters, **stored)
+        loaded_before_the_other_write = FeatureFlag.objects.get(pk=flag.pk)
+        FeatureFlag.objects.filter(pk=flag.pk).update(**other_write(repaired))
+        after_the_other_write = FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk)
+        body = body_for(key_filters)
+        serializer = FeatureFlagSerializer(
+            instance=loaded_before_the_other_write,
+            data=body,
+            partial=True,
+            context={
+                "request": SimpleNamespace(user=self.user, data=body, method="PATCH", META={}),
+                "team": self.team,
+                "team_id": self.team.id,
+                "project_id": self.team.project_id,
+                "get_team": lambda: self.team,
+            },
+        )
+        assert serializer.is_valid(), serializer.errors
+
+        with self.assertRaises(ValidationError) as raised:
+            serializer.save()
+
+        assert f"Invalid reference: '{target.key}'" in str(raised.exception.detail)
+        saved = FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk)
+        assert (saved.filters, saved.active, saved.deleted) == (
+            after_the_other_write.filters,
+            after_the_other_write.active,
+            after_the_other_write.deleted,
+        )
+
+    @parameterized.expand([("restore_from_the_trash", True), ("activation_by_another_product", False)])
+    def test_activation_outside_the_serializer_rejects_a_stored_flag_key(self, _name: str, restoring: bool) -> None:
+        from products.feature_flags.backend.facade.api import lock_and_check_flag_activation, validate_flag_restorable
+
+        target = self._flag("target", "all")
+        filters = _depends_on(target.id)
+        filters["groups"][0]["properties"][0]["key"] = target.key
+        dependent = self._flag("dependent", "all", filters=filters, active=restoring)
+        FeatureFlag.objects.filter(pk=dependent.pk).update(deleted=restoring)
+
+        with self.assertRaises(ValidationError) as raised:
+            if restoring:
+                validate_flag_restorable(dependent.id, team_id=self.team.id, user=self.user)
+            else:
+                lock_and_check_flag_activation(dependent.id, team=self.team, user=self.user)
+
+        assert f"Invalid reference: '{target.key}'" in str(raised.exception.detail)
 
     @parameterized.expand(
         [

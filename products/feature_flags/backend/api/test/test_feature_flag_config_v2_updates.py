@@ -571,6 +571,14 @@ class TestV2Concurrency(AdmittedV2TestCase):
         flag.refresh_from_db()
         assert flag.version == 3
 
+    def test_a_stale_token_conflicts_before_a_v1_field_in_the_replacement_is_read(self) -> None:
+        flag = self.flag(active=False)
+        v1_groups = [{"properties": [{"key": "other-flag", "type": "flag", "value": "true"}]}]
+        response = self.patch_flag(
+            flag, {"version": 2, "active": True, "filters": {**config(targeted()), "groups": v1_groups}}
+        )
+        assert response.status_code == status.HTTP_409_CONFLICT, response.json()
+
     def test_the_token_applies_to_metadata_only_updates(self) -> None:
         flag = self.flag()
         assert self.patch_flag(flag, {"name": "No token"}).status_code == status.HTTP_400_BAD_REQUEST
