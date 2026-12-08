@@ -7735,7 +7735,6 @@ dependencies = [
  "chrono",
  "common-alloc",
  "common-database",
- "common-log-redaction",
  "fernet",
  "futures",
  "hashbrown 0.17.1",

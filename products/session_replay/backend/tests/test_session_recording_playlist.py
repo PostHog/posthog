@@ -29,7 +29,7 @@ from posthog.settings import (
     OBJECT_STORAGE_SECRET_ACCESS_KEY,
 )
 
-from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.facade import api as feature_flags_api
 from products.session_replay.backend.facade import api as session_replay_api
@@ -519,8 +519,8 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
             feature_flag_id=flag_id,
             created_by_id=self.user.id,
         )
-        create_access_control(
-            team_id=self.team.id, resource="experiment", resource_id=str(experiment_id), access_level="none"
+        AccessControl.objects.create(
+            team=self.team, resource="experiment", resource_id=str(experiment_id), access_level="none"
         )
         return experiment_id, self._create_user("denied-playlist-viewer@posthog.com")
 

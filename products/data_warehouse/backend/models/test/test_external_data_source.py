@@ -70,7 +70,7 @@ class TestExternalDataSourceSoftDelete(BaseTest):
 
     @parameterized.expand([("posthog", True), ("self_managed", False)])
     @patch(f"{PG_ADAPTER}.drop_slot_and_publication")
-    @patch(f"{PG_ADAPTER}.cdc_pg_connection")
+    @patch(f"{PG_ADAPTER}.cdc_target_connection")
     @patch("products.data_warehouse.backend.facade.api.delete_cdc_extraction_schedule")
     def test_soft_delete_of_a_cdc_postgres_source_tears_down_its_capture(
         self, management_mode, drops_slot, mock_delete_schedule, mock_connection, mock_drop

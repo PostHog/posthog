@@ -558,7 +558,7 @@ class TestGetLatestSessionEventProperties(ClickhouseTestMixin, APIBaseTest):
                 "products.session_replay.backend.queries.session_replay_events.use_new_events_schema", return_value=True
             ),
             patch(
-                "products.session_replay.backend.queries.session_replay_events.access_control_api.get_restricted_property_names",
+                "products.session_replay.backend.queries.session_replay_events.get_restricted_property_names",
                 return_value=restricted,
             ),
             patch(

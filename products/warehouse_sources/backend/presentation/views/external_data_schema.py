@@ -50,6 +50,7 @@ from products.data_warehouse.backend.facade.api import (
 )
 from products.warehouse_sources.backend.facade.api import route_table_on_enabled_webhook, webhook_issues
 from products.warehouse_sources.backend.facade.column_sensitivity import classify_column_sensitivity
+from products.warehouse_sources.backend.facade.connector_cdc import add_cdc_table, remove_cdc_table
 from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor, get_executor
 from products.warehouse_sources.backend.facade.contracts import (
     HISTORY_ACCESS_RULES_NOT_ALLOWED_MESSAGE,
@@ -3095,7 +3096,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         changes made in the meantime would never reach it.
         """
         adapter = get_cdc_adapter(source)
-        if not adapter.manages_capture_set(source):
+        if not adapter.manages_capture_set(SourceInputsStore.load_settings(source)):
             return None
 
         _, db_schema, source_table_name = get_postgres_source_location(
@@ -3110,7 +3111,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # Add table to capture set when enabling CDC or toggling sync on
         if not leaving_cdc and (newly_set_to_cdc or (should_sync is True and not instance.should_sync)):
             try:
-                adapter.add_table(source, db_schema, source_table_name)
+                add_cdc_table(source, db_schema, source_table_name)
             except Exception as e:
                 raise ValidationError(
                     add_table_failure_message(adapter, e, source, db_schema, source_table_name)
@@ -3143,7 +3144,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # keeps decoding the table's changes only to drop them, and the source keeps streaming them.
         elif leaving_cdc or (should_sync is False and instance.should_sync):
             instance.sync_type_config.pop(CDC_SNAPSHOT_LANE_KEY, None)
-            return lambda: adapter.remove_table(source, db_schema, source_table_name)
+            return lambda: remove_cdc_table(source, db_schema, source_table_name)
         return None
 
 
@@ -3544,13 +3545,12 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         if instance.sync_type == ExternalDataSchema.SyncType.CDC:
             try:
                 source = instance.source
-                adapter = get_cdc_adapter(source)
                 _, db_schema, source_table_name = get_postgres_source_location(
                     schema_name=instance.name,
                     schema_metadata=instance.schema_metadata,
                     default_schema=SourceInputsStore.load_settings(source).get("schema"),
                 )
-                adapter.remove_table(source, db_schema, source_table_name)
+                remove_cdc_table(source, db_schema, source_table_name)
             except Exception:
                 logger.exception("Failed to remove deleted CDC schema from publication", schema_id=str(instance.id))
             purge_buffer_prefix(self.team_id, str(instance.id), logger)

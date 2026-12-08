@@ -22,8 +22,8 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.test.persons import add_distinct_id, create_person
 
-from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.access_control.backend.models.access_control import AccessControl
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import LazyComputationResult
 from products.cohorts.backend.facade.testing import create_cohort
 from products.event_definitions.backend.facade.testing import create_event_property
@@ -978,8 +978,8 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
         ]
         self.organization.save()
         experiment_id = self._create_experiment()
-        create_access_control(
-            team_id=self.team.id, resource="experiment", resource_id=str(experiment_id), access_level="none"
+        AccessControl.objects.create(
+            team=self.team, resource="experiment", resource_id=str(experiment_id), access_level="none"
         )
         return experiment_id, self._create_user("denied-viewer@posthog.com")
 

@@ -3958,6 +3958,11 @@ class TestUpdateExternalDataSchema:
                 "cdc_management_mode": "posthog",
                 "cdc_slot_name": "test_slot",
                 "cdc_publication_name": "test_pub",
+                "host": "localhost",
+                "port": 5432,
+                "database": "app",
+                "user": "user",
+                "password": "pass",
             },
         )
         schema = ExternalDataSchema.objects.create(
@@ -4011,9 +4016,10 @@ class TestUpdateExternalDataSchema:
 
         assert response.status_code == 200
         # The adapter reads the publication name from config itself, so the call is
-        # (source, schema, table).
+        # (target, schema, table, active CDC tables).
         mock_add_table.assert_called_once()
-        assert mock_add_table.call_args.args == (source, "analytics", "events")
+        assert mock_add_table.call_args.args[0].source_id == str(source.id)
+        assert mock_add_table.call_args.args[1:3] == ("analytics", "events")
 
     @staticmethod
     def _managed_cdc_source_and_full_refresh_schema(team, **schema_fields: Any):
@@ -4030,6 +4036,11 @@ class TestUpdateExternalDataSchema:
                 "cdc_management_mode": "posthog",
                 "cdc_slot_name": "test_slot",
                 "cdc_publication_name": "test_pub",
+                "host": "localhost",
+                "port": 5432,
+                "database": "app",
+                "user": "user",
+                "password": "pass",
             },
         )
         sync_type_config = {
@@ -4695,6 +4706,11 @@ class TestUpdateExternalDataSchema:
                 "cdc_management_mode": "posthog",
                 "cdc_slot_name": "test_slot",
                 "cdc_publication_name": "test_pub",
+                "host": "localhost",
+                "port": 5432,
+                "database": "app",
+                "user": "user",
+                "password": "pass",
             },
         )
         schema = ExternalDataSchema.objects.create(

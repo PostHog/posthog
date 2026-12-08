@@ -21,12 +21,12 @@ from products.data_warehouse.backend.facade.api import (
     unpause_external_data_schedule,
 )
 from products.warehouse_sources.backend.facade.connector_cdc import (
+    check_cdc_prerequisites_for_config,
     check_cdc_prerequisites_for_source,
     cleanup_cdc_resources,
     get_cdc_status,
     setup_cdc_resources,
 )
-from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
     ExternalDataJob,
@@ -421,8 +421,8 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
         tables = config_data.get("tables") or []
 
         try:
-            prereq_errors = get_executor(self.team_id).cdc_check_prerequisites(
-                source_impl.source_type,
+            prereq_errors = check_cdc_prerequisites_for_config(
+                source_type,
                 config,
                 self.team_id,
                 management_mode=management_mode,
@@ -553,7 +553,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None  # narrowed by _get_cdc_adapter_or_400
 
-        existing = adapter.parse_cdc_config(instance)
+        existing = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if existing.enabled:
             return Response(
                 status=status.HTTP_409_CONFLICT,
@@ -663,7 +663,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(status=status.HTTP_200_OK, data={"success": True, "already_disabled": True})
 
@@ -828,7 +828,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None  # narrowed by _get_cdc_adapter_or_400
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -889,7 +889,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None  # narrowed by _get_cdc_adapter_or_400
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -998,7 +998,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1046,7 +1046,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None
 
-        cdc_config = adapter.parse_cdc_config(instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(status=status.HTTP_200_OK, data=CdcStatusSerializer({"enabled": False}).data)
 

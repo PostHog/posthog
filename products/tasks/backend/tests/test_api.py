@@ -20627,7 +20627,7 @@ class TestSandboxCustomImageAPI(BaseTaskAPITest):
         self.assertEqual(response.json()["status"], "scanning")
         image.refresh_from_db()
         self.assertEqual(image.spec["apt_packages"], ["jq"])
-        mock_workflow.assert_called_once_with(str(image.id), self.team.id, started_by_user_id=self.user.id)
+        mock_workflow.assert_called_once_with(str(image.id), self.team.id)
         logged_changes = []
         for log in ActivityLog.objects.filter(
             scope="SandboxCustomImage", item_id=str(image.id), activity="updated", user=self.user

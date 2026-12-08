@@ -37,20 +37,15 @@ from products.warehouse_sources.backend.facade.source_config import (
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.source_management import (
-    INVALID_CREDENTIALS_FALLBACK_MESSAGE,
+    DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
     NEW_SOURCE_TYPE_PAUSED_MESSAGE,
-    REFRESH_SCHEMAS_FALLBACK_ERROR_MESSAGE as REFRESH_SCHEMAS_FALLBACK_ERROR_MESSAGE,
     SOURCE_TYPE_PAUSED_MESSAGE,
-    UNSUPPORTED_CREDENTIAL_CHARACTER_MESSAGE,
     AnySource,
     Config,
     FieldType,
     SourceSchema,
-    classify_refresh_schemas_error,
-    exception_text,
     is_source_type_paused,
     source_requires_ssl,
-    source_unavailable_message,
 )
 from products.warehouse_sources.backend.facade.source_secrets import (
     field_name_variants,
@@ -72,7 +67,18 @@ if TYPE_CHECKING:
 
 _SOURCE_USAGE_TYPES = frozenset({WAREHOUSE_SOURCE_USAGE_TYPE, UNREADABLE_WAREHOUSE_SOURCE_USAGE_TYPE})
 
+REFRESH_SCHEMAS_FALLBACK_ERROR_MESSAGE = "Could not fetch schemas from source."
+
 RESERVED_SOURCE_NAME_MESSAGE = "This source name is reserved by PostHog."
+
+INVALID_CREDENTIALS_FALLBACK_MESSAGE = (
+    "We couldn't validate those credentials. Check they're correct and have the required access, then try again."
+)
+
+UNSUPPORTED_CREDENTIAL_CHARACTER_MESSAGE = (
+    "One of the values you entered contains an unsupported character, such as a curly quote. "
+    "Copy the value again from your provider and paste only the value."
+)
 
 UNVERIFIED_CONNECTION_WARNING = (
     "Source saved, but the API could not reach the database. Syncs and live queries connect "
@@ -81,7 +87,12 @@ UNVERIFIED_CONNECTION_WARNING = (
 
 
 def _source_unavailable_message(source_type: str) -> str:
-    return source_unavailable_message(source_type)
+    # A source with no schema discovery is an unreleased scaffold the UI normally hides. Tell the
+    # user it isn't ready rather than exposing the internal "schema discovery" wording.
+    return (
+        f"The {source_type} source isn't available to connect yet. "
+        "Choose a different source, or contact support if you were expecting it."
+    )
 
 
 def _canonical_legacy_managed_warehouse_source(
@@ -118,6 +129,28 @@ def _hide_noncanonical_managed_warehouse_sources(
     return queryset.exclude(hidden_sources)
 
 
+REFRESH_SCHEMAS_EXPECTED_ERROR_MESSAGES = {
+    "timeout": "Connection timed out while fetching schemas from the source.",
+    "timed out": "Connection timed out while fetching schemas from the source.",
+    "connection refused": "Could not connect to the source. Check the host, port, and network access.",
+    "could not connect": "Could not connect to the source. Check the host, port, and network access.",
+    "could not translate host name": "Could not resolve the source host.",
+    "name or service not known": "Could not resolve the source host.",
+    "network is unreachable": "Could not reach the source network.",
+    "no route to host": "Could not reach the source host.",
+    "access denied": "Could not authenticate with the source. Check the connection credentials.",
+    "authentication failed": "Could not authenticate with the source. Check the connection credentials.",
+    "password authentication failed": "Could not authenticate with the source. Check the connection credentials.",
+    "unauthorized": "Could not authenticate with the source. Check the connection credentials.",
+    "forbidden": "The source credentials do not have permission to fetch schemas.",
+    "ssl/tls connection is required": "SSL/TLS is required to connect to the source.",
+    "could not establish session to ssh gateway": "Could not establish an SSH tunnel to the source.",
+    # Raised by the connect-time host check of every SQL source; the map is matched on lowercased text.
+    "database host not allowed": DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
+    "temporary failure resolving": "Could not resolve the source host right now. Try again in a moment.",
+}
+
+
 class SourceTypePausedAPIError(APIException):
     status_code = status.HTTP_400_BAD_REQUEST
     default_detail = SOURCE_TYPE_PAUSED_MESSAGE
@@ -142,11 +175,30 @@ def refuse_if_source_type_paused(team_id: int, source_type: object, *, new_sourc
 
 
 def _exception_text(error: Exception) -> str:
-    return exception_text(error)
+    message = " ".join(str(arg) for arg in error.args if arg is not None) or str(error)
+    return f"{type(error).__name__}: {message}"
 
 
 def _classify_refresh_schemas_error(source: AnySource | None, error: Exception) -> tuple[str, bool]:
-    return classify_refresh_schemas_error({} if source is None else source.get_non_retryable_errors(), error)
+    error_text = _exception_text(error)
+    normalized_error_text = error_text.lower()
+    matched_source_error = False
+
+    if source is not None:
+        for pattern, friendly_message in source.get_non_retryable_errors().items():
+            if pattern and pattern.lower() in normalized_error_text:
+                if friendly_message:
+                    return friendly_message, True
+                matched_source_error = True
+
+    for pattern, friendly_message in REFRESH_SCHEMAS_EXPECTED_ERROR_MESSAGES.items():
+        if pattern in normalized_error_text:
+            return friendly_message, True
+
+    if matched_source_error:
+        return REFRESH_SCHEMAS_FALLBACK_ERROR_MESSAGE, True
+
+    return REFRESH_SCHEMAS_FALLBACK_ERROR_MESSAGE, False
 
 
 def _credentials_validation_failed(source: AnySource, team_id: int, error: Exception) -> tuple[bool, str | None]:

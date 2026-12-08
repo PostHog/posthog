@@ -49,6 +49,7 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.snapshot_lane 
     CDC_RESET_PENDING_KEY,
     hand_reset_to_capture_if_sync_running,
 )
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import read_cdc_config
 
 logger = structlog.get_logger(__name__)
 
@@ -109,7 +110,7 @@ def _repair_locked(source: ExternalDataSource) -> int:
     adapter = get_cdc_adapter(source)
     # Re-asserted here (not just in the viewset) so any future facade caller inherits the
     # guard — repairing a CDC-disabled source would provision resources nothing consumes.
-    if not adapter.parse_cdc_config(source).enabled:
+    if not read_cdc_config(adapter, source).enabled:
         raise CDCRepairError("CDC is not enabled on this source.")
 
     cdc_schemas = list(
@@ -168,7 +169,8 @@ def _repair_locked(source: ExternalDataSource) -> int:
     default_schema = SourceInputsStore.load_settings(source).get("schema")
     try:
         resource_fields = recreate_cdc_stream(
-            source, tables=[cdc_qualified_table_name(schema, default_schema) for schema in cdc_schemas]
+            source,
+            tables=[cdc_qualified_table_name(schema, default_schema) for schema in cdc_schemas],
         )
     except Exception as e:
         # A missing grant on the source database is the customer's to fix, so it must reach them as
