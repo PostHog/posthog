@@ -53,6 +53,7 @@ from posthog.constants import AvailableFeature
 from posthog.ip_restrictions import enforce_ip_restrictions, get_ip_restriction_denial
 from posthog.middleware import (
     ActivityLoggingMiddleware,
+    AuthenticationMiddleware,
     Fix204Middleware,
     ManagedProxyClientIPMiddleware,
     MissingStaticFileMiddleware,
@@ -1974,6 +1975,17 @@ class TestAdminImpersonationMiddleware(APIBaseTest):
         with self.settings(STAFF_REQUIREMENTS_ENFORCED=enforced, POSTHOG_INTERNAL_ORG_IDS=[]):
             response = self.client.get("/admin/")
         assert response.status_code == expected_status
+
+    async def test_async_session_user_follows_staff_requirements(self):
+        await self.client.aforce_login(self.user, backend="django.contrib.auth.backends.ModelBackend")
+        request = RequestFactory().get("/")
+        request.session = await self.client.asession()
+        AuthenticationMiddleware(lambda r: HttpResponse()).process_request(request)
+
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=True, POSTHOG_INTERNAL_ORG_IDS=[]):
+            user = await request.auser()
+
+        assert user.is_staff is False
 
     def login_as_other_user_read_only(self):
         return self.client.post(

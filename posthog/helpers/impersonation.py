@@ -1,5 +1,5 @@
 from datetime import timedelta
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, cast
 
 from django.contrib import messages
 from django.contrib.auth import BACKEND_SESSION_KEY, SESSION_KEY, get_user_model, load_backend
@@ -67,18 +67,17 @@ def get_original_user_id_from_session(request) -> int | None:
         return None
 
 
-def get_original_user_from_session(request):
+def get_original_user_from_session(request: HttpRequest) -> Optional["User"]:
     """Extract the original staff user from an impersonated session."""
     original_user_pk = get_original_user_id_from_session(request)
     if original_user_pk is None:
         return None
     try:
-        User = get_user_model()
-        original_user = User.objects.get(pk=original_user_pk)
-        original_user.apply_staff_requirements()
-        return original_user
+        original_user = cast("User", get_user_model().objects.get(pk=original_user_pk))
     except Exception:
         return None
+    original_user.apply_staff_requirements()
+    return original_user
 
 
 def get_impersonated_user(request):
