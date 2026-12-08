@@ -499,7 +499,7 @@ describe('RateLimiterService', () => {
 
         it.each([
             ['no earlier slot', {}],
-            ['an earlier slot that the stored time already passed', { resv: 10_000 }],
+            ['an earlier slot that the stored time already passed', { resv: 100_000 }],
         ])(
             'waits from the stored time for only the missing tokens when the Valkey clock steps backward, with %s',
             async (_case, cursor) => {
@@ -507,18 +507,18 @@ describe('RateLimiterService', () => {
                 await redis.useClient({ name: 'test-seed' }, async (client) => {
                     const [seconds, micros] = await client.time()
                     const nowMs = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000)
-                    const fields: Record<string, string> = { ts: String(nowMs + 20_000), pool: '0.5' }
+                    const fields: Record<string, string> = { ts: String(nowMs + 400_000), pool: '0.5' }
                     if ('resv' in cursor) {
                         fields.resv = String(nowMs + cursor.resv)
                     }
                     await client.hset(key, fields)
                 })
 
-                const claim = await limiter.claimOrReserve({ ...req, key, refillPerSecond: 0.2 }, 60_000)
+                const claim = await limiter.claimOrReserve({ ...req, key, refillPerSecond: 0.005 }, 3_600_000)
 
                 expect(claim).toMatchObject({ granted: 0, reserved: true })
-                expect(claim.retryAfterMs).toBeGreaterThan(17_000)
-                expect(claim.retryAfterMs).toBeLessThanOrEqual(22_500)
+                expect(claim.retryAfterMs).toBeGreaterThan(440_000)
+                expect(claim.retryAfterMs).toBeLessThanOrEqual(500_000)
             }
         )
 
