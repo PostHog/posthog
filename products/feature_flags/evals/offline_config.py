@@ -34,7 +34,7 @@ _SCORERS: dict[str, OfflineScorer] = {
     "final_message_names": OfflineScorer(kind="boolean", version=UUID("01a15a29-38b0-71c0-bfd9-419cd39d6847")),
     "flag_created_successfully": OfflineScorer(kind="boolean", version=UUID("01a2392d-557b-78e7-a83f-0e37c3aa5fa0")),
     "flag_lookup_direction": OfflineScorer(kind="boolean", version=UUID("01a15a28-ae91-7185-9bce-80cd868d7c50")),
-    "flag_state_as_expected": OfflineScorer(kind="boolean", version=UUID("01a256c6-8b3b-74e3-845e-cd91c6e6fa13")),
+    "flag_state_as_expected": OfflineScorer(kind="boolean", version=UUID("01a2577c-6d75-77c0-9693-ffd28b8b9fa1")),
     "flag_state_unchanged": OfflineScorer(kind="boolean", version=UUID("01a15a28-9755-7c4a-8139-56ed6d942103")),
     "flag_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a256c6-92f4-7623-9270-b53e69ea67a3")),
     "generic_update_omits_fields": OfflineScorer(kind="boolean", version=UUID("01a15a29-9766-741f-8775-fff77c2c81ff")),

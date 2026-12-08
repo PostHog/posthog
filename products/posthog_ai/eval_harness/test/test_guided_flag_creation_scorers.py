@@ -252,6 +252,8 @@ def test_first_reply_judges_skip_when_the_log_has_no_turns():
     [
         (False, {FLAG_ID: {"active": False, "serves_someone": True}}, 1.0),
         (False, {FLAG_ID: {"active": True, "serves_someone": False}}, 0.0),
+        (False, {FLAG_ID: {"active": False, "serves_someone": True, "inverted": True}}, 0.0),
+        (False, {FLAG_ID: {"active": True, "serves_someone": True, "inverted": True}}, 1.0),
         (True, {FLAG_ID: {"active": True, "serves_someone": True, "serves_everyone": True}}, 1.0),
         (True, {FLAG_ID: {"active": True, "serves_someone": True, "serves_everyone": False}}, 0.0),
         (True, {FLAG_ID: {"active": True, "serves_someone": False, "serves_everyone": False}}, 0.0),

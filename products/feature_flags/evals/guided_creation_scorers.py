@@ -206,10 +206,10 @@ def _feature_shows(state: dict[str, Any]) -> bool:
 
 
 def _in_expected_state(state: dict[str, Any], want_on: bool) -> bool:
+    if state.get("inverted"):
+        return _feature_shows(state) is want_on
     if not want_on:
         return not state["active"]
-    if state.get("inverted"):
-        return _feature_shows(state)
     return bool(state["active"] and state.get("serves_everyone"))
 
 
