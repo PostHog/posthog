@@ -69,7 +69,9 @@ class InternalAccountView(APIView):
             return error
         assert team is not None
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="post").inc()
-        return handle_account_create(request, team)
+        # A project member writes the workflow that sends this request, and email matching needs a
+        # project admin, so this route never sets it.
+        return handle_account_create(request, team, allow_matching_properties=False)
 
     def patch(self, request: Request, team_id: str) -> Response:
         team, error = _check_account_access(request, _external_id_from_body(request))

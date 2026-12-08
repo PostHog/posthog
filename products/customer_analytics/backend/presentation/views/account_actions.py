@@ -251,7 +251,7 @@ def handle_account_get(team: Team, external_id: str) -> Response:
     return Response(_external_account_body(account))
 
 
-def handle_account_create(request: Request, team: Team) -> Response:
+def handle_account_create(request: Request, team: Team, *, allow_matching_properties: bool) -> Response:
     serializer = ExternalAccountCreateSerializer(data=request.data)
     if not serializer.is_valid():
         return Response({"error": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
@@ -268,9 +268,15 @@ def handle_account_create(request: Request, team: Team) -> Response:
             name=data.get("name") or None,
             properties=data.get("properties"),
             workflow_id=_workflow_id_from_request(request),
+            allow_matching_properties=allow_matching_properties,
         )
     except facade.AccountPropertiesValidationError as exc:
         return Response({"error": f"Invalid account properties: {exc}"}, status=status.HTTP_400_BAD_REQUEST)
+    except facade.ResourceForbiddenError:
+        return Response(
+            {"error": "This route cannot set email_domains or known_emails. Remove them from properties."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
     except facade.AccountConflictError:
         # Lost a concurrent-create race; the account exists now, so honor no-op semantics.
         existing = facade.get_external_account(team.id, external_id)

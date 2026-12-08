@@ -435,12 +435,13 @@ class TestCustomerAnalyticsCRUDFacade(BaseTest):
         kwargs.setdefault("name", "Acme Corp")
         return contracts.CreateAccountInput(**kwargs)
 
-    def _create(self, **kwargs) -> contracts.AccountDetails:
+    def _create(self, *, allow_matching_properties: bool = False, **kwargs) -> contracts.AccountDetails:
         return facade.create_account_for_view(
             team=self.team,
             input=self._create_account_input(**kwargs),
             user=self.user,
             was_impersonated=False,
+            allow_matching_properties=allow_matching_properties,
         )
 
     # --- Account create/update/delete ---
@@ -552,7 +553,12 @@ class TestCustomerAnalyticsCRUDFacade(BaseTest):
 
     @parameterized.expand([("name", "acme"), ("email domain", "someone@acme.example")])
     def test_list_accounts_for_view_filters_by_search(self, _name: str, search: str):
-        self._create(name="Acme Corp", external_id="acme-1", properties={"email_domains": ["acme.example"]})
+        self._create(
+            name="Acme Corp",
+            external_id="acme-1",
+            properties={"email_domains": ["acme.example"]},
+            allow_matching_properties=True,
+        )
         self._create(name="Globex", external_id="glx-9")
         page = facade.list_accounts_for_view(
             team_id=self.team.id, user_access_control=self._uac(), page=PageRequest(limit=10), search=search

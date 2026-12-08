@@ -677,6 +677,7 @@ def create_external_account(
     name: str | None = None,
     properties: dict | None = None,
     workflow_id: str | None = None,
+    allow_matching_properties: bool = False,
 ) -> tuple[contracts.ExternalAccount, bool]:
     """Get-or-create an account by external id for the external API. Returns the account and
     whether it was created; an existing account is returned untouched, so a supplied ``name``
@@ -685,7 +686,8 @@ def create_external_account(
     originating workflow (activity-log trigger) — there is no acting user on this path.
     On workflow-originated creates, warehouse-backed custom properties are synced inline
     (best-effort) so the response already carries them.
-    Raises ``AccountPropertiesValidationError`` / ``AccountConflictError`` (concurrent create)."""
+    Raises ``AccountPropertiesValidationError`` / ``AccountConflictError`` (concurrent create), and
+    ``ResourceForbiddenError`` when ``properties`` sets email matching the caller did not allow."""
     existing = _get_external_account_by_external_id(team.pk, external_id)
     if existing is not None:
         return _to_external_account(existing), False
@@ -696,6 +698,7 @@ def create_external_account(
         external_id=external_id,
         properties=properties,
         trigger=trigger,
+        allow_matching_properties=allow_matching_properties,
     )
     if workflow_id is not None:
         # Synchronous so the workflow can read the values in its next step; best-effort inside —
@@ -4341,14 +4344,20 @@ def create_account(
     ignored_at: datetime | None = None,
     was_impersonated: bool = False,
     trigger: Trigger | None = None,
+    allow_matching_properties: bool = False,
 ) -> Account:
     """The single account-creation write path: validates properties, sets tags, and logs
     activity. Product-internal — it returns the model, so it must not be called across the
     product boundary.
-    Raises ``AccountPropertiesValidationError`` / ``AccountConflictError``."""
+    ``known_emails`` and ``email_domains`` decide which email threads and meetings link to the
+    account, so a caller sets them only with ``allow_matching_properties``, as ``update_account``
+    requires ``allow_matching_updates``.
+    Raises ``AccountPropertiesValidationError`` / ``AccountConflictError`` / ``ResourceForbiddenError``."""
     try:
         with transaction.atomic():
             validated = _ModelAccountProperties.from_input(properties or {})
+            if (validated.known_emails or validated.email_domains) and not allow_matching_properties:
+                raise ResourceForbiddenError
             account = Account.objects.unscoped().create(
                 team=team,
                 created_by=created_by,
@@ -4384,6 +4393,7 @@ def create_account_for_view(
     input: contracts.CreateAccountInput,
     user: "User",
     was_impersonated: bool,
+    allow_matching_properties: bool = False,
 ) -> contracts.AccountDetails:
     account = create_account(
         team=team,
@@ -4396,6 +4406,7 @@ def create_account_for_view(
         churned_at=input.churned_at,
         ignored_at=input.ignored_at,
         was_impersonated=was_impersonated,
+        allow_matching_properties=allow_matching_properties,
     )
     return _to_account_details(account)
 

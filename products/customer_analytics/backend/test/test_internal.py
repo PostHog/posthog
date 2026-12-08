@@ -16,7 +16,7 @@ from posthog.scoped_service_jwt import ScopedServiceJwtPurpose
 from posthog.test.authentication_checks import covers_authentication
 
 from products.customer_analytics.backend.facade import contracts
-from products.customer_analytics.backend.models import CustomPropertyValue
+from products.customer_analytics.backend.models import Account, CustomPropertyValue
 from products.customer_analytics.backend.presentation.views.internal import (
     CUSTOMER_ANALYTICS_ACCOUNTS_PURPOSE,
     CustomerAnalyticsAccountJWTAuthentication,
@@ -70,6 +70,16 @@ class TestInternalAccountAPI(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.json()["external_id"], "acme-new")
+
+    def test_post_cannot_set_email_matching(self) -> None:
+        response = self.client.post(
+            self.url,
+            {"external_id": "acme-new", "properties": {"email_domains": ["example.com"]}},
+            format="json",
+            **self._headers(self._claims("acme-new")),
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(Account.objects.for_team(self.team.id).filter(external_id="acme-new").exists())
 
     def test_patch_updates_account(self):
         response = self.client.patch(

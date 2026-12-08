@@ -529,6 +529,44 @@ class TestAccountViewSet(APIBaseTest):
         else:
             self.assertFalse(Account.objects.for_team(self.team.id).filter(name="Matching Account").exists())
 
+    @parameterized.expand(
+        [
+            ("admin_of_environment_only", False, status.HTTP_403_FORBIDDEN),
+            ("admin_of_parent_project", True, status.HTTP_201_CREATED),
+        ]
+    )
+    def test_create_through_environment_checks_parent_project_admin(
+        self, _name: str, admin_of_parent_project: bool, expected_status: int
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Environment")
+        AccessControl.objects.create(
+            team=self.team, resource="project", resource_id=str(self.team.id), access_level="member"
+        )
+        if admin_of_parent_project:
+            AccessControl.objects.create(
+                team=self.team,
+                resource="project",
+                resource_id=str(self.team.id),
+                access_level="admin",
+                organization_member=self.organization_membership,
+            )
+
+        response = self.client.post(
+            f"/api/projects/{environment.id}/accounts/",
+            {"name": "Matching Account", "properties": {"known_emails": ["person@example.com"]}},
+            format="json",
+        )
+
+        self.assertEqual(expected_status, response.status_code, response.json())
+        stored = Account.objects.for_team(self.team.id).filter(name="Matching Account").exists()
+        self.assertEqual(expected_status == status.HTTP_201_CREATED, stored)
+
     @parameterized.expand([("churned_at",), ("ignored_at",)])
     def test_create_with_status_date(self, field: str) -> None:
         response = self.client.post(

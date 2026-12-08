@@ -542,6 +542,7 @@ class TestEmailAccountMatching(BaseTest):
                 name="Account",
                 external_id="account",
                 properties={"known_emails": ["person@example.com"], "email_domains": ["old.example.com"]},
+                allow_matching_properties=True,
             )
         mock_send_task.reset_mock()
 

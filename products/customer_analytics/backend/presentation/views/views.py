@@ -2286,11 +2286,11 @@ class AccountViewSet(
         serializer = AccountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        matching_properties = data.properties or {}
-        if any(matching_properties.get(name) for name in ("known_emails", "email_domains")) and not authorization.check(
-            resource=Resource.project(self.team_id), action=Action.EDIT
-        ):
-            raise PermissionDenied()
+        # Saving an account under an environment URL stores it on the parent project, so the parent
+        # project's rules decide who sets email matching.
+        allow_matching_properties = authorization.check(
+            resource=Resource.project(self.team.parent_team_id or self.team_id), action=Action.EDIT
+        )
         try:
             account = api.create_account_for_view(
                 team=self.team,
@@ -2305,7 +2305,10 @@ class AccountViewSet(
                 ),
                 user=cast(User, request.user),
                 was_impersonated=is_impersonated(request),
+                allow_matching_properties=allow_matching_properties,
             )
+        except api.ResourceForbiddenError:
+            raise PermissionDenied()
         except api.AccountPropertiesValidationError as e:
             raise ValidationError({"properties": e.messages})
         except api.AccountConflictError as e:

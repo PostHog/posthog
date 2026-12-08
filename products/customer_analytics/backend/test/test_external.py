@@ -750,12 +750,14 @@ class TestExternalAccountAPI(APIBaseTest):
                     "stripe_customer_id": "cus_123",
                     "sfdc_id": "001ABC",
                     "slack_channel_id": "C0123",
+                    "email_domains": ["example.com"],
                 },
             }
         )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         properties = Account.objects.for_team(self.team.id).get(external_id="new-1").properties
+        self.assertEqual(properties.email_domains, ["example.com"])
         self.assertEqual(properties.website_domain, "example.com")
         self.assertEqual(properties.stripe_customer_id, "cus_123")
         self.assertEqual(properties.sfdc_id, "001ABC")

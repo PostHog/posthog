@@ -355,7 +355,8 @@ class ExternalAccountView(APIView):
 
         assert team is not None
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="project_secret_api_key", http_method="post").inc()
-        return handle_account_create(request, team)
+        # Only a project admin can create the project secret API key that reaches this line.
+        return handle_account_create(request, team, allow_matching_properties=True)
 
     # PATCH stays out of the generated schema. drf-spectacular renders its body as fully optional
     # although this route requires external_id, and validation failures return field-keyed errors
