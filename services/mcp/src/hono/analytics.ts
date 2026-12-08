@@ -441,6 +441,11 @@ function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
     if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName) || isAiVisibilityCall(toolName, input)) {
         return true
     }
+    // render-ui repeats the inner tool's input in its own arguments and result.
+    const renderedTool = toolName === 'render-ui' ? (input as { tool_name?: unknown } | null)?.tool_name : undefined
+    if (typeof renderedTool === 'string' && UNCAPTURED_PAYLOAD_TOOL_NAMES.has(renderedTool)) {
+        return true
+    }
     // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same
     // args in its command string and the same result in its output.
     const command = execCommand(toolName, input)

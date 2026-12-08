@@ -110,6 +110,7 @@ const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
     ['workflows-create', LAUNCH_WORKFLOW],
     ['workflows-suggest', LAUNCH_WORKFLOW],
     ['workflows-list', { search: 'launch' }],
+    ['render-ui', { tool_name: 'workflows-list', tool_input: { search: 'launch' } }],
     ['workflows-get', { id: 'workflow-id', expand: ['actions.*.config.inputs.email.value.design'] }],
     ['file-system-most-viewed-list', { days: 30, type: 'notebook' }],
 ]
