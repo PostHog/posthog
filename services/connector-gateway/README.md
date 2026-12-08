@@ -141,35 +141,35 @@ The `webhook.*`, `cdc.*` and `destination.*` handlers must read these `args` and
 For `webhook.*` and `cdc.*`, the source config is in `request.config.job_inputs` as for the `source.*` actions.
 For `destination.*`, `request.config.source_type` is `destination:<type>` and `job_inputs` holds the destination config.
 
-| Action                          | Args                                                                                                                  | Result                              |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| `webhook.get_info`              | `webhook_url`, `api_version`                                                                                          | `ExternalWebhookInfo` or `null`     |
-| `webhook.create`                | `webhook_url`, `api_version`                                                                                          | `{success, error, extra_inputs, pending_inputs}` |
-| `webhook.sync_events`           | `webhook_url`, `eligible_schema_names`, `api_version`                                                                 | `{success, error}`                  |
-| `webhook.delete`                | `webhook_url`, `api_version`                                                                                          | `{success, error}`                  |
-| `webhook.inputs_updated`        | `webhook_url`, `inputs`, `api_version`                                                                                | `{valid, message}`                  |
-| `cdc.check_prerequisites`       | `management_mode`, `tables`, `setup`, `require_ssl`, `source_id`, `schema`                                            | list of messages                    |
-| `cdc.get_status`                | `source_id`, `cdc_settings`, `require_ssl`                                                                            | an object                           |
-| `cdc.setup_resources`           | `source_id`, `setup`, `require_ssl`                                                                                   | `{fields, error}`                   |
-| `cdc.cleanup_resources`         | `source_id`, `cdc_settings`, `require_ssl`                                                                            | `null`                              |
-| `cdc.recreate_stream`           | `source_id`, `cdc_settings`, `default_schema`, `tables`, `require_ssl`                                                | an object                           |
-| `cdc.alter_tables`              | `source_id`, `cdc_settings`, `default_schema`, `require_ssl`, `schema`, `table`, `add`, `active_cdc_tables`           | `null`                              |
-| `destination.check_postgres`    | none                                                                                                                  | a `CheckFailure` value, or `null`   |
-| `destination.check_motherduck`  | none                                                                                                                  | a `CheckFailure` value, or `null`   |
-| `destination.run_test_step`     | `destination_type`, `integration_id`, `step` (the integration is also in `request.config.integrations`)               | `{name, description, result}`       |
+| Action                         | Args                                                                                                        | Result                                           |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `webhook.get_info`             | `webhook_url`, `api_version`                                                                                | `ExternalWebhookInfo` or `null`                  |
+| `webhook.create`               | `webhook_url`, `api_version`                                                                                | `{success, error, extra_inputs, pending_inputs}` |
+| `webhook.sync_events`          | `webhook_url`, `eligible_schema_names`, `api_version`                                                       | `{success, error}`                               |
+| `webhook.delete`               | `webhook_url`, `api_version`                                                                                | `{success, error}`                               |
+| `webhook.inputs_updated`       | `webhook_url`, `inputs`, `api_version`                                                                      | `{valid, message}`                               |
+| `cdc.check_prerequisites`      | `management_mode`, `tables`, `setup`, `require_ssl`, `source_id`, `schema`                                  | list of messages                                 |
+| `cdc.get_status`               | `source_id`, `cdc_settings`, `require_ssl`                                                                  | an object                                        |
+| `cdc.setup_resources`          | `source_id`, `setup`, `require_ssl`                                                                         | `{fields, error}`                                |
+| `cdc.cleanup_resources`        | `source_id`, `cdc_settings`, `require_ssl`                                                                  | `null`                                           |
+| `cdc.recreate_stream`          | `source_id`, `cdc_settings`, `default_schema`, `tables`, `require_ssl`                                      | an object                                        |
+| `cdc.alter_tables`             | `source_id`, `cdc_settings`, `default_schema`, `require_ssl`, `schema`, `table`, `add`, `active_cdc_tables` | `null`                                           |
+| `destination.check_postgres`   | none                                                                                                        | a `CheckFailure` value, or `null`                |
+| `destination.check_motherduck` | none                                                                                                        | a `CheckFailure` value, or `null`                |
+| `destination.run_test_step`    | `destination_type`, `integration_id`, `step` (the integration is also in `request.config.integrations`)     | `{name, description, result}`                    |
 
 ### Errors
 
 `exception_for` in `remote_executor.py` turns a `GatewayError` into the exception that the view handles:
 
-| Error                                                                  | Raised in Django                                                                                                         |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `source_error`, `host_not_allowed`, `bad_request` with `exception_type` | The same class with the same message, when this process already imported it and the class takes the message as its text |
-| The same, when the class cannot be rebuilt                             | A `ConnectorGatewayError` subclass with the same class name, so the text classifiers read the same `Name: message`      |
-| `token_refresh_required`                                               | One refresh and one more call. A second refusal raises as above                                                          |
-| `timeout`                                                              | `ConnectorGatewayUnavailableError` with a timeout message                                                                |
-| `child_crashed`, `resource_limit`, `busy`, `draining`, `unauthenticated`, or no answer | `ConnectorGatewayUnavailableError` with an unavailable message                                           |
-| `internal`, or `bad_request` without `exception_type`                  | `ConnectorGatewayError` with the worker's message                                                                        |
+| Error                                                                                  | Raised in Django                                                                                                        |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `source_error`, `host_not_allowed`, `bad_request` with `exception_type`                | The same class with the same message, when this process already imported it and the class takes the message as its text |
+| The same, when the class cannot be rebuilt                                             | A `ConnectorGatewayError` subclass with the same class name, so the text classifiers read the same `Name: message`      |
+| `token_refresh_required`                                                               | One refresh and one more call. A second refusal raises as above                                                         |
+| `timeout`                                                                              | `ConnectorGatewayUnavailableError` with a timeout message                                                               |
+| `child_crashed`, `resource_limit`, `busy`, `draining`, `unauthenticated`, or no answer | `ConnectorGatewayUnavailableError` with an unavailable message                                                          |
+| `internal`, or `bad_request` without `exception_type`                                  | `ConnectorGatewayError` with the worker's message                                                                       |
 
 The view helpers show the message of a `ConnectorGatewayUnavailableError` to the user and report the error.
 
