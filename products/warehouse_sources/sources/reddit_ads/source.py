@@ -67,15 +67,19 @@ class RedditAdsSource(ResumableSource[RedditAdsSourceConfig, RedditAdsResumeConf
             # request can never succeed without the user reconnecting, so stop retrying.
             "403 Client Error": "PostHog is not authorized to access this Reddit Ads account. Please make sure the connected Reddit account has access to the ad account, then reconnect.",
             "404 Client Error": None,
-            # `structured_posts` fans out over `profiles` (see REDDIT_ADS_FANOUT in settings.py), so
-            # this parent fetch runs for that schema too. Reddit rejects it with 400 for ad accounts
-            # that don't have the profiles feature enabled — every retry replays the same request
-            # against the same account, so it can never turn into data.
-            "/profiles?page.size=100": "Reddit Ads rejected the request for this account's profiles. This ad account may not have Reddit's community profiles feature enabled.",
             # Raised by OAuthMixin.get_oauth_integration when the connected Reddit Ads
             # account has been deleted or disconnected. The integration row is gone, so
             # retrying can never recover it — stop and ask the user to reconnect.
             "Integration not found": "The connected Reddit Ads account is no longer available — it may have been disconnected. Please reconnect the source's account.",
+        }
+
+    def get_retry_exhausted_errors(self) -> dict[str, str]:
+        return {
+            # `structured_posts` fans out over `profiles` (see REDDIT_ADS_FANOUT in settings.py), so
+            # this parent fetch runs for both schemas. Reddit has answered it with 400 for every ad
+            # account at once during its own outages, so a 400 here cannot tell an account without
+            # the profiles feature from a short incident and must stay retryable.
+            "/profiles?page.size=100": "Reddit Ads didn't return this ad account's profiles, so this sync didn't finish. If it keeps failing, check that the account has community profiles enabled.",
         }
 
     @property

@@ -44,6 +44,24 @@ class TestPagination:
         assert len(result.requests) == 1
         assert result.params("next") == ["a"]
 
+    @parameterized.expand(
+        [
+            ("member_notes", "/org/notes/members", {"limit": (str(PAGE_SIZE),)}),
+            ("member_groups", "/org/member-groups", {}),
+            ("member_fields", "/org/member-fields", {}),
+            ("goals", "/org/goals", {"includeInactive": ("true",)}),
+        ]
+    )
+    def test_endpoint_request_params_and_cursor(
+        self, endpoint: str, path: str, base_query: dict[str, tuple[str, ...]]
+    ) -> None:
+        result = _driver().run(endpoint, [_page([{"id": "a"}], next_cursor="a"), _page([{"id": "b"}])])
+
+        assert result.raised is None
+        assert result.rows == [{"id": "a"}, {"id": "b"}]
+        assert result.paths == [path, path]
+        assert [r.query for r in result.requests] == [base_query, {**base_query, "next": ("a",)}]
+
     def test_empty_first_page_yields_nothing(self) -> None:
         result = _driver().run("members", [_page([])])
 

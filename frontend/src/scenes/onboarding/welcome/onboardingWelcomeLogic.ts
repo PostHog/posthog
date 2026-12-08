@@ -6,8 +6,8 @@ import { agentConnectionLogic } from 'lib/components/MCPHint/agentConnectionLogi
 import type { SceneProductEmptyState } from 'lib/components/ProductEmptyState/types'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
+import { availableOnboardingProducts } from 'lib/onboarding/utils'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
-import { availableOnboardingProducts } from 'scenes/onboarding/shared/utils'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 

@@ -214,6 +214,45 @@ class TestConversationIntelligenceFanout:
         child_paths = [path for path in result.paths if path.endswith(f"/{sub_path}")]
         assert child_paths == [f"/v1/calls/1/{sub_path}", f"/v1/calls/2/{sub_path}"]
 
+    def test_action_items_unwrap_each_calls_list(self) -> None:
+        # One call can hold several action items, so every list entry becomes a row carrying the
+        # parent call id. A call with an empty list adds no rows and does not stop the fan-out.
+        result = _driver().run(
+            "call_action_items",
+            [
+                _page(
+                    "calls",
+                    [{"id": 1, "started_at": 100}, {"id": 2, "started_at": 200}, {"id": 3, "started_at": 300}],
+                    None,
+                ),
+                ScriptedResponse(
+                    json={
+                        "call_id": 1,
+                        "action_items": [
+                            {"id": 7, "content": "Send the revised quote", "ai_generated": False},
+                            {"id": 8, "content": "Book a follow-up demo", "ai_generated": True},
+                        ],
+                    }
+                ),
+                ScriptedResponse(json={"call_id": 2, "action_items": []}),
+                ScriptedResponse(
+                    json={"call_id": 3, "action_items": [{"id": 7, "content": "Share the onboarding guide"}]}
+                ),
+                _page("calls", [], None),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(row["call_id"], row["id"], row["content"]) for row in result.rows] == [
+            (1, 7, "Send the revised quote"),
+            (1, 8, "Book a follow-up demo"),
+            (3, 7, "Share the onboarding guide"),
+        ]
+        child_paths = [path for path in result.paths if path.endswith("/action_items")]
+        assert child_paths == ["/v1/calls/1/action_items", "/v1/calls/2/action_items", "/v1/calls/3/action_items"]
+        assert result.response is not None
+        assert result.response.primary_keys == ["call_id", "id"]
+
     def test_calls_without_ci_data_are_skipped(self) -> None:
         # A call with no AI data answers 404; that call is skipped rather than sinking the table.
         result = _driver().run(
@@ -277,7 +316,7 @@ class TestAircallSourceResponse:
         assert result.raised is None
         assert response is not None
         assert response.name == endpoint
-        assert response.primary_keys == [config.primary_key]
+        assert response.primary_keys == config.primary_keys
         assert response.sort_mode == (None if config.fanout and config.fanout.parent_name == "campaigns" else "asc")
         if config.partition_key:
             assert response.partition_mode == "datetime"

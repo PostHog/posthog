@@ -9,6 +9,7 @@ from typing import Literal, TypeVar
 from urllib.parse import quote
 
 from django.conf import settings
+from django.db.models import QuerySet
 from django.utils import timezone
 
 import structlog
@@ -379,9 +380,37 @@ def _send_shortening_markdown(
         return send(shortened)
 
 
+def _scout_post_context_block(kind: str, scout_name: str, *details: str) -> dict:
+    """The first line of a scout post: what kind of post it is, in bold, then the scout that sent it."""
+    parts = [f"*{kind}*", f"Scout · {escape_slack_mrkdwn(scout_name)}", *(escape_slack_mrkdwn(d) for d in details)]
+    return {"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(parts)}]}
+
+
 def _report_header(report: SignalReport) -> str:
     title = " ".join((report.title or "").split()) or "New scout report"
     return title if len(title) <= 150 else title[:147].rstrip() + "..."
+
+
+def _report_brief(report: SignalReport) -> str:
+    """The report's brief as one plain line, or an empty string when the report has none.
+
+    Only scouts write a brief, so a report the pipeline or a project member authored has none and its
+    post keeps the title-led layout."""
+    return " ".join((report.brief or "").split())
+
+
+def _report_brief_block(brief: str) -> dict:
+    # A rich text element is plain text, so the brief is never read as markup or a mention.
+    return {
+        "type": "rich_text",
+        "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": brief}]}],
+    }
+
+
+def _report_fallback(report: SignalReport, scout_name: str, header: str) -> str:
+    """The notification text: the scout, then the brief when the report has one, else the title."""
+    lead = _report_brief(report) or header[:200]
+    return f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(lead)}"
 
 
 def _report_link_block(report: SignalReport) -> dict:
@@ -408,12 +437,11 @@ def build_scout_report_slack_message(
     scout_name = _scout_name(run)
     header = _report_header(report)
     blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}*"}],
-        },
+        _scout_post_context_block("New report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
+    if brief := _report_brief(report):
+        blocks.append(_report_brief_block(brief))
 
     # Chart links in the prose still reduce to their label; the charts themselves follow the prose
     # as image blocks, the way the inbox places charts the summary doesn't reference inline.
@@ -425,19 +453,18 @@ def build_scout_report_slack_message(
     # `render_budget` shares one render allowance across a delivery's initial build and any rebuild.
     blocks.extend(build_scout_report_chart_blocks(report, run, delivery_id=delivery_id, budget=render_budget))
     blocks.append(_report_link_block(report))
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(header[:200])}"
-    return blocks, fallback
+    return blocks, _report_fallback(report, scout_name, header)
 
 
 def _report_summary_chunks(report: SignalReport) -> list[str]:
     """Split the report summary into one chunk of Markdown per section.
 
-    Called only for a threaded delivery. The first chunk leads the channel and each later one
-    becomes a reply, so the thread mirrors the report's outline at any length. Length is not the
-    test: a typical digest fits inside one Slack block, so a length test leaves it as one wall of
-    text. A section is opened by a Markdown heading or a bold label, so the summary threads whether
-    the scout wrote `## Evidence` or `**Evidence**`. A summary with neither has no seam and stays
-    one chunk. A summary with more sections than `MAX_THREAD_SEGMENTS` has them grouped, so one
+    Called only for a threaded delivery. Without a brief, the first chunk leads the channel and each
+    later one becomes a reply; with one, every chunk is a reply. Either way the thread mirrors the
+    report's outline at any length. Length is not the test: a typical digest fits inside one Slack
+    block, so a length test leaves it as one wall of text. A section is opened by a Markdown heading
+    or a bold label, so the summary threads whether the scout wrote `## Evidence` or `**Evidence**`.
+    A summary with neither has no seam and stays one chunk. A summary with more sections than `MAX_THREAD_SEGMENTS` has them grouped, so one
     delivery cannot post a reply per paragraph of a malformed report. A section too long for one
     Slack block is hard-chunked on its line ends. The split runs after `strip_chart_references`
     so a chart link never straddles two messages."""
@@ -530,34 +557,38 @@ def build_scout_report_thread_slack_messages(
     delivery_id: str | None = None,
     render_budget: ChartRenderBudget | None = None,
 ) -> ScoutReportThreadMessages:
-    """Render a report as a channel lead plus one reply per remaining summary chunk.
+    """Render a report as a channel lead plus one reply per summary chunk the lead does not carry.
 
-    The lead carries the scout name, the report title, the first summary chunk, the charts, and the
-    report link. Every later chunk becomes a threaded reply, so the channel shows a short lead and
-    the thread holds the report's sections in order, with nothing clipped at the block's cap. A
-    summary that opens with a heading puts that first section in the lead, so the channel never
-    shows a title-only stub."""
+    The lead carries the scout name, the report title, the brief or else the first summary chunk, the
+    charts, and the report link. The remaining chunks become threaded replies, so the channel shows a
+    short lead and the thread holds the report's sections in order, with nothing clipped at the
+    block's cap. Without a brief, a summary that opens with a heading puts that first section in the
+    lead, so the channel never shows a title-only stub. With a brief, the whole summary goes to the
+    thread, because the brief already says what the report found."""
     scout_name = _scout_name(run)
     header = _report_header(report)
     lead_blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}*"}],
-        },
+        _scout_post_context_block("New report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
     chunks = _report_summary_chunks(report)
-    if chunks:
-        lead_blocks.append(slack_markdown_block(chunks[0]))
+    if brief := _report_brief(report):
+        lead_blocks.append(_report_brief_block(brief))
+        reply_chunks = chunks
+    else:
+        if chunks:
+            lead_blocks.append(slack_markdown_block(chunks[0]))
+        reply_chunks = chunks[1:]
     # Charts ride the lead rather than a reply: the lead is the message the channel sees, and the
-    # replies only carry the summary's tail for anyone who opens the thread.
+    # replies only carry the summary for anyone who opens the thread.
     lead_blocks.extend(build_scout_report_chart_blocks(report, run, delivery_id=delivery_id, budget=render_budget))
     lead_blocks.append(_report_link_block(report))
 
-    reply_blocks = [[slack_markdown_block(chunk)] for chunk in chunks[1:]]
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(header[:200])}"
-    return ScoutReportThreadMessages(lead_blocks=lead_blocks, fallback=fallback, reply_blocks=reply_blocks)
+    reply_blocks = [[slack_markdown_block(chunk)] for chunk in reply_chunks]
+    return ScoutReportThreadMessages(
+        lead_blocks=lead_blocks, fallback=_report_fallback(report, scout_name, header), reply_blocks=reply_blocks
+    )
 
 
 def build_scout_report_note_slack_message(
@@ -571,15 +602,7 @@ def build_scout_report_note_slack_message(
     scout_name = _scout_name(run)
     header = _report_header(report)
     blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [
-                {
-                    "type": "mrkdwn",
-                    "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}* posted an update on an existing report",
-                }
-            ],
-        },
+        _scout_post_context_block("Update to a report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -979,10 +1002,7 @@ def build_scout_message_slack_message(message: SignalScoutMessage) -> tuple[list
     scout_name = _scout_name(message.run)
     title = " ".join(message.title.split())[:150] or "Scout message"
     blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}*"}],
-        },
+        _scout_post_context_block("Message", scout_name, message.route_key),
         {"type": "header", "text": {"type": "plain_text", "text": title}},
     ]
     rendered_body = prepare_slack_markdown(bare_misleading_link_labels(message.body.strip()))
@@ -1006,6 +1026,61 @@ def build_scout_message_slack_message(message: SignalScoutMessage) -> tuple[list
     )
     blocks.append({"type": "actions", "elements": buttons})
     fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(title[:200])}"
+    return blocks, fallback
+
+
+def _view_report_button(message: SignalScoutMessage, report_id: uuid.UUID) -> dict:
+    return {
+        "type": "button",
+        "text": {"type": "plain_text", "text": "View report in PostHog"},
+        "url": build_report_url(message.team_id, report_id, ReportLinkSource.SLACK_SCOUT),
+    }
+
+
+def build_combined_scout_message_slack_message(messages: list[SignalScoutMessage]) -> tuple[list[dict], str]:
+    """Render several messages of one run as one post: the scout and the count once, then each message's
+    title and body in queue order, then the links.
+
+    Each message keeps its own report link when they point at different reports. When they share one,
+    the post ends with a single report link instead."""
+    first = messages[0]
+    scout_name = escape_slack_mrkdwn(_scout_name(first.run))
+    report_ids = {message.report_id for message in messages}
+    shared_report_id = next(iter(report_ids)) if len(report_ids) == 1 else None
+    blocks: list[dict] = [_scout_post_context_block(f"{len(messages)} messages", _scout_name(first.run))]
+    for index, message in enumerate(messages):
+        if index:
+            blocks.append({"type": "divider"})
+        title = " ".join(message.title.split())[:150] or "Scout message"
+        # A rich text element is plain text with a style, so a title is never read as markup.
+        blocks.append(
+            {
+                "type": "rich_text",
+                "elements": [
+                    {
+                        "type": "rich_text_section",
+                        "elements": [{"type": "text", "text": title, "style": {"bold": True}}],
+                    }
+                ],
+            }
+        )
+        rendered_body = prepare_slack_markdown(bare_misleading_link_labels(message.body.strip()))
+        if rendered_body:
+            blocks.append(slack_markdown_block(rendered_body))
+        if shared_report_id is None and message.report_id is not None:
+            blocks.append({"type": "actions", "elements": [_view_report_button(message, message.report_id)]})
+    buttons: list[dict] = []
+    if shared_report_id is not None:
+        buttons.append(_view_report_button(first, shared_report_id))
+    buttons.append(
+        {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "View scout"},
+            "url": _scout_url(first.team_id, first.skill_name),
+        }
+    )
+    blocks.append({"type": "actions", "elements": buttons})
+    fallback = f"Scout · {scout_name}: {len(messages)} messages"
     return blocks, fallback
 
 
@@ -1058,14 +1133,20 @@ def post_scout_message_to_slack(
     integration_id: int,
     channel: str,
 ) -> None:
+    """Post one delivery, or every delivery of its combined post when it has a `post_group`."""
+    deliveries = _post_group_deliveries(delivery) if delivery.post_group is not None else [delivery]
     # The task acks late, so a worker lost after the post retries a delivery that already landed.
-    if delivery.status == SignalScoutMessageDelivery.Status.SENT:
+    deliveries = [entry for entry in deliveries if entry.status != SignalScoutMessageDelivery.Status.SENT]
+    if not deliveries:
         return
-    message = delivery.message
-    _ensure_message_delivery_authorized(delivery, integration_id=integration_id)
+    deliveries = _authorized_deliveries(deliveries, integration_id=integration_id)
+    message = deliveries[0].message
     integration = _slack_integration_for_project(integration_id=integration_id, project_id=message.run.team.project_id)
     channel_id = _slack_channel_id(channel)
-    blocks, fallback = build_scout_message_slack_message(message)
+    if len(deliveries) > 1:
+        blocks, fallback = build_combined_scout_message_slack_message([entry.message for entry in deliveries])
+    else:
+        blocks, fallback = build_scout_message_slack_message(message)
     slack = SlackIntegration(integration, source="signals_scout")
     client = slack.client
     try:
@@ -1093,17 +1174,61 @@ def post_scout_message_to_slack(
                 error_code=error_code,
             ) from exc
         raise
-    delivery.status = SignalScoutMessageDelivery.Status.SENT
-    delivery.slack_ts = str(response.get("ts") or "") or None
-    delivery.error_code = None
-    delivery.save(update_fields=["status", "slack_ts", "error_code", "updated_at"])
-
-
-def mark_scout_message_delivery_failed(*, team_id: int, delivery_id: str, error_code: str | None) -> None:
-    SignalScoutMessageDelivery.all_teams.filter(team_id=team_id, id=delivery_id).exclude(
-        status=SignalScoutMessageDelivery.Status.SENT
+    SignalScoutMessageDelivery.all_teams.filter(
+        team_id=message.team_id, pk__in=[entry.pk for entry in deliveries]
     ).update(
+        status=SignalScoutMessageDelivery.Status.SENT,
+        slack_ts=str(response.get("ts") or "") or None,
+        error_code=None,
+        updated_at=timezone.now(),
+    )
+
+
+def _post_group_deliveries(delivery: SignalScoutMessageDelivery) -> list[SignalScoutMessageDelivery]:
+    return list(
+        SignalScoutMessageDelivery.all_teams.select_related(
+            "message__run__team", "message__run__scout_config", "message__report"
+        )
+        .filter(team_id=delivery.team_id, message__run_id=delivery.message.run_id, post_group=delivery.post_group)
+        .order_by("message__created_at", "message_id")
+    )
+
+
+def _authorized_deliveries(
+    deliveries: list[SignalScoutMessageDelivery], *, integration_id: int
+) -> list[SignalScoutMessageDelivery]:
+    """The deliveries their routes still allow. In a combined post, a refused delivery fails on its own
+    and the rest still go out; the post is refused only when none is left."""
+    if len(deliveries) == 1:
+        _ensure_message_delivery_authorized(deliveries[0], integration_id=integration_id)
+        return deliveries
+    authorized: list[SignalScoutMessageDelivery] = []
+    refusal: ScoutSlackPermanentDeliveryError | None = None
+    for entry in deliveries:
+        try:
+            _ensure_message_delivery_authorized(entry, integration_id=integration_id)
+        except ScoutSlackPermanentDeliveryError as exc:
+            refusal = exc
+            _mark_failed(SignalScoutMessageDelivery.all_teams.filter(pk=entry.pk), error_code=exc.error_code)
+            continue
+        authorized.append(entry)
+    if not authorized and refusal is not None:
+        raise refusal
+    return authorized
+
+
+def _mark_failed(deliveries: QuerySet[SignalScoutMessageDelivery], *, error_code: str | None) -> None:
+    deliveries.exclude(status=SignalScoutMessageDelivery.Status.SENT).update(
         status=SignalScoutMessageDelivery.Status.FAILED,
         error_code=(error_code or "unknown")[:64],
         updated_at=timezone.now(),
     )
+
+
+def mark_scout_message_delivery_failed(*, team_id: int, delivery_id: str, error_code: str | None) -> None:
+    """Fail a delivery, and every other delivery of its combined post, since they share the one post."""
+    deliveries = SignalScoutMessageDelivery.all_teams.filter(team_id=team_id, id=delivery_id)
+    post_group = deliveries.values_list("post_group", flat=True).first()
+    if post_group is not None:
+        deliveries = SignalScoutMessageDelivery.all_teams.filter(team_id=team_id, post_group=post_group)
+    _mark_failed(deliveries, error_code=error_code)

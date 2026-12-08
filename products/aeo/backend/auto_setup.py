@@ -33,6 +33,7 @@ from posthog.models import Team
 from posthog.redis import get_client
 
 from products.aeo.backend import catalog, engine_settings, keyword_suggestions, prompt_limit, run_stop, suggestions
+from products.aeo.backend.cache_aliases import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.facade.contracts import (
     MAX_SETUP_WEBSITES,
     SETUP_ENOUGH_KEYWORDS,
@@ -75,7 +76,7 @@ from products.aeo.backend.models import (
 )
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
 from products.aeo.backend.stored_results import bump_data_version_on_commit
-from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS, SUGGESTION_JOB_TTL_SECONDS
+from products.aeo.backend.suggestions import SUGGESTION_JOB_TTL_SECONDS
 
 logger = structlog.get_logger(__name__)
 

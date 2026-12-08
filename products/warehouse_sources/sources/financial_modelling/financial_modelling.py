@@ -1,3 +1,5 @@
+import json
+import hashlib
 import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -11,6 +13,7 @@ from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponenti
 from products.warehouse_sources.sources.financial_modelling.settings import (
     FINANCIAL_MODELLING_BASE_URL,
     FINANCIAL_MODELLING_ENDPOINTS,
+    FINANCIAL_MODELLING_MAX_PAGES,
     FinancialModellingEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -201,6 +204,15 @@ def _period_params(config: FinancialModellingEndpointConfig) -> list[dict[str, s
     ]
 
 
+def _row_hash(row: dict[str, Any], occurrences: dict[str, int]) -> str:
+    """Hash of the row's fields and its position among identical rows already seen for the symbol.
+    The position keeps identical transactions in one filing as separate rows."""
+    payload = json.dumps(row, sort_keys=True, default=str)
+    occurrence = occurrences.get(payload, 0)
+    occurrences[payload] = occurrence + 1
+    return hashlib.sha256(f"{occurrence}:{payload}".encode()).hexdigest()
+
+
 def get_rows(
     api_key: str,
     endpoint: str,
@@ -222,24 +234,38 @@ def get_rows(
             logger.debug(f"Financial Modeling Prep: resuming {endpoint} from symbol index {start_index}")
 
         periods = _period_params(config)
+        pages = range(FINANCIAL_MODELLING_MAX_PAGES) if config.page_size else range(1)
 
         for offset, symbol in enumerate(symbols[start_index:]):
             index = start_index + offset
+            occurrences: dict[str, int] = {}
             for period in periods:
-                params: dict[str, Any] = {"symbol": symbol, **config.extra_params, **window, **period}
-                data = _fetch_page(session, config.path, params, api_key, logger)
-                for row in _extract_rows(data, config.response_key):
-                    row.setdefault("symbol", symbol)
-                    batcher.batch(row)
-                    if batcher.should_yield():
+                for page in pages:
+                    params: dict[str, Any] = {"symbol": symbol, **config.extra_params, **window, **period}
+                    if config.page_size:
+                        params.update(page=page, limit=config.page_size)
+                    data = _fetch_page(session, config.path, params, api_key, logger)
+                    rows = _extract_rows(data, config.response_key)
+                    for row in rows:
+                        row.setdefault("symbol", symbol)
+                        if config.row_hash_key:
+                            row[config.row_hash_key] = _row_hash(row, occurrences)
+                        batcher.batch(row)
+                        if batcher.should_yield():
+                            yield batcher.get_table()
+                    # Flush after each request, before the bookmark advances past this symbol. A symbol
+                    # can take several requests, and the pipeline acts only on a yield or a safe point.
+                    if batcher.should_yield(include_incomplete_chunk=True):
                         yield batcher.get_table()
-                # Flush after each request, before the bookmark advances past this symbol. A symbol can
-                # take one request per quarter, and the pipeline acts only on a yield or a safe point.
-                if batcher.should_yield(include_incomplete_chunk=True):
-                    yield batcher.get_table()
+                    else:
+                        # The staged index still points at this symbol, so a resume re-fetches it in full.
+                        resumable_source_manager.safe_point()
+                    if not config.page_size or len(rows) < config.page_size:
+                        break
                 else:
-                    # The staged index still points at this symbol, so a resume re-fetches it in full.
-                    resumable_source_manager.safe_point()
+                    logger.warning(
+                        f"Financial Modeling Prep: {endpoint} reached the {FINANCIAL_MODELLING_MAX_PAGES} page cap for {symbol}"
+                    )
 
             if index + 1 < len(symbols):
                 resumable_source_manager.save_state(FinancialModellingResumeConfig(symbol_index=index + 1))

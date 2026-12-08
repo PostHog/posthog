@@ -38,8 +38,6 @@ export const MODES_WITHOUT_A_ROLE: Partial<Record<PluginServerMode, string>> = {
     [PluginServerMode.cdp_rerun_worker]: 'an operator runs it to rerun failed runs, and no card reruns',
     [PluginServerMode.cdp_dlq_replay]: 'an operator runs it to drain the events dead-letter topic',
     [PluginServerMode.cdp_hogflow_scheduler]: 'no card runs a scheduled workflow',
-    [PluginServerMode.cdp_api_transactional]:
-        'dedicated transactional API mode; scenarios still route sends through cdp-api until cutover',
 }
 
 // The role whose reads a card can route through the edge: the events consumer loads its workflows there.
@@ -150,6 +148,7 @@ export function roleSpecs(
     const {
         KAFKA_CONSUMER_GROUP_ID: _group,
         EXTERNAL_REQUEST_PROXY_TEAMS: _proxyTeams,
+        CDP_LINK_SIGNING_KEYS: _linkKeys,
         ...configured
     }: NodeJS.ProcessEnv = {
         ...inherited,

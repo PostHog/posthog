@@ -65,6 +65,8 @@ rules:
       owners: team-surfaces
     - match: '/settings/organization/oauthApp*.test.ts'
       owners: team-growth
+    - match: '/settings/user/messagingFailureEmailPreferences.test.tsx'
+      owners: team-workflows
     # The topic list the AI homepage renders, so growth reviews it alongside Max.
     - match: '/max/suggestionTopics.tsx'
       owners: [team-surfaces, team-growth]
@@ -74,12 +76,14 @@ rules:
       owners: team-data-tools
     - match: ['/oauth/', '/onboarding/']
       owners: team-growth
-    - match: '/onboarding/legacy/sdks/ai-observability/'
+    - match: '/onboarding/flows/control/sdks/ai-observability/'
       owners: team-ai-observability
-    - match: '/onboarding/legacy/sdks/surveys/'
+    - match: '/onboarding/flows/control/sdks/surveys/'
       owners: conversations
     - match: ['/paths-v2/', '/paths/', '/persons-management/', '/persons/']
       owners: team-analytics
+    - match: '/sdk-health/'
+      owners: team-growth
     - match: '/project-homepage/'
       owners: team-growth
     # Narrower than the rule above, which would otherwise route the Today homepage to growth.

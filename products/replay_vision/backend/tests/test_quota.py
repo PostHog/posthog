@@ -121,7 +121,7 @@ class TestComputeQuotaSnapshot(_VisionQuotaTestCase):
             if status != ObservationStatus.PENDING and status != ObservationStatus.RUNNING
             else None,
         )
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == expected_credits
+        assert compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == expected_credits
 
     @parameterized.expand(
         [
@@ -141,30 +141,32 @@ class TestComputeQuotaSnapshot(_VisionQuotaTestCase):
             None if status == ObservationStatus.RUNNING else (last_month if completed_last_month else timezone.now())
         )
         self._make_observation(status=status, completed_at=completed_at, created_at=last_month)
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == expected_credits
+        assert compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == expected_credits
 
     def test_period_bounds_are_first_of_month_utc(self) -> None:
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.period_start.day == 1
-        assert snapshot.period_start.tzinfo == UTC
-        assert snapshot.period_end.day == 1
-        assert snapshot.period_end > snapshot.period_start
+        assert snapshot.state.period_start.day == 1
+        assert snapshot.state.period_start.tzinfo == UTC
+        assert snapshot.state.period_end.day == 1
+        assert snapshot.state.period_end > snapshot.state.period_start
 
     def test_december_rollover_advances_year(self) -> None:
         with patch("products.replay_vision.backend.quota.datetime", wraps=datetime) as mock_datetime:
             mock_datetime.now.return_value = datetime(2026, 12, 15, 10, tzinfo=UTC)
             snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.period_start == datetime(2026, 12, 1, tzinfo=UTC)
-        assert snapshot.period_end == datetime(2027, 1, 1, tzinfo=UTC)
+        assert snapshot.state.period_start == datetime(2026, 12, 1, tzinfo=UTC)
+        assert snapshot.state.period_end == datetime(2027, 1, 1, tzinfo=UTC)
 
     def test_observations_at_period_boundaries(self) -> None:
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        last_moment = snapshot.period_end - timedelta(microseconds=1)
+        last_moment = snapshot.state.period_end - timedelta(microseconds=1)
         self._make_observation(status=ObservationStatus.SUCCEEDED, completed_at=last_moment, created_at=last_moment)
         self._make_observation(
-            status=ObservationStatus.SUCCEEDED, completed_at=snapshot.period_end, created_at=snapshot.period_end
+            status=ObservationStatus.SUCCEEDED,
+            completed_at=snapshot.state.period_end,
+            created_at=snapshot.state.period_end,
         )
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == 15
+        assert compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == 15
 
     def test_other_orgs_observations_not_counted(self) -> None:
         other_org = Organization.objects.create(name="other-org")
@@ -188,7 +190,7 @@ class TestComputeQuotaSnapshot(_VisionQuotaTestCase):
         self._make_receipt(other_obs)
 
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.credits_used == 0
+        assert snapshot.state.credits_used == 0
 
     def test_exhausted_when_usage_meets_quota(self) -> None:
         with unsynced_allowance(credit_limit=30):
@@ -197,39 +199,41 @@ class TestComputeQuotaSnapshot(_VisionQuotaTestCase):
 
             snapshot = compute_quota_snapshot(organization_id=self.organization.id)
 
-            assert snapshot.credits_used == 30
-            assert snapshot.exhausted is True
-            assert snapshot.remaining == 0
+            assert snapshot.state.credits_used == 30
+            assert snapshot.state.exhausted is True
+            assert snapshot.state.remaining == 0
 
     def test_deleting_scanner_does_not_refund_spent_usage(self) -> None:
         # Deleting a scanner cascade-deletes its observations, but the usage they spent must not be refunded.
         for _ in range(3):
             self._make_observation(status=ObservationStatus.SUCCEEDED, completed_at=timezone.now())
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == 45
+        assert compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == 45
 
         self.scanner.delete()
 
         assert ReplayObservation.objects.filter(team=self.team).count() == 0  # observations cascade-deleted
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == 45  # receipts survive
+        assert compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == 45  # receipts survive
 
     def test_deleting_observation_does_not_refund_spent_usage(self) -> None:
         observation = self._make_observation(status=ObservationStatus.SUCCEEDED, completed_at=timezone.now())
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == 15
+        assert compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == 15
 
         observation.delete()  # e.g. the admin recording-delete flow
 
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == 15
+        assert compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == 15
 
     def test_no_double_count_across_pending_to_succeeded(self) -> None:
         observation = self._make_observation(status=ObservationStatus.PENDING)
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == 15  # reserved in-flight
+        assert (
+            compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == 15
+        )  # reserved in-flight
 
         # The success transition flips status and writes the receipt, so the total stays 15.
         ReplayObservation.objects.filter(pk=observation.pk).update(
             status=ObservationStatus.SUCCEEDED, completed_at=timezone.now()
         )
         self._make_receipt(observation)
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == 15
+        assert compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == 15
 
 
 class TestComputeScannerBudget(_VisionQuotaTestCase):
@@ -633,7 +637,7 @@ class TestBillingSyncedQuota(_VisionQuotaTestCase):
             snapshot = compute_quota_snapshot(organization_id=self.organization.id)
             free_only_limit = compute_scanner_budgets(self.organization.id, [free.id])[free.id].credit_limit
 
-        assert (snapshot.credit_limit, snapshot.free_monthly_credits, free_only_limit) == expected
+        assert (snapshot.state.credit_limit, snapshot.state.free_monthly_credits, free_only_limit) == expected
 
     @parameterized.expand(
         [
@@ -658,7 +662,11 @@ class TestBillingSyncedQuota(_VisionQuotaTestCase):
             snapshot = compute_quota_snapshot(organization_id=self.organization.id)
             budget = compute_scanner_budgets(self.organization.id, [free.id])[free.id]
 
-        assert (snapshot.credit_limit, snapshot.free_monthly_credits, snapshot.awaiting_billing_sync) == (0, 0, True)
+        assert (
+            snapshot.state.credit_limit,
+            snapshot.state.free_monthly_credits,
+            snapshot.state.awaiting_billing_sync,
+        ) == (0, 0, True)
         assert budget.blocked
         sync.delay.assert_called_once_with(str(self.organization.id))
 
@@ -709,7 +717,7 @@ class TestBillingSyncedQuota(_VisionQuotaTestCase):
             {str(self.organization.id): override},
         ):
             snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.credit_limit == expected_quota
+        assert snapshot.state.credit_limit == expected_quota
 
     def test_override_for_another_org_changes_nothing(self) -> None:
         self.organization.usage = {
@@ -721,7 +729,7 @@ class TestBillingSyncedQuota(_VisionQuotaTestCase):
             {str(uuid.uuid4()): 500},
         ):
             snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.credit_limit is None
+        assert snapshot.state.credit_limit is None
 
     @parameterized.expand(
         [
@@ -755,9 +763,9 @@ class TestBillingSyncedQuota(_VisionQuotaTestCase):
 
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
 
-        assert snapshot.credit_limit is None
-        assert snapshot.remaining is None
-        assert not snapshot.exhausted
+        assert snapshot.state.credit_limit is None
+        assert snapshot.state.remaining is None
+        assert not snapshot.state.exhausted
 
     def test_billing_period_bounds_used_when_current(self) -> None:
         now = datetime.now(UTC)
@@ -766,15 +774,15 @@ class TestBillingSyncedQuota(_VisionQuotaTestCase):
         self.organization.usage = {"period": [start.isoformat(), end.isoformat()]}
         self.organization.save()
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.period_start == start
-        assert snapshot.period_end == end
+        assert snapshot.state.period_start == start
+        assert snapshot.state.period_end == end
         # Usage is counted against the billing window, not the calendar month.
         self._make_observation(
             status=ObservationStatus.SUCCEEDED,
             completed_at=start - timedelta(days=1),
             created_at=start - timedelta(days=1),
         )
-        assert compute_quota_snapshot(organization_id=self.organization.id).credits_used == 0
+        assert compute_quota_snapshot(organization_id=self.organization.id).state.credits_used == 0
 
     def test_naive_billing_period_does_not_crash(self) -> None:
         now = datetime.now(UTC)
@@ -786,8 +794,8 @@ class TestBillingSyncedQuota(_VisionQuotaTestCase):
         }
         self.organization.save()
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.period_start == start
-        assert snapshot.period_end == end
+        assert snapshot.state.period_start == start
+        assert snapshot.state.period_end == end
 
 
 class TestCurrentPeriodBounds(SimpleTestCase):
@@ -860,13 +868,13 @@ class TestProjectedMonthlyObservations(_VisionQuotaTestCase):
         self._make_scanner(team=self.team, name="a", estimate=100)  # 100 × 5 credits
         self._make_scanner(team=other_team, name="b", estimate=250, model=ScannerModel.GEMINI_3_5_FLASH_LITE)  # 250 × 2
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.projected_monthly_credits == 100 * 15 + 250 * 2
+        assert snapshot.projection.total == 100 * 15 + 250 * 2
 
     def test_disabled_and_unestimated_scanners_contribute_zero(self) -> None:
         self._make_scanner(team=self.team, name="disabled", enabled=False, estimate=500)
         self._make_scanner(team=self.team, name="unestimated", estimate=None)
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.projected_monthly_credits == 0
+        assert snapshot.projection.total == 0
 
     @time_machine.travel("2026-09-16T00:00:00Z", tick=False)
     def test_a_capped_scanner_projects_at_most_its_remaining_limit(self) -> None:
@@ -874,7 +882,7 @@ class TestProjectedMonthlyObservations(_VisionQuotaTestCase):
         self._make_scanner(team=self.team, name="roomy", estimate=10, credit_limit=9000)  # 150, under its cap
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
         # 15 of 30 days left: the 200 headroom pro-rated back to a 30-day rate is 400.
-        assert snapshot.projected_monthly_credits == 400 + 150
+        assert snapshot.projection.total == 400 + 150
 
     @time_machine.travel("2026-09-16T00:00:00Z", tick=False)
     def test_free_only_scanners_share_the_orgs_free_credits_left(self) -> None:
@@ -884,7 +892,7 @@ class TestProjectedMonthlyObservations(_VisionQuotaTestCase):
         with unsynced_allowance(credit_limit=1_000_000):
             snapshot = compute_quota_snapshot(organization_id=self.organization.id)
         # 15 of 30 days left: the 500 free credits left, pro-rated back to a 30-day rate, cover both scanners.
-        assert snapshot.projected_monthly_credits == 1000
+        assert snapshot.projection.total == 1000
 
     @parameterized.expand(
         [
@@ -908,7 +916,7 @@ class TestProjectedMonthlyObservations(_VisionQuotaTestCase):
         other_team = Team.objects.create(organization=other_org, name="other-projection-team")
         self._make_scanner(team=other_team, name="other", estimate=999)
         snapshot = compute_quota_snapshot(organization_id=self.organization.id)
-        assert snapshot.projected_monthly_credits == 0
+        assert snapshot.projection.total == 0
 
     def test_unreported_spend_adds_spend_after_the_report_cutoff(self) -> None:
         ReplayScanner.objects.filter(pk=self.scanner.pk).update(enabled=True)
@@ -1051,7 +1059,7 @@ class TestObserveQuotaEnforcement(_VisionQuotaTestCase):
         # must reject it rather than only blocking once fully exhausted.
         with unsynced_allowance(credit_limit=25):
             self._make_observation(status=ObservationStatus.SUCCEEDED, completed_at=timezone.now())
-            assert not compute_quota_snapshot(organization_id=self.organization.id).exhausted
+            assert not compute_quota_snapshot(organization_id=self.organization.id).state.exhausted
 
             resp = self.client.post(self.observe_url, data={"session_id": "sess-would-exceed"}, format="json")
 

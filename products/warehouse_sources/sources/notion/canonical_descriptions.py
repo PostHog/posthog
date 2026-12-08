@@ -89,6 +89,22 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "created_by": "Reference to the user who created the comment.",
         },
     },
+    "views": {
+        "description": "A saved view of a Notion database: its type, filter, sorts and layout configuration.",
+        "docs_url": "https://developers.notion.com/reference/view",
+        "columns": _columns(
+            object="Always 'view' for this object.",
+            parent="The database the view belongs to, with its database_id.",
+            data_source_id="ID of the data source the view shows. Joins to databases.id. Null for dashboard views.",
+            name="Display name of the view.",
+            type="Type of the view, for example 'table', 'board', 'calendar' or 'dashboard'.",
+            filter="Filter the view applies to its data source, or null when no filter is set.",
+            sorts="Sorts the view applies to its data source, or null when no sorts are set.",
+            configuration="Layout configuration for the view's type, or null.",
+            url="Link to the view in Notion.",
+            dashboard_view_id="ID of the parent dashboard view. Only present for widget views inside a dashboard.",
+        ),
+    },
     "permission_groups": {
         "description": "A permission group in the Notion workspace, either admin-managed or SCIM-managed.",
         "docs_url": "https://developers.notion.com/reference/admin/list-permission-groups",
@@ -140,6 +156,30 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "total_credits_used": "All-time premium AI credits used by the agent across every billing period.",
             "last_credit_usage_time": "Time of the agent's most recent credit usage, in epoch milliseconds.",
             "credit_per_billing_period_list": "Credits used by the agent in each monthly billing period, newest first, split by credit type.",
+        },
+    },
+    "credit_access_policies": {
+        "description": "A credit access policy in the Notion workspace: how many Notion credits the members it covers can use.",
+        "docs_url": "https://developers.notion.com/reference/admin/list-credit-access-policies",
+        "columns": {
+            "id": "Unique identifier for the policy.",
+            "object": "Always 'credit_access_policy' for this object.",
+            "space_id": "ID of the workspace the policy belongs to.",
+            "version": "Changes every time the policy changes.",
+            "name": "Name of the policy.",
+            "limit": "Credit limit of the policy: 'no_access', 'unlimited', or 'limited' with a number of credits.",
+        },
+    },
+    "credit_access_policy_assignments": {
+        "description": "An assignment that applies a credit access policy to members of the Notion workspace.",
+        "docs_url": "https://developers.notion.com/reference/admin/list-credit-access-assignments",
+        "columns": {
+            "id": "Unique identifier for the assignment.",
+            "object": "Always 'credit_access_policy_assignment' for this object.",
+            "space_id": "ID of the workspace the assignment belongs to.",
+            "version": "Changes every time the assignment changes.",
+            "policy_id": "ID of the assigned policy. Joins to credit_access_policies.id.",
+            "selector": "Who the policy applies to: all workspace members, one user, a permission group, or members with a SCIM attribute value.",
         },
     },
 }

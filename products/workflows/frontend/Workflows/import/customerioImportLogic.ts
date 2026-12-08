@@ -155,6 +155,7 @@ export const customerioImportLogic = kea<customerioImportLogicType>([
                     if (!parsed?.campaigns.length) {
                         return null
                     }
+                    // oxlint-disable-next-line react-doctor/async-defer-await
                     const response = await workflowImportsCreate(String(ApiConfig.getCurrentTeamId()), {
                         source: 'customerio',
                         ...parsed,

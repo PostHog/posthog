@@ -22,16 +22,19 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models import User
 
+from products.autoresearch.backend.dataset.labeling import ANCHOR_ALIGNMENT
 from products.autoresearch.backend.inference.person_property import CleanupOutcome
 from products.autoresearch.backend.models import (
     AutoresearchModel,
     AutoresearchPipeline,
     AutoresearchRun,
+    AutoresearchSuggestion,
     AutoresearchTrainingRun,
 )
 from products.autoresearch.backend.query import BATCH_QUERY, SCORING_QUERY
 from products.autoresearch.backend.temporal.workflows import (
     _VALIDATION_ATTEMPT_TIMEOUT,
+    REFRESH_ITERATION_BUDGET,
     RESCUE_ITERATION_BUDGET,
     ActivePipeline,
     AutoresearchCoordinatorWorkflow,
@@ -166,6 +169,14 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
             ("past_cadence_window_is_due", AutoresearchPipeline.Status.RUNNING, 7, datetime(2026, 9, 4, 3), True),
             ("converged_overdue_is_due", AutoresearchPipeline.Status.CONVERGED, 1, datetime(2026, 9, 9, 3), True),
             ("paused_is_excluded", AutoresearchPipeline.Status.PAUSED, 1, None, None),
+            (
+                "needs_attention_keeps_scoring",
+                AutoresearchPipeline.Status.RUNNING,
+                1,
+                datetime(2026, 9, 9, 3),
+                True,
+                AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION,
+            ),
         ]
     )
     def test_load_active_pipelines_honors_cadence(
@@ -175,11 +186,13 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
         cadence_days: int,
         scored_at: Optional[datetime],
         expected_score_due: Optional[bool],
+        research_mode: str = AutoresearchPipeline.ResearchMode.SEARCH,
     ) -> None:
         pipeline = self._create_pipeline(
             status=status,
             cadence_days=cadence_days,
             last_scored_at=scored_at.replace(tzinfo=UTC) if scored_at else None,
+            research_mode=research_mode,
         )
         result = activity_load_active_pipelines(LoadActivePipelinesInput())
         score_due = {p.pipeline_id: p.score_due for p in result.pipelines}.get(str(pipeline.id))
@@ -756,6 +769,14 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
             ("gated_creator_holds_no_slot", 1, "no_champion", "outside_the_rollout", ["scheduled", "access_refused"]),
             ("departed_creator_holds_no_slot", 1, "no_champion", "left_the_team", ["scheduled", "team_daily_cap"]),
             ("free_slot_for_every_due_pipeline", 2, "no_champion", None, ["scheduled", "scheduled"]),
+            # Its own kickoff moves it back to search, because it has no champion to wait for outcomes on.
+            (
+                "no_champion_waiting_for_outcomes_comes_first",
+                1,
+                "no_champion_waiting",
+                None,
+                ["team_daily_cap", "scheduled"],
+            ),
         ]
     )
     @patch("products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload")
@@ -802,8 +823,12 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
             return pipeline
 
         behind = maintain_pipeline(AutoresearchPipeline.Status.RUNNING, 3, self.user)
-        if ahead_kind == "no_champion":
+        if ahead_kind in ("no_champion", "no_champion_waiting"):
             ahead = maintain_pipeline(AutoresearchPipeline.Status.BOOTSTRAPPING, 3, ahead_creator)
+            if ahead_kind == "no_champion_waiting":
+                ahead.research_mode = AutoresearchPipeline.ResearchMode.WAITING_FOR_OUTCOMES
+                ahead.research_mode_source = AutoresearchPipeline.ResearchModeSource.AGENT
+                ahead.save()
         else:
             ahead = maintain_pipeline(AutoresearchPipeline.Status.RUNNING, 2, ahead_creator)
 
@@ -923,6 +948,146 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
             assert kwargs["kickoff_reason"] == ("rescue" if rescue else expected_reason)
         else:
             assert not result.kicked_off
+            mock_run_training.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("refresh_starts_a_one_iteration_run", "refresh", "agent", 0, {}, "refresh", "refresh"),
+            ("refresh_waits_for_the_interval", "refresh", "agent", 0, {"last_run_day": 6}, "not_due", "refresh"),
+            (
+                "refresh_waits_for_a_longer_verdict_interval",
+                "refresh",
+                "agent",
+                0,
+                {"refresh_verdict_days": 14},
+                "not_due",
+                "refresh",
+            ),
+            ("waiting_starts_no_research", "waiting_for_outcomes", "agent", 0, {}, "waiting_for_outcomes", None),
+            ("needs_attention_starts_no_research", "needs_attention", "agent", 0, {}, "needs_attention", None),
+            (
+                "needs_attention_still_rescues",
+                "needs_attention",
+                "agent",
+                0,
+                {"unscorable": True},
+                "rescue_unscorable",
+                "needs_attention",
+            ),
+            (
+                "realized_results_end_waiting",
+                "waiting_for_outcomes",
+                "agent",
+                0,
+                {"validated_dates": 3},
+                "scheduled",
+                "search",
+            ),
+            (
+                "two_realized_results_keep_waiting",
+                "waiting_for_outcomes",
+                "agent",
+                0,
+                {"validated_dates": 2},
+                "waiting_for_outcomes",
+                None,
+            ),
+            ("a_queued_suggestion_ends_refresh", "refresh", "agent", 0, {"suggestion": True}, "scheduled", "search"),
+            ("needs_attention_ends_after_30_days", "needs_attention", "agent", 30, {}, "scheduled", "search"),
+            ("a_persons_needs_attention_holds", "needs_attention", "person", 60, {}, "needs_attention", None),
+        ]
+    )
+    @patch("products.autoresearch.backend.temporal.workflows.run_training")
+    def test_kickoff_follows_the_research_mode(
+        self,
+        _name: str,
+        research_mode: str,
+        source: str,
+        changed_days_ago: int,
+        setup: dict[str, Any],
+        expected_reason: str,
+        expected_mode_after: Optional[str],
+        mock_run_training: MagicMock,
+    ) -> None:
+        now = datetime(2026, 9, 11, 2, tzinfo=UTC)
+        with time_machine.travel(datetime(2026, 8, 1, tzinfo=UTC), tick=False):
+            pipeline = self._create_pipeline(
+                research_interval_days=7,
+                iterations_per_run=8,
+                research_mode=research_mode,
+                research_mode_source=source,
+                research_mode_changed_at=now - timedelta(days=changed_days_ago),
+            )
+        champion = AutoresearchModel.objects.create(
+            pipeline=pipeline,
+            role=AutoresearchModel.Role.CHAMPION,
+            model_recipe={"feature_sql": "SELECT 1"},
+            recipe_hash="abc",
+            metrics={"anchor_alignment": ANCHOR_ALIGNMENT},
+        )
+        unscorable = setup.get("unscorable", False)
+        for prediction_date in ("2026-09-09", "2026-09-10"):
+            AutoresearchRun.objects.create(
+                pipeline=pipeline,
+                model=champion,
+                run_type=AutoresearchRun.RunType.INFERENCE,
+                scheduled=True,
+                status=AutoresearchRun.Status.FAILED if unscorable else AutoresearchRun.Status.COMPLETED,
+                metrics={"prediction_date": prediction_date, "failure_kind": "limit_exceeded"} if unscorable else {},
+            )
+        for offset in range(setup.get("validated_dates", 0)):
+            AutoresearchRun.objects.create(
+                pipeline=pipeline,
+                run_type=AutoresearchRun.RunType.VALIDATION,
+                status=AutoresearchRun.Status.COMPLETED,
+                metrics={
+                    "prediction_date": f"2026-08-{10 + offset}",
+                    "horizon_days": 7,
+                    "per_model": {str(champion.pk): {"n_scored": 100, "realized_auc": 0.7}},
+                },
+            )
+        if setup.get("suggestion"):
+            AutoresearchSuggestion.objects.create(
+                pipeline=pipeline,
+                source=AutoresearchSuggestion.Source.USER,
+                status=AutoresearchSuggestion.Status.QUEUED,
+                prompt="Try recency features",
+            )
+        # Explore ended on a run that did not promote. Without a mode, the next scheduled run is due on day 10.
+        with time_machine.travel(
+            datetime(2026, 9, 1, 2, tzinfo=UTC) + timedelta(days=setup.get("last_run_day", 3) - 1), tick=False
+        ):
+            AutoresearchTrainingRun.objects.create(
+                pipeline=pipeline,
+                status=AutoresearchTrainingRun.Status.COMPLETED,
+                kickoff_reason=AutoresearchTrainingRun.KickoffReason.EXPLORE,
+                iteration_budget=3,
+                summary={"champion_promoted": False, "verdict_applied": True},
+                verdict=AutoresearchTrainingRun.Verdict.REFRESH_ONLY,
+                verdict_next_run_in_days=setup.get("refresh_verdict_days"),
+            )
+
+        with time_machine.travel(now, tick=False):
+            result = activity_kickoff_training(KickoffTrainingInput(pipeline_id=str(pipeline.id), team_id=self.team.id))
+
+        assert result.reason == expected_reason
+        pipeline.refresh_from_db()
+        assert pipeline.research_mode == (expected_mode_after or research_mode)
+        if expected_mode_after == "search":
+            assert pipeline.research_mode_source == AutoresearchPipeline.ResearchModeSource.BACKEND
+            assert pipeline.research_mode_reason
+        if expected_reason in ("refresh", "scheduled", "rescue_unscorable"):
+            kwargs = mock_run_training.call_args.kwargs
+            assert kwargs["kickoff_reason"] == ("rescue" if expected_reason == "rescue_unscorable" else expected_reason)
+            assert (
+                kwargs["iteration_budget"]
+                == {
+                    "refresh": REFRESH_ITERATION_BUDGET,
+                    "scheduled": 8,
+                    "rescue_unscorable": RESCUE_ITERATION_BUDGET,
+                }[expected_reason]
+            )
+        else:
             mock_run_training.assert_not_called()
 
     @parameterized.expand(
