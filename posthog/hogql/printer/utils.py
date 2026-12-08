@@ -49,6 +49,7 @@ from posthog.hogql.transforms.logical_property_lowering import lower_property_ac
 from posthog.hogql.transforms.materialized_ctes import materialize_repeated_ctes
 from posthog.hogql.transforms.metrics_time_bucket_bounds import add_metrics_time_bucket_bounds
 from posthog.hogql.transforms.negated_person_filters import rewrite_negated_person_filters
+from posthog.hogql.transforms.person_id_prefilter import add_person_id_prefilter
 from posthog.hogql.transforms.projection_pushdown import pushdown_projections
 from posthog.hogql.transforms.property_types import PropertySwapper, build_property_swapper
 from posthog.hogql.transforms.type_aware_simplification import (
@@ -323,6 +324,12 @@ def prepare_ast_for_printing(
                     scopes=[scope.type for scope in stack if scope.type is not None] if stack else None,
                     resolver_factory=resolver_factory,
                 )
+
+    # This rewrite needs resolved types to recognize the corrected person_id. It must run before lazy-table resolution,
+    # which adds the override join that the expanded person_id reads.
+    if dialect == "clickhouse":
+        with context.timings.measure("add_person_id_prefilter"):
+            add_person_id_prefilter(node, context)
 
     # Modifier drives the production rollout (per-team override / staged default); the context flag
     # remains as the direct opt-in for tests and internal callers.
