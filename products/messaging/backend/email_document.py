@@ -29,6 +29,7 @@ MAX_DOCUMENT_NODES = 20_000
 _END = object()
 # A page style repeats into every block, so a small document can render far larger than itself.
 MAX_RENDERED_BYTES = 5_000_000
+MAX_PAGE_STYLE_LENGTH = 500
 
 
 def document_size_problem(value: Any, *, check_size: bool = True) -> str | None:
@@ -36,13 +37,19 @@ def document_size_problem(value: Any, *, check_size: bool = True) -> str | None:
     # One iterator per level, so the walk holds as much as the document is deep, not as wide.
     stack = [iter([value])]
     nodes = 0
+    size = 0
     while stack:
         node = next(stack[-1], _END)
         if node is _END:
             stack.pop()
             continue
         if not isinstance(node, dict | list):
+            size += len(node) if isinstance(node, str) else 8
+            if check_size and size > MAX_DOCUMENT_BYTES:
+                return f"The email document is larger than {MAX_DOCUMENT_BYTES // 1000} KB."
             continue
+        if isinstance(node, dict):
+            size += sum(len(str(key)) for key in node)
         nodes += 1
         if nodes > MAX_DOCUMENT_NODES:
             return f"The email document has more than {MAX_DOCUMENT_NODES} parts."
@@ -51,6 +58,15 @@ def document_size_problem(value: Any, *, check_size: bool = True) -> str | None:
         stack.append(iter(node.values() if isinstance(node, dict) else node))
     if check_size and len(json.dumps(value)) > MAX_DOCUMENT_BYTES:
         return f"The email document is larger than {MAX_DOCUMENT_BYTES // 1000} KB."
+    return None
+
+
+def _page_style_problem(doc: dict[str, Any]) -> str | None:
+    attrs = doc.get("attrs")
+    page = attrs.get("page") if isinstance(attrs, dict) else None
+    for key, value in (page or {}).items() if isinstance(page, dict) else ():
+        if isinstance(value, str) and len(value) > MAX_PAGE_STYLE_LENGTH:
+            return f"The page style {key} is longer than {MAX_PAGE_STYLE_LENGTH} characters."
     return None
 
 
@@ -65,7 +81,7 @@ def document_of(design: Any) -> dict[str, Any] | None:
 def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
     """Raises InvalidEmailDocument when the editor couldn't open the document, or EmailDocumentRenderError when the
     renderer itself failed, which is a fault of the deployment rather than of the document."""
-    problem = document_size_problem(doc)
+    problem = document_size_problem(doc) or _page_style_problem(doc)
     if problem:
         raise InvalidEmailDocument([problem])
     payload = json.dumps({"doc": doc, "siteUrl": settings.SITE_URL}).encode()
