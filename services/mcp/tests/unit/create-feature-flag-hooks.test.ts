@@ -407,6 +407,19 @@ describe('createFeatureFlagHooks batch check', () => {
         expect(notes).toEqual([false, false, false, false, true, false, false, false, false, true])
     })
 
+    it('drops the last batch marker when a new batch starts', async () => {
+        vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+        launchFlagEvaluatesTo(true)
+        const { context, cache } = batchContext([])
+        const firstBatch = `flagBatchNoted:7:${NOW}` as `flagBatchNoted:${string}`
+
+        await batchNotesForCreatesAt(context, [0, 1, 2, 3, 4])
+        expect(await cache.get(firstBatch)).toBe(true)
+
+        await batchNotesForCreatesAt(context, [14])
+        expect(await cache.get(firstBatch)).toBeUndefined()
+    })
+
     it('shows the note once when two creates reach the batch size together', async () => {
         vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
         launchFlagEvaluatesTo(true)

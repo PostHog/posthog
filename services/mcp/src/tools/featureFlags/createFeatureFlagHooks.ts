@@ -93,6 +93,11 @@ export const BATCH_NOTE =
     'flags it overwrites, and whether each copy starts on or off. When the flags come from another flag tool, plan ' +
     'the switch of the code along with the flags, because a migrated flag launches only when the code moves over.'
 
+function batchNotedKey(projectId: string, startedAt: number): `flagBatchNoted:${string}` {
+    const batchId = `${projectId}:${startedAt}`
+    return `flagBatchNoted:${batchId}` as const
+}
+
 async function isNewBatch(context: Context): Promise<boolean> {
     try {
         const projectId = await context.stateManager.getProjectId()
@@ -101,13 +106,15 @@ async function isNewBatch(context: Context): Promise<boolean> {
         const saved = await context.cache.get(key)
         const recent = (saved?.createdAt ?? []).filter((createdAt) => now - createdAt < BATCH_WINDOW_MS)
         const startedAt = saved && recent.length > 0 ? saved.startedAt : now
+        if (saved && startedAt !== saved.startedAt) {
+            await context.cache.delete(batchNotedKey(projectId, saved.startedAt))
+        }
         const createdAt = [...recent, now].slice(-BATCH_SIZE)
         await context.cache.set(key, { startedAt, createdAt })
         if (createdAt.length < BATCH_SIZE) {
             return false
         }
-        const batchId = `${projectId}:${startedAt}`
-        return await context.cache.setIfAbsent(`flagBatchNoted:${batchId}` as const, true)
+        return await context.cache.setIfAbsent(batchNotedKey(projectId, startedAt), true)
     } catch {
         return false
     }
