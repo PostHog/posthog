@@ -240,14 +240,17 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         self._create_heatmap_event("after_blocked", "click", "2023-03-09T09:00:00", current_url="http://other.com/x")
         self._create_heatmap_event("after_allowed", "click", "2023-03-09T09:00:00", current_url="http://posthog.com/y")
 
+    @parameterized.expand([("paid_wildcard_applies", True, 2), ("free_wildcard_ignored", False, 1)])
     @time_machine.travel("2025-03-31", tick=False)
     @override_settings(
         HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True, HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT=ENFORCEMENT_START
     )
-    def test_capture_allowlist_hides_off_list_rows_after_enforcement(self) -> None:
+    def test_capture_allowlist_hides_off_list_rows_after_enforcement(self, _name: str, paid: bool, rows: int) -> None:
+        self.organization.has_active_subscription = paid
+        self.organization.save()
         self._enable_capture_enforcement(["http://posthog.com/*"])
         self._seed_capture_enforcement_events()
-        self._assert_heatmap_single_result_count({"date_from": "2023-03-01"}, 2)
+        self._assert_heatmap_single_result_count({"date_from": "2023-03-01"}, rows)
 
     @time_machine.travel("2025-03-31", tick=False)
     @override_settings(
@@ -314,7 +317,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         self.organization.has_active_subscription = False
         self.organization.save()
         SavedHeatmap.objects.create(team=self.team, url="http://posthog.com/y")
-        self._add_capture_version(["http://other.com/*"], "2023-03-10T00:00:00")
+        self._add_capture_version(["http://other.com/x"], "2023-03-10T00:00:00")
         self._create_heatmap_event(
             "default_allowed", "click", "2023-03-09T09:00:00", current_url="http://posthog.com/y"
         )

@@ -37,6 +37,10 @@ def default_capture_mode(team: "Team") -> str:
     return TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST
 
 
+def is_free_plan_capture_url(url: str) -> bool:
+    return "*" not in url
+
+
 def with_root_path(url: str) -> str:
     parts = urlsplit(url)
     if not parts.scheme or not parts.netloc or parts.path:
@@ -55,7 +59,7 @@ def first_distinct(urls: Iterable[str], limit: int) -> list[str]:
 
 
 def saved_heatmap_capture_url(data_url: str | None, url: str) -> str | None:
-    return next((candidate for candidate in (data_url, url) if candidate and "*" not in candidate), None)
+    return next((candidate for candidate in (data_url, url) if candidate and is_free_plan_capture_url(candidate)), None)
 
 
 def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_URL_LIMIT) -> list[str]:
@@ -87,7 +91,7 @@ def effective_capture_settings(team: "Team", config: TeamHeatmapConfig | None) -
         )
 
     if config is not None and config.capture_mode == TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST:
-        url_allowlist = list(config.capture_url_allowlist)
+        url_allowlist = [url for url in config.capture_url_allowlist if is_free_plan_capture_url(url)]
     else:
         url_allowlist = oldest_saved_heatmap_urls(team)
     return EffectiveCaptureSettings(
