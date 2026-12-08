@@ -410,6 +410,7 @@ SANDBOX_GIT_OPTIONS = (
     "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null"
     " -c core.pager=cat -c diff.external= -c diff.submodule=short"
 )
+_GIT_SUCCEEDED = 'status=${PIPESTATUS[0]}; [ "$status" = 0 ] || [ "$status" = 141 ] || exit 1'
 SANDBOX_DIFF_OPTIONS = "--no-ext-diff --no-textconv --ignore-submodules"
 
 
@@ -429,9 +430,11 @@ def _sandbox_changes_command(repository: str) -> str:
             ' || git "$@" rev-parse HEAD) || exit 1',
             f'git "$@" diff {SANDBOX_DIFF_OPTIONS} --name-only "$base"'
             f" | head -n {SANDBOX_FILES_CHANGED_LIMIT + 1} | head -c {SANDBOX_FILES_CHANGED_BYTE_LIMIT}",
+            _GIT_SUCCEEDED,
             f"echo {_SANDBOX_DIFF_MARKER}",
             f'git "$@" diff {SANDBOX_DIFF_OPTIONS} "$base"'
             f" | head -n {SANDBOX_DIFF_LINE_LIMIT + 1} | head -c {SANDBOX_DIFF_BYTE_LIMIT}",
+            _GIT_SUCCEEDED,
         ]
     )
 

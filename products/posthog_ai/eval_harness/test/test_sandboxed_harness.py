@@ -54,6 +54,7 @@ def _git(cwd: Path, *args: str) -> str:
         check=True,
         capture_output=True,
         text=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
     )
     return result.stdout.strip()
 
@@ -749,39 +750,26 @@ class TestSandboxChanges:
         assert command.count('git "$@"') == 6
 
     def test_the_command_runs_no_code_the_agent_planted(self) -> None:
-        def git(cwd: Path, *args: str) -> None:
-            subprocess.run(
-                ["git", "-c", "user.email=agent@example.com", "-c", "user.name=agent", *args],
-                cwd=cwd,
-                check=True,
-                capture_output=True,
-            )
-
-        def script(path: Path, body: str) -> str:
-            path.write_text(f"#!/bin/sh\n{body}\n")
-            path.chmod(0o755)
-            return str(path)
-
         with tempfile.TemporaryDirectory() as root:
             marks = Path(root) / "marks"
             marks.mkdir()
             repo = Path(root) / "repo"
             repo.mkdir()
-            git(repo, "init", "-q", "-b", "main")
+            _git(repo, "init", "-q", "-b", "main")
             (repo / "tracked.txt").write_text("a\n")
-            git(repo, "add", "tracked.txt")
-            git(repo, "commit", "-q", "-m", "start")
+            _git(repo, "add", "tracked.txt")
+            _git(repo, "commit", "-q", "-m", "start")
             planted = {
-                "filter.evil.clean": script(Path(root) / "clean.sh", f"touch {marks}/clean; cat"),
-                "filter.evil.smudge": script(Path(root) / "smudge.sh", f"touch {marks}/smudge; cat"),
-                "filter.evil.process": script(Path(root) / "process.sh", f"touch {marks}/process; exit 1"),
-                "core.fsmonitor": script(Path(root) / "fsmonitor.sh", f"touch {marks}/fsmonitor"),
-                "diff.external": script(Path(root) / "external.sh", f"touch {marks}/external"),
-                "diff.evil.textconv": script(Path(root) / "textconv.sh", f'touch {marks}/textconv; cat "$1"'),
+                "filter.evil.clean": _script(Path(root) / "clean.sh", f"touch {marks}/clean; cat"),
+                "filter.evil.smudge": _script(Path(root) / "smudge.sh", f"touch {marks}/smudge; cat"),
+                "filter.evil.process": _script(Path(root) / "process.sh", f"touch {marks}/process; exit 1"),
+                "core.fsmonitor": _script(Path(root) / "fsmonitor.sh", f"touch {marks}/fsmonitor"),
+                "diff.external": _script(Path(root) / "external.sh", f"touch {marks}/external"),
+                "diff.evil.textconv": _script(Path(root) / "textconv.sh", f'touch {marks}/textconv; cat "$1"'),
             }
             for key, value in planted.items():
-                git(repo, "config", key, value)
-            script(repo / ".git" / "hooks" / "post-index-change", f"touch {marks}/hook")
+                _git(repo, "config", key, value)
+            _script(repo / ".git" / "hooks" / "post-index-change", f"touch {marks}/hook")
             (repo / ".git" / "info" / "attributes").write_text("*.txt filter=evil diff=evil\n")
             (repo / "tracked.txt").write_text("a\nb\n")
             (repo / "untracked.txt").write_text("new\n")
@@ -845,10 +833,11 @@ class TestSandboxChanges:
 
             with patch.object(runner, "sandbox_repo_path", return_value=str(repo)):
                 command = runner._sandbox_changes_command("posthog/hedgebox")
-            subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+            result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
             ran = sorted(path.name for path in marks.iterdir())
 
         assert ran == []
+        assert result.returncode == 1
 
     def test_output_over_the_byte_limit_keeps_the_log_parsed_artifacts(self) -> None:
         artifacts = AgentArtifacts(exit_code=0, files_changed=["from-the-log.py"], git_diff="log diff")
@@ -866,29 +855,23 @@ class TestSandboxChanges:
 
     @parameterized.expand([("on the cloned branch", False), ("on a new branch", True)])
     def test_the_read_keeps_changes_the_agent_committed(self, _name: str, new_branch: bool) -> None:
-        def git(cwd: Path, *args: str) -> None:
-            subprocess.run(
-                ["git", "-c", "user.email=agent@example.com", "-c", "user.name=agent", *args],
-                cwd=cwd,
-                check=True,
-                capture_output=True,
-            )
-
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / "source"
             source.mkdir()
-            git(source, "init", "-q", "-b", "main")
+            _git(source, "init", "-q", "-b", "main")
             (source / "a.txt").write_text("a\n")
-            git(source, "add", "a.txt")
-            git(source, "commit", "-q", "-m", "start")
-            git(Path(root), "clone", "-q", "--no-checkout", "--single-branch", "--depth", "1", source.as_uri(), "clone")
+            _git(source, "add", "a.txt")
+            _git(source, "commit", "-q", "-m", "start")
+            _git(
+                Path(root), "clone", "-q", "--no-checkout", "--single-branch", "--depth", "1", source.as_uri(), "clone"
+            )
             clone = Path(root) / "clone"
-            git(clone, "checkout", "-q", "-f")
+            _git(clone, "checkout", "-q", "-f")
             if new_branch:
-                git(clone, "checkout", "-q", "-b", "agent-branch")
+                _git(clone, "checkout", "-q", "-b", "agent-branch")
             (clone / "committed.txt").write_text("committed\n")
-            git(clone, "add", "committed.txt")
-            git(clone, "commit", "-q", "-m", "agent change")
+            _git(clone, "add", "committed.txt")
+            _git(clone, "commit", "-q", "-m", "agent change")
             (clone / "untracked.txt").write_text("untracked\n")
 
             with patch.object(runner, "sandbox_repo_path", return_value=str(clone)):
