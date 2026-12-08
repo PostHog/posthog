@@ -28,6 +28,11 @@ from products.warehouse_sources.backend.temporal.data_imports.metrics import LOC
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
     TransientObjectStoreError,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.history_upsert import (
+    HISTORY_CALL_TOO_LARGE_ERROR,
+    HistoryChunkTooLargeError,
+    HistorySourceLimitError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.memory_governor import (
     GovernorConfig,
     MemoryGovernor,
@@ -4982,6 +4987,16 @@ class TestHeartbeatReconnectInGroup:
         assert consumer._group_conns == {}
 
 
+def _raised_from_within(error: Exception) -> Exception:
+    try:
+        try:
+            raise error
+        except Exception as e:
+            raise RuntimeError("batch failed") from e
+    except RuntimeError as wrapped:
+        return wrapped
+
+
 class TestIsRetryableError:
     # A dropped pattern silently reverts a permanent error (deleted schema/job,
     # data that can never fit) to burning all retry attempts before failing.
@@ -5006,6 +5021,20 @@ class TestIsRetryableError:
     )
     def test_pattern_classification(self, message: str, retryable: bool):
         assert DeltaBatchConsumerAdapter().is_retryable_error(Exception(message)) is retryable
+
+    @pytest.mark.parametrize(
+        ("error", "retryable"),
+        [
+            (_raised_from_within(HistorySourceLimitError("over the source limit")), False),
+            # Another attempt may run on a pod with more free disk.
+            (HistoryChunkTooLargeError("needs more than half the free local disk"), True),
+            # A destination's own error text can carry any wording, the history marker included.
+            (Exception(f"destination rejected the row: {HISTORY_CALL_TOO_LARGE_ERROR}"), True),
+        ],
+        ids=["history_source_limit", "history_disk_pressure", "destination_text_with_marker"],
+    )
+    def test_type_classification(self, error: Exception, retryable: bool):
+        assert DeltaBatchConsumerAdapter().is_retryable_error(error) is retryable
 
 
 def _run_batches(count: int, *, run_uuid: str = "run-1", start: int = 0, **overrides: Any) -> list[PendingBatch]:

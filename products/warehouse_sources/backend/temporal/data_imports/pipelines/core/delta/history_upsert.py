@@ -90,7 +90,6 @@ _SUMMED_STATS = (
 )
 
 
-# The loader matches it to fail the run without retries: every attempt of the call fails the same way.
 HISTORY_CALL_TOO_LARGE_ERROR = "A history write is above deltalite's source limit"
 
 
@@ -98,6 +97,13 @@ class HistoryChunkTooLargeError(ValueError):
     """One key chunk of a sync is above deltalite's source limit or half the free local disk.
 
     Chunks split keys, not a key's versions, so only a key with too many versions causes it.
+    """
+
+
+class HistorySourceLimitError(HistoryChunkTooLargeError):
+    """The chunk is above deltalite's source limit, which every attempt hits the same way.
+
+    Short of local disk is the base class: another attempt may have more free disk.
     """
 
 
@@ -258,9 +264,9 @@ async def finalize(
         except DeltaLiteSourceTooLargeError as e:
             # The table rows a call reads for its keys count against the limit too, which the staged size can't
             # see. The same rows fail the same way on every attempt.
-            raise HistoryChunkTooLargeError(
-                f"{HISTORY_CALL_TOO_LARGE_ERROR}: {table.resource_name} has a key chunk whose rows and the open "
-                "versions they touch do not fit one call"
+            raise HistorySourceLimitError(
+                f"{HISTORY_CALL_TOO_LARGE_ERROR}: a key chunk's rows and the open versions they touch do not "
+                "fit one call"
             ) from e
         staged_rows += rows
         calls += 1
@@ -299,8 +305,7 @@ async def finalize(
                         path.unlink()
                     if len(buckets) == 1:
                         raise HistoryChunkTooLargeError(
-                            f"{table.resource_name}: a key chunk of this sync needs more than half the free "
-                            f"local disk ({floor} bytes)"
+                            f"A key chunk of this sync needs more than half the free local disk ({floor} bytes)"
                         )
                     per_pass = len(buckets) // 2
                     continue
@@ -427,9 +432,9 @@ def _spill_chunks(
                         writer.write_batch(rows)
                         footprints[bucket] += _footprint(rows, narrow_columns)
                         if footprints[bucket] > _SOURCE_GUARD_BYTES:
-                            raise HistoryChunkTooLargeError(
-                                f"A key chunk of this sync holds over deltalite's {_SOURCE_GUARD_BYTES} byte "
-                                "source limit, so one key has too many versions"
+                            raise HistorySourceLimitError(
+                                f"{HISTORY_CALL_TOO_LARGE_ERROR}: a key chunk of this sync holds over "
+                                f"{_SOURCE_GUARD_BYTES} bytes, so one key has too many versions"
                             )
             if _free_bytes(directory) < free_floor:
                 raise _SpillOutOfDisk()
