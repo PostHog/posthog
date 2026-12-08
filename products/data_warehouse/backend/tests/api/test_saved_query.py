@@ -444,6 +444,11 @@ class TestSavedQuery(APIBaseTest):
                 "SELECT setval('orders_id_seq', 1) AS id FROM orders",
             ),
             ("placeholder_expression", {}, "SELECT {1 + 2} AS id FROM orders"),
+            (
+                "introspected_window_function",
+                {"connection_metadata": {"available_functions": ["audit_agg"]}},
+                "SELECT audit_agg(id) OVER () AS id FROM orders",
+            ),
         ]
     )
     def test_a_view_on_a_direct_connection_is_refused(self, _name: str, source_fields: dict, sql: str) -> None:

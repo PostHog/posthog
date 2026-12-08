@@ -34,7 +34,7 @@ def compile_for_connection(
         team_id=team.pk,
         user=user,
         bypass_warehouse_access_control=user is None,
-        direct_postgres_connection_metadata=_without_introspected_functions(connection_metadata),
+        direct_postgres_connection_metadata=_with_built_in_functions_only(connection_metadata),
     )
     executor = HogQLQueryExecutor(
         query=hogql,
@@ -51,5 +51,5 @@ def compile_for_connection(
     return DirectCompilation(sql=executor.direct_sql, values=dict(executor.direct_values or {}))
 
 
-def _without_introspected_functions(connection_metadata: dict[str, Any] | None) -> dict[str, Any]:
-    return {key: value for key, value in (connection_metadata or {}).items() if key not in INTROSPECTED_FUNCTION_KEYS}
+def _with_built_in_functions_only(connection_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    return {**(connection_metadata or {}), **dict.fromkeys(INTROSPECTED_FUNCTION_KEYS, [])}

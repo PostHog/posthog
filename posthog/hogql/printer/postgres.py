@@ -38,11 +38,14 @@ class PostgresPrinter(BasePrinter):
         stack: list[AST] | None = None,
         settings: HogQLGlobalSettings | None = None,
         pretty: bool = False,
-    ):
+    ) -> None:
         super().__init__(context=context, stack=stack, settings=settings, pretty=pretty)
         self._truncated_identifiers: dict[str, str] = {}
         self._used_truncated_identifiers: set[str] = set()
         self._connection_supported_functions = self._get_connection_supported_functions()
+        self._knows_connection_functions = isinstance(
+            (self.context.direct_postgres_connection_metadata or {}).get("available_functions"), list
+        )
 
     def _min_function_name(self) -> str:
         return "least"
@@ -114,6 +117,15 @@ class PostgresPrinter(BasePrinter):
         if node.name not in ast.VALID_KEYWORD_NAMES:
             raise QueryError(f"Invalid keyword name: {node.name}")
         return node.name.upper()
+
+    def visit_window_function(self, node: ast.WindowFunction) -> str:
+        if self._knows_connection_functions and not self._is_known_function(node.name):
+            raise QueryError(f"Function '{node.name}' is not supported in the {self.DIALECT_LABEL} dialect.")
+        return super().visit_window_function(node)
+
+    def _is_known_function(self, name: str) -> bool:
+        lowered = name.lower()
+        return lowered in self._get_passthrough_functions() or lowered in self._connection_supported_functions
 
     def visit_call(self, node: ast.Call):
         if node.name.lower() in {"percentile_cont", "percentile_disc"}:
