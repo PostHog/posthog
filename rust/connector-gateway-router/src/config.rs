@@ -8,9 +8,7 @@ use std::time::Duration;
 use common_worker_routing::{DiscoveryMode, HealthConfig};
 use envconfig::Envconfig;
 
-use crate::auth::SigningKeys;
 use crate::deadline::DeadlinePolicy;
-use crate::limits::{TeamCapOverrides, TeamLimits};
 use crate::pool::ChannelSettings;
 use crate::service::RouterSettings;
 
@@ -179,27 +177,8 @@ pub struct Config {
     #[envconfig(default = "75")]
     pub global_shutdown_timeout_secs: u64,
 
-    /// Keys that verify the call tokens: comma-separated, newest first. The
-    /// same value as Django's and the worker's. Required unless
-    /// `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
-    #[envconfig(default = "")]
-    pub connector_gateway_jwt_secrets: SigningKeys,
-
-    /// Calls one team may have in flight in the region, over all router
-    /// replicas. Each replica enforces this divided by `ROUTER_REPLICAS`.
-    #[envconfig(default = "60")]
-    pub team_concurrency_cap: usize,
-
-    /// Router replicas in the region, to divide the team caps.
-    #[envconfig(default = "3")]
-    pub router_replicas: usize,
-
-    /// Regional caps of single teams: `team_id:cap` pairs, comma-separated.
-    #[envconfig(default = "")]
-    pub team_concurrency_overrides: TeamCapOverrides,
-
-    /// PEM certificate chain of the Flight server. Required, with the key,
-    /// unless `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
+    /// PEM certificate chain of the Flight server. With the key, the
+    /// listener serves TLS; with neither, plaintext.
     #[envconfig(default = "")]
     pub grpc_tls_cert_path: String,
 
@@ -207,8 +186,8 @@ pub struct Config {
     #[envconfig(default = "")]
     pub grpc_tls_key_path: String,
 
-    /// PEM CA bundle that signs the worker certificates. Required unless
-    /// `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
+    /// PEM CA bundle that signs the worker certificates. With the server
+    /// name, the router dials workers over TLS; with neither, plaintext.
     #[envconfig(default = "")]
     pub worker_tls_ca_path: String,
 
@@ -217,8 +196,9 @@ pub struct Config {
     #[envconfig(default = "")]
     pub worker_tls_server_name: String,
 
-    /// `1` or `true` lets the router start without TLS and without a call
-    /// gate that checks callers. For local development only.
+    /// `1` or `true` lets the router start without a call gate that checks
+    /// callers. For local development only; 0 in every deployment. It has no
+    /// effect on TLS.
     #[envconfig(default = "false")]
     pub connector_gateway_insecure_dev: Flag,
 }
@@ -268,29 +248,6 @@ impl Config {
         }
         if self.max_deadline_ms > self.worker_drain_timeout_ms {
             return Err("MAX_DEADLINE_MS must not be above WORKER_DRAIN_TIMEOUT_MS".to_string());
-        }
-        if self.router_replicas == 0 {
-            return Err("ROUTER_REPLICAS must be at least 1".to_string());
-        }
-        // Each replica enforces at least 1 for a positive cap, so a cap below
-        // the replica count would admit more calls in the region than it says.
-        let caps = std::iter::once((
-            "TEAM_CONCURRENCY_CAP".to_string(),
-            self.team_concurrency_cap,
-        ))
-        .chain(
-            self.team_concurrency_overrides
-                .0
-                .iter()
-                .map(|(team, cap)| (format!("the override of team {team}"), *cap)),
-        );
-        for (name, cap) in caps {
-            if cap > 0 && cap < self.router_replicas {
-                return Err(format!(
-                    "{name} is {cap}, below ROUTER_REPLICAS ({}): use 0 or at least {}",
-                    self.router_replicas, self.router_replicas
-                ));
-            }
         }
         if self.grpc_graceful_shutdown_secs >= self.global_shutdown_timeout_secs {
             return Err(
@@ -363,15 +320,6 @@ impl Config {
         }
     }
 
-    /// The per-team caps this replica enforces.
-    pub fn team_limits(&self) -> TeamLimits {
-        TeamLimits::new(
-            self.team_concurrency_cap,
-            &self.team_concurrency_overrides,
-            self.router_replicas,
-        )
-    }
-
     pub fn grpc_max_connection_age(&self) -> Option<Duration> {
         non_zero(self.grpc_max_connection_age_secs)
     }
@@ -418,36 +366,11 @@ mod tests {
         assert_eq!(c.grpc_max_connection_age(), Some(Duration::from_secs(300)));
         assert_eq!(c.router_settings().max_request_bytes, 1024 * 1024);
         assert_eq!(c.router_settings().max_response_bytes, 16 * 1024 * 1024);
-        assert_eq!(c.team_limits().cap(1), 20);
-    }
-
-    #[test]
-    fn test_team_caps_are_divided_by_the_replicas() {
-        let c = config(&[
-            ("TEAM_CONCURRENCY_CAP", "100"),
-            ("ROUTER_REPLICAS", "4"),
-            ("TEAM_CONCURRENCY_OVERRIDES", "2:400,9:4,5:0"),
-            ("CONNECTOR_GATEWAY_JWT_SECRETS", "test-key"),
-        ])
-        .unwrap();
-        assert!(c.validate().is_ok());
-        let limits = c.team_limits();
-        assert_eq!(limits.cap(1), 25);
-        assert_eq!(limits.cap(2), 100);
-        assert_eq!(limits.cap(9), 1);
-        assert_eq!(limits.cap(5), 0);
-        assert_eq!(
-            format!("{:?}", c.connector_gateway_jwt_secrets),
-            "SigningKeys(1 keys)"
-        );
     }
 
     #[test]
     fn test_validate_rejects() {
-        let cases: [&[(&str, &str)]; 10] = [
-            &[("ROUTER_REPLICAS", "0")],
-            &[("TEAM_CONCURRENCY_CAP", "2")],
-            &[("TEAM_CONCURRENCY_OVERRIDES", "7:2")],
+        let cases: [&[(&str, &str)]; 7] = [
             &[("WORKER_DISCOVERY_MODE", "static")],
             &[("WORKER_DISCOVERY_MODE", "static"), ("WORKER_URLS", " , ")],
             &[("WORKER_SERVICE_NAME", "")],
@@ -469,10 +392,8 @@ mod tests {
 
     #[test]
     fn test_parse_errors() {
-        let cases: [&[(&str, &str)]; 5] = [
+        let cases: [&[(&str, &str)]; 3] = [
             &[("WORKER_SLOTS", "0")],
-            &[("TEAM_CONCURRENCY_OVERRIDES", "2=10")],
-            &[("TEAM_CONCURRENCY_CAP", "-1")],
             &[("HEALTH_PROBE_MODE", "tcp")],
             &[("WORKER_DISCOVERY_MODE", "dns")],
         ];

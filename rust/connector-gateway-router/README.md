@@ -2,41 +2,51 @@
 
 An Arrow Flight router in front of the connector-gateway worker pods.
 Callers send `DoAction` and `ListActions` to the router's Service.
-The router checks each call's token and its team's concurrency cap, picks a worker pod, and passes the call through.
-It hashes the request body to check the token, but never parses it.
+The router picks a worker pod for each call and passes the call through.
+It reads only headers, never the request body.
 
 Every other Flight method answers `UNIMPLEMENTED`.
 
 ## Startup
 
-The router refuses to start without:
+The router refuses to start without a call gate that checks callers.
+`CONNECTOR_GATEWAY_INSECURE_DEV=1` lifts that, for local development only; it stays 0 in every deployment.
+The router has no gate that checks callers yet, so today it starts only with that flag.
 
-- token keys for the gate that checks callers (`CONNECTOR_GATEWAY_JWT_SECRETS`),
-- TLS for its listener (`GRPC_TLS_CERT_PATH`, `GRPC_TLS_KEY_PATH`),
-- TLS to the workers (`WORKER_TLS_CA_PATH`, `WORKER_TLS_SERVER_NAME`).
+## Transport
 
-`CONNECTOR_GATEWAY_INSECURE_DEV=1` lifts all three, for local development only.
-With token keys set, the router checks tokens also in that mode. Without them, it admits every call and retries no call that a worker may have started.
+The default deployment uses plaintext gRPC inside the cluster, for the listener and for the channels to the workers.
+In-cluster TLS is deferred to an infra-wide review. Until then, the controls are network policies (the router is reachable only from web-django, the workers only from the router) and the short-lived signed per-request tokens that both the router and the worker check.
 
-The router dials workers by pod IP, so it checks `WORKER_TLS_SERVER_NAME` on each worker certificate, not the address.
-The router reads the certificates at startup; it does not reload them.
-A TLS handshake on the listener must finish in 10 seconds, and at most 256 handshakes run at once.
-With worker TLS on, every worker address must be `http://` or `https://`; the router dials it as `https://`.
+TLS is optional and set by config only:
+
+- `GRPC_TLS_CERT_PATH` and `GRPC_TLS_KEY_PATH` turn on TLS for the listener.
+- `WORKER_TLS_CA_PATH` and `WORKER_TLS_SERVER_NAME` turn on TLS to the workers.
+- Neither of a pair means plaintext on that side. One of a pair without the other is a startup error.
+- `CONNECTOR_GATEWAY_INSECURE_DEV` has no effect on TLS.
+
+At startup the router logs one line with the transport of each side, and sets `connector_router_transport_tls{side="listener"|"upstream"}` to 1 for TLS and 0 for plaintext.
+
+With TLS on:
+
+- The router dials workers by pod IP, so it checks `WORKER_TLS_SERVER_NAME` on each worker certificate, not the address.
+- The router reads the certificates at startup; it does not reload them.
+- A TLS handshake on the listener must finish in 10 seconds, and at most 256 handshakes run at once.
+- Every worker address must be `http://` or `https://`; the router dials it as `https://`.
 
 ## One call
 
 1. The router rejects a request body above `MAX_REQUEST_BYTES` (1 MiB) with `INVALID_ARGUMENT`.
-2. The `TokenGate` admits or refuses the call (`src/gate.rs`, [Authentication](#authentication), [Team caps](#team-caps)).
+2. The `CallGate` admits or refuses the call (`src/gate.rs`).
 3. The router sets the deadline (`src/deadline.rs`).
    The budget is `grpc-timeout`, then `x-connector-deadline-ms`, then `DEFAULT_DEADLINE_MS`, capped at `MAX_DEADLINE_MS`.
    The router keeps back `DEADLINE_MARGIN_MS`, so its `DEADLINE_EXCEEDED` reaches the caller before the caller's own timer fires.
-4. Up to three attempts (`src/attempt.rs`, [Retries](#retries)). One attempt:
+4. One attempt (`src/attempt.rs`):
    - Pick a worker by weighted power-of-two-choices on in-flight calls per slot (`WORKER_SLOTS`).
    - Send the call with the allowlisted headers (`authorization`, `x-connector-action`, `x-connector-idempotent`, `x-request-id`).
      The router sends the time that is left both as `grpc-timeout` and as `x-connector-deadline-ms`, because a pyarrow Flight server cannot read `grpc-timeout`.
    - Wait for the first item of the response stream.
      The router replies to the caller only after that, so a retry can still send the call to another worker.
-   - Each attempt goes to a worker that the call has not tried, and sends the time left at that moment.
 5. The router relays the rest of the stream.
    It applies the deadline to each item and stops above `MAX_RESPONSE_BYTES` (16 MiB) with `RESOURCE_EXHAUSTED`.
    At the deadline it also drops the results it queued for a caller that stopped reading.
@@ -47,98 +57,15 @@ An attempt ends in one of four outcomes:
 | ------------------ | ------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `Delivered`        | The worker answered with a stream.                                              | The stream.                                                           |
 | `Refused`          | The worker answered with an error status.                                       | The worker's code and message.                                        |
-| `Bounced`          | No worker started the call: no worker, connect failed, HTTP/2 stream refused, or the worker refused it. | After the retries: `UNAVAILABLE`, `RESOURCE_EXHAUSTED` or `DEADLINE_EXCEEDED`, with `x-connector-attempt: bounced`. |
+| `Bounced`          | No worker started the call: no worker, connect failed, HTTP/2 stream refused, or the worker refused it. | `UNAVAILABLE`, `RESOURCE_EXHAUSTED` or `DEADLINE_EXCEEDED`, with `x-connector-attempt: bounced`. |
 | `PossiblyApplied`  | The call was sent, and then the connection broke, the deadline passed, the response went above the limit, or the worker answered an unmarked `UNAVAILABLE`. | `UNAVAILABLE`, `DEADLINE_EXCEEDED` or `RESOURCE_EXHAUSTED`, with `x-connector-attempt: possibly_applied`. |
 
 A worker refuses a call before it starts it with the code `UNAVAILABLE` (or `RESOURCE_EXHAUSTED`) and the status details `connector-gateway-refused:busy` or `connector-gateway-refused:draining`.
 A pyarrow worker raises `FlightUnavailableError(message, b"connector-gateway-refused:busy")`: pyarrow sends `extra_info` as the status details.
 Without the marker, the router cannot tell a refusal from a failure after the worker started, so the call counts as possibly applied.
 
-## Retries
-
+The router makes one attempt per call.
 `ConnectorRouter::forward` in `src/service.rs` is the only place that may send a call twice.
-A call gets at most 3 attempts (`MAX_ATTEMPTS`), the first one included.
-Each retry goes to a worker that the call has not tried, with the time left before the deadline.
-
-| Outcome of an attempt                                          | Retry?                                                       | Caller sees when the router stops                                   |
-| -------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------- |
-| `Delivered`                                                    | No.                                                          | The stream.                                                         |
-| `Refused`: the worker's own error, also an unmarked `RESOURCE_EXHAUSTED` | No, never.                                         | The worker's code and message.                                      |
-| `Bounced`: connect failed, stream refused, or the worker refused the call with the refusal marker | Yes, for any action: no worker started it. | `UNAVAILABLE`, or `RESOURCE_EXHAUSTED` when the last worker was busy, with `x-connector-attempt: bounced`. |
-| `Bounced`: no worker is routable                               | No, there is nothing to try.                                 | `UNAVAILABLE`, `bounced`.                                           |
-| `Bounced`: the deadline passed before the send                 | No.                                                          | `DEADLINE_EXCEEDED`, `bounced`.                                     |
-| `PossiblyApplied`: the connection broke after the send, or the worker answered an unmarked `UNAVAILABLE` | Only when the action is idempotent (see below). | `UNAVAILABLE`, `x-connector-attempt: possibly_applied`.    |
-| `PossiblyApplied`: the deadline passed, or the response went above the limit | No.                                      | `DEADLINE_EXCEEDED` or `RESOURCE_EXHAUSTED`, `possibly_applied`.    |
-
-An action is idempotent only when the gate verified it and the contract marks it idempotent.
-The token gate verifies the `action` claim of the signed token.
-`ACTIONS` in `src/contract.rs` copies the `idempotent` flags of `ACTIONS` in `products/warehouse_sources/backend/connector_gateway/contract.py`.
-An action that the table does not list is not idempotent, so a router that predates a new action never runs it twice.
-A test in `src/contract.rs` compares the two tables when `contract.py` exists.
-The router ignores `x-connector-idempotent`, because it is not signed. It still forwards the header to the worker.
-The open gate of insecure development mode verifies no action, so no call counts as idempotent there.
-
-Once an attempt may have run the call, the call stays possibly applied.
-A later bounce returns the earlier `possibly_applied` error, and a later worker error carries `x-connector-attempt: possibly_applied`.
-
-The router also stops when the deadline has passed, or when no untried worker is left.
-
-## Authentication
-
-Django mints one token per call with `ScopedServiceJwtPurpose`, and the worker checks it again.
-`products/warehouse_sources/backend/connector_gateway/token.py` defines it, and `src/auth.rs` checks it with the same rules as PyJWT there:
-
-- `authorization: Bearer <token>`. The scheme is case-insensitive.
-- HS256, signed with one of the keys in `CONNECTOR_GATEWAY_JWT_SECRETS`. Any listed key verifies, so a key can rotate.
-- Audience `posthog:connector_gateway`, as a string or in a list.
-- No leeway: the token has expired when `exp <= now`. An `nbf` or `iat` in the future is refused.
-- The claims `exp`, `aud`, `team_id` (an integer), `action`, `request_id` and `body_sha256` (strings) are required.
-- For `DoAction`, `action` must equal both `x-connector-action` and the Flight action type, `request_id` must equal `x-request-id`, and `body_sha256` must be the lowercase hex sha256 of the exact body bytes.
-- `ListActions` has no request id or body. It needs a token whose `action` is `flight.list_actions`, so a token minted for an action cannot list actions. Django mints no such token today.
-
-A call that fails any check gets `UNAUTHENTICATED` and never reaches a worker.
-The router has no team header: `team_id` comes from the token, and the worker checks it against the body.
-`tests/fixtures/python_token.json` holds a token that the Python code minted, and `tests/gate.rs` verifies it.
-
-### Transport
-
-The default deployment uses plaintext gRPC inside the cluster, from web-django to the router and from the router to the workers.
-TLS is optional: the TLS settings under [Startup](#startup) turn it on for the listener and for the workers.
-In-cluster TLS is deferred to an infra-wide review.
-In plaintext, these controls protect the calls:
-
-- Network policies: only web-django reaches the router, and only the router reaches the workers.
-- Each call carries a short-lived signed token for one team, action, request id and body. The router and the worker both check it.
-
-The transport changes nothing else.
-The router refuses to start without `CONNECTOR_GATEWAY_JWT_SECRETS` with TLS or without it, and the team caps and the retry rules stay on.
-Only `CONNECTOR_GATEWAY_INSECURE_DEV=1` turns off the token check, and it is `0` in every deployed environment.
-
-## Team caps
-
-Each replica counts the calls each team has in flight.
-A call holds its slot from admission until the worker's stream has ended and the caller has read every result, or until the deadline.
-A caller that disconnects does not free the slot early: the router reads and drops the rest of the worker's stream first.
-The cap of a team is `TEAM_CONCURRENCY_CAP` divided by `ROUTER_REPLICAS`, rounded down.
-`TEAM_CONCURRENCY_OVERRIDES` sets other regional caps for single teams. A cap of 0 refuses every call of the team.
-A positive cap below `ROUTER_REPLICAS` is refused at startup, so the replicas together never admit more than the regional cap.
-The bound holds only while `ROUTER_REPLICAS` is the real replica count. Change both together.
-A call above the cap gets `RESOURCE_EXHAUSTED` with `x-connector-attempt: bounced` before any work, so the caller can send it again later.
-
-## Errors
-
-| Code                 | `x-connector-attempt` | Cause                                                                                   |
-| -------------------- | --------------------- | --------------------------------------------------------------------------------------- |
-| `UNAUTHENTICATED`    | none                  | The token is missing or fails a check.                                                  |
-| `RESOURCE_EXHAUSTED` | `bounced`             | The team is at its cap, or the last worker tried was busy.                              |
-| `RESOURCE_EXHAUSTED` | `possibly_applied`    | The response is above `MAX_RESPONSE_BYTES`.                                             |
-| `RESOURCE_EXHAUSTED` | none                  | The worker's own answer, without the refusal marker.                                     |
-| `INVALID_ARGUMENT`   | none                  | The request body is above `MAX_REQUEST_BYTES`.                                          |
-| `UNAVAILABLE`        | `bounced`             | No worker took the call after the retries. Safe to send again.                          |
-| `UNAVAILABLE`        | `possibly_applied`    | A worker may have started the call, and the action is not idempotent, or no other worker took it. |
-| `DEADLINE_EXCEEDED`  | `bounced` or `possibly_applied` | The deadline passed before or after the send.                                 |
-| Any other            | none                  | The worker's own answer.                                                                |
-| Any other            | `possibly_applied`    | The worker's own answer to a retry, after an earlier attempt that may have run the call. |
 
 ## Workers
 
@@ -191,15 +118,11 @@ Without it, the probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROB
 | `GRPC_KEEPALIVE_TIMEOUT_SECS`     | `10`                       |                                                                     |
 | `GRPC_GRACEFUL_SHUTDOWN_SECS`     | `65`                       | Time calls in flight get after shutdown starts.                     |
 | `GLOBAL_SHUTDOWN_TIMEOUT_SECS`    | `75`                       | Bound on the whole shutdown. Keep it below the pod's grace period.  |
-| `GRPC_TLS_CERT_PATH`              | empty                      | PEM certificate chain of the Flight server.                         |
+| `GRPC_TLS_CERT_PATH`              | empty                      | PEM certificate chain of the Flight server. With the key, the listener serves TLS. |
 | `GRPC_TLS_KEY_PATH`               | empty                      | PEM private key of the Flight server.                               |
-| `WORKER_TLS_CA_PATH`              | empty                      | PEM CA bundle that signs the worker certificates.                   |
+| `WORKER_TLS_CA_PATH`              | empty                      | PEM CA bundle that signs the worker certificates. With the server name, the router dials workers over TLS. |
 | `WORKER_TLS_SERVER_NAME`          | empty                      | Name every worker certificate must carry.                           |
-| `CONNECTOR_GATEWAY_INSECURE_DEV`  | `0`                        | `1` starts without TLS, and without the token gate when `CONNECTOR_GATEWAY_JWT_SECRETS` is empty. Local development only. |
-| `CONNECTOR_GATEWAY_JWT_SECRETS`   | none, required             | Token keys, comma-separated, newest first. The same value as Django and the worker. Required unless `CONNECTOR_GATEWAY_INSECURE_DEV` is set. |
-| `TEAM_CONCURRENCY_CAP`            | `60`                       | Calls one team may have in flight in the region. 0 or at least `ROUTER_REPLICAS`. |
-| `ROUTER_REPLICAS`                 | `3`                        | Router replicas in the region. Each one enforces the cap divided by this. |
-| `TEAM_CONCURRENCY_OVERRIDES`      | empty                      | Regional caps of single teams: `team_id:cap`, comma-separated.      |
+| `CONNECTOR_GATEWAY_INSECURE_DEV`  | `0`                        | `1` starts without a gate that checks callers. Local development only. No effect on TLS. |
 
 In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` on `endpointslices` (`discovery.k8s.io`) in the worker namespace.
 
@@ -208,17 +131,15 @@ In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` 
 - `connector_router_requests_total{method,action,outcome}` and `connector_router_request_duration_seconds{method,action,outcome}`.
   `action` is one of the contract's actions or `health`, else `unknown` (`KNOWN_ACTIONS` in `src/metrics.rs`).
 - `connector_router_ready_backends`: workers that can take a call.
+- `connector_router_transport_tls{side}`: 1 when the listener or the upstream side uses TLS, 0 for plaintext.
 - `connector_router_backend_calls_total{worker}` and `connector_router_backend_in_flight{worker}`.
 - `connector_router_response_bytes{method}`.
-- `connector_router_retries_total{reason}`: attempts after the first, by the outcome of the attempt before (`bounced_*` or `possibly_applied`).
-- `connector_router_auth_failures_total{reason}`: calls refused with `UNAUTHENTICATED`, by check (`missing_token`, `bad_signature`, `expired`, `body_mismatch` and so on).
-- `connector_router_cap_rejections_total`: calls refused at a team cap. It has no team label, to keep the series count fixed. The log line names the team.
 - The registry metrics from `common-worker-routing`, with the prefix `connector_router`.
 - `grpc_server_*` from `common-grpc`. The router removes `x-client-name` and maps any path that is not a Flight method to one `unknown` path first, so callers cannot add series.
 
 ## Tests
 
-`cargo test -p connector-gateway-router` runs the unit tests and the tests that drive the router against fake Rust Flight workers: `tests/router.rs`, `tests/retries.rs`, `tests/gate.rs` and `tests/tls.rs`.
+`cargo test -p connector-gateway-router` runs the unit tests, `tests/router.rs` and `tests/tls.rs`, which drive the router against fake Rust Flight workers.
 The TLS tests make a throwaway CA at run time.
 
 `tests/pyarrow.rs` drives the router against a real pyarrow Flight server (`tests/pyarrow_worker.py`). It is ignored by default:
