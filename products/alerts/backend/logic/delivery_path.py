@@ -80,10 +80,13 @@ class _TeamDestinations:
             for destination in destinations
         ):
             return DeliveryPathChoice(reason=HogFunctionPathReason.PAGERDUTY_NOT_NATIVE)
-        if any(destination.template_id == WebhookDestination.template_id for destination in destinations):
+        webhooks = [d for d in destinations if d.template_id == WebhookDestination.template_id]
+        if webhooks:
             if self._keeps_legacy_webhook_body is None:
                 return DeliveryPathChoice(reason=HogFunctionPathReason.WEBHOOK_BODY_UNKNOWN)
-            if self._keeps_legacy_webhook_body and not has_legacy_webhook_body(self._source):
+            if self._keeps_legacy_webhook_body and (
+                not has_legacy_webhook_body(self._source) or any(d.sends_event_webhook_body for d in webhooks)
+            ):
                 return DeliveryPathChoice(reason=HogFunctionPathReason.LEGACY_WEBHOOK_BODY_NOT_NATIVE)
         return DeliveryPathChoice()
 

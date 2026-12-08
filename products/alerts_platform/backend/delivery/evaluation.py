@@ -163,7 +163,7 @@ class _WebhookTransports:
                 raise
         return self._transport
 
-    def _legacy_body(self) -> Callable[[AlertMessage], dict[str, Any]] | None:
+    def _legacy_body(self) -> Callable[[AlertMessage], dict[str, Any] | None] | None:
         if (
             legacy_webhook.body_for(self._request.source) is None
             or self._request.alert_kind != PlatformAlertKind.THRESHOLD
@@ -179,7 +179,7 @@ class _WebhookTransports:
             return None
         return self._source_legacy_body()
 
-    def _source_legacy_body(self) -> Callable[[AlertMessage], dict[str, Any]] | None:
+    def _source_legacy_body(self) -> Callable[[AlertMessage], dict[str, Any] | None] | None:
         body = legacy_webhook.body_for(self._request.source)
         if body is None:
             return None

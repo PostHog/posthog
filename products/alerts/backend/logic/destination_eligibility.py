@@ -81,6 +81,8 @@ LOGS_STOCK_INPUT_VALUES: Final = _load_stock_input_values("logs_destination_stoc
 _LOGS_ALERT_EVENT_PREFIX: Final = "$logs_alert_"
 _NOT_SENT_INPUTS: Final = frozenset({"debug"})
 
+_EVENT_WEBHOOK_BODY: Final = {"event": "{event}", "person": "{person}"}
+
 _DERIVED_FILTER_KEYS: Final = ("bytecode", "bytecode_error", "bytecode_contract", "transpiled")
 
 
@@ -177,6 +179,8 @@ def _classify(
             ),
             code_hash=hashlib.md5((function.hog or "").encode(), usedforsecurity=False).hexdigest(),
             event_ids=_filter_event_ids(function.filters),
+            sends_event_webhook_body=function.template_id == WebhookDestination.template_id
+            and input_value(function.inputs or {}, "body") == _EVENT_WEBHOOK_BODY,
         )
         for function in functions
     )

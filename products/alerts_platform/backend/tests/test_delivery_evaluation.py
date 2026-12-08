@@ -782,13 +782,20 @@ class TestDeliverEvaluation(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("row_keeps_the_legacy_body", True, False, "1", "legacy"),
-            ("row_keeps_it_when_flags_are_unreadable", True, RuntimeError("flags unreachable"), "1", "legacy"),
-            ("row_follows_its_team", False, False, "2", "4"),
+            ("row_keeps_the_legacy_body", True, False, False, "1", "legacy"),
+            ("row_keeps_it_when_flags_are_unreadable", True, RuntimeError("flags unreachable"), False, "1", "legacy"),
+            ("row_follows_its_team", False, False, False, "2", "4"),
+            ("source_sent_no_webhook_for_the_transition", True, False, True, "2", "4"),
         ]
     )
     def test_a_webhook_row_that_keeps_the_legacy_body_ignores_its_teams_body_flags(
-        self, _name: str, keeps: bool, listed: bool | Exception, header: str, body_version: str
+        self,
+        _name: str,
+        keeps: bool,
+        listed: bool | Exception,
+        declines: bool,
+        header: str,
+        body_version: str,
     ) -> None:
         configuration = PlatformAlertConfiguration.objects.for_team(self.team.id).create(
             id=CONFIGURATION_ID,
@@ -814,8 +821,8 @@ class TestDeliverEvaluation(APIBaseTest):
                 raise listed
             return listed
 
-        def legacy_body(**kwargs: Any) -> dict[str, Any]:
-            return {"version": "legacy", "alert_id": kwargs["alert_id"]}
+        def legacy_body(**kwargs: Any) -> dict[str, Any] | None:
+            return None if declines else {"version": "legacy", "alert_id": kwargs["alert_id"]}
 
         with (
             patch(
@@ -849,11 +856,12 @@ class TestDeliverEvaluation(APIBaseTest):
         ):
             assert legacy_webhook.keeps_legacy_webhook_body(self.team) is True
 
-    def test_logs_registers_its_legacy_webhook_body_at_startup(self) -> None:
+    @parameterized.expand([(SourceKind.LOGS,), (SourceKind.INSIGHT,)])
+    def test_a_source_registers_its_legacy_webhook_body_at_startup(self, source: SourceKind) -> None:
         # Every other case here patches the registry, so none of them notices a missing registration,
         # which would send grandfathered teams the Alertmanager body without any error.
-        assert legacy_webhook.body_for(SourceKind.LOGS) is not None
-        assert delivery_paths.emitter_for(SourceKind.LOGS) is not None
+        assert legacy_webhook.body_for(source) is not None
+        assert delivery_paths.emitter_for(source) is not None
 
     def test_the_destination_owner_registers_its_lookup_at_startup(self) -> None:
         # Every other case here patches the lookup, so none of them notices a missing registration.

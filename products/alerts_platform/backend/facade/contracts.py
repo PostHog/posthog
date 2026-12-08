@@ -2196,8 +2196,9 @@ class SourceImageResolver(Protocol):
 class LegacyWebhookBody(Protocol):
     """The webhook body a source's own stack sent, for teams whose receivers still parse it.
 
-    Runs on the send path like a describer, so it builds the body from its arguments and does no
-    I/O. `alert_id` is the id the source's destinations match on.
+    Runs on the send path once per webhook destination, like a describer, so it keeps its reads as
+    small as a describer's. `alert_id` is the id the source's destinations match on. None for a
+    transition the source's own stack sent no webhook for, which then gets the platform's body.
     """
 
     def __call__(
@@ -2208,7 +2209,7 @@ class LegacyWebhookBody(Protocol):
         alert_name: str,
         consecutive_failures: int,
         transition: AnnouncedTransition,
-    ) -> dict[str, Any]: ...
+    ) -> dict[str, Any] | None: ...
 
 
 class DeliveryPathChooser(Protocol):

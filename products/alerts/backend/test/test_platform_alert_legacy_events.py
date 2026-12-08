@@ -1,10 +1,11 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
@@ -12,7 +13,9 @@ from posthog.models.scoping import team_scope
 from posthog.schema_enums import AlertState
 from posthog.tasks.alerts.utils import RenderedInsightChart, trigger_alert_hog_functions
 
+from products.alerts.backend.logic.destination_eligibility import STOCK_INPUT_VALUES
 from products.alerts.backend.platform_alert_legacy_events import emit_insight_legacy_events, insight_chart_image
+from products.alerts.backend.platform_alert_wording import legacy_insight_webhook_body
 from products.alerts.backend.platform_source_cycle import platform_upsert_of
 from products.alerts.backend.test.insight_alerts import create_insight_alert
 from products.alerts_platform.backend.facade import testing as platform_testing
@@ -26,6 +29,9 @@ from products.alerts_platform.backend.facade.contracts import (
     MessageImage,
     SourceKind,
 )
+from products.cdp.backend.validation import generate_template_bytecode
+
+from common.hogvm.python.execute import execute_bytecode
 
 _MODULE = "products.alerts.backend.platform_alert_legacy_events"
 CHECKED_AT = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
@@ -143,6 +149,46 @@ class TestInsightLegacyEvents(APIBaseTest):
         # The URL opens the chart without a login, so it is minted for the user that rendered it.
         if "insight_chart_asset_id" in stored:
             assert mint.call_args.kwargs["chart"] == RenderedInsightChart(asset_id=7, render_user_id=3)
+
+    @parameterized.expand(
+        [
+            ("firing", AlertEventKind.FIRING, True),
+            ("delivery_test_without_a_check", AlertEventKind.FIRING, False),
+            ("resolved", AlertEventKind.RESOLVED, True),
+        ]
+    )
+    @override_settings(SITE_URL="https://us.posthog.com")
+    def test_the_legacy_webhook_body_matches_what_the_stock_hog_function_sent(
+        self, _name: str, kind: AlertEventKind, checked: bool
+    ) -> None:
+        detail = {
+            "breaches": ["The insight value (150) is more than upper threshold (100)", "A second series breached"],
+            "insight_name": self.alert.insight.name,
+            "insight_short_id": self.alert.insight.short_id,
+        }
+        emission = self._emission(kind, detail=detail if checked else None)
+        emission = replace(
+            emission, transition=replace(emission.transition, configuration_id=str(self.configuration_id))
+        )
+
+        native = legacy_insight_webhook_body(
+            project_id=self.team.id,
+            alert_id=str(self.alert.id),
+            alert_name=self.alert.name,
+            consecutive_failures=0,
+            transition=emission.transition,
+        )
+
+        if kind != AlertEventKind.FIRING:
+            assert native is None
+            return
+        (event,) = self._emit(emission)
+        (stock_body,) = [body for body in STOCK_INPUT_VALUES["template-webhook"]["body"] if "breaches" in body]
+        globals_ = {
+            "event": {"properties": event.properties},
+            "project": {"url": f"https://us.posthog.com/project/{self.team.id}"},
+        }
+        assert native == _render(generate_template_bytecode(stock_body, set()), globals_)
 
     def test_a_firing_states_the_transition_it_announces_not_the_alert_row(self) -> None:
         # The platform writes neither column, so a platform-owned alert's row keeps whatever the
@@ -306,3 +352,11 @@ class TestInsightChartImage(SimpleTestCase):
             image = insight_chart_image(team_id=2, transition=transition)
 
         assert image == (MessageImage(url=CHART_URL, alt_text="Insight chart") if shown else None)
+
+
+def _render(node: Any, globals_: dict[str, Any]) -> Any:
+    if isinstance(node, list) and node and node[0] in ("_H", "_h"):
+        return execute_bytecode(node, globals=globals_).result
+    if isinstance(node, dict):
+        return {key: _render(value, globals_) for key, value in node.items()}
+    return node

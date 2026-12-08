@@ -80,7 +80,7 @@ def _transport(
 
 def _legacy_body(
     team: Team, source: SourceKind, public_id: UUID, destination: StoredAlertDestination
-) -> Callable[[AlertMessage], dict[str, Any]] | None:
+) -> Callable[[AlertMessage], dict[str, Any] | None] | None:
     """The body a firing would send this webhook, so the test shows its receiver the same shape."""
     body = legacy_webhook.body_for(source)
     if body is None:

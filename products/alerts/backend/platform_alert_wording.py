@@ -9,7 +9,7 @@ Imported from `ready()`, so it stays light: no models, no query layer.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Any, Final
 
 from posthog.utils import absolute_uri
 
@@ -74,3 +74,41 @@ def insight_url(project_id: int, insight_short_id: str) -> str:
 def insight_alert_url(project_id: int, insight_short_id: str, alert_id: str) -> str:
     """The alert's page on its insight, which the insight stack's messages link to."""
     return absolute_uri(f"/project/{project_id}/insights/{insight_short_id}/alerts?alert_id={alert_id}")
+
+
+def legacy_insight_webhook_body(
+    *,
+    project_id: int,
+    alert_id: str,
+    alert_name: str,
+    consecutive_failures: int,
+    transition: AnnouncedTransition,
+) -> dict[str, Any] | None:
+    """The body the stock insight alert webhook HogFunction sent, field for field.
+
+    That function heard only `$insight_alert_firing`, so any other transition gets the platform's body.
+    """
+    if not announces_firing(transition):
+        return None
+    insight_name, insight_short_id = _insight_named_by(project_id, transition)
+    return {
+        "alert_name": alert_name,
+        "insight_name": insight_name,
+        # Joined with newlines, as the `$insight_alert_firing` event carries them.
+        "breaches": "\n".join(_firing_breaches(project_id, transition)),
+        "insight_url": insight_url(project_id, insight_short_id),
+        "alert_url": insight_alert_url(project_id, insight_short_id, alert_id),
+    }
+
+
+def _insight_named_by(project_id: int, transition: AnnouncedTransition) -> tuple[str | None, str]:
+    detail = transition.source_detail
+    if detail.get("insight_short_id"):
+        return detail.get("insight_name"), detail["insight_short_id"]
+    # A delivery test records no check, so its insight is read from the alert.
+    from products.alerts.backend.platform_alert_legacy_events import (  # noqa: PLC0415 - keeps models off the startup path
+        configured_insight,
+    )
+
+    insight = configured_insight(project_id, transition.configuration_id)
+    return (insight.name, insight.short_id) if insight is not None else (None, "")

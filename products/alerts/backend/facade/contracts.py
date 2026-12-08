@@ -131,6 +131,9 @@ class DestinationEligibility:
     # The md5 of the function's code, so the same code can be recognized across functions and teams.
     code_hash: str
     event_ids: frozenset[str]
+    # A webhook on the template's own default body, which posts the whole event. No source's
+    # native legacy body reproduces it.
+    sends_event_webhook_body: bool = False
 
 
 @frozen

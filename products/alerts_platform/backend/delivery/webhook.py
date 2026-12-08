@@ -7,7 +7,7 @@ transition is one message.
 
 import hashlib
 from collections.abc import Callable
-from typing import Any, ClassVar, Final
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -100,9 +100,8 @@ class WebhookTransport(WebhookUrlTransport):
     provider = PROVIDER
     display_name = "webhook"
     owner_host = True
-    headers: ClassVar[dict[str, str]] = {"X-PostHog-Webhook-Version": WEBHOOK_VERSION}
 
-    def __init__(self, legacy_body: Callable[[AlertMessage], dict[str, Any]] | None = None) -> None:
+    def __init__(self, legacy_body: Callable[[AlertMessage], dict[str, Any] | None] | None = None) -> None:
         self._legacy_body = legacy_body
 
     def channel_target(self, target: AlertDestinationData) -> str:
@@ -113,8 +112,13 @@ class WebhookTransport(WebhookUrlTransport):
         # own delivery record. A destination without headers keeps the key it always had.
         return credential_digest(target.get("webhook_url", "") + "\n" + repr(sorted(headers.items())))
 
-    def headers_for(self, target: AlertDestinationData) -> dict[str, str]:
-        version = LEGACY_WEBHOOK_VERSION if self._legacy_body is not None else WEBHOOK_VERSION
+    def request_for(self, target: AlertDestinationData, message: AlertMessage) -> tuple[dict[str, Any], dict[str, str]]:
+        legacy = self._legacy(message)
+        if legacy is None:
+            return alertmanager_body(message), self._headers(target, WEBHOOK_VERSION)
+        return legacy, self._headers(target, LEGACY_WEBHOOK_VERSION)
+
+    def _headers(self, target: AlertDestinationData, version: str) -> dict[str, str]:
         # The version header comes last, so a stored header cannot change which body a receiver expects.
         return {**target.get("webhook_headers", {}), "X-PostHog-Webhook-Version": version}
 
@@ -129,6 +133,8 @@ class WebhookTransport(WebhookUrlTransport):
             raise DeliveryError("This webhook destination's URL must use https.")
 
     def body_for(self, message: AlertMessage) -> dict[str, Any]:
-        if self._legacy_body is not None:
-            return self._legacy_body(message)
-        return alertmanager_body(message)
+        legacy = self._legacy(message)
+        return alertmanager_body(message) if legacy is None else legacy
+
+    def _legacy(self, message: AlertMessage) -> dict[str, Any] | None:
+        return self._legacy_body(message) if self._legacy_body is not None else None
