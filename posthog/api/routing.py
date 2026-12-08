@@ -621,7 +621,8 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             return queryset
 
         # NOTE: Half implemented - for admins, they may want to include listing of results that are not accessible (like private resources)
-        include_all_if_admin = self.request.GET.get("admin_include_all") == "true"
+        # Custom collection actions ignore the parameter, so it cannot widen what they return.
+        include_all_if_admin = self.action == "list" and self.request.GET.get("admin_include_all") == "true"
 
         # Projects, dashboards, feature flags: org admins have implicit access; list must match retrieve (see issue #44364).
         if self.scope_object in ("project", "dashboard", "feature_flag"):
