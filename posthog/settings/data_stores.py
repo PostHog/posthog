@@ -830,7 +830,10 @@ def with_plain_data_serializer(config: dict[str, Any]) -> dict[str, Any]:
 
 
 # Same Redis and key prefix as default, for reads that anonymous requests make at keys the caller can compute.
-CACHES["plain_data"] = with_plain_data_serializer(CACHES["default"])
+CACHES["plain_data"] = {
+    **with_plain_data_serializer(CACHES["default"]),
+    "BACKEND": "posthog.caching.plain_data_redis_cache.PlainDataRedisCache",
+}
 
 WAREHOUSE_SOURCE_CATALOG_CACHE_CONFIG = {
     **CACHES["default"],
