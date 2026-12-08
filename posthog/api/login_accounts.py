@@ -6,13 +6,14 @@ from django.http import HttpRequest
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from loginas.utils import is_impersonated_session
 from rest_framework import permissions, serializers, status, viewsets
-from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.documentation import PostHogAutoSchema
+from posthog.auth import SessionAuthentication
+from posthog.dataclasses import frozen
 from posthog.ip_restrictions import get_ip_restriction_denial, get_restriction_client_ip
 from posthog.models import User
 from posthog.models.activity_logging.signal_handlers import log_account_switch_activity
@@ -125,6 +126,13 @@ def _account_count(active_user: User | None, parked: ParkedAccounts) -> int:
     return len(parked.usable) + (1 if active_user is not None else 0)
 
 
+@frozen
+class _BrowserAccounts:
+    active_user: User | None
+    account_set: AccountSet
+    parked: ParkedAccounts
+
+
 # `x-internal` keeps this browser-only API out of the public docs, but in the codegen build that gives
 # the login page its generated client.
 @extend_schema(tags=["login"], extensions={"x-product": "core", "x-internal": True})
@@ -136,7 +144,7 @@ class LoginAccountsViewSet(viewsets.ViewSet):
     throttle_classes = [LoginAccountsThrottle]
     schema = _AccountListSchema()
 
-    def _load(self, request: Request) -> tuple[User | None, AccountSet, ParkedAccounts]:
+    def _load(self, request: Request) -> _BrowserAccounts:
         http_request: HttpRequest = request._request
         active_user = _session_user(request)
         account_set = read_account_set(http_request)
@@ -146,24 +154,24 @@ class LoginAccountsViewSet(viewsets.ViewSet):
             account_set = store_account_set(
                 AccountSet(key=account_set.key, session_keys=parked.usable_keys, user_ids=account_set.user_ids)
             )
-        return active_user, account_set, parked
+        return _BrowserAccounts(active_user=active_user, account_set=account_set, parked=parked)
 
     @extend_schema(responses={200: SignedInAccountsSerializer})
     def list(self, request: Request) -> Response:
-        active_user, account_set, parked = self._load(request)
-        unlocked = account_set_unlocked(request._request, account_set, active_user)
+        loaded = self._load(request)
+        unlocked = account_set_unlocked(request._request, loaded.account_set, loaded.active_user)
 
         accounts: list[dict[str, Any]] = []
         active_key = request.session.session_key
-        if active_user is not None and active_key is not None:
+        if loaded.active_user is not None and active_key is not None:
             accounts.append(
-                _serialize_account(active_user, session_key=active_key, is_current=True, requires_sign_in=False)
+                _serialize_account(loaded.active_user, session_key=active_key, is_current=True, requires_sign_in=False)
             )
         accounts.extend(
             _serialize_account(
                 account.user, session_key=account.session_key, is_current=False, requires_sign_in=not unlocked
             )
-            for account in parked.usable
+            for account in loaded.parked.usable
             if _ip_denial(request, account.user) is None
         )
 
@@ -171,7 +179,7 @@ class LoginAccountsViewSet(viewsets.ViewSet):
             SignedInAccountsSerializer({"accounts": accounts, "max_accounts": MAX_SIGNED_IN_ACCOUNTS}).data
         )
         if accounts_cookie_name() in request.COOKIES:
-            write_accounts_cookie(response, account_set)
+            write_accounts_cookie(response, loaded.account_set)
         return response
 
     @extend_schema(
@@ -200,14 +208,14 @@ class LoginAccountsViewSet(viewsets.ViewSet):
         ):
             raise PermissionDenied("Adding another account is not available.")
 
-        _, account_set, parked = self._load(request)
-        if _account_count(active_user, parked) >= MAX_SIGNED_IN_ACCOUNTS:
+        loaded = self._load(request)
+        if _account_count(active_user, loaded.parked) >= MAX_SIGNED_IN_ACCOUNTS:
             raise ValidationError(
                 f"You can sign in to at most {MAX_SIGNED_IN_ACCOUNTS} accounts on one browser.",
                 code="account_limit",
             )
 
-        account_set = park_active_session(request._request, active_user, account_set, parked)
+        account_set = park_active_session(request._request, active_user, loaded.account_set, loaded.parked)
 
         response = Response(status=status.HTTP_204_NO_CONTENT)
         write_accounts_cookie(response, account_set)
@@ -231,19 +239,19 @@ class LoginAccountsViewSet(viewsets.ViewSet):
         serializer = SwitchAccountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        active_user, account_set, parked = self._load(request)
-        account = _find_account(parked, str(serializer.validated_data["account_id"]))
+        loaded = self._load(request)
+        account = _find_account(loaded.parked, str(serializer.validated_data["account_id"]))
         if account is None:
-            return _not_on_this_browser(account_set)
+            return _not_on_this_browser(loaded.account_set)
 
-        if not account_set_unlocked(request._request, account_set, active_user):
+        if not account_set_unlocked(request._request, loaded.account_set, loaded.active_user):
             raise PermissionDenied("Sign in to this account to use it again.", code="sign_in_required")
 
         ip_denial = _ip_denial(request, account.user)
         if ip_denial is not None:
             raise PermissionDenied(ip_denial)
 
-        account_set = activate_parked_session(request._request, account, account_set, parked)
+        account_set = activate_parked_session(request._request, account, loaded.account_set, loaded.parked)
 
         if settings.SESSION_RISK_ENABLED and evaluate_session_risk(request._request) == RiskTier.HIGH:
             request._request.session.flush()
@@ -275,13 +283,13 @@ class LoginAccountsViewSet(viewsets.ViewSet):
         serializer = RemoveAccountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        _, account_set, parked = self._load(request)
-        account = _find_account(parked, str(serializer.validated_data["account_id"]))
+        loaded = self._load(request)
+        account = _find_account(loaded.parked, str(serializer.validated_data["account_id"]))
         if account is None:
-            return _not_on_this_browser(account_set)
+            return _not_on_this_browser(loaded.account_set)
 
         end_sessions([account.session_key])
-        account_set = store_account_set(without_session(account_set, account))
+        account_set = store_account_set(without_session(loaded.account_set, account))
 
         response = Response(status=status.HTTP_204_NO_CONTENT)
         write_accounts_cookie(response, account_set)
