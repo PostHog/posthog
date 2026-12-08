@@ -163,7 +163,7 @@ export const RulesV2RuleEditor = memo(function RulesV2RuleEditor({
     const path = `filters.rules[${index}]`
     const seedError = fieldError(`${path}.seed`)
     const properties = rule.targeting.properties
-    const count = useRulesV2MatchCount(properties, groupTypeIndex)
+    const count = useRulesV2MatchCount(properties, groupTypeIndex, index > 0)
     const paused = rule.rule_type === 'experiment' && rule.paused
     const ruleError = fieldError(path)
     const menuButtonRef = useRef<HTMLButtonElement | null>(null)

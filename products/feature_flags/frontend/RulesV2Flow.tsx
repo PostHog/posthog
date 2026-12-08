@@ -246,7 +246,8 @@ export function rulesV2RolloutMissText(onRolloutMiss: 'continue' | 'return_defau
 /** The targeting count for a rule: a debounced estimate that ignores incomplete conditions. */
 export function useRulesV2MatchCount(
     properties: AnyPropertyFilter[],
-    groupTypeIndex: number | null
+    groupTypeIndex: number | null,
+    afterEarlierRules: boolean
 ): {
     countable: boolean
     affected: number | null
@@ -254,6 +255,8 @@ export function useRulesV2MatchCount(
     error: BlastRadiusError | null
     retry: () => void
     matchingActorsUrl: string
+    /** Earlier rules may serve some matches first, so the count is only an upper bound on who reaches this rule. */
+    afterEarlierRules: boolean
 } {
     const propertiesKey = useDebouncedValue(
         useMemo(() => JSON.stringify(properties), [properties]),
@@ -269,6 +272,7 @@ export function useRulesV2MatchCount(
         error: matchCountError,
         retry: loadMatchCount,
         matchingActorsUrl: matchingActorsUrl(properties, groupTypeIndex),
+        afterEarlierRules,
     }
 }
 
@@ -306,13 +310,13 @@ export function RulesV2MatchCountText({
     }
     const reached =
         rolloutPercentage === undefined ? count.affected : Math.floor((count.affected * rolloutPercentage) / 100)
-    const reachedText = `≈ ${pluralize(reached, subjects.singular, subjects.plural)}`
+    const reachedText = `${count.afterEarlierRules ? 'up to' : '≈'} ${pluralize(reached, subjects.singular, subjects.plural)}`
     if (rolloutPercentage !== undefined) {
         return <span className="tabular-nums">{reachedText}</span>
     }
     return (
         <Tooltip
-            title={`About ${humanFriendlyNumber(reached)} of ${humanFriendlyNumber(count.total ?? 0)} ${subjects.plural} match these conditions. Earlier rules may claim some of them first. Opens the matching ${subjects.plural}.`}
+            title={`About ${humanFriendlyNumber(reached)} of ${humanFriendlyNumber(count.total ?? 0)} ${subjects.plural} match these conditions.${count.afterEarlierRules ? ' Earlier rules may claim some of them first.' : ''} Opens the matching ${subjects.plural}.`}
         >
             <Link to={count.matchingActorsUrl} target="_blank" className="tabular-nums">
                 {reachedText}

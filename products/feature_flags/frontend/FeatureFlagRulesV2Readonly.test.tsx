@@ -184,6 +184,27 @@ describe('FeatureFlagRulesV2Readonly', () => {
         expect(within(defaultStep).getByText('Else')).toBeInTheDocument()
     })
 
+    it("shows a later rule's estimate as an upper bound, since earlier rules serve some users first", async () => {
+        const { container } = render(
+            <Provider>
+                <FeatureFlagRulesV2Readonly
+                    config={{
+                        ...CONFIG,
+                        rules: [
+                            CONFIG.rules[0],
+                            { id: 'rule-2', rule_type: 'targeted_release', targeting: { properties: [] }, value: true },
+                        ],
+                    }}
+                />
+            </Provider>
+        )
+
+        const [first, second] = Array.from(container.querySelectorAll('[data-attr="rules-v2-rule-readonly"]'))
+        await waitFor(() => expect(first).toHaveTextContent('≈ 200 users'))
+        await waitFor(() => expect(second).toHaveTextContent('up to 200 users'))
+        expect(second).not.toHaveTextContent('≈')
+    })
+
     it('warns about a rule that an earlier rule hides', () => {
         const { container } = render(
             <Provider>

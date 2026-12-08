@@ -126,7 +126,7 @@ function RuleCardReadonly({
     shadowedBy: number | null
 }): JSX.Element {
     const properties = rule.targeting.properties
-    const count = useRulesV2MatchCount(properties, config.aggregation_group_type_index ?? null)
+    const count = useRulesV2MatchCount(properties, config.aggregation_group_type_index ?? null, index > 0)
     const paused = rule.rule_type === 'experiment' && rule.paused
 
     return (
