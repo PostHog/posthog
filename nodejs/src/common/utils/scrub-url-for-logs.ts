@@ -197,7 +197,7 @@ const redactAssignments = (text: string): string => {
             continue
         }
         const field = FIELD_NAME.exec(text.slice(end, VALUE.lastIndex))
-        if (QUOTE_GAP.test(separator[0]) && field && isCredentialName(field[1])) {
+        if (!COOKIE_NAME.test(name) && QUOTE_GAP.test(separator[0]) && field && isCredentialName(field[1])) {
             continue
         }
         // A sentence can end right after the id, so trailing punctuation does not count against it.

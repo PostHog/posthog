@@ -327,7 +327,8 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     if end == value_start {
         return Err(name.end());
     }
-    if found.name("scheme").is_none()
+    if !matches!(decoded.as_str(), "cookie" | "set-cookie")
+        && found.name("scheme").is_none()
         && ends_in_quote_gap(separator.as_str())
         && starts_credential_field(&text[value_start..end])
     {

@@ -22,6 +22,10 @@
         ["Cookie: sid=fake-1;\n\tnext=fake-2\rHost: example.com", "Cookie: [REDACTED]\rHost: example.com"],
         ["Cookie: #theme=dark; sid=fake-session\nHost: example.com", "Cookie: [REDACTED]\nHost: example.com"],
         ["Set-Cookie: ;sid=fake-session", "Set-Cookie: [REDACTED]"],
+        [
+            "https://example.com/?cookie=\" _access_token=fake-opaque\"&page=2",
+            "https://example.com/?cookie=\" [REDACTED]\"&page=2"
+        ],
         ["'Cookie: theme=O'Brien; JSESSIONID=fake-session'", "'Cookie: [REDACTED]"],
         ["\"Cookie: sid=ZmFrZQ==\"|\"Authorization: Basic ZmFrZTpmYWtl\"", "\"Cookie: [REDACTED]"],
         ["https://user@example.com/a", "https://example.com/a"],

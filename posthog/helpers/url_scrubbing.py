@@ -113,7 +113,7 @@ def _redact_assignments(text: str) -> str:
             continue
         if (value := _CREDENTIAL_VALUE.match(text, position)) is None:
             continue
-        if _QUOTE_GAP.search(match[0]) and _starts_credential_field(value[0]):
+        if name not in _COOKIE_NAMES and _QUOTE_GAP.search(match[0]) and _starts_credential_field(value[0]):
             continue
         # A sentence can end right after the id, so trailing punctuation does not count against it.
         if name == "sessionid" and _REPLAY_SESSION_ID.fullmatch(value[0].rstrip(".:)]")) is not None:
