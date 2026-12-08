@@ -24,9 +24,10 @@ import api from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
 import { SetupTaskId, globalSetupLogic } from 'lib/components/ProductSetup'
-import { ENTITY_MATCH_TYPE } from 'lib/constants'
+import { ENTITY_MATCH_TYPE, FEATURE_FLAGS } from 'lib/constants'
 import { scrollToFormError } from 'lib/forms/scrollToFormError'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
@@ -611,7 +612,14 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
     key((props) => (props.id === 'new' || !props.id ? 'new' : props.id)),
     path(['scenes', 'cohorts', 'cohortLogicEdit']),
     connect(() => ({
-        values: [teamLogic, ['currentProjectId', 'currentTeam'], preflightLogic, ['preflight']],
+        values: [
+            teamLogic,
+            ['currentProjectId', 'currentTeam'],
+            preflightLogic,
+            ['preflight'],
+            featureFlagLogic,
+            ['featureFlags'],
+        ],
         actions: [
             teamLogic,
             ['refreshCurrentTeam'],
