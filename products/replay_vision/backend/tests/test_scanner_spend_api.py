@@ -16,7 +16,6 @@ from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.models import Organization, PersonalAPIKey, Team, User
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
@@ -44,6 +43,7 @@ from products.replay_vision.backend.tests.helpers import (
     mark_edited_and_swept,
     snapshot_for as _snapshot_for,
 )
+from products.session_replay.backend.facade.testing import produce_replay_summary
 
 RECENT_RECORDINGS_PROBE = "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings"
 
@@ -418,7 +418,7 @@ class TestScannerSpend(_VisionAPITestCase):
 
     def _spend_by_name(self, response_json: dict) -> dict[str, _MonthSpend]:
         return {
-            row["name"]: _MonthSpend(credits=row["credits_this_month"], observations=row["observations_this_month"])
+            row["name"]: _MonthSpend(credits=row["credits_this_period"], observations=row["observations_this_period"])
             for row in response_json["results"]
         }
 
@@ -452,10 +452,10 @@ class TestScannerSpend(_VisionAPITestCase):
         for i in range(3):
             self._succeeded_observation(high, f"high-{i}")
 
-        resp = self.client.get(f"{self.scanners_url}?order_by=-credits_this_month")
+        resp = self.client.get(f"{self.scanners_url}?order_by=-credits_this_period")
         self.assertEqual(resp.status_code, 200, resp.json())
         rows = resp.json()["results"]
-        displayed = [row["credits_this_month"] for row in rows]
+        displayed = [row["credits_this_period"] for row in rows]
         self.assertEqual(displayed, sorted(displayed, reverse=True))
         self.assertEqual([row["name"] for row in rows[:2]], ["high", "low"])
 

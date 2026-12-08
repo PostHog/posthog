@@ -1366,8 +1366,8 @@ impl PersonHogLeader for PersonHogLeaderService {
             }));
         }
 
-        // Filtered-only changes are answered without writing, matching the
-        // Postgres suppression; a scalar move or force promotes everything.
+        // Filtered-only changes are answered without writing; a scalar move
+        // or force promotes everything.
         if !updates.has_non_filtered_changes && !identity_changed && !last_seen_changed {
             counter!("personhog_leader_updates_total", "outcome" => "filtered_only").increment(1);
             return Ok(Response::new(UpdatePersonPropertiesResponse {

@@ -293,6 +293,41 @@ export const templateToConfiguration = (template: HogFunctionTemplateType): HogF
     }
 }
 
+// A #configuration= link can carry mappings without an inputs_schema. Without a schema, sanitizeInputs drops
+// the mapping inputs and the API refuses the save, so take a template schema that has every input key of the
+// link mapping. A schema without those keys would drop the inputs and save a mapping that sends nothing useful,
+// so a mapping with no such schema keeps the API error.
+function withTemplateMappingSchemas(
+    mappings: HogFunctionMappingType[],
+    mappingTemplates: HogFunctionMappingTemplateType[],
+    defaultMappings: HogFunctionMappingType[]
+): HogFunctionMappingType[] {
+    return mappings.map((mapping, index) => {
+        if (mapping.inputs_schema) {
+            return mapping
+        }
+        const name = mapping.name?.toLowerCase()
+        const inputKeys = Object.keys(mapping.inputs ?? {})
+        const candidates = [
+            mappingTemplates.find((mappingTemplate) => mappingTemplate.name.toLowerCase() === name),
+            defaultMappings[index],
+            ...mappingTemplates,
+        ]
+        const inputsSchema = candidates
+            .map((candidate) => candidate?.inputs_schema)
+            .find((schemas) => schemas && inputKeys.every((key) => schemas.some((schema) => schema.key === key)))
+        if (!inputsSchema) {
+            return mapping
+        }
+        const defaultInputs = Object.fromEntries(
+            inputsSchema
+                .filter((schema) => schema.default !== undefined)
+                .map((schema) => [schema.key, { value: schema.default }])
+        )
+        return { ...mapping, inputs_schema: inputsSchema, inputs: { ...defaultInputs, ...mapping.inputs } }
+    })
+}
+
 export function convertToHogFunctionInvocationGlobals(
     event: EventType,
     person: PersonType
@@ -2191,6 +2226,13 @@ export const hogFunctionConfigurationLogic = kea<hogFunctionConfigurationLogicTy
             const config: HogFunctionConfigurationType = {
                 ...baseConfig,
                 ...cache.configFromUrl,
+            }
+            if (Array.isArray(cache.configFromUrl?.mappings)) {
+                config.mappings = withTemplateMappingSchemas(
+                    cache.configFromUrl.mappings,
+                    values.template?.mapping_templates ?? [],
+                    baseConfig.mappings ?? []
+                )
             }
 
             const paramsFromUrl = cache.paramsFromUrl ?? {}

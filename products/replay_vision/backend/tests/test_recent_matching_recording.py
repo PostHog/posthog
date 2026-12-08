@@ -1,5 +1,5 @@
 import time_machine
-from posthog.test.base import APIBaseTest, ClickhouseTestMixin
+from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event
 from unittest.mock import patch
 
 from django.utils.timezone import now
@@ -11,14 +11,13 @@ from posthog.schema import RecordingsQuery
 
 from posthog.clickhouse.client import sync_execute
 from posthog.models.utils import uuid7
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
-from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
     MatchCheckIncomplete,
     has_recent_matching_recording,
 )
-from products.session_replay.backend.queries.test.listing_recordings.test_utils import create_event
+from products.session_replay.backend.facade.clickhouse import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
+from products.session_replay.backend.facade.testing import produce_replay_summary
 
 
 @time_machine.travel("2026-10-01T12:00:00Z", tick=False)
@@ -40,8 +39,9 @@ class TestHasRecentMatchingRecording(ClickhouseTestMixin, APIBaseTest):
             last_timestamp=(started + relativedelta(minutes=2)).isoformat(),
             active_milliseconds=30_000,
         )
-        create_event(
+        _create_event(
             team=self.team,
+            event="$pageview",
             distinct_id=distinct_id,
             timestamp=started,
             properties={"$session_id": session_id, "$window_id": "1", "$pathname": pathname},

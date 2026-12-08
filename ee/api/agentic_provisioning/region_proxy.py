@@ -25,7 +25,6 @@ from typing import Any, ClassVar
 from urllib.parse import urlparse, urlunparse
 
 from django.conf import settings
-from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse
 
 import requests
@@ -37,7 +36,12 @@ from posthog.models.oauth import find_oauth_access_token, find_oauth_refresh_tok
 from posthog.utils import get_instance_region
 
 from ee.api.agentic_provisioning.analytics import capture_region_proxy_event
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX
+from ee.api.agentic_provisioning.constants import (
+    AUTH_CODE_CACHE_PREFIX,
+    is_well_formed_token,
+    provisioning_cache,
+    provisioning_memo_cache,
+)
 from ee.api.agentic_provisioning.exceptions import Envelope, ProvisioningError, provisioning_error_body
 from ee.api.agentic_provisioning.throttling import RegionProxyThrottle
 
@@ -187,10 +191,15 @@ def _should_proxy_token_lookup(request: HttpRequest, current_region: str) -> boo
 
     if grant_type == "authorization_code":
         code = payload.get("code", "")
-        if not code:
+        if not is_well_formed_token(code):
             return False
-        cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        return cache.get(cache_key) is None
+        try:
+            return provisioning_cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}") is None
+        except Exception:
+            # An unreachable cache can't confirm the code is local, and a local exchange would need that same
+            # cache. Forwarding gives a code minted in the other region a working path.
+            logger.warning("provisioning.proxy.auth_code_cache_unreachable")
+            return True
 
     if grant_type == "refresh_token":
         refresh_token_value = payload.get("refresh_token", "")
@@ -208,13 +217,20 @@ def _bearer_exists_locally(token_value: str) -> bool:
     # is sufficient — rainbow tables against 2^256 random inputs are a non-issue.
     token_hash = hashlib.sha256(token_value.encode("utf-8")).hexdigest()
     cache_key = f"{BEARER_EXISTS_CACHE_PREFIX}{token_hash}"
-    cached = cache.get(cache_key)
+    try:
+        cached = provisioning_memo_cache.get(cache_key)
+    except Exception:
+        logger.warning("provisioning.proxy.bearer_memo_unreadable")
+        cached = None
     if cached is not None:
         return bool(cached)
 
     exists = find_oauth_access_token(token_value) is not None
     ttl = BEARER_EXISTS_POSITIVE_TTL if exists else BEARER_EXISTS_NEGATIVE_TTL
-    cache.set(cache_key, exists, timeout=ttl)
+    try:
+        provisioning_memo_cache.set(cache_key, exists, timeout=ttl)
+    except Exception:
+        logger.warning("provisioning.proxy.bearer_memo_unwritable")
     return exists
 
 

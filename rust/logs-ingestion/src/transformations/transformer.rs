@@ -456,7 +456,12 @@ impl LogsTransformerService {
         }
     }
 
-    fn queue_aggregates(&self, team_id: i64, aggregates: Vec<(String, FunctionAggregates)>) {
+    fn queue_aggregates(
+        &self,
+        team_id: i64,
+        aggregates: Vec<(String, FunctionAggregates)>,
+        about_internal_logs: bool,
+    ) {
         for (function_id, agg) in aggregates {
             for (count, kind, name) in [
                 (agg.succeeded, "success", "succeeded"),
@@ -475,7 +480,8 @@ impl LogsTransformerService {
                     );
                 }
             }
-            self.monitoring.queue_logs(agg.error_logs);
+            self.monitoring
+                .queue_logs(agg.error_logs, about_internal_logs);
         }
     }
 
@@ -484,6 +490,7 @@ impl LogsTransformerService {
         team_id: i64,
         records: &mut Vec<StagedRecord>,
         batch_budget: Option<Arc<TransformationBatchBudget>>,
+        about_internal_logs: bool,
     ) -> anyhow::Result<MessageTransformResult> {
         let functions = match self.functions.transformations(team_id).await {
             Ok(functions) => functions,
@@ -529,7 +536,7 @@ impl LogsTransformerService {
         };
         histogram!("logs_ingestion_transformations_vm_duration_seconds")
             .record(result.vm_ms / 1000.0);
-        self.queue_aggregates(team_id, result.aggregates.clone());
+        self.queue_aggregates(team_id, result.aggregates.clone(), about_internal_logs);
         Ok(result)
     }
 }
@@ -555,13 +562,15 @@ impl LogsTransformer for LogsTransformerService {
         }
     }
 
-    async fn transform_records(
+    async fn transform_message_records(
         &self,
         team_id: i64,
         records: &mut Vec<StagedRecord>,
         batch_budget: Option<Arc<TransformationBatchBudget>>,
+        about_internal_logs: bool,
     ) -> anyhow::Result<()> {
-        self.transform(team_id, records, batch_budget).await?;
+        self.transform(team_id, records, batch_budget, about_internal_logs)
+            .await?;
         Ok(())
     }
 

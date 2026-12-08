@@ -16,6 +16,9 @@ USERS_ENDPOINT = "users"
 PROMPTS_ENDPOINT = "prompts"
 PROPERTIES_ENDPOINT = "properties"
 EVAL_SCORES_ENDPOINT = "eval_scores"
+USER_METRICS_ENDPOINT = "user_metrics"
+MODEL_REGISTRY_MODELS_ENDPOINT = "model_registry_models"
+DASHBOARD_SCORES_ENDPOINT = "dashboard_scores"
 
 # /v1/request/query-clickhouse is Helicone's bulk-export endpoint; their export CLI pages it with
 # limit/offset up to 10k rows per request. Rows can embed full request/response bodies, so we keep
@@ -23,6 +26,12 @@ EVAL_SCORES_ENDPOINT = "eval_scores"
 REQUESTS_PAGE_SIZE = 1000
 SESSIONS_PAGE_SIZE = 1000
 PROMPTS_PAGE_SIZE = 100
+# The API rejects a limit above 1000.
+USER_METRICS_PAGE_SIZE = 1000
+
+# The dashboard scores endpoint gap-fills every day between start and end with an empty row, so a
+# full-history read starts at Helicone's launch year instead of the epoch.
+DASHBOARD_SCORES_START = "2023-01-01T00:00:00.000Z"
 
 # Bound the first incremental sync of the request log to a recent window so an initial backfill of
 # a high-volume org doesn't attempt to page through years of history. Subsequent incremental syncs
@@ -91,6 +100,26 @@ HELICONE_ENDPOINTS: dict[str, HeliconeEndpointConfig] = {
         name=EVAL_SCORES_ENDPOINT,
         path="/v1/evals/scores",
         primary_keys=["score"],
+    ),
+    # All-time per-user rollups (first/last active, active days, averages) that the users table
+    # doesn't carry. Aggregates change in place, so full refresh only.
+    USER_METRICS_ENDPOINT: HeliconeEndpointConfig(
+        name=USER_METRICS_ENDPOINT,
+        path="/v1/user/metrics/query",
+        primary_keys=["user_id"],
+    ),
+    # Public catalog of the models the Helicone AI gateway supports, with per-provider pricing.
+    MODEL_REGISTRY_MODELS_ENDPOINT: HeliconeEndpointConfig(
+        name=MODEL_REGISTRY_MODELS_ENDPOINT,
+        path="/v1/public/model-registry/models",
+        primary_keys=["id"],
+    ),
+    # Daily average of each score key. Scores can attach to old requests long after they were
+    # logged, which rewrites old buckets, so this is full refresh rather than incremental.
+    DASHBOARD_SCORES_ENDPOINT: HeliconeEndpointConfig(
+        name=DASHBOARD_SCORES_ENDPOINT,
+        path="/v1/dashboard/scores/query",
+        primary_keys=["score_key", "created_at_trunc"],
     ),
 }
 

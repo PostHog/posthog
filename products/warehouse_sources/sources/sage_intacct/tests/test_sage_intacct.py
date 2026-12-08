@@ -40,6 +40,8 @@ def record(key: str) -> ScriptedResponse:
         ("Locations", "company-config/location"),
         ("Departments", "company-config/department"),
         ("GLBudgets", "general-ledger/budget"),
+        ("Employees", "company-config/employee"),
+        ("Projects", "projects/project"),
     ],
 )
 def test_query_pages_hydrate_records_and_commit_checkpoint(schema: str, object_name: str) -> None:
@@ -66,6 +68,54 @@ def test_query_pages_hydrate_records_and_commit_checkpoint(schema: str, object_n
         "username": ["user@example"],
     }
     assert all(request.headers["authorization"] == "Bearer example-access-token" for request in result.requests[1:])
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (
+            {
+                "key": "32",
+                "name": "Example Person",
+                "SSN": "000000000",
+                "birthDate": "1990-01-01",
+                "gender": "example",
+                "ach": {"enabled": True, "accountNumber": "0000"},
+                "bankFileSetup": [{"bankAccountNumber": "0000"}],
+                "employeeRates": [{"annualSalary": "1"}],
+                "form1099": {"type": "example"},
+                "primaryContact": {"id": "c1", "email1": "person@example.com", "mailingAddress": {"city": "Town"}},
+                "department": {"id": "D1"},
+            },
+            {
+                "key": "32",
+                "name": "Example Person",
+                "primaryContact": {"id": "c1", "email1": "person@example.com"},
+                "department": {"id": "D1"},
+            },
+        ),
+        (
+            {"key": "32", "SSN": None, "primaryContact": None},
+            {"key": "32", "primaryContact": None},
+        ),
+        ({"key": "32"}, {"key": "32"}),
+    ],
+)
+def test_employee_rows_leave_out_personal_and_payroll_fields(detail: dict[str, Any], expected: dict[str, Any]) -> None:
+    result = SourceDriver(SageIntacctSource(), config()).run(
+        "Employees", [token(), page(["32"], None), ScriptedResponse(json={"ia::result": detail})]
+    )
+    assert result.raised is None
+    assert result.rows == [expected]
+
+
+def test_other_tables_keep_fields_named_like_employee_exclusions() -> None:
+    detail = {"key": "100", "gender": "example", "primaryContact": {"mailingAddress": {"city": "Town"}}}
+    result = SourceDriver(SageIntacctSource(), config()).run(
+        "Customers", [token(), page(["100"], None), ScriptedResponse(json={"ia::result": detail})]
+    )
+    assert result.raised is None
+    assert result.rows == [detail]
 
 
 def model() -> ScriptedResponse:

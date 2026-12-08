@@ -96,19 +96,22 @@ describe('facetValuesLogic', () => {
         expect(selectedLogic.values.facetValuesLoading).toBe(false)
     })
 
-    it('a type-ahead search refetches this facet with the search term', async () => {
+    it.each<[string, (logic: ReturnType<typeof facetValuesLogic.build>) => void, Record<string, unknown>]>([
+        ['a type-ahead search', (logic) => logic.actions.setFacetSearch('kaf'), { facetSearch: 'kaf' }],
+        ['a session scope', () => filtersLogic.actions.setSessionId('session-1'), { sessionId: 'session-1' }],
+    ])('%s refetches this facet with it in the request', async (_, change, expectedQuery) => {
         const logic = mountFacet(SERVICE)
         await expectLogic(logic).toDispatchActions(['loadFacetValuesSuccess'])
         mockBreakdown.mockClear()
 
-        logic.actions.setFacetSearch('kaf')
+        change(logic)
         await expectLogic(logic).toDispatchActions(['loadFacetValuesSuccess'])
 
         expect(mockBreakdown).toHaveBeenCalledTimes(1)
         expect(mockBreakdown).toHaveBeenCalledWith(
             expect.any(String),
             expect.objectContaining({
-                query: expect.objectContaining({ breakdownKey: 'service_name', facetSearch: 'kaf' }),
+                query: expect.objectContaining({ breakdownKey: 'service_name', ...expectedQuery }),
             })
         )
     })
