@@ -202,7 +202,7 @@ describe('payload conversion helpers', () => {
                 payloads: {},
             },
         } as unknown as FeatureFlagType)
-        const [email, country] = loaded.filters.groups
+        const [email, country] = loaded.filters.groups ?? []
         const edited = [country, email, { properties: [], rollout_percentage: 0, variant: null, sort_key: 'new-uuid' }]
 
         expect(conditionIdsOfGroups(edited, ['id-email', 'id-country'])).toEqual(['id-country', 'id-email', null])
