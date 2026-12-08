@@ -119,7 +119,7 @@ export const PRODUCT_PUSH_PROMPTS: Partial<Record<string, ProductPushPrompt>> = 
     },
     [ProductKey.POSTHOG_AI]: {
         title: 'No one in this project uses PostHog AI yet',
-        description: 'PostHog AI answers questions about your data and works on tasks for you.',
+        description: 'PostHog AI answers questions about your data and works on coding tasks for you.',
         action: 'Try PostHog AI',
     },
     [ProductKey.POSTHOG_SLACK]: {

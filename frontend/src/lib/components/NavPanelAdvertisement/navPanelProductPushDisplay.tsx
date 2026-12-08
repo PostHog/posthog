@@ -10,7 +10,6 @@ import * as experiment from '@posthog/brand/hoggies/png/experiment'
 import * as greek from '@posthog/brand/hoggies/png/greek'
 import * as judge from '@posthog/brand/hoggies/png/judge'
 import * as megaphone from '@posthog/brand/hoggies/png/megaphone'
-import * as neural from '@posthog/brand/hoggies/png/neural'
 import * as organized from '@posthog/brand/hoggies/png/organized'
 import * as panic from '@posthog/brand/hoggies/png/panic'
 import * as phoneCall from '@posthog/brand/hoggies/png/phone-call'
@@ -19,6 +18,7 @@ import * as reading from '@posthog/brand/hoggies/png/reading'
 import * as reporter from '@posthog/brand/hoggies/png/reporter'
 import * as robot from '@posthog/brand/hoggies/png/robot'
 import * as scientist from '@posthog/brand/hoggies/png/scientist'
+import * as swirl from '@posthog/brand/hoggies/png/swirl'
 import * as trafficController from '@posthog/brand/hoggies/png/traffic-controller'
 import * as transformer from '@posthog/brand/hoggies/png/transformer'
 import * as workflows from '@posthog/brand/hoggies/png/workflows'
@@ -48,7 +48,6 @@ const HedgehogExperiment = pngHoggie(experiment)
 const HedgehogGreek = pngHoggie(greek)
 const HedgehogJudge = pngHoggie(judge)
 const HedgehogMegaphone = pngHoggie(megaphone)
-const HedgehogNeural = pngHoggie(neural)
 const HedgehogOrganized = pngHoggie(organized)
 const HedgehogPanic = pngHoggie(panic)
 const HedgehogPhoneCall = pngHoggie(phoneCall)
@@ -57,6 +56,7 @@ const HedgehogReading = pngHoggie(reading)
 const HedgehogReporter = pngHoggie(reporter)
 const HedgehogRobot = pngHoggie(robot)
 const HedgehogScientist = pngHoggie(scientist)
+const HedgehogSwirl = pngHoggie(swirl)
 const HedgehogTrafficController = pngHoggie(trafficController)
 const HedgehogTransformer = pngHoggie(transformer)
 const HedgehogWorkflows = pngHoggie(workflows)
@@ -225,9 +225,9 @@ export const PRODUCT_PUSH_DISPLAY: Partial<Record<ProductKey, ProductPushDisplay
         hoggieOffset: { x: 58, y: 18 },
     },
     [ProductKey.POSTHOG_AI]: {
-        Hoggie: HedgehogNeural,
+        Hoggie: HedgehogSwirl,
         accentColor: 'var(--color-product-tasks-light)',
-        tagline: 'Ask questions about your data, or give PostHog AI a task to work on.',
+        tagline: 'Ask questions about your data, or give PostHog AI a coding task to work on.',
         label: 'PostHog AI',
         href: urls.ai(),
     },
