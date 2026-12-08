@@ -1,25 +1,8 @@
 import { DateTime } from 'luxon'
 
-import { personProfileIgnoredPropertiesCounter, personProfileUpdateOutcomeCounter } from '~/common/persons/metrics'
-import { isFilteredPersonUpdateProperty } from '~/common/persons/person-property-utils'
-import { logger } from '~/common/utils/logger'
 import { cloneObject } from '~/common/utils/utils'
 import { PluginEvent, Properties } from '~/plugin-scaffold'
 import { InternalPerson } from '~/types'
-
-export interface PropertyUpdates {
-    toSet: Properties
-    toUnset: string[]
-    hasChanges: boolean
-    shouldForceUpdate: boolean // True for PERSON_EVENTS ($identify, $set, etc.) to bypass batch-level filtering
-    /**
-     * Whether any surviving change is one the ignored-property rules
-     * count as update-worthy: a new key, an unset, a non-filtered value
-     * change, or anything at all under force or update-all. False with
-     * hasChanges true is the filtered-only shape a store may suppress.
-     */
-    hasNonFilteredChanges: boolean
-}
 
 /**
  * What one event asks of a person, extracted without consulting person
@@ -37,7 +20,7 @@ export interface EventOps {
     unset: string[]
     /** The event kind never writes person properties ($exception, $$heatmap). */
     denied: boolean
-    /** PERSON_EVENTS or updateAllProperties — bypasses batch-level filtering. */
+    /** PERSON_EVENTS or updateAllProperties: the leader writes even a change it would filter out on its own. */
     shouldForceUpdate: boolean
     /** The event asserts identity; OR-merged, never reverts. Set by the caller from event-kind context. */
     isIdentified?: boolean
@@ -60,7 +43,6 @@ const PERSON_EVENTS = new Set(['$identify', '$create_alias', '$merge_dangerously
  */
 export function extractEventOps(event: PluginEvent, updateAllProperties: boolean = false): EventOps {
     if (NO_PERSON_UPDATE_EVENTS.has(event.event)) {
-        personProfileUpdateOutcomeCounter.labels({ outcome: 'unsupported' }).inc()
         return {
             set: {},
             setOnce: {},
@@ -94,115 +76,37 @@ export function extractEventOps(event: PluginEvent, updateAllProperties: boolean
 }
 
 /**
- * The scalar half of an op against current person state: identity ORs
- * (never reverts) and last-seen max-advances, the same merge the leader
- * performs. Returns only the fields that change, so callers can both
- * gate on "anything to write" and apply the delta. Deliberately
- * indifferent to `ops.denied`: the denylist gates property writes only.
+ * The person as it reads once the ops apply, as a copy: an unset drops a key
+ * the person had, a set_once fills an absent one, identity never reverts and
+ * last-seen only advances. The leader applies the same ops authoritatively,
+ * and it alone decides whether they are worth a write.
  */
-export function computeOpsScalarUpdates(ops: EventOps, person: InternalPerson): Partial<InternalPerson> {
-    const updates: Partial<InternalPerson> = {}
-    if (ops.isIdentified && !person.is_identified) {
-        updates.is_identified = true
+export function projectEventOps(ops: EventOps, person: InternalPerson): InternalPerson {
+    const projected = cloneObject(person)
+    // The denylist gates property writes only.
+    if (!ops.denied) {
+        for (const [key, value] of Object.entries(ops.setOnce)) {
+            if (person.properties[key] === undefined) {
+                projected.properties[key] = value
+            }
+        }
+        Object.assign(projected.properties, ops.set)
+        for (const key of ops.unset) {
+            if (key in person.properties) {
+                delete projected.properties[key]
+            }
+        }
+    }
+    if (ops.isIdentified) {
+        projected.is_identified = true
     }
     if (ops.lastSeenAtMs !== undefined) {
         const candidate = DateTime.fromMillis(ops.lastSeenAtMs, { zone: 'utc' })
-        if (!person.last_seen_at || candidate > person.last_seen_at) {
-            updates.last_seen_at = candidate
+        if (!projected.last_seen_at || candidate > projected.last_seen_at) {
+            projected.last_seen_at = candidate
         }
     }
-    return updates
-}
-
-/**
- * Refines extracted ops against a person-properties snapshot: set_once
- * resolves locally (only absent keys survive, as sets), sets are filtered
- * to values that differ, unsets to keys that exist, and the
- * ignored-property rules decide whether the surviving changes deserve a
- * write. The flush path never calls this; the leader refines
- * authoritatively on its side.
- */
-export function refineEventOps(
-    ops: EventOps,
-    personProperties: Properties,
-    updateAllProperties: boolean = false,
-    recordOutcomes: boolean = true
-): PropertyUpdates {
-    if (ops.denied) {
-        return { hasChanges: false, toSet: {}, toUnset: [], shouldForceUpdate: false, hasNonFilteredChanges: false }
-    }
-
-    let hasChanges = false
-    let hasNonFilteredChanges = false
-    const toSet: Properties = {}
-    const toUnset: string[] = []
-    const ignoredProperties: string[] = []
-
-    Object.entries(ops.setOnce).forEach(([key, value]) => {
-        if (typeof personProperties[key] === 'undefined') {
-            hasChanges = true
-            toSet[key] = value
-            if (shouldUpdatePersonIfOnlyChange(ops, key, updateAllProperties)) {
-                hasNonFilteredChanges = true
-            }
-        }
-    })
-
-    // First pass: detect if any property would trigger an update
-    // If so, all changed properties in this $set should be updated together
-    let anyPropertyTriggersUpdate = false
-    const changedProperties: Array<[string, unknown]> = []
-
-    Object.entries(ops.set).forEach(([key, value]) => {
-        if (personProperties[key] !== value) {
-            changedProperties.push([key, value])
-            const isNewProperty = typeof personProperties[key] === 'undefined'
-            if (isNewProperty || shouldUpdatePersonIfOnlyChange(ops, key, updateAllProperties)) {
-                anyPropertyTriggersUpdate = true
-            }
-        }
-    })
-
-    // Second pass: apply changes - if any property triggers update, all do
-    changedProperties.forEach(([key, value]) => {
-        hasChanges = true
-        if (anyPropertyTriggersUpdate) {
-            hasNonFilteredChanges = true
-        } else {
-            ignoredProperties.push(key)
-        }
-        toSet[key] = value
-    })
-
-    ops.unset.forEach((propertyKey) => {
-        if (propertyKey in personProperties) {
-            hasChanges = true
-            hasNonFilteredChanges = true
-            toUnset.push(propertyKey)
-        }
-    })
-
-    // Track person profile update outcomes at event level (skip when
-    // updateAllProperties is enabled, or when the caller is projecting
-    // rather than deciding a write — a projection re-refining the same
-    // event must not double-count the outcome).
-    if (!updateAllProperties && recordOutcomes) {
-        const hasPropertyChanges = Object.keys(toSet).length > 0 || toUnset.length > 0
-        if (hasPropertyChanges) {
-            if (hasNonFilteredChanges) {
-                personProfileUpdateOutcomeCounter.labels({ outcome: 'changed' }).inc()
-            } else {
-                personProfileUpdateOutcomeCounter.labels({ outcome: 'ignored' }).inc()
-                ignoredProperties.forEach((property) => {
-                    personProfileIgnoredPropertiesCounter.labels({ property }).inc()
-                })
-            }
-        } else {
-            personProfileUpdateOutcomeCounter.labels({ outcome: 'no_change' }).inc()
-        }
-    }
-
-    return { hasChanges, toSet, toUnset, shouldForceUpdate: ops.shouldForceUpdate, hasNonFilteredChanges }
+    return projected
 }
 
 /**
@@ -229,8 +133,7 @@ export function refineEventOps(
 export function foldOps(existing: EventOps, incoming: EventOps): EventOps | null {
     if (incoming.denied || existing.denied) {
         // The denylist gates property writes only — identity and
-        // last-seen advance regardless, matching both stores and the
-        // leader. A denied op contributes its scalars and nothing else.
+        // last-seen advance regardless, as on the leader. A denied op contributes its scalars and nothing else.
         const base = incoming.denied ? existing : incoming
         return {
             ...base,
@@ -343,51 +246,4 @@ function mergeLastSeenMs(a: number | undefined, b: number | undefined): number |
         return undefined
     }
     return Math.max(a ?? -Infinity, b ?? -Infinity)
-}
-
-/**
- * @param propertyUpdates The computed property updates to apply
- * @param person The person to apply updates to - a new person object is returned with updated properties
- * @returns [updatedPerson, wasUpdated] - new person object and boolean indicating if changes were made
- */
-export function applyEventPropertyUpdates(
-    propertyUpdates: PropertyUpdates,
-    person: InternalPerson
-): [InternalPerson, boolean] {
-    let updated = false
-
-    // Create a copy of the person with copied properties
-    const updatedPerson = cloneObject(person)
-
-    // Apply properties to set
-    Object.entries(propertyUpdates.toSet).forEach(([key, value]) => {
-        if (updatedPerson.properties[key] !== value) {
-            updated = true
-        }
-        updatedPerson.properties[key] = value
-    })
-
-    // Apply properties to unset
-    propertyUpdates.toUnset.forEach((propertyKey) => {
-        if (propertyKey in updatedPerson.properties) {
-            if (typeof propertyKey !== 'string') {
-                logger.warn('🔔', 'unset_property_key_not_string', { propertyKey, toUnset: propertyUpdates.toUnset })
-                return
-            }
-            updated = true
-            delete updatedPerson.properties[propertyKey]
-        }
-    })
-
-    return [updatedPerson, updated]
-}
-
-// Minimize useless person updates by not overriding properties if it's not a person event and we added from the event
-// They will still show up for PoE as it's not removed from the event, we just don't update the person in PG anymore
-function shouldUpdatePersonIfOnlyChange(ops: EventOps, key: string, updateAllProperties: boolean): boolean {
-    if (updateAllProperties || ops.shouldForceUpdate) {
-        // Person events and the update-all flag update everything
-        return true
-    }
-    return !isFilteredPersonUpdateProperty(key)
 }

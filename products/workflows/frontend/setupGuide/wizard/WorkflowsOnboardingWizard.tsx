@@ -127,7 +127,7 @@ export function WorkflowsOnboardingWizard(): JSX.Element {
                 {currentStep === 'opt-outs' && (
                     <>
                         <OptOutCategories />
-                        <ProviderImportModal />
+                        <ProviderImportModal setupNextStep={{ label: 'Continue setup', onClick: next }} />
                     </>
                 )}
                 {currentStep === 'sending-rules' && <WizardSendingRulesStep />}

@@ -74,7 +74,7 @@
       "filters": {
         "version": 2,
         "return_type": "boolean",
-        "default_value": null,
+        "default_value": false,
         "rules": [
           {
             "id": "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1",
@@ -158,7 +158,7 @@
       "filters": {
         "version": 2,
         "return_type": "boolean",
-        "default_value": null,
+        "default_value": false,
         "rules": [
           {
             "id": "d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4",
@@ -176,7 +176,7 @@
       "filters": {
         "version": 2,
         "return_type": "boolean",
-        "default_value": null,
+        "default_value": false,
         "rules": [
           {
             "id": "d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4",
@@ -195,7 +195,7 @@
       "filters": {
         "version": 2,
         "return_type": "boolean",
-        "default_value": null,
+        "default_value": false,
         "rules": [
           {
             "id": "e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5",

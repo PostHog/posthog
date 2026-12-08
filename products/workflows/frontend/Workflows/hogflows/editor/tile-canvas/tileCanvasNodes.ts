@@ -204,6 +204,7 @@ export function nearestInsertEdge(
     for (const { data } of edges) {
         if (
             !data?.routed ||
+            // oxlint-disable-next-line react-doctor/js-cache-property-access
             !data.edge.insertEdge ||
             (placeableEdgeKeys && !placeableEdgeKeys.has(getEdgeId(data.edge.insertEdge)))
         ) {
