@@ -12,12 +12,18 @@ import type {
 } from 'products/web_analytics/frontend/generated/api.schemas'
 
 export const ENGINE_LABELS: Record<string, string> = {
-    'claude-web-search': 'Claude',
-    'openai-web-search': 'ChatGPT',
+    'claude-web-search': 'Anthropic API',
+    'openai-web-search': 'OpenAI API',
     'exa-answer': 'Exa',
-    'gemini-google-search': 'Gemini',
+    'gemini-google-search': 'Gemini API',
     'perplexity-web-search': 'Perplexity',
-    'openai-no-search': 'ChatGPT (no search)',
+    'openai-no-search': 'OpenAI API (No Search)',
+    'gemini-no-search': 'Gemini API (No Search)',
+    'chatgpt-app': 'ChatGPT App',
+    'google-ai-mode': 'Google AI Mode',
+    'gemini-app': 'Gemini App',
+    'google-ai-overview': 'Google AI Overview',
+    'perplexity-api': 'Perplexity API',
 }
 
 export const engineLabel = (engine: string): string => ENGINE_LABELS[engine] ?? engine
@@ -30,7 +36,7 @@ export const unavailableEngineReason = (setting: { available: boolean }): string
     setting.available ? undefined : "This engine isn't set up for this project yet."
 
 /** Engines that answer from training data alone. They never cite, so their columns show mentions. */
-const NO_SEARCH_ENGINES = new Set(['openai-no-search'])
+const NO_SEARCH_ENGINES = new Set(['openai-no-search', 'gemini-no-search'])
 
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
 
@@ -42,12 +48,41 @@ export const settingsEngines = <T extends { engine: string; enabled: boolean; av
     engines: readonly T[]
 ): T[] => engines.filter((setting) => !RETIRED_ENGINES.has(setting.engine) || (setting.enabled && setting.available))
 
+const EMPTY_ANSWER_TEXT: Record<string, string> = {
+    'google-ai-overview': 'Google showed no AI Overview for this search.',
+}
+
+/** What an answer without text means. For an engine that reads a results page, an empty answer is a page without
+ *  the AI answer on it, not a broken engine. */
+export const emptyAnswerText = (engine: string): string =>
+    EMPTY_ANSWER_TEXT[engine] ?? 'The engine returned an empty answer.'
+
+export const PROMPT_PERSONAL_DATA_NOTE = "Prompts shouldn't contain personal data."
+
+/** What each engine checks, so people can tell an app's answer from the model's answer through the API. */
+export const ENGINE_DESCRIPTIONS: Record<string, string> = {
+    'claude-web-search': 'The answer from Claude through the API, with web search.',
+    'openai-web-search': 'The answer from the OpenAI model through the API, with web search.',
+    'openai-no-search':
+        'The answer from the OpenAI model through the API without web search, so compare its mention rate rather than its citations.',
+    'gemini-google-search': 'The answer from the Gemini model through the API, with Google Search.',
+    'gemini-no-search':
+        'The answer from the Gemini model through the API without web search, so compare its mention rate rather than its citations.',
+    'chatgpt-app': 'The answer a person sees in the ChatGPT app, with its web search and sources.',
+    'gemini-app': 'The answer a person sees in the Gemini app, with its web search and sources.',
+    'google-ai-overview': 'The AI summary shown at the top of a normal Google search.',
+    'google-ai-mode': "Google's separate AI search tab, where people ask questions in a conversation.",
+    'perplexity-api': 'Answer from the Perplexity API Sonar model.',
+}
+
 // Matched on the id's prefix, so a new engine from the same assistant (a no-search variant, say) gets
 // its mark and color without an entry here.
 const ENGINE_BRANDS: { prefix: string; mark: BrandMarkName; lab?: AiLab }[] = [
     { prefix: 'claude', mark: 'Claude', lab: 'Anthropic' },
     { prefix: 'openai', mark: 'OpenAI', lab: 'OpenAI' },
+    { prefix: 'chatgpt', mark: 'OpenAI', lab: 'OpenAI' },
     { prefix: 'gemini', mark: 'Gemini', lab: 'Google' },
+    { prefix: 'google', mark: 'Google', lab: 'Google' },
     { prefix: 'perplexity', mark: 'Perplexity' },
 ]
 
@@ -56,14 +91,23 @@ const engineBrand = (engine: string): (typeof ENGINE_BRANDS)[number] | undefined
 
 export const engineMark = (engine: string): BrandMarkName => engineBrand(engine)?.mark ?? 'Unbranded model'
 
-/** The engine's lab color, a shade darker for engines that answer without searching the web. Undefined for
- *  engines without a lab, so charts fall back to the theme palette. */
+// A lab can have several engines on one chart, such as OpenAI's API and the ChatGPT app, so each gets its own shade.
+// The rest take the lab's middle shade, a shade darker when they answer without searching the web.
+const ENGINE_SHADES: Record<string, number> = {
+    'chatgpt-app': MAIN_LAB_SHADE + 1,
+    'gemini-app': MAIN_LAB_SHADE + 1,
+    'google-ai-mode': MAIN_LAB_SHADE + 2,
+    'google-ai-overview': MAIN_LAB_SHADE - 2,
+}
+
+/** The engine's lab color, one shade per engine of the lab. Undefined for engines without a lab, so charts fall
+ *  back to the theme palette. */
 export const engineColor = (engine: string): string | undefined => {
     const lab = engineBrand(engine)?.lab
     if (!lab) {
         return undefined
     }
-    return AI_LAB_SHADES[lab][isNoSearchEngine(engine) ? MAIN_LAB_SHADE - 1 : MAIN_LAB_SHADE]
+    return AI_LAB_SHADES[lab][ENGINE_SHADES[engine] ?? (isNoSearchEngine(engine) ? MAIN_LAB_SHADE - 1 : MAIN_LAB_SHADE)]
 }
 
 export interface PromptSearches {

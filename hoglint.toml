@@ -236,6 +236,14 @@ module    = "products/{product}/backend/facade/today_highlights.py"
 attribute = "HIGHLIGHT_SOURCES"
 lifecycle = "on-demand"
 
+# The dashboards run_widgets action reads each product's rate limits on its own widget types when it
+# first runs a widget.
+[registries.widget_rate_limits]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/widget_rate_limits.py"
+attribute = "WIDGET_RATE_LIMITS"
+lifecycle = "on-demand"
+
 [registries.data_catalog_digest]
 loader    = "posthog.products.load_product_modules"
 module    = "products/{product}/backend/facade/data_catalog_digest.py"

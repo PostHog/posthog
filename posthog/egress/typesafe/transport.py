@@ -12,10 +12,12 @@ import requests
 
 from posthog.cloud_utils import is_cloud
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
 from posthog.egress.typesafe.limiter import ACCOUNT_SCOPE_ID, consume_typesafe_sync
 from posthog.egress.typesafe.observability import typesafe_egress
 from posthog.llm.system_one import SystemOneNotConfigured
+
+_API_URL = "https://api.typesafe.ai"
 
 
 class TypeSafeEgressBudgetExhausted(EgressBudgetExhausted):
@@ -58,7 +60,7 @@ def typesafe_allowed() -> bool:
 
 def typesafe_request(
     method: str,
-    url: str,
+    path: str,
     *,
     api_key: str,
     source: str,
@@ -77,7 +79,8 @@ def typesafe_request(
         raise ValueError("TypeSafe calls must be sheddable, so use NORMAL or BATCH")
     return _typesafe_client.request(
         method,
-        url,
+        api_url(_API_URL, path),
+        allow_redirects=False,
         source=source,
         headers={"Authorization": f"Bearer {api_key}"},
         scope=ACCOUNT_SCOPE_ID,
