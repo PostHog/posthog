@@ -959,11 +959,11 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             executor = get_executor(instance.team_id)
             try:
                 if isinstance(source, (PostgresSource, MySQLSource)):
-                    credentials_valid, credentials_error = executor.validate_credentials_for_access_method(
+                    credentials_valid, credentials_error = executor.validate(
                         source_type_model,
                         cast(Any, source_config),
                         instance.team_id,
-                        instance.access_method,
+                        access_method=instance.access_method,
                         api_version=effective_api_version,
                     )
                 elif isinstance(source, CustomSource):
@@ -971,7 +971,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                     # with the integration bound to it — not another source's, whose token the probe would
                     # otherwise mint and send to the submitted manifest host. owner_user_id additionally gates
                     # an as-yet-unbound integration to its creator.
-                    credentials_valid, credentials_error = executor.validate_credentials(
+                    credentials_valid, credentials_error = executor.validate(
                         source_type_model,
                         source_config,
                         instance.team_id,
@@ -980,7 +980,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                         api_version=effective_api_version,
                     )
                 else:
-                    credentials_valid, credentials_error = executor.validate_credentials(
+                    credentials_valid, credentials_error = executor.validate(
                         source_type_model, source_config, instance.team_id, api_version=effective_api_version
                     )
             except Exception as e:
@@ -1001,7 +1001,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                     raise ValidationError(credentials_error)
                 connection_warning = helpers.UNVERIFIED_CONNECTION_WARNING.format(error=credentials_error)
             if instance.is_direct_query:
-                discovered_schemas = executor.get_schemas(
+                discovered_schemas = executor.discover_schemas(
                     source_type_model, source_config, instance.team_id, api_version=effective_api_version
                 )
                 validated_data["connection_metadata"] = helpers.get_direct_connection_metadata(
@@ -1731,7 +1731,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # Schema discovery and the payload checks run before the insert, so a failure leaves no source and
         # no credentials row. Discovery opens its own connection, so it must not run in a transaction.
         try:
-            source_schemas = executor.get_schemas(
+            source_schemas = executor.discover_schemas(
                 source_type_model, source_config, self.team_id, api_version=source.resolve_api_version(api_version)
             )
         except NotImplementedError:
@@ -2745,7 +2745,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     payload.pop(key, None)
 
         try:
-            source_schemas = executor.get_schemas(source_type_model, source_config, self.team_id)
+            source_schemas = executor.discover_schemas(source_type_model, source_config, self.team_id)
         except NotImplementedError:
             # Source doesn't implement schema discovery (e.g. an unreleased source) so it can't be
             # set up via this one-shot flow — a caller mistake, not a server error worth capturing.
@@ -3002,23 +3002,21 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
 
         try:
             if isinstance(source, (PostgresSource, MySQLSource)):
-                credentials_valid, credentials_error = executor.validate_credentials_for_access_method(
+                credentials_valid, credentials_error = executor.validate(
                     source_type_model,
                     cast(Any, source_config),
                     self.team_id,
-                    access_method,
+                    access_method=access_method,
                     require_ssl=new_source_requires_ssl(source_config),
                 )
             elif isinstance(source, CustomSource):
                 # Create-time validation for an integration-backed manifest may only use an unbound integration
                 # owned by the requester, so the probe can't send another source's token to the submitted host.
-                credentials_valid, credentials_error = executor.validate_credentials(
+                credentials_valid, credentials_error = executor.validate(
                     source_type_model, source_config, self.team_id, owner_user_id=self.request.user.id
                 )
             else:
-                credentials_valid, credentials_error = executor.validate_credentials(
-                    source_type_model, source_config, self.team_id
-                )
+                credentials_valid, credentials_error = executor.validate(source_type_model, source_config, self.team_id)
         except Exception as e:
             credentials_valid, credentials_error = helpers._credentials_validation_failed(source, self.team_id, e)
         if not credentials_valid:
