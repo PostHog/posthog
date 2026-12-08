@@ -422,6 +422,59 @@ def _managed_alert_markers(filters: Optional[dict]) -> Optional[_AlertMarkers]:
     return events, alert_ids
 
 
+def _input_value(inputs: dict, key: str) -> Any:
+    item = inputs.get(key)
+    return item.get("value") if isinstance(item, dict) else None
+
+
+def _is_templated(inputs: dict, key: str) -> bool:
+    return "{" in json.dumps(_input_value(inputs, key))
+
+
+def _reads_other_inputs(inputs: dict, key: str) -> bool:
+    return "inputs" in json.dumps(_input_value(inputs, key))
+
+
+def _alert_address_input_keys(hog: str, instance: HogFunction, inputs: dict) -> Optional[set[str]]:
+    """The inputs that decide where an alert destination's code sends, or None when any input could."""
+    template = instance.template
+    # The tracer misses paths that edited code can take, such as a dict changed through a second name, so it
+    # only decides for code the template wrote.
+    if template is None or hog.strip() != (template.code or "").strip():
+        return None
+    url_keys = fetch_url_input_keys(hog)
+    if url_keys is None:
+        return None
+    # A templated URL input can read any other input.
+    if any(_is_templated(inputs, key) for key in url_keys):
+        return None
+    return set(url_keys)
+
+
+def _refuse_saved_secrets_to_sample_address(configuration: dict, instance: Optional[HogFunction]) -> None:
+    """A test renders its inputs from caller-supplied sample data, so an address input templated on that data
+    could send an alert destination's saved secrets anywhere."""
+    if not isinstance(instance, HogFunction) or _managed_alert_markers(instance.filters) is None:
+        return
+    inputs = configuration.get("inputs") or {}
+    stored = instance.encrypted_inputs or {}
+    carried = sorted(
+        key
+        for key, item in stored.items()
+        if isinstance(item, dict) and key in inputs and _input_value(inputs, key) == item.get("value")
+    )
+    if not carried:
+        return
+    url_keys = _alert_address_input_keys(configuration.get("hog") or "", instance, inputs)
+    if any(_is_templated(inputs, key) for key in (inputs.keys() if url_keys is None else url_keys)):
+        raise exceptions.ValidationError(
+            {
+                "inputs": f"Enter {', '.join(carried)} again or clear it. A real test can't send a saved secret "
+                "when sample data decides where this alert destination sends."
+            }
+        )
+
+
 class HogFunctionSerializer(HogFunctionMinimalSerializer):
     template = HogFunctionTemplateSerializer(read_only=True)
     base_updated_at = serializers.DateTimeField(
@@ -734,25 +787,21 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         if len(hog.encode("utf-8")) > MAX_HOG_CODE_SIZE_BYTES:
             return
         inputs = attrs.get("inputs") or {}
-        template = instance.template
-        # The tracer misses paths that edited code can take, such as a dict changed through a second name, so it
-        # only decides for code the template wrote. In any other code, every changed input could move the address.
-        is_template_code = template is not None and hog.strip() == (template.code or "").strip()
-        url_keys = fetch_url_input_keys(hog) if is_template_code else None
-        # A templated URL input can read any other input, so any change could move the address.
-        if url_keys is not None and any("{" in json.dumps((inputs.get(key) or {}).get("value")) for key in url_keys):
-            url_keys = None
+        url_keys = _alert_address_input_keys(hog, instance, inputs)
         stored_values = {
             key: item.get("value")
             for key, item in {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}.items()
             if isinstance(item, dict)
         }
+        # A removed input changes the address too, such as a region the code falls back from.
         changed = {
-            key
-            for key, item in inputs.items()
-            if isinstance(item, dict) and item.get("value") != stored_values.get(key)
+            key for key in inputs.keys() | stored_values.keys() if _input_value(inputs, key) != stored_values.get(key)
         }
-        address_changed = changed if url_keys is None else changed & url_keys
+        # An input that reads other inputs can copy a saved secret into what it renders, such as a body that a
+        # mocked test then shows in its logs.
+        address_changed = {
+            key for key in changed if url_keys is None or key in url_keys or _reads_other_inputs(inputs, key)
+        }
         # New code can send to any address, whatever the inputs hold.
         code_changed = "hog" in attrs and hog.strip() != (instance.hog or "").strip()
         if not address_changed and not code_changed:
@@ -1730,6 +1779,7 @@ class HogFunctionViewSet(
             )
         test_run_row = None
         if sends_real_requests(configuration, mock_async_functions=mock_async_functions):
+            _refuse_saved_secrets_to_sample_address(configuration, hog_function)
             # The row is written before the worker call, so a test that then fails is still recorded.
             # Without `strict`, production drops a failed write and the test still sends real requests.
             test_run_row = log_activity(

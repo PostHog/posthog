@@ -779,6 +779,12 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
                 True,
             ),
             ("same url with a new body", {"body": {"value": {"text": "changed"}}}, True),
+            # A mocked test shows the rendered body in its logs
+            (
+                "same url with a body reading the saved headers",
+                {"body": {"value": {"text": "{inputs.secret_headers}"}}},
+                False,
+            ),
         ]
     )
     def test_generic_api_keeps_an_alert_webhooks_saved_headers_with_its_url(self, _name, inputs, accepted):
@@ -866,6 +872,34 @@ fetch(request.url, {'headers': inputs.secret_headers})
             self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
             self.assertEqual(response.json()["attr"], "configuration__inputs")
 
+    @parameterized.expand([("a real test", False, False), ("a mocked test", True, True)])
+    def test_generic_api_keeps_sample_data_from_choosing_where_an_alert_webhooks_saved_headers_go(
+        self, _name, mock_async_functions, accepted
+    ):
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": {"value": "https://{event.properties.host}/alerts"}},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+        )
+
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
+            mock_invocation.return_value.status_code = 200
+            mock_invocation.return_value.json.return_value = {"status": "success", "logs": []}
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/invocations/",
+                data={
+                    "globals": {"event": {"properties": {"host": "other.example.com"}}},
+                    "mock_async_functions": mock_async_functions,
+                },
+            )
+
+        if accepted:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertEqual(response.json()["attr"], "inputs")
+            mock_invocation.assert_not_called()
+
     @parameterized.expand(
         [
             ("new custom details", {}, {"custom_details": {"value": {"team": "{project.name}"}}}, True),
@@ -874,6 +908,13 @@ fetch(request.url, {'headers': inputs.secret_headers})
             (
                 "new code sending elsewhere",
                 {"hog": template_pagerduty.code.replace("events.pagerduty.com", "other.example.com")},
+                {},
+                False,
+            ),
+            # Validation drops the region input with its schema, and the code falls back to the default host
+            (
+                "region removed from the schema",
+                {"inputs_schema": [schema for schema in template_pagerduty.inputs_schema if schema["key"] != "region"]},
                 {},
                 False,
             ),
