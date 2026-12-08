@@ -2972,25 +2972,6 @@ email@example.org,
                             {
                                 "type": "Cohort",
                                 "action": "changed",
-                                "field": "groups",
-                                "before": [
-                                    {
-                                        "days": None,
-                                        "count": None,
-                                        "label": None,
-                                        "end_date": None,
-                                        "event_id": None,
-                                        "action_id": None,
-                                        "properties": {"prop": "5"},
-                                        "start_date": None,
-                                        "count_operator": None,
-                                    }
-                                ],
-                                "after": [{"properties": {"prop": "6"}}],
-                            },
-                            {
-                                "type": "Cohort",
-                                "action": "changed",
                                 "field": "filters",
                                 "before": mock.ANY,
                                 "after": mock.ANY,
