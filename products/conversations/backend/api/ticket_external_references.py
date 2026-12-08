@@ -29,11 +29,7 @@ from products.conversations.backend.models.constants import (
     ExternalPullRequestState,
     ExternalResourceType,
 )
-from products.conversations.backend.services.customer_pull_requests import (
-    clear_customer_pull_requests,
-    is_pull_request,
-    set_pull_request_sharing,
-)
+from products.conversations.backend.services.customer_pull_requests import is_pull_request, set_pull_request_sharing
 from products.conversations.backend.services.external_issue_status import external_issue_statuses
 from products.conversations.backend.services.external_issues import (
     ExternalIssueError,
@@ -56,6 +52,7 @@ _REQUIRED_SCOPES = {
     "external_issue_search": ["ticket:read", "integration:read"],
     "create_external_reference": ["ticket:write", "integration:read"],
     "external_reference_statuses": ["ticket:read", "integration:read"],
+    "update_external_reference": ["ticket:write", "integration:read"],
 }
 _THROTTLED_ACTIONS = {"external_issue_search", "create_external_reference", "external_reference_statuses"}
 
@@ -282,6 +279,16 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
             raise PermissionDenied("You do not have access to this integration.")
         return integration
 
+    def _require_integration_of(self, request: Request, reference: TicketExternalReference) -> None:
+        integrations = issue_tracker_integrations_by_reference(self.team.id, [reference])
+        integration = integrations.get(reference.integration_reference or "")
+        if integration is None:
+            raise ExternalIssueError(
+                "The integration this pull request was linked with is no longer connected, so it cannot be shared."
+            )
+        if not self._can_use_integration(request, integration):
+            raise PermissionDenied("You do not have access to this integration.")
+
     def _can_use_integration(self, request: Request, integration: IntegrationRecord) -> bool:
         # The ticket permission says nothing about the integration, and a member can be denied one.
         # Built from the record, not the model, so it works with either integrations storage backend.
@@ -415,7 +422,6 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
             return Response({"detail": str(e)}, status=drf_status.HTTP_400_BAD_REQUEST)
 
         if created:
-            clear_customer_pull_requests(ticket)
             self._report_external_reference_action(request, event, ticket, reference)
         return Response(
             TicketExternalReferenceSerializer(reference).data,
@@ -441,7 +447,6 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         reference = unlink_external_issue(ticket=ticket, reference_id=reference_id)
         if reference is None:
             return Response({"detail": "Linked issue not found."}, status=drf_status.HTTP_404_NOT_FOUND)
-        clear_customer_pull_requests(ticket)
         self._report_external_reference_action(request, "support ticket issue unlinked", ticket, reference)
         return Response(status=drf_status.HTTP_204_NO_CONTENT)
 
@@ -451,6 +456,7 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         responses={
             200: TicketExternalReferenceSerializer,
             400: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
+            403: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
             404: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
         },
     )
@@ -459,17 +465,22 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         """Share a linked pull request with the customer of the ticket, or stop sharing it.
 
         The customer sees the pull request's title and current status on their own ticket, never its link.
+        To share a pull request, the caller needs access to the integration it was linked with. To stop
+        sharing needs no such access, because that only takes data away from the customer.
         """
         ticket = self.get_object()
         serializer = TicketExternalReferenceUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         shared = serializer.validated_data["shared_with_customer"]
-        try:
-            reference = set_pull_request_sharing(ticket=ticket, reference_id=reference_id, shared=shared)
-        except ExternalIssueError as e:
-            return Response({"detail": str(e)}, status=drf_status.HTTP_400_BAD_REQUEST)
+        reference = list_ticket_external_references(ticket).filter(id=reference_id).first()
         if reference is None:
             return Response({"detail": "Linked issue not found."}, status=drf_status.HTTP_404_NOT_FOUND)
+        try:
+            if shared:
+                self._require_integration_of(request, reference)
+            set_pull_request_sharing(reference, shared=shared)
+        except ExternalIssueError as e:
+            return Response({"detail": str(e)}, status=drf_status.HTTP_400_BAD_REQUEST)
         self._report_external_reference_action(
             request, "support ticket pull request sharing changed", ticket, reference, {"shared": shared}
         )

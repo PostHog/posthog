@@ -254,14 +254,13 @@ def validate_conversations_settings(
             raise serializers.ValidationError(
                 {"slack_bot_display_name": "Must be 200 characters or fewer with no control characters."}
             )
-    for toggle_key in (
-        "slack_notify_on_join",
-        "slack_notify_on_leave",
-        "slack_nudge_enabled",
-        "share_linked_pull_request_status",
-    ):
+    for toggle_key in ("slack_notify_on_join", "slack_notify_on_leave", "slack_nudge_enabled"):
         if toggle_key in value:
             value[toggle_key] = bool(value[toggle_key])
+    # Not coerced like the toggles above: bool("false") is True, and a true value here shows tracker
+    # data to customers.
+    if not isinstance(value.get("share_linked_pull_request_status", False), bool):
+        raise serializers.ValidationError({"share_linked_pull_request_status": "Must be true or false."})
     if "slack_alert_channel_id" in value:
         alert_channel = value.get("slack_alert_channel_id")
         if alert_channel is None:

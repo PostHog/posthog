@@ -17,13 +17,17 @@ from posthog.models.integration.jira import JiraIssueStatus
 from posthog.models.integration.linear import LinearIssueState
 
 from products.conversations.backend.models import TicketExternalReference
-from products.conversations.backend.models.constants import ExternalIssueStatusCategory, ExternalPullRequestState
+from products.conversations.backend.models.constants import (
+    ExternalIssueStatusCategory,
+    ExternalPullRequestState,
+    ExternalResourceType,
+)
 
 logger = structlog.get_logger(__name__)
 
 # A change to the fields of ExternalIssueStatus must change this prefix, because entries written
 # by the old code would otherwise be read as the new shape until they expire.
-_CACHE_PREFIX = "conversations:external_issue_status:v1"
+_CACHE_PREFIX = "conversations:external_issue_status:v2"
 # Every open of a ticket reads the statuses, and each read spends tracker quota that other PostHog
 # features share. A short TTL lets a person who reopens a ticket see the same answer without a new call.
 _CACHE_TTL_SECONDS = 60
@@ -63,6 +67,8 @@ class ExternalIssueStatus:
     # The tracker's own name for the status, such as "In review".
     label: str
     pull_requests: tuple[LinkedPullRequest, ...] = ()
+    # What the tracker says the link points at. The type stored on the link comes from the person who made it.
+    resource_type: ExternalResourceType = ExternalResourceType.ISSUE
 
 
 def _pull_request_state(*, merged: bool, closed: bool, draft: bool) -> ExternalPullRequestState:
@@ -99,15 +105,15 @@ def github_issue_status(issue: GitHubIssueState) -> ExternalIssueStatus:
 
 def github_pull_request_status(pull_request: GitHubPullRequestState) -> ExternalIssueStatus:
     if pull_request.state == "merged":
-        return ExternalIssueStatus(category=ExternalIssueStatusCategory.DONE, label="Merged")
-    if pull_request.state == "closed":
-        return ExternalIssueStatus(category=ExternalIssueStatusCategory.CANCELED, label="Closed")
-    if pull_request.is_draft:
-        return ExternalIssueStatus(category=ExternalIssueStatusCategory.OPEN, label="Draft")
-    return ExternalIssueStatus(
-        category=ExternalIssueStatusCategory.IN_PROGRESS,
-        label=_GITHUB_REVIEW_LABELS.get(pull_request.review_decision or "", "Open"),
-    )
+        category, label = ExternalIssueStatusCategory.DONE, "Merged"
+    elif pull_request.state == "closed":
+        category, label = ExternalIssueStatusCategory.CANCELED, "Closed"
+    elif pull_request.is_draft:
+        category, label = ExternalIssueStatusCategory.OPEN, "Draft"
+    else:
+        category = ExternalIssueStatusCategory.IN_PROGRESS
+        label = _GITHUB_REVIEW_LABELS.get(pull_request.review_decision or "", "Open")
+    return ExternalIssueStatus(category=category, label=label, resource_type=ExternalResourceType.PULL_REQUEST)
 
 
 def gitlab_issue_status(
@@ -145,13 +151,13 @@ def jira_issue_status(status: JiraIssueStatus) -> ExternalIssueStatus:
 
 
 _StatusReader = Callable[
-    [IntegrationRecord, Sequence[TicketExternalReference]],
+    [IntegrationRecord, Sequence[TicketExternalReference], Priority],
     Iterator[tuple[TicketExternalReference, ExternalIssueStatus]],
 ]
 
 
 def _read_github(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], priority: Priority
 ) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus]]:
     issues: list[tuple[TicketExternalReference, tuple[str, int]]] = []
     for reference in references:
@@ -159,8 +165,7 @@ def _read_github(
         # The client reads repositories of the integration's own account, so it takes a bare name.
         if isinstance(repository, str) and "/" not in repository and isinstance(number, int):
             issues.append((reference, (repository, number)))
-    # A person looks at the ticket while this runs, so the read is not background work.
-    github = GitHubIntegration(integration, source="conversations", priority=Priority.NORMAL)
+    github = GitHubIntegration(integration, source="conversations", priority=priority)
     states = github.issue_and_pull_request_states([issue for _, issue in issues])
     for reference, issue in issues:
         state = states.get(issue)
@@ -171,7 +176,7 @@ def _read_github(
 
 
 def _read_gitlab(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], _priority: Priority
 ) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus]]:
     issues = [
         (reference, reference.external_context["issue_id"])
@@ -200,7 +205,7 @@ def _read_gitlab(
 
 
 def _read_linear(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], _priority: Priority
 ) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus]]:
     issues = [
         (reference, reference.external_context["id"])
@@ -214,7 +219,7 @@ def _read_linear(
 
 
 def _read_jira(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], _priority: Priority
 ) -> Iterator[tuple[TicketExternalReference, ExternalIssueStatus]]:
     jira = JiraIntegration(integration)
     for reference in references[-_MAX_JIRA_LOOKUPS:]:
@@ -239,12 +244,12 @@ def _cache_key(reference_id: str) -> str:
 
 
 def _read_from_tracker(
-    integration: IntegrationRecord, references: Sequence[TicketExternalReference]
+    integration: IntegrationRecord, references: Sequence[TicketExternalReference], priority: Priority
 ) -> dict[str, ExternalIssueStatus]:
     statuses: dict[str, ExternalIssueStatus] = {}
     try:
         # The statuses read before a failure are kept, because the reader yields them one by one.
-        for reference, status in _READERS[integration.kind](integration, references):
+        for reference, status in _READERS[integration.kind](integration, references, priority):
             statuses[str(reference.id)] = status
     except EgressBudgetExhausted:
         pass
@@ -254,13 +259,19 @@ def _read_from_tracker(
 
 
 def external_issue_statuses(
-    references: Sequence[TicketExternalReference], integrations: Mapping[str, IntegrationRecord]
+    references: Sequence[TicketExternalReference],
+    integrations: Mapping[str, IntegrationRecord],
+    *,
+    priority: Priority = Priority.NORMAL,
 ) -> dict[str, ExternalIssueStatus]:
     """The current status of each linked issue, keyed by the ID of the link.
 
     `integrations` holds the integrations the caller may read, keyed by integration reference. A link has
     no entry when its integration is not among them, when the tracker has no such issue any more, or when
     the tracker did not answer. A tracker that fails never fails the read of the other trackers.
+
+    `priority` is the lane of the GitHub budget the read runs on. The default is for a person who waits
+    on the answer. Background work passes `Priority.BATCH`, so that it is denied first when the budget is tight.
     """
     readable: list[tuple[TicketExternalReference, IntegrationRecord]] = []
     for reference in references:
@@ -279,7 +290,7 @@ def external_issue_statuses(
             missing.setdefault(integration.reference, []).append(reference)
 
     for integration_reference, group in missing.items():
-        fetched = _read_from_tracker(integrations[integration_reference], group)
+        fetched = _read_from_tracker(integrations[integration_reference], group, priority)
         if fetched:
             cache.set_many(
                 {_cache_key(reference_id): status for reference_id, status in fetched.items()},
