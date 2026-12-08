@@ -730,6 +730,9 @@ class DataWarehouseSavedQuerySerializer(
                 raise exceptions.Throttled(wait=throttle.wait())
 
     def update(self, instance: Any, validated_data: Any) -> Any:
+        if instance.origin == DataWarehouseSavedQuery.Origin.ENDPOINT:
+            raise exceptions.PermissionDenied("Endpoint views can only be changed through the endpoints API.")
+
         has_description = "description" in validated_data
         description = validated_data.pop("description", None)
 
