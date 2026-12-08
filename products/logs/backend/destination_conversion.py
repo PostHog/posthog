@@ -1,4 +1,5 @@
-"""Moves the stock destinations of a team's platform-owned logs alerts off HogFunctions.
+"""Moves the stock destinations of a team's platform-owned logs alerts off HogFunctions, whether they keep
+a logs row, lost it, or never had one.
 
 Each stock HogFunction group becomes one `AlertDestination` row that copies it, and the group's
 HogFunctions are retired in the same transaction. Delivery skips a row while any HogFunction it
@@ -7,9 +8,9 @@ alert page already wrote for the group is kept, with its id, and rewritten from 
 settings, because an edit through the HogFunction API since then changed the HogFunctions and not the
 row. A group that several rows copy has them replaced by one new row.
 
-Each alert converts in its own transaction, under its logs row's lock, which the destination routes
-and the rollback also take first, then its HogFunctions' locks. A run is safe to repeat: a retired
-group is no longer listed.
+Each alert converts in its own transaction, under the lock the destination routes take first: its logs
+row's while it has one, otherwise its platform copy's, then its HogFunctions' locks. A run is safe to
+repeat: a retired group is no longer listed.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from products.alerts_platform.backend.facade.api import (
     delete_source_destination_rows,
     legacy_events_emitted_since,
     list_source_destinations,
+    lock_source_configuration,
     record_source_destination,
     refresh_source_destination,
     runtime_by_public_id,
@@ -50,9 +52,10 @@ from products.alerts_platform.backend.facade.contracts import (
     DestinationType,
     SourceKind,
 )
-from products.alerts_platform.backend.facade.enums import DeliveryPath, PlatformAlertOwner, PlatformAlertState
+from products.alerts_platform.backend.facade.enums import DeliveryPath, PlatformAlertState
 from products.logs.backend.alert_destinations import EVENT_KIND_CONFIG, LOGS_ALERT_EVENT_IDS, EventKind, row_event_kinds
 from products.logs.backend.models import LogsAlertConfiguration
+from products.logs.backend.native_alerts import native_alert_keys, owned_copy_alert_keys
 
 _KIND_BY_EVENT_ID: dict[str, EventKind] = {spec.event_id: kind for kind, spec in EVENT_KIND_CONFIG.items()}
 
@@ -90,41 +93,39 @@ class GroupConversion:
 def convert_team(team_id: int, *, apply: bool) -> tuple[GroupConversion, ...]:
     """Converts the stock destinations of every platform-owned logs alert of one team. Without `apply`,
     each alert is decided as a real run would decide it, then its transaction is rolled back."""
-    alert_ids = (
-        LogsAlertConfiguration.objects.filter(team_id=team_id, owner=PlatformAlertOwner.PLATFORM)
-        .order_by("created_at", "id")
-        .values_list("id", flat=True)
+    keys = [(key.created_at, key.legacy_configuration_id) for key in owned_copy_alert_keys(team_id)]
+    keys += native_alert_keys(team_id)
+    return tuple(
+        conversion for _, alert_id in sorted(keys) for conversion in _convert_alert(team_id, alert_id, apply=apply)
     )
-    return tuple(conversion for alert_id in alert_ids for conversion in _convert_alert(alert_id, apply=apply))
 
 
-def _convert_alert(alert_id: UUID, *, apply: bool) -> list[GroupConversion]:
+def _convert_alert(team_id: int, alert_id: UUID, *, apply: bool) -> list[GroupConversion]:
     with transaction.atomic():
         try:
-            alert = LogsAlertConfiguration.objects.select_for_update().filter(id=alert_id).first()
-            # A rollback can hand the alert back between listing and locking it.
-            if alert is None or not alert.platform_owned:
+            if not list(LogsAlertConfiguration.objects.select_for_update().filter(id=alert_id).values_list("id")):
+                lock_source_configuration(team_id=team_id, public_id=alert_id)
+            # Only an alert the platform owns has a runtime, so a rollback between listing and locking drops it.
+            runtime = runtime_by_public_id(team_id=team_id, public_ids=[alert_id]).get(alert_id)
+            if runtime is None:
                 return []
-            lock_alert_destinations(
-                team_id=alert.team_id, alert_id=str(alert.id), allowed_event_ids=LOGS_ALERT_EVENT_IDS
-            )
-            candidates = _stock_candidates(alert)
+            lock_alert_destinations(team_id=team_id, alert_id=str(alert_id), allowed_event_ids=LOGS_ALERT_EVENT_IDS)
+            candidates = _stock_candidates(team_id, alert_id)
             if not candidates:
                 return []
-            runtime = runtime_by_public_id(team_id=alert.team_id, public_ids=[alert.id]).get(alert.id)
-            if runtime is not None and runtime.state == PlatformAlertState.FIRING:
+            if runtime.state == PlatformAlertState.FIRING:
                 return [
                     GroupConversion(
-                        alert_id=alert.id, hog_function_ids=group.hog_function_ids, outcome=GroupOutcome.FIRING
+                        alert_id=alert_id, hog_function_ids=group.hog_function_ids, outcome=GroupOutcome.FIRING
                     )
                     for group, _ in candidates
                 ]
             if legacy_events_emitted_since(
-                team_id=alert.team_id, public_id=alert.id, since=timezone.now() - LEGACY_EVENTS_QUIET_PERIOD
+                team_id=team_id, public_id=alert_id, since=timezone.now() - LEGACY_EVENTS_QUIET_PERIOD
             ):
                 return [
                     GroupConversion(
-                        alert_id=alert.id,
+                        alert_id=alert_id,
                         hog_function_ids=group.hog_function_ids,
                         outcome=GroupOutcome.RECENTLY_EMITTED,
                     )
@@ -136,14 +137,14 @@ def _convert_alert(alert_id: UUID, *, apply: bool) -> list[GroupConversion]:
             sends_legacy_body = (
                 choose_delivery_path(
                     source=SourceKind.LOGS,
-                    team_id=alert.team_id,
-                    alert_id=str(alert.id),
+                    team_id=team_id,
+                    alert_id=str(alert_id),
                     allowed_event_ids=LOGS_ALERT_EVENT_IDS,
                 )
                 == DeliveryPath.HOG_FUNCTION
             )
             return [
-                _convert_group(alert, group, facts, groups, sends_legacy_body=sends_legacy_body)
+                _convert_group(team_id, alert_id, group, facts, groups, sends_legacy_body=sends_legacy_body)
                 for group, facts in candidates
             ]
         finally:
@@ -160,34 +161,32 @@ class _GroupFacts:
     data: AlertDestinationData
 
 
-def _stock_candidates(alert: LogsAlertConfiguration) -> list[tuple[AlertDestinationGroup, _GroupFacts]]:
-    alert_id = str(alert.id)
-    groups = list_alert_destination_groups(
-        team_id=alert.team_id, alert_id=alert_id, allowed_event_ids=LOGS_ALERT_EVENT_IDS
-    )
+def _stock_candidates(team_id: int, public_id: UUID) -> list[tuple[AlertDestinationGroup, _GroupFacts]]:
+    alert_id = str(public_id)
+    groups = list_alert_destination_groups(team_id=team_id, alert_id=alert_id, allowed_event_ids=LOGS_ALERT_EVENT_IDS)
     if not groups:
         return []
     customized = customized_alert_destination_ids(
-        team_id=alert.team_id, alert_id=alert_id, allowed_event_ids=LOGS_ALERT_EVENT_IDS
+        team_id=team_id, alert_id=alert_id, allowed_event_ids=LOGS_ALERT_EVENT_IDS
     )
     event_ids_by_id = {
         eligibility.hog_function_id: eligibility.event_ids
         for eligibility in classify_alert_destinations(
-            team_id=alert.team_id, alert_id=alert_id, allowed_event_ids=LOGS_ALERT_EVENT_IDS
+            team_id=team_id, alert_id=alert_id, allowed_event_ids=LOGS_ALERT_EVENT_IDS
         )
     }
     data_by_group = {
         listed.hog_function_ids: listed.data
-        for listed in list_source_destinations(team_id=alert.team_id, public_id=alert.id, hog_function_groups=groups)
+        for listed in list_source_destinations(team_id=team_id, public_id=public_id, hog_function_groups=groups)
     }
     enabled_ids = {
         owned.hog_function_id
         for owned in list_owned_alert_destinations(
-            team_id=alert.team_id,
+            team_id=team_id,
             alert_ids=[alert_id],
             allowed_event_ids=LOGS_ALERT_EVENT_IDS,
             template_ids=configured_destination_template_ids(
-                team_id=alert.team_id, alert_id=alert_id, allowed_event_ids=LOGS_ALERT_EVENT_IDS
+                team_id=team_id, alert_id=alert_id, allowed_event_ids=LOGS_ALERT_EVENT_IDS
             ),
             enabled=True,
         )
@@ -214,7 +213,8 @@ def _stock_candidates(alert: LogsAlertConfiguration) -> list[tuple[AlertDestinat
 
 
 def _convert_group(
-    alert: LogsAlertConfiguration,
+    team_id: int,
+    alert_id: UUID,
     group: AlertDestinationGroup,
     facts: _GroupFacts,
     groups: Sequence[AlertDestinationGroup],
@@ -223,24 +223,24 @@ def _convert_group(
 ) -> GroupConversion:
     def result(outcome: GroupOutcome, detail: str = "") -> GroupConversion:
         return GroupConversion(
-            alert_id=alert.id, hog_function_ids=group.hog_function_ids, outcome=outcome, detail=detail
+            alert_id=alert_id, hog_function_ids=group.hog_function_ids, outcome=outcome, detail=detail
         )
 
     if facts.customized:
         return result(GroupOutcome.CUSTOMIZED)
     if 0 < facts.enabled_count < len(group.hog_function_ids):
         return result(GroupOutcome.PARTLY_ENABLED)
-    copied = copied_by_source_rows(team_id=alert.team_id, public_id=alert.id, hog_function_ids=group.hog_function_ids)
+    copied = copied_by_source_rows(team_id=team_id, public_id=alert_id, hog_function_ids=group.hog_function_ids)
     if copied and copied != set(group.hog_function_ids):
         return result(GroupOutcome.PARTLY_COPIED)
 
     try:
         with transaction.atomic():
-            outcome = _write_row(alert, group, facts, groups, copied, sends_legacy_body=sends_legacy_body)
+            outcome = _write_row(team_id, alert_id, group, facts, groups, copied, sends_legacy_body=sends_legacy_body)
             # A queryset update, not a save: a HogFunction saved as deleted deletes every row that copies it.
             soft_delete_alert_destinations(
-                team_id=alert.team_id,
-                alert_id=str(alert.id),
+                team_id=team_id,
+                alert_id=str(alert_id),
                 allowed_event_ids=LOGS_ALERT_EVENT_IDS,
                 hog_function_ids=list(group.hog_function_ids),
             )
@@ -252,7 +252,8 @@ def _convert_group(
 
 
 def _write_row(
-    alert: LogsAlertConfiguration,
+    team_id: int,
+    alert_id: UUID,
     group: AlertDestinationGroup,
     facts: _GroupFacts,
     groups: Sequence[AlertDestinationGroup],
@@ -265,8 +266,8 @@ def _write_row(
     keeps_legacy_webhook_body = sends_legacy_body and facts.data["type"] == DestinationType.WEBHOOK
     if copied:
         kept = refresh_source_destination(
-            team_id=alert.team_id,
-            public_id=alert.id,
+            team_id=team_id,
+            public_id=alert_id,
             data=facts.data,
             event_kinds=event_kinds,
             hog_function_ids=group.hog_function_ids,
@@ -276,12 +277,10 @@ def _write_row(
         )
         if kept is not None:
             return GroupOutcome.KEPT_ROW
-        delete_source_destination_rows(
-            team_id=alert.team_id, public_id=alert.id, destination_ids=(), hog_function_ids=copied
-        )
+        delete_source_destination_rows(team_id=team_id, public_id=alert_id, destination_ids=(), hog_function_ids=copied)
     recorded = record_source_destination(
-        team_id=alert.team_id,
-        public_id=alert.id,
+        team_id=team_id,
+        public_id=alert_id,
         data=facts.data,
         event_kinds=event_kinds,
         hog_function_ids=group.hog_function_ids,

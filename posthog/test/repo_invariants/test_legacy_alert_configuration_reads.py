@@ -44,7 +44,7 @@ READERS: dict[str, str] = {
     "products/logs/backend/platform_ownership.py": "ownership layer: create (E1)",
     "products/logs/backend/facade/platform_ownership.py": "ownership facade for the logs API's creates (E1)",
     "products/alerts/backend/platform_cutover.py": "hands a new alert to the platform (E1)",
-    "products/logs/backend/destination_conversion.py": "moves destinations off HogFunctions under the row's lock (H5)",
+    "products/logs/backend/destination_conversion.py": "moves destinations off HogFunctions under the row's lock while it exists (H5)",
     "products/alerts/backend/platform_alert_backfill.py": "builds copies from rows",
     "products/logs/backend/platform_alert_backfill.py": "builds copies from rows",
     "products/alerts/backend/management/commands/backfill_platform_insight_alert_created_at.py": "backfill from rows",

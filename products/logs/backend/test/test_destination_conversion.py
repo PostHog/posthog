@@ -23,6 +23,7 @@ from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.logs.backend.models import LogsAlertConfiguration
+from products.logs.backend.native_alerts import create_native
 from products.logs.backend.platform_ownership import NATIVE_CREATE_FLAG
 from products.logs.backend.test.hog_function_destinations import add_hog_function_destination
 
@@ -56,8 +57,10 @@ class TestConvertLogsAlertDestinations(APIBaseTest):
             format="json",
         ).json()
         hog_function_ids = self._add_hog_function_destination(alert["id"], SLACK)
-        owner = PlatformAlertOwner.PLATFORM if platform_owned else PlatformAlertOwner.SOURCE
-        LogsAlertConfiguration.objects.filter(id=alert["id"]).update(owner=owner)
+        if not platform_owned:
+            LogsAlertConfiguration.objects.filter(id=alert["id"]).update(owner=PlatformAlertOwner.SOURCE)
+            with team_scope(self.team.id):
+                platform_testing.set_owner(platform_testing.copy_of(UUID(alert["id"])).id, PlatformAlertOwner.SOURCE)
         return alert["id"], hog_function_ids
 
     def _add_hog_function_destination(self, alert_id: str, payload: dict[str, Any]) -> list[str]:
@@ -65,9 +68,11 @@ class TestConvertLogsAlertDestinations(APIBaseTest):
             team_id=self.team.id, user_id=self.user.id, alert_id=alert_id, payload=payload
         )
 
-    def _rows(self, alert_id: str) -> list[Any]:
+    def _rows(self, alert_id: str, *, created_without_a_logs_row: bool = False) -> list[Any]:
         with team_scope(self.team.id):
-            configuration_id = platform_testing.copy_of(UUID(alert_id)).id
+            configuration_id = (
+                UUID(alert_id) if created_without_a_logs_row else platform_testing.copy_of(UUID(alert_id)).id
+            )
         return list(list_alert_destinations(team_id=self.team.id, configuration_id=configuration_id))
 
     def _run(self, *args: str) -> str:
@@ -132,6 +137,34 @@ class TestConvertLogsAlertDestinations(APIBaseTest):
 
         assert "no HogFunction destinations" in again
         assert [r.id for r in self._rows(alert_id)] == [row.id]
+
+    @parameterized.expand([("created_without_a_logs_row", True), ("copy_whose_logs_row_is_gone", False)])
+    def test_an_alert_with_no_logs_row_converts_under_its_public_id(
+        self, _name: str, created_without_a_logs_row: bool
+    ) -> None:
+        if created_without_a_logs_row:
+            alert_id = str(
+                create_native(
+                    team_id=self.team.id,
+                    fields={"name": "Native", "threshold_count": 10, "filters": {"severityLevels": ["error"]}},
+                    grouping=None,
+                    labels=None,
+                    annotations=None,
+                    send_resolved=None,
+                    created_by_id=self.user.id,
+                ).id
+            )
+            hog_function_ids = self._add_hog_function_destination(alert_id, SLACK)
+        else:
+            alert_id, hog_function_ids = self._alert_with_slack()
+            LogsAlertConfiguration.objects.filter(id=alert_id).delete()
+
+        out = self._run("--apply")
+
+        assert "{'kept_row': 1}" in out, out
+        assert self._live(hog_function_ids) == 0
+        (row,) = self._rows(alert_id, created_without_a_logs_row=created_without_a_logs_row)
+        assert sorted(map(str, row.legacy_hog_function_ids)) == sorted(hog_function_ids)
 
     def test_a_webhook_on_an_alert_held_on_hog_functions_keeps_the_legacy_body_it_was_sent(self) -> None:
         HogFunctionTemplate.objects.get_or_create(
