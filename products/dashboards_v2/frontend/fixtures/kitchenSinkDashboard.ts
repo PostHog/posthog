@@ -1,5 +1,5 @@
 import { NodeKind } from '~/queries/schema/schema-general'
-import { BaseMathType } from '~/types'
+import { BaseMathType, RetentionPeriod } from '~/types'
 
 import { type Dashboard, GRID, type Tile } from '../dashboard/document/dashboardTypes'
 import type { ChartConfig } from '../panels/chart/chartSpec'
@@ -178,6 +178,19 @@ const SQL = {
     createdByType: daily('event, count() as created', "event in ('insight created', 'dashboard created')", 'day, event'),
 }
 
+const RETENTION: PanelQuery = {
+    language: 'query',
+    query: {
+        kind: NodeKind.RetentionQuery,
+        retentionFilter: {
+            period: RetentionPeriod.Week,
+            totalIntervals: 8,
+            targetEntity: { id: '$pageview', type: 'events' },
+            returningEntity: { id: '$pageview', type: 'events' },
+        },
+    },
+}
+
 const SAMPLE = {
     empty: `select toStartOfDay(timestamp) as day, count() as events from events where false group by day order by day -- sample: empty`,
     emptyTotal: 'select count() as events from events where false -- sample: empty',
@@ -266,7 +279,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 query: { kind: NodeKind.TrendsQuery, series: [{ kind: NodeKind.EventsNode, event: '$pageview' }] },
                             },
                             viz: { type: 'line' },
-                            timeOverride: { from: 'now-24h', to: 'now' },
+                            filterOverrides: { values: [{ type: 'time', config: {}, value: { from: 'now-24h', to: 'now' } }] },
                         },
                     }),
                     tile('ks-q-multi', 0, 30, 24, 16, {
@@ -310,7 +323,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 },
                             ],
                             viz: { type: 'line' },
-                            timeOverride: { from: 'now-6h', to: 'now' },
+                            filterOverrides: { values: [{ type: 'time', config: {}, value: { from: 'now-6h', to: 'now' } }] },
                         },
                     }),
                 ]),
@@ -461,6 +474,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-skeleton-sankey', 12, 30, 6, 10, chart('Sankey', SAMPLE.loading, { type: 'sankey' })),
                     tile('ts-skeleton-big-number', 18, 30, 6, 10, chart('Big number', SAMPLE.loading, { type: 'big-number' })),
                     tile('ts-skeleton-flame-graph', 0, 40, 12, 10, chart('Flame graph', SAMPLE.loading, { type: 'flame-graph' })),
+                    tile('ts-skeleton-retention', 12, 40, 12, 10, chart('Retention', SAMPLE.loading, { type: 'retention-grid' })),
                 ]),
             ],
         },
@@ -478,7 +492,7 @@ export const kitchenSinkDashboard: Dashboard = {
                 tile('wa-paths', 0, 24, 12, 10, clicks(chart('Top paths', SQL.paths, { type: 'bar-list' }), '$pathname', 'menu')),
                 tile('wa-sources', 12, 24, 12, 10, clicks(chart('Top sources', SQL.sources, { type: 'bar-list' }), '$referring_domain', 'filter-to')),
                 tile('wa-devices', 0, 34, 8, 14, clicks(chart('Device types', SQL.devices, { type: 'pie' }), '$device_type', 'menu')),
-                tile('wa-geo', 8, 34, 8, 14, chart('Countries', SQL.countries, { type: 'bar-list' })),
+                tile('wa-geo', 8, 34, 8, 14, chart('Countries', SQL.countries, { type: 'world-map' })),
                 tile('wa-hours', 16, 34, 8, 14, chart('Active days', SQL.devices, { type: 'heatmap' })),
                 section('wa-goals', 0, 48, 24, 'Goals', [
                     tile('wa-goal-funnel', 0, 0, 12, 14, chart('Visit to signup', SQL.paths, { type: 'funnel' })),
@@ -601,6 +615,9 @@ export const kitchenSinkDashboard: Dashboard = {
                 section('kind-flow', 0, 96, 24, 'Flows and trees', [
                     tile('kind-sankey', 0, 0, 12, 16, chart('Sankey', SQL.sources, { type: 'sankey' })),
                     tile('kind-flame-graph', 12, 0, 12, 16, traces('Flame graph', 'posthog-web-django', { type: 'flame-graph' })),
+                ]),
+                section('kind-cohorts', 0, 114, 24, 'Cohorts', [
+                    tile('kind-retention', 0, 0, 24, 16, chartOf('Retention', RETENTION, { type: 'retention-grid' })),
                 ]),
             ],
         },

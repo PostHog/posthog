@@ -11,11 +11,13 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     SEARCH_CONSOLE_PERFORMANCE_URL,
     SEARCH_CONSOLE_URL,
     Ad,
+    AdGroupAds,
     CampaignStats,
     ExcludedSearch,
     FlaggedAd,
     Keyword,
     KeywordTracking,
+    NetworkSpend,
     OrganicQueryStats,
     PolicyAds,
     PolicyTopic,
@@ -38,6 +40,10 @@ ALCOHOL = PolicyTopic(topic="ALCOHOL", type="LIMITED")
 GENERIC_POLICY_FIX = (
     "Edit the ad text or landing page so it follows the policy, then save. Saving sends the ad to review again."
 )
+
+
+PRIMARY_ACTION_LINKS = ("Goals", None, None)
+UTM_CHECK_LINKS = (None, "marketing analytics docs")
 
 
 def _campaign(**overrides: object) -> CampaignStats:
@@ -962,6 +968,8 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "東京 funnel tracking",
             ),
             ("keyword_with_an_accent", "tracking funnels", None, None, "fúnnel tracking"),
+            ("keyword_with_another_kana_voicing", "パス funnel tracking", "Search", None, "バス funnel tracking"),
+            ("keyword_with_another_vowel_sign", "दिन funnel tracking", "Search", None, "दान funnel tracking"),
         ]
     )
     def test_keyword_gap_takes_variants_of_converting_searches_or_queries_that_rank_on_a_landing_page(
@@ -1092,7 +1100,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 [GENERIC_POLICY_FIX],
             ),
             (
-                "only_another_campaigns_ads",
+                "ad_table_not_read",
                 None,
                 (),
                 "Some ads or asset groups are limited or disapproved by Google policy, which cuts the campaign's reach.",
@@ -1160,9 +1168,14 @@ class TestMarketingRecommendations(SimpleTestCase):
         expected_copy: list[str] | None = None,
     ) -> None:
         campaign = _campaign(status_reasons=("HAS_ADS_DISAPPROVED",))
-        policy_ads: tuple[PolicyAds, ...] = (PolicyAds(campaign_id="other", disapproved=3, limited=0),)
-        if totals:
-            policy_ads += (PolicyAds(campaign_id="c1", disapproved=totals[0], limited=totals[1]),)
+        policy_ads = (
+            None
+            if totals is None
+            else (
+                PolicyAds(campaign_id="other", disapproved=3, limited=0),
+                PolicyAds(campaign_id="c1", disapproved=totals[0], limited=totals[1]),
+            )
+        )
         flagged_ads = (
             *(
                 FlaggedAd(
@@ -1189,6 +1202,21 @@ class TestMarketingRecommendations(SimpleTestCase):
             "Search",
             *(expected_copy if expected_copy is not None else [f"Ad {i}" for i in range(len(named))]),
         ]
+
+    @parameterized.expand(
+        [
+            ("search_with_only_paused_flagged_ads", "SEARCH", ("HAS_ADS_LIMITED_BY_POLICY",), False),
+            ("performance_max_reports_asset_groups", "PERFORMANCE_MAX", ("HAS_ASSET_GROUPS_DISAPPROVED",), True),
+            ("shopping_can_flag_products_without_ads", "SHOPPING", ("HAS_ADS_LIMITED_BY_POLICY",), True),
+        ]
+    )
+    def test_policy_limited_needs_a_flagged_ad_that_can_serve(
+        self, _name: str, channel_type: str, status_reasons: tuple[str, ...], expected: bool
+    ) -> None:
+        campaign = _campaign(channel_type=channel_type, status_reasons=status_reasons)
+        inputs = replace(_inputs((campaign,)), policy_ads=(PolicyAds(campaign_id="other", disapproved=1, limited=0),))
+
+        assert any(rec.rule == "policy_limited" for rec in recommend(inputs)) is expected
 
     @parameterized.expand(
         [
@@ -1630,40 +1658,71 @@ class TestMarketingRecommendations(SimpleTestCase):
             (
                 "google_counts_six_times",
                 {"google_conversions": 60.0},
+                {},
                 False,
-                ("60 conversions in Generic, where your PostHog goals count 10", "Goals"),
+                (
+                    ["Google Ads counts 60 conversions in Generic, where your PostHog goals count 10"],
+                    [*PRIMARY_ACTION_LINKS],
+                ),
             ),
             (
                 "posthog_counts_none",
                 {"google_conversions": 30.0, "conversions": 0.0},
+                {},
                 False,
-                ("30 conversions in Generic, and your PostHog goals count none from them", "Account settings"),
+                (
+                    ["Google Ads counts 30 conversions in Generic, and your PostHog goals count none from them"],
+                    ["Account settings", *UTM_CHECK_LINKS],
+                ),
             ),
-            ("under_three_times", {"google_conversions": 25.0}, False, None),
-            ("too_few_google_conversions", {"google_conversions": 18.0, "conversions": 0.0}, False, None),
-            ("google_count_unknown", {}, False, None),
-            ("not_search", {"google_conversions": 60.0, "channel_type": "PERFORMANCE_MAX"}, False, None),
+            ("under_three_times", {"google_conversions": 25.0}, {}, False, None),
+            ("too_few_google_conversions", {"google_conversions": 18.0, "conversions": 0.0}, {}, False, None),
+            ("google_count_unknown", {}, {}, False, None),
+            ("not_search", {"google_conversions": 60.0, "channel_type": "PERFORMANCE_MAX"}, {}, False, None),
             (
                 "fractional_posthog_count",
                 {"google_conversions": 60.0, "conversions": 0.4},
+                {},
                 False,
-                ("60 conversions in Generic, and your PostHog goals count none from them", "Account settings"),
+                (
+                    ["Google Ads counts 60 conversions in Generic, and your PostHog goals count none from them"],
+                    ["Account settings", *UTM_CHECK_LINKS],
+                ),
             ),
-            ("under_five_percent_of_spend", {"google_conversions": 60.0, "cost": 40.0}, False, None),
+            (
+                "one_campaign_counts_none_and_another_some",
+                {"google_conversions": 60.0},
+                {"google_conversions": 30.0, "conversions": 0.0},
+                False,
+                (
+                    [
+                        "Google Ads counts 30 conversions in Docs, and your PostHog goals count none from them",
+                        "Google Ads counts 60 conversions in Generic, where your PostHog goals count 10",
+                    ],
+                    ["Campaigns", *UTM_CHECK_LINKS, *PRIMARY_ACTION_LINKS],
+                ),
+            ),
+            ("under_five_percent_of_spend", {"google_conversions": 60.0, "cost": 40.0}, {}, False, None),
             (
                 "posthog_conversions_unmatched",
                 {"google_conversions": 60.0},
+                {},
                 True,
                 None,
             ),
         ]
     )
     def test_conversion_mismatch_needs_google_ads_to_count_far_more_than_posthog(
-        self, _name: str, campaign: dict[str, object], unmatched: bool, expected: tuple[str, str] | None
+        self,
+        _name: str,
+        campaign: dict[str, object],
+        docs: dict[str, object],
+        unmatched: bool,
+        expected: tuple[list[str], list[str | None]] | None,
     ) -> None:
         campaigns = (
             _campaign(id="c1", name="Generic", **campaign),
-            _campaign(id="c2", name="Docs", cost=960.0, google_conversions=10.0),
+            _campaign(id="c2", name="Docs", **{"cost": 960.0, "google_conversions": 10.0, **docs}),
         )
 
         rows = [
@@ -1674,9 +1733,137 @@ class TestMarketingRecommendations(SimpleTestCase):
             if rec.rule == "conversion_mismatch"
         ]
 
-        assert [(rec.level, rec.subject, rec.reason.split(". ")[0], (rec.steps or [])[0].linkText) for rec in rows] == (
-            [("account", "Acme Ads", f"Google Ads counts {expected[0]}", expected[1])] if expected else []
+        assert [
+            (
+                rec.level,
+                rec.subject,
+                [sentence for sentence in rec.reason.split(". ") if sentence.startswith("Google Ads counts")],
+                [step.linkText for step in rec.steps or []],
+            )
+            for rec in rows
+        ] == ([("account", "Acme Ads", expected[0], expected[1])] if expected else [])
+
+    @parameterized.expand(
+        [
+            (
+                "partners_cost_more",
+                {"targets_search_partners": True},
+                (120.0, "estimated", "Include Google search partners"),
+            ),
+            (
+                "partners_convert_almost_as_well",
+                {"targets_search_partners": True, "search_partners_spend": NetworkSpend(cost=200, conversions=4)},
+                None,
+            ),
+            (
+                "partners_spend_little",
+                {"targets_search_partners": True, "search_partners_spend": NetworkSpend(cost=40, conversions=0)},
+                None,
+            ),
+            ("partners_off", {"targets_search_partners": False}, None),
+            (
+                "display_without_conversions",
+                {"targets_display": True},
+                (200.0, "measured", "Include Google Display Network"),
+            ),
+            (
+                "display_below_the_cost_of_one_conversion",
+                {"targets_display": True, "display_spend": NetworkSpend(cost=55, conversions=0)},
+                None,
+            ),
+            (
+                "partners_and_display",
+                {"targets_search_partners": True, "targets_display": True},
+                (320.0, "estimated", "Include Google search partners and Include Google Display Network"),
+            ),
+            (
+                "too_few_google_search_conversions",
+                {"targets_search_partners": True, "google_search_spend": NetworkSpend(cost=400, conversions=10)},
+                None,
+            ),
+            ("paused", {"targets_search_partners": True, "primary_status": "PAUSED"}, None),
+            ("not_search", {"targets_search_partners": True, "channel_type": "PERFORMANCE_MAX"}, None),
+        ]
+    )
+    def test_search_settings_flag_defaults_that_spend_outside_google_search(
+        self, _name: str, settings: dict[str, object], expected: tuple[float, str, str] | None
+    ) -> None:
+        campaign = _campaign(
+            **{
+                "google_search_spend": NetworkSpend(cost=800, conversions=20),
+                "search_partners_spend": NetworkSpend(cost=200, conversions=2),
+                "display_spend": NetworkSpend(cost=200, conversions=0),
+                **settings,
+            }
         )
+
+        rows = [rec for rec in recommend(_inputs((campaign,))) if rec.rule == "search_settings"]
+
+        assert [(rec.subject, rec.impact, rec.impactType, (rec.steps or [])[-1].text) for rec in rows] == (
+            [
+                (
+                    "Search",
+                    expected[0],
+                    expected[1],
+                    f"Open its settings, expand Networks, clear {expected[2]}, and save.",
+                )
+            ]
+            if expected
+            else []
+        )
+
+    @parameterized.expand(
+        [
+            ("no_ads", 0, None, 200.0, 0.0, {}, ("Add a responsive search ad", 2)),
+            ("one_strong_ad", 1, "GOOD", 200.0, 1500.0, {}, ("Add a second responsive search ad", 2)),
+            (
+                "one_weak_ad",
+                1,
+                "AVERAGE",
+                200.0,
+                1500.0,
+                {},
+                ("Add a second responsive search ad and improve ad strength", 3),
+            ),
+            ("two_weak_ads", 2, "AVERAGE", 200.0, 1500.0, {}, ("Improve ad strength", 2)),
+            ("two_ads_one_strong", 2, "EXCELLENT", 200.0, 1500.0, {}, None),
+            ("two_ads_not_rated_yet", 2, None, 200.0, 1500.0, {}, None),
+            ("too_few_impressions_to_test", 1, "AVERAGE", 200.0, 900.0, {}, None),
+            ("no_ads_with_few_impressions", 0, None, 200.0, 900.0, {}, ("Add a responsive search ad", 2)),
+            ("under_one_percent_of_spend", 0, None, 9.0, 1500.0, {}, None),
+            ("paused_campaign", 0, None, 200.0, 1500.0, {"primary_status": "PAUSED"}, None),
+            ("not_search", 0, None, 200.0, 1500.0, {"channel_type": "PERFORMANCE_MAX"}, None),
+        ]
+    )
+    def test_ad_copy_asks_for_two_responsive_search_ads_rated_good_or_better(
+        self,
+        _name: str,
+        responsive_search_ads: int,
+        best_ad_strength: str | None,
+        cost: float,
+        impressions: float,
+        campaign: dict[str, object],
+        expected: tuple[str, int] | None,
+    ) -> None:
+        ad_group = AdGroupAds(
+            campaign_id="c1",
+            ad_group_id="g1",
+            name="Pricing",
+            cost=cost,
+            impressions=impressions,
+            responsive_search_ads=responsive_search_ads,
+            best_ad_strength=best_ad_strength,
+        )
+        inputs = replace(_inputs((_campaign(**campaign),)), ad_groups=(ad_group,))
+
+        rows = [rec for rec in recommend(inputs) if rec.rule == "ad_copy"]
+
+        assert [(rec.level, rec.subject, rec.campaign, rec.action, len(rec.steps or [])) for rec in rows] == (
+            [("ad_group", "Pricing", "Search", *expected)] if expected else []
+        )
+        for rec in rows:
+            assert (rec.identity.campaign_id, rec.identity.subject) == ("c1", "g1")
+            validate_identity(rec.identity)
 
 
 class TestHiddenSearchSpend(SimpleTestCase):

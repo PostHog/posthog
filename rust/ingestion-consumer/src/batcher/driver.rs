@@ -24,10 +24,10 @@ use super::{make_batch_id, BatcherCompletion, BatcherOutputs, RevokeId};
 use crate::debug_recorder::{partition_offsets, record_if, DebugEventKind, DebugRecorder};
 use crate::grpc_transport::{GrpcTransport, SendOptions};
 use crate::order_sentinel::{KeyOrderSentinel, SendKind, SentinelBatch};
-use crate::routing::Candidate;
 use crate::transport::{SendError, SendOutcome};
 use crate::types::{Accumulator, SerializedKafkaMessage};
-use crate::worker_registry::WorkerId;
+use common_worker_routing::routing::Candidate;
+use common_worker_routing::worker_registry::WorkerId;
 
 /// A task that does not answer within this is taken as wedged.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -513,8 +513,8 @@ mod tests {
     use crate::batcher::state_machine::RequestBudget;
     use crate::batcher::test_support::{message, offsets};
     use crate::batcher::worker_assigner::{WorkerAssigner, WorkerInFlight};
-    use crate::routing::{Router, RoutingStrategy};
     use crate::transport::TransportError;
+    use common_worker_routing::routing::{Router, RoutingStrategy};
 
     const FAULT_DELAY: Duration = Duration::from_millis(200);
     const BUSY_DELAY: Duration = Duration::from_millis(20);

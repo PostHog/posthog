@@ -15,9 +15,7 @@ from products.dashboards.backend.widget_specs.registry import validate_widget_co
 from products.dashboards.backend.widgets.config import resolve_filter_test_accounts
 from products.dashboards.backend.widgets.list_widget import ListWidgetPage, run_list_widget
 from products.dashboards.backend.widgets.widget_filters import build_event_property_filters_from_widget_filters
-from products.session_replay.backend.api.session_recording_api import run_recordings_list_query
 from products.session_replay.backend.facade import api as session_replay_api
-from products.session_replay.backend.utils import filter_from_params_to_query, recordings_query_has_event_filters
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +92,7 @@ def _build_recordings_query(
         if property_filters:
             params["properties"] = property_filters
 
-        query = filter_from_params_to_query(params)
+        query = session_replay_api.recordings_query_from_params(params)
 
     if has_collection:
         query.session_ids = collection_session_ids
@@ -107,7 +105,7 @@ def _build_matching_events_query(query: RecordingsQuery) -> dict[str, Any] | Non
     # the query the backend just resolved (saved-filter playlist included), so the client never has to
     # reconstruct it; it only adds the session id per row. The matching_events endpoint requires at
     # least one event/action/event-property filter, so omit the query when there's nothing to match.
-    if not recordings_query_has_event_filters(query):
+    if not session_replay_api.recordings_query_has_event_filters(query):
         return None
 
     payload = query.model_dump(mode="json", exclude_none=True)
@@ -118,12 +116,7 @@ def _build_matching_events_query(query: RecordingsQuery) -> dict[str, Any] | Non
 
 def _run_recordings_query(team: Team, query: RecordingsQuery, user: User | None) -> dict[str, Any]:
     with tags_context(product=Product.REPLAY, feature=Feature.QUERY, team_id=team.pk):
-        return run_recordings_list_query(
-            query=query,
-            user=user,
-            team=team,
-            allow_event_property_expansion=False,
-        )
+        return session_replay_api.list_recordings_payload(team=team, user=user, query=query)
 
 
 def run_session_replay_list_widget(

@@ -22,6 +22,7 @@ import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { NotebookSelectButton } from 'scenes/notebooks/NotebookSelectButton/NotebookSelectButton'
 import { NotebookNodeType } from 'scenes/notebooks/types'
 import { sessionPlayerModalLogic } from 'scenes/session-recordings/player/modal/sessionPlayerModalLogic'
+import { useViewTracesMenuItem } from 'scenes/session-recordings/player/player-meta/useViewTracesMenuItem'
 import {
     SessionRecordingPlayerMode,
     sessionRecordingPlayerLogic,
@@ -70,6 +71,7 @@ export function QuillPlayerActionsMenu({
         useActions(sessionRecordingPlayerLogic)
     const [confirmDelete, setConfirmDelete] = useState(false)
     const floatingContainer = useFloatingContainer()
+    const viewTracesItem = useViewTracesMenuItem()
 
     const exportAccessControlDisabledReason = getAccessControlDisabledReason(
         AccessControlResourceType.Export,
@@ -83,6 +85,7 @@ export function QuillPlayerActionsMenu({
     const items: LemonMenuItems = [
         { label: () => <AddToNotebookItem /> },
         ...extraItems,
+        viewTracesItem,
         isStandardMode && {
             label: 'PostHog .json',
             icon: <IconDownload />,

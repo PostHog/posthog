@@ -35,6 +35,7 @@ export const getDesktopUsageComponents = (summary: UsageSummary): DesktopUsageCo
 }
 
 const formatQuantity = (value: number, divisor: number, unit: string): string =>
+    // oxlint-disable-next-line react-doctor/js-hoist-intl
     `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(value / divisor)} ${unit}`
 
 const MixLegend = ({

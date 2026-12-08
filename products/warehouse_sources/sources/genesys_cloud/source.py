@@ -92,7 +92,7 @@ class GenesysCloudSource(ResumableSource[GenesysCloudSourceConfig, GenesysCloudR
             category=DataWarehouseSourceCategory.CUSTOMER_SUPPORT,
             keywords=["genesys", "purecloud", "contact center"],
             label="Genesys Cloud",
-            caption="""Connect your Genesys Cloud organization to import calls, conversations, participants, users, user status history, presence definitions, queues, queue members, quality evaluations, evaluation forms, wrap-up codes, skills, divisions, teams, groups, flows, outbound campaigns, external contacts, and external organizations.
+            caption="""Connect your Genesys Cloud organization to import calls, conversations, participants, users, user status history, presence definitions, queues, queue members, quality evaluations, evaluation forms, wrap-up codes, skills, divisions, roles, teams, team members, groups, group members, flows, outbound campaigns, external contacts, external contact notes, and external organizations.
 
 In Genesys Cloud, go to **Admin > Integrations > OAuth** and add a client with the **Client Credentials** grant type. Assign it a role with these permissions:
 
@@ -106,8 +106,9 @@ In Genesys Cloud, go to **Admin > Integrations > OAuth** and add a client with t
 - `outbound:campaign:view` for outbound campaigns
 - `routing:wrapupCode:view` for wrap-up codes
 - `routing:skill:view` for skills
-- `groups:team:view` for teams
-- `externalContacts:contact:view` for external contacts
+- `authorization:role:view` for roles
+- `groups:team:view` for teams and team members
+- `externalContacts:contact:view` for external contacts and external contact notes
 - `externalContacts:externalOrganization:view` for external organizations
 
 Then select the region your organization is hosted in.""",

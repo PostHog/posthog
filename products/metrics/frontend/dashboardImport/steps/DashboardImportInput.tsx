@@ -111,16 +111,12 @@ export function DashboardImportInput(): JSX.Element {
             )}
             <LemonField.Pure
                 label="Dashboard name"
-                help={
-                    source === 'grafana'
-                        ? 'Leave this empty to use the title of the Grafana dashboard.'
-                        : 'Leave this empty to use the title in the screenshot.'
-                }
+                help={source === 'grafana' ? undefined : 'Leave this empty to use the title in the screenshot.'}
             >
                 <LemonInput
                     value={dashboardName}
                     onChange={setDashboardName}
-                    placeholder="Optional"
+                    placeholder={source === 'grafana' ? 'Enter a dashboard name' : 'Optional'}
                     maxLength={400}
                     disabled={starting}
                     autoFocus={source === 'screenshot'}

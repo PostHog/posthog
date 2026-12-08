@@ -83,7 +83,7 @@ Copy their layout, not their `EgressMetrics(...)`.
 - **Keep the domain at the wire.** A domain holds admission, recording, the SDK hook if any, and typed calls for the endpoints its callers use. Credential storage and refresh, authorization checks, and turning a response into product data stay with their owner. For example, rendering a Notion page as Markdown stays in the product, and `LinearIntegration` keeps its workspace permission checks.
 - **The limiter never blocks.** The caller catches `<Domain>EgressBudgetExhausted` and backs off, defers, or degrades. A caller that folds exceptions into "not found" must catch it first.
 - **A caller that walks pages paces** with `pace_seconds` and `admission_interval_seconds` instead of getting denied.
-- **Ship a semgrep rule pair for the host.** Copy the Slack rules, name the domain helper in the message, and exclude `posthog/egress/**`, tests and the warehouse sources. Use `WARNING` while raw calls to the host still exist.
+- **Add the host to `vendor-api-hosts-go-through-egress`.** Keep the host in a private constant in the domain's `transport.py`, let `<domain>_request` take a path and join the two with `api_url`, and add the host to the rule's regex in `.semgrep/rules/devex/`. `posthog/test/repo_invariants/test_egress_vendor_host_rule.py` fails a host constant the rule does not match. Never export the host: a caller that imports it can send a raw call that the rule cannot see.
 
 ## Change an existing domain
 
@@ -91,7 +91,7 @@ Copy their layout, not their `EgressMetrics(...)`.
 - Never rename a shipped metric or label.
 - A move between a flat and a laned policy changes production behavior. Compare the domain's peak traffic with the new thresholds and state the result in the PR.
 - A new caller of an existing domain passes its lane explicitly and goes into the domain README's callers.
-- A policy registered outside `posthog/egress/` gets the same default reserve. A single-lane throttle there passes `reserve={}`.
+- A budget that is not a third-party API, such as a Kafka produce rate or sends to capture, is not an egress domain. It registers a `BudgetPolicy` in `posthog/rate_budgets/`, which has no lanes and no egress metric.
 
 ## Tests
 
@@ -100,7 +100,7 @@ Invoke `/writing-tests` first. In this package, these tests earn their place:
 - **Transport wiring.** Call the real `<domain>_request` against a fake vendor: `responses.RequestsMock` (or `aioresponses`) answering with the documented response, and its rate-limit headers if the domain declares gauges. Assert what the fake received, the domain's counter, any gauges, and that a secret never reaches a label. To prove the gate, set a per-minute budget of 1 and delete the key's counters from `get_client()`, the per-process fake Redis that earlier tests share. Then the first sheddable call reaches the fake, and the second raises `<Domain>EgressBudgetExhausted` without reaching it.
 - **Settings names.** Assert `resolve_policy(key).limits` under `override_settings`. The `getattr` defaults silently swallow a misspelled setting.
 - **Header parsing.** One parser case per documented header, plus garbage values.
-- **Lanes, only for a domain that overrides the reserve.** Use the real policy through `OutboundRateLimiter(LimitsBackend())` and a unique key.
+- **Lanes, only for a domain that overrides the reserve.** Use the real policy through `OutboundRateLimiter(RateBudgetLimiter(LimitsBackend()))` (both in `posthog/rate_budgets/`) and a unique key.
 
 These do not:
 

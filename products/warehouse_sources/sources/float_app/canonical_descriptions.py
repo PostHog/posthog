@@ -286,6 +286,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "unscheduled": "Unscheduled hours in the month (capacity plus overtime, less scheduled).",
         },
     },
+    "reports_projects": {
+        "description": "Float's per-project scheduled hours report, aggregated over one calendar month. One row per project per month.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "start_date": "First day of the month the figures cover.",
+            "end_date": "Last day of the month the figures cover.",
+            "project_id": "The project the figures are for.",
+            "name": "The project's name.",
+            "client_id": "The client the project belongs to.",
+            "scheduled": "Allocated hours on the project in the month (billable plus non-billable).",
+            "billable": "Billable allocated hours on the project in the month.",
+            "nonBillable": "Non-billable allocated hours on the project in the month.",
+        },
+    },
     "deleted_tasks": {
         "description": "Tombstone log of deleted allocations (tasks), for reconciling deletions since a cursor.",
         "docs_url": _DOCS_URL,

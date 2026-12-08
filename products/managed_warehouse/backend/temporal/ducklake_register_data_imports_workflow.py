@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import enum
 import json
 import time
 import uuid
@@ -35,10 +36,11 @@ from posthog.temporal.common.metrics import ExecutionTimeRecorder
 from products.data_warehouse.backend.facade.api import get_s3_client
 from products.managed_warehouse.backend.backfill_trino import (
     data_imports_gigahog_flag,
-    data_imports_register_in_hoglake,
+    data_imports_gigahog_shadow_flag,
     data_imports_through_trino,
     data_imports_trino_flag,
     hoglake_schema,
+    trino_backend_for,
 )
 from products.managed_warehouse.backend.client import make_duckgres_conninfo
 from products.managed_warehouse.backend.common import (
@@ -82,13 +84,9 @@ from products.managed_warehouse.backend.temporal.gigahog_register_data_imports i
     gigahog_config,
     gigahog_landing_uri,
     gigahog_team_filesystem,
+    hoglake_import_table_name,
     register_prepared_files_in_gigahog,
     require_gigahog_namespace,
-)
-from products.managed_warehouse.backend.temporal.hoglake_register_data_imports import (
-    cleanup_hoglake_registration_tables,
-    hoglake_import_table_name,
-    register_prepared_files_in_hoglake,
 )
 from products.managed_warehouse.backend.temporal.metrics import (
     get_ducklake_register_data_imports_bytes_metric,
@@ -146,6 +144,15 @@ _TRINO_IMPORTS_PREFIX = "_ph_imports"
 _SHADOW_TABLE_PREFIX = "__ph_register_"
 
 
+def _register_workflow_type(destination: typing.Literal["gigahog"] | None) -> ManagedWarehouseSourceJobWorkflow:
+    # A shadow run records its own type, so its rows never stand in for the primary run's rows or the reverse. A
+    # hoglake-backed organization's primary run also writes to Gigahog but keeps REGISTER, so this keys on the
+    # override and not on the engine.
+    if destination == "gigahog":
+        return ManagedWarehouseSourceJobWorkflow.REGISTER_GIGAHOG
+    return ManagedWarehouseSourceJobWorkflow.REGISTER
+
+
 def _register_source_job_update(
     *,
     inputs: DuckLakeRegisterDataImportsInputs,
@@ -165,7 +172,7 @@ def _register_source_job_update(
         schema_ids=[inputs.schema_id],
         source_job_id=inputs.job_id,
         attempt_id=f"{inputs.job_id}:{_generation_token(inputs.prepared_queryable_folder, inputs.job_id)}",
-        workflow_type=ManagedWarehouseSourceJobWorkflow.REGISTER,
+        workflow_type=_register_workflow_type(inputs.destination),
         status=status,
         started_at=started_at,
         finished_at=finished_at,
@@ -220,11 +227,16 @@ async def _record_register_terminal_source_job_state(
         )
 
 
-def _stage_timer(*, stage: str, team_id: int, schema_id: str) -> ExecutionTimeRecorder:
+def _metric_destination(destination: str | None) -> dict[str, str]:
+    # Only a shadow run adds the label, so the primary registration's series and calls stay as they are.
+    return {} if destination is None else {"destination": destination}
+
+
+def _stage_timer(*, stage: str, team_id: int, schema_id: str, destination: str | None = None) -> ExecutionTimeRecorder:
     return ExecutionTimeRecorder(
         DUCKLAKE_REGISTER_STAGE_DURATION_METRIC,
         "Execution duration of one post-gate DuckLake data import registration stage.",
-        {"stage": stage, "team_id": str(team_id), "schema_id": schema_id},
+        {"stage": stage, "team_id": str(team_id), "schema_id": schema_id, **_metric_destination(destination)},
         log=True,
         histogram_recorder=record_ducklake_register_data_imports_stage_duration,
     )
@@ -243,6 +255,7 @@ def _bind_registration_activity_context(*, team_id: int, schema_id: str, job_id:
 class DuckLakeRegisterDataImportsGateInputs:
     team_id: int
     register_through_trino: bool | None = None
+    destination: typing.Literal["gigahog"] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -254,6 +267,9 @@ class DuckLakeRegisterDataImportsInputs:
     # None follows the data imports flag, True forces Trino and False forces duckgres.
     register_through_trino: bool | None = None
     use_trino_canary: bool = False
+    # "gigahog" makes this a shadow run that writes to Gigahog for a DuckLake-backed organization. None is the
+    # organization's primary registration.
+    destination: typing.Literal["gigahog"] | None = None
 
     @property
     def properties_to_log(self) -> dict[str, typing.Any]:
@@ -264,6 +280,7 @@ class DuckLakeRegisterDataImportsInputs:
             "prepared_queryable_folder": self.prepared_queryable_folder,
             "register_through_trino": self.register_through_trino,
             "use_trino_canary": self.use_trino_canary,
+            "destination": self.destination,
         }
 
 
@@ -280,6 +297,7 @@ class DuckLakeRegisterDataImportsMetadata:
     # The columns of the table record. Histories recorded before this field have none, which registers the file
     # columns only.
     declared_columns: list[DeclaredColumn] = dataclasses.field(default_factory=list)
+    destination: typing.Literal["gigahog"] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -299,12 +317,20 @@ class DuckLakeRegisterCleanupInputs:
     table_names: list[str]
     engine: str = ENGINE_DUCKGRES
     trino_canary: bool = False
-    # The live table, which a hoglake cleanup restores when a swap stopped between its renames.
     table_name: str | None = None
 
 
 class _StalePreparedGenerationError(Exception):
     pass
+
+
+async def _shadow_registration_gate(team_id: int, organization_id: str, logger: typing.Any) -> bool:
+    shadow = await asyncio.to_thread(_gigahog_shadow_decision, organization_id)
+    if shadow is _ShadowDecision.REGISTER:
+        return True
+    await logger.ainfo("Skipping the Gigahog shadow registration of data imports", reason=shadow.value)
+    get_ducklake_register_data_imports_skipped_metric(team_id=team_id, reason=shadow.value).add(1)
+    return False
 
 
 @activity.defn
@@ -324,12 +350,20 @@ async def ducklake_register_data_imports_gate_activity(inputs: DuckLakeRegisterD
     if not await database_sync_to_async(data_imports_registration_allowed)(organization_id):
         return False
 
-    if await asyncio.to_thread(_registers_in_gigahog, organization_id):
+    if inputs.destination == "gigahog":
+        return await _shadow_registration_gate(inputs.team_id, organization_id, logger)
+
+    destination = await asyncio.to_thread(_registration_destination, organization_id)
+    if destination is _Destination.GIGAHOG:
         # Gigahog is PostHog's own catalog, so the organization's Trino target and duckgres play no part.
         return True
-    if await asyncio.to_thread(_registers_in_hoglake, organization_id):
-        # A hoglake catalog takes no DuckLake statements, so neither the Trino flag nor duckgres applies.
-        return await _trino_target_ready(inputs.team_id, organization_id, logger)
+    if destination is _Destination.SKIP:
+        await logger.ainfo(
+            "The organization's warehouse is hoglake-backed and Gigahog imports are not enabled for it; "
+            "skipping data imports registration"
+        )
+        get_ducklake_register_data_imports_skipped_metric(team_id=inputs.team_id, reason="gigahog_not_enabled").add(1)
+        return False
 
     trino_flag: bool | None
     if inputs.register_through_trino is not None:
@@ -400,39 +434,79 @@ def _gigahog_config() -> GigahogConfig | None:
     )
 
 
-def _registers_in_gigahog(organization_id: str) -> bool:
-    """Whether the organization's data imports are written to Gigahog.
+class _Destination(enum.Enum):
+    GIGAHOG = "gigahog"
+    SKIP = "skip"
+    OTHER = "other"
 
-    A worker without Gigahog settings refuses a flagged organization instead of falling back to another path, so a
-    missing deployment setting shows as failed runs and not as imports that land in the wrong catalog. On a worker
-    with Gigahog settings, a flag lookup without an answer is retried, because reading it as off would send a
-    Gigahog organization to another catalog and leave its Gigahog table stale. A worker without them reads it as
-    off, so a flag that is not defined does not stop data imports where Gigahog is not deployed.
+
+def _registration_destination(organization_id: str) -> _Destination:
+    """Where the organization's data imports are written, decided by the backend of its warehouse.
+
+    Only a hoglake-backed warehouse can use Gigahog, and no other path can serve it, so the Gigahog flag is read for
+    those organizations only. For them the flag is a rollout gate. A worker without Gigahog settings refuses a flagged
+    organization instead of falling back to another path, so a missing deployment setting shows as failed runs and not
+    as imports that land in the wrong place. On a worker with Gigahog settings, a flag lookup without an answer is
+    retried, because reading it as off would leave the organization's Gigahog table stale. A worker without them reads
+    it as off, so a flag that is not defined does not stop data imports where Gigahog is not deployed.
     """
+    try:
+        backend = trino_backend_for(organization_id, use_cache=True)
+    except CPUnavailableError as error:
+        raise ApplicationError(str(error), non_retryable=False) from error
+    if backend != "hoglake":
+        return _Destination.OTHER
     configured = bool(settings.GIGAHOG_URL)
     flag = data_imports_gigahog_flag(organization_id)
-    if not configured:
-        if flag:
+    if flag:
+        if not configured:
             raise ApplicationError(
                 "The organization's data imports go to Gigahog, and this worker has no GIGAHOG_URL", non_retryable=True
             )
-        return False
-    if flag is None:
-        raise ApplicationError(
-            f"The Gigahog data imports flag gave no answer for organization {organization_id}", non_retryable=False
-        )
-    if flag:
         # Only flagged organizations need the rest of the settings, so an incomplete rollout of them does not stop
         # the imports of organizations that do not use Gigahog.
         _gigahog_config()
-    return flag
+        return _Destination.GIGAHOG
+    if flag is None and configured:
+        raise ApplicationError(
+            f"The Gigahog data imports flag gave no answer for organization {organization_id}", non_retryable=False
+        )
+    return _Destination.SKIP
 
 
-def _registers_in_hoglake(organization_id: str) -> bool:
+class _ShadowDecision(enum.Enum):
+    REGISTER = "register"
+    # The primary run of a hoglake-backed organization already writes to Gigahog.
+    SKIP_HOGLAKE = "gigahog_shadow_hoglake_primary"
+    SKIP_NOT_CONFIGURED = "gigahog_shadow_not_configured"
+    SKIP_FLAG_OFF = "gigahog_shadow_not_enabled"
+
+
+def _gigahog_shadow_decision(organization_id: str) -> _ShadowDecision:
+    """Whether a shadow run writes the organization's data import to Gigahog next to its DuckLake registration.
+
+    The gate and the prepare activity both call this, so they cannot disagree. A worker without Gigahog settings
+    skips, because it cannot write there. A flag lookup without an answer is retried, because reading it as off
+    would leave the Gigahog table stale.
+    """
     try:
-        return data_imports_register_in_hoglake(organization_id)
+        backend = trino_backend_for(organization_id, use_cache=True)
     except CPUnavailableError as error:
         raise ApplicationError(str(error), non_retryable=False) from error
+    if backend == "hoglake":
+        return _ShadowDecision.SKIP_HOGLAKE
+    if not settings.GIGAHOG_URL:
+        return _ShadowDecision.SKIP_NOT_CONFIGURED
+    flag = data_imports_gigahog_shadow_flag(organization_id)
+    if flag is None:
+        raise ApplicationError(
+            f"The Gigahog shadow registration flag gave no answer for organization {organization_id}",
+            non_retryable=False,
+        )
+    if not flag:
+        return _ShadowDecision.SKIP_FLAG_OFF
+    _gigahog_config()
+    return _ShadowDecision.REGISTER
 
 
 @activity.defn
@@ -443,7 +517,9 @@ async def prepare_ducklake_data_imports_registration_activity(
     _bind_registration_activity_context(team_id=inputs.team_id, schema_id=schema_id, job_id=inputs.job_id)
     logger = LOGGER.bind(schema_id=str(inputs.schema_id), job_id=inputs.job_id)
 
-    with _stage_timer(stage="prepare", team_id=inputs.team_id, schema_id=schema_id) as timer:
+    with _stage_timer(
+        stage="prepare", team_id=inputs.team_id, schema_id=schema_id, destination=inputs.destination
+    ) as timer:
         if not _is_valid_queryable_folder(inputs.prepared_queryable_folder):
             raise ApplicationError(
                 f"Invalid prepared queryable folder '{inputs.prepared_queryable_folder}'",
@@ -457,7 +533,7 @@ async def prepare_ducklake_data_imports_registration_activity(
         if schema.table is None or schema.table.queryable_folder != inputs.prepared_queryable_folder:
             timer.set_status("STALE")
             get_ducklake_register_data_imports_stale_metric(
-                team_id=inputs.team_id, schema_id=schema_id, stage="prepare"
+                team_id=inputs.team_id, schema_id=schema_id, stage="prepare", **_metric_destination(inputs.destination)
             ).add(1)
             await logger.ainfo(
                 "Skipping stale prepared Parquet generation before registration",
@@ -469,30 +545,34 @@ async def prepare_ducklake_data_imports_registration_activity(
         # Database lookups use the shared database thread, and network calls run in their own threads, so a slow
         # flags service or control plane cannot block other activities' database calls.
         organization_id = str(await database_sync_to_async(_get_org_id_for_team)(inputs.team_id))
-        if await asyncio.to_thread(_registers_in_gigahog, organization_id):
+        if inputs.destination == "gigahog":
+            shadow = await asyncio.to_thread(_gigahog_shadow_decision, organization_id)
+            if shadow is not _ShadowDecision.REGISTER:
+                timer.set_status("SKIPPED")
+                get_ducklake_register_data_imports_skipped_metric(team_id=inputs.team_id, reason=shadow.value).add(1)
+                await logger.ainfo(
+                    "The Gigahog shadow registration no longer applies after the gate passed", reason=shadow.value
+                )
+                return None
             return await _prepare_gigahog_registration(
                 inputs, schema=schema, organization_id=organization_id, prepared_source_uri=prepared_source_uri
             )
-        if await asyncio.to_thread(_registers_in_hoglake, organization_id):
-            hoglake_table_name = hoglake_import_table_name(schema.table.name)
-            await logger.ainfo("Registering the data import in the team's hoglake namespace", table=hoglake_table_name)
-            return DuckLakeRegisterDataImportsMetadata(
-                source_schema_id=str(schema.id),
-                prepared_queryable_folder=inputs.prepared_queryable_folder,
-                prepared_source_uri=prepared_source_uri,
-                landing_uri=_hoglake_landing_uri(
-                    await asyncio.to_thread(get_control_plane_data_path, organization_id),
-                    team_id=inputs.team_id,
-                    table_name=hoglake_table_name,
-                    source_schema_id=str(inputs.schema_id),
-                    job_id=inputs.job_id,
-                    prepared_queryable_folder=inputs.prepared_queryable_folder,
-                ),
-                ducklake_schema_name=hoglake_schema(inputs.team_id),
-                ducklake_table_name=hoglake_table_name,
-                engine=ENGINE_HOGLAKE,
-                trino_canary=inputs.use_trino_canary,
+        destination = await asyncio.to_thread(_registration_destination, organization_id)
+        if destination is _Destination.GIGAHOG:
+            return await _prepare_gigahog_registration(
+                inputs, schema=schema, organization_id=organization_id, prepared_source_uri=prepared_source_uri
             )
+        if destination is _Destination.SKIP:
+            # The flag went off after the gate passed. A rollback must not show as a failed import, so the run ends
+            # as the gate would have ended it.
+            timer.set_status("SKIPPED")
+            get_ducklake_register_data_imports_skipped_metric(team_id=inputs.team_id, reason="gigahog_not_enabled").add(
+                1
+            )
+            await logger.ainfo(
+                "Gigahog imports were turned off for the organization after the registration gate passed"
+            )
+            return None
         ducklake_schema_name = await database_sync_to_async(duckgres_data_imports_schema)(inputs.team_id)
         ducklake_table_name = await database_sync_to_async(duckgres_data_imports_table_name)(schema)
         engine_choice = await _registration_engine_for_team(
@@ -573,6 +653,7 @@ async def _prepare_gigahog_registration(
         ducklake_schema_name=hoglake_schema(inputs.team_id),
         ducklake_table_name=table_name,
         engine=ENGINE_GIGAHOG,
+        destination=inputs.destination,
     )
 
 
@@ -609,12 +690,9 @@ def copy_and_register_ducklake_data_imports_activity(inputs: DuckLakeRegisterDat
             schema_id=schema_id,
         )
     if inputs.metadata.engine == ENGINE_HOGLAKE:
-        return _copy_and_register_in_hoglake(
-            inputs,
-            heartbeater=heartbeater,
-            logger=logger,
-            schema_id=schema_id,
-            activity_started_monotonic=activity_started_monotonic,
+        # Only a workflow that older code started during a deploy can carry this engine.
+        raise ApplicationError(
+            "The hoglake Trino import path was removed, so this registration cannot run", non_retryable=True
         )
     if inputs.metadata.engine == ENGINE_TRINO:
         return _copy_and_register_through_trino(
@@ -667,17 +745,33 @@ def copy_and_register_ducklake_data_imports_activity(inputs: DuckLakeRegisterDat
         return True
 
 
-def _record_stale_generation_skip(*, team_id: int, schema_id: str, logger: typing.Any) -> None:
-    get_ducklake_register_data_imports_stale_metric(team_id=team_id, schema_id=schema_id, stage="publish").add(1)
+def _record_stale_generation_skip(
+    *, team_id: int, schema_id: str, logger: typing.Any, destination: str | None = None
+) -> None:
+    get_ducklake_register_data_imports_stale_metric(
+        team_id=team_id, schema_id=schema_id, stage="publish", **_metric_destination(destination)
+    ).add(1)
     logger.info("Skipping stale prepared Parquet generation before catalog swap")
 
 
 def _record_registration_metrics(
-    *, team_id: int, schema_id: str, file_count: int, row_count: int, copied_bytes: int
+    *,
+    team_id: int,
+    schema_id: str,
+    file_count: int,
+    row_count: int,
+    copied_bytes: int,
+    destination: str | None = None,
 ) -> None:
-    get_ducklake_register_data_imports_files_metric(team_id=team_id, schema_id=schema_id).record(float(file_count))
-    get_ducklake_register_data_imports_rows_metric(team_id=team_id, schema_id=schema_id).record(float(row_count))
-    get_ducklake_register_data_imports_bytes_metric(team_id=team_id, schema_id=schema_id).record(float(copied_bytes))
+    get_ducklake_register_data_imports_files_metric(
+        team_id=team_id, schema_id=schema_id, **_metric_destination(destination)
+    ).record(float(file_count))
+    get_ducklake_register_data_imports_rows_metric(
+        team_id=team_id, schema_id=schema_id, **_metric_destination(destination)
+    ).record(float(row_count))
+    get_ducklake_register_data_imports_bytes_metric(
+        team_id=team_id, schema_id=schema_id, **_metric_destination(destination)
+    ).record(float(copied_bytes))
 
 
 @frozen
@@ -733,26 +827,6 @@ def _trino_landing_uri(
     )
 
 
-def _hoglake_landing_uri(
-    data_path: str | None,
-    *,
-    team_id: int,
-    table_name: str,
-    source_schema_id: str,
-    job_id: str,
-    prepared_queryable_folder: str,
-) -> str:
-    if not data_path:
-        raise ApplicationError(f"No hoglake data path available for team {team_id}", non_retryable=False)
-    safe_job_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(job_id))
-    generation_token = _generation_token(prepared_queryable_folder, job_id)
-    # The catalog accepts files only under its data path, and the team's files under `data/team_<id>/`.
-    return (
-        f"{data_path}data/{hoglake_schema(team_id)}/{_TRINO_IMPORTS_PREFIX}/{table_name}/"
-        f"{source_schema_id}/{safe_job_id}/{generation_token}"
-    )
-
-
 def _finish_prepared_registration(
     inputs: DuckLakeRegisterDataImportsActivityInputs,
     *,
@@ -769,7 +843,9 @@ def _finish_prepared_registration(
 ) -> bool:
     if not published:
         delete_landing_files()
-        _record_stale_generation_skip(team_id=inputs.team_id, schema_id=schema_id, logger=logger)
+        _record_stale_generation_skip(
+            team_id=inputs.team_id, schema_id=schema_id, logger=logger, destination=inputs.metadata.destination
+        )
         return False
 
     _record_registration_metrics(
@@ -778,6 +854,7 @@ def _finish_prepared_registration(
         file_count=len(landing_paths),
         row_count=row_count,
         copied_bytes=copied_bytes,
+        destination=inputs.metadata.destination,
     )
     metadata = inputs.metadata
     logger.info(
@@ -787,77 +864,6 @@ def _finish_prepared_registration(
         landing_uri=landing_uri,
     )
     return True
-
-
-def _copy_and_register_in_hoglake(
-    inputs: DuckLakeRegisterDataImportsActivityInputs,
-    *,
-    heartbeater: HeartbeaterSync,
-    logger: typing.Any,
-    schema_id: str,
-    activity_started_monotonic: float,
-) -> bool:
-    metadata = inputs.metadata
-    registration_names = inputs.registration_table_names or _new_registration_table_names()
-    # The workflow mints the names and records them in its history, so the token, which is the add_files import id,
-    # stays the same for this registration. add_files then treats a repeat of a commit whose response was lost as a
-    # no-op.
-    attempt_token = registration_names.shadow_name.removeprefix(_SHADOW_TABLE_PREFIX)
-    generation_uri = _generation_scoped_landing_uri(
-        metadata.landing_uri,
-        job_id=inputs.job_id,
-        prepared_queryable_folder=metadata.prepared_queryable_folder,
-    )
-    landing_uri = f"{generation_uri}/{attempt_token}/{uuid.uuid4().hex[:16]}"
-    organization_id = str(_get_org_id_for_team(inputs.team_id))
-
-    add_files_started = False
-
-    def mark_add_files_started() -> None:
-        nonlocal add_files_started
-        add_files_started = True
-
-    with heartbeater:
-        try:
-            with _stage_timer(stage="copy", team_id=inputs.team_id, schema_id=schema_id):
-                landing_paths, copied_bytes = _copy_prepared_parquet_files(metadata.prepared_source_uri, landing_uri)
-            cancel_delay = _duckgres_cancel_delay(activity_started_monotonic)
-            with _stage_timer(stage="register", team_id=inputs.team_id, schema_id=schema_id):
-                result = register_prepared_files_in_hoglake(
-                    organization_id=organization_id,
-                    team_id=inputs.team_id,
-                    schema_id=uuid.UUID(schema_id),
-                    table_name=metadata.ducklake_table_name,
-                    staging_name=registration_names.shadow_name,
-                    previous_name=registration_names.previous_name,
-                    attempt_token=attempt_token,
-                    landing_uri=landing_uri,
-                    landing_paths=landing_paths,
-                    hive_partition_columns=_hive_partition_columns(landing_uri, landing_paths),
-                    filesystem=get_s3_client(),
-                    should_publish=lambda: _should_publish_prepared_generation(inputs),
-                    before_add_files=mark_add_files_started,
-                    deadline_monotonic=None if cancel_delay is None else time.monotonic() + cancel_delay,
-                    canary=metadata.trino_canary,
-                )
-        except Exception:
-            # No table references this execution's files before add_files, and no other execution writes here.
-            if not add_files_started:
-                _delete_trino_landing_files(landing_uri, logger=logger)
-            raise
-        return _finish_prepared_registration(
-            inputs,
-            published=result.published,
-            row_count=result.row_count,
-            landing_uri=landing_uri,
-            landing_paths=landing_paths,
-            copied_bytes=copied_bytes,
-            schema_id=schema_id,
-            logger=logger,
-            message="Copied and registered prepared Parquet files in hoglake",
-            table_field="hoglake_table",
-            delete_landing_files=lambda: _delete_trino_landing_files(landing_uri, logger=logger),
-        )
 
 
 def _copy_and_register_in_gigahog(
@@ -898,14 +904,18 @@ def _copy_and_register_in_gigahog(
         try:
             # The worker's own role cannot write to Gigahog, so every S3 call uses the team's session. A filesystem's
             # credentials cannot be renewed, so the copy gets a session with its full lifetime.
-            with _stage_timer(stage="copy", team_id=inputs.team_id, schema_id=schema_id):
+            with _stage_timer(
+                stage="copy", team_id=inputs.team_id, schema_id=schema_id, destination=metadata.destination
+            ):
                 landing_paths, copied_bytes = _copy_prepared_parquet_files(
                     metadata.prepared_source_uri,
                     landing_uri,
                     s3=gigahog_team_filesystem(client, fresh=True),
                     max_files=REPLACEMENT_MAX_FILES,
                 )
-            with _stage_timer(stage="register", team_id=inputs.team_id, schema_id=schema_id):
+            with _stage_timer(
+                stage="register", team_id=inputs.team_id, schema_id=schema_id, destination=metadata.destination
+            ):
                 result = register_prepared_files_in_gigahog(
                     config=config,
                     organization_id=organization_id,
@@ -916,6 +926,7 @@ def _copy_and_register_in_gigahog(
                     landing_paths=landing_paths,
                     hive_partition_columns=_hive_partition_columns(landing_uri, landing_paths),
                     filesystem=gigahog_team_filesystem(client),
+                    object_store=_GigahogTeamObjectStore(client),
                     should_publish=lambda: _should_publish_prepared_generation(inputs),
                     before_commit=mark_commit_started,
                     client=client,
@@ -926,6 +937,9 @@ def _copy_and_register_in_gigahog(
             if not commit_started or gigahog_commit_refused(error):
                 delete_landing_files()
             raise
+        if result.replaced_through_write_path:
+            # The table references the copies below the new definition's write path, not these files.
+            delete_landing_files()
         return _finish_prepared_registration(
             inputs,
             published=result.published,
@@ -939,6 +953,26 @@ def _copy_and_register_in_gigahog(
             table_field="gigahog_table",
             delete_landing_files=delete_landing_files,
         )
+
+
+class _GigahogTeamObjectStore:
+    """The copies and deletes of a Gigahog replacement, on the team's S3 session."""
+
+    def __init__(self, client: GigahogClient) -> None:
+        self._client = client
+
+    def copy(self, sources: Sequence[str], destinations: Sequence[str]) -> None:
+        # A filesystem's credentials cannot be renewed, so the copy gets a session with its full lifetime. A new
+        # filesystem also starts with an empty listing cache, which s3fs reads the details of each source from.
+        gigahog_team_filesystem(self._client, fresh=True).copy(
+            [path.removeprefix("s3://") for path in sources],
+            [path.removeprefix("s3://") for path in destinations],
+            batch_size=S3_COPY_BATCH_SIZE,
+        )
+
+    def delete(self, paths: Sequence[str]) -> None:
+        if paths:
+            gigahog_team_filesystem(self._client).rm([path.removeprefix("s3://") for path in paths])
 
 
 def _delete_gigahog_landing_files(client: GigahogClient, landing_uri: str, *, logger: typing.Any) -> None:
@@ -1104,15 +1138,18 @@ def _generation_token(prepared_queryable_folder: str, job_id: str) -> str:
     return hashlib.sha256(f"{prepared_queryable_folder}:{job_id}".encode()).hexdigest()[:12]
 
 
-def build_register_data_imports_workflow_id(*, team_id: int, schema_id: str) -> str:
+def build_register_data_imports_workflow_id(
+    *, team_id: int, schema_id: str, destination: typing.Literal["gigahog"] | None = None
+) -> str:
     """Workflow id for one in-flight registration per schema.
 
     Callers treat WorkflowAlreadyStartedError as "already running" and drop the
     trigger. Job and generation stay out of the id so a later sync cannot start
     until this run finishes. The next import after that can start and pick up
-    the latest prepared folder.
+    the latest prepared folder. A shadow run has its own id, so it can run beside the primary run for the same schema.
     """
-    return f"ducklake-register-data-imports-{team_id}-{schema_id}"
+    workflow_id = f"ducklake-register-data-imports-{team_id}-{schema_id}"
+    return f"{workflow_id}-{destination}" if destination else workflow_id
 
 
 def _resolve_data_imports_landing_uri(
@@ -1234,7 +1271,13 @@ def _publishing_job_id(*, team_id: int, schema_uuid: uuid.UUID, prepared_queryab
     )
 
 
-def _register_completed_for_generation(*, team_id: int, schema_id: str, prepared_queryable_folder: str) -> bool:
+def _register_completed_for_generation(
+    *,
+    team_id: int,
+    schema_id: str,
+    prepared_queryable_folder: str,
+    destination: typing.Literal["gigahog"] | None = None,
+) -> bool:
     try:
         schema_uuid = uuid.UUID(schema_id)
     except ValueError:
@@ -1253,7 +1296,7 @@ def _register_completed_for_generation(*, team_id: int, schema_id: str, prepared
         ManagedWarehouseSourceJob.objects.for_team(team_id)
         .filter(
             schema_id=schema_uuid,
-            workflow_type=ManagedWarehouseSourceJob.WorkflowType.REGISTER,
+            workflow_type=_register_workflow_type(destination).value,
             status=ManagedWarehouseSourceJob.Status.COMPLETED,
             attempt_id__endswith=f":{token}",
         )
@@ -1275,6 +1318,7 @@ def _should_publish_prepared_generation(inputs: DuckLakeRegisterDataImportsActiv
         team_id=inputs.team_id,
         schema_id=inputs.metadata.source_schema_id,
         prepared_queryable_folder=current_folder,
+        destination=inputs.metadata.destination,
     )
 
 
@@ -1691,21 +1735,8 @@ def cleanup_ducklake_registration_tables_activity(inputs: DuckLakeRegisterCleanu
         return
 
     if inputs.engine == ENGINE_HOGLAKE:
-        if inputs.table_name is None or len(inputs.table_names) != 2:
-            raise ApplicationError(
-                "A hoglake cleanup needs the live, staging and previous table names", non_retryable=True
-            )
-        staging_name, previous_name = inputs.table_names
-        cleanup_hoglake_registration_tables(
-            organization_id=str(_get_org_id_for_team(inputs.team_id)),
-            team_id=inputs.team_id,
-            schema_name=inputs.schema_name,
-            table_name=inputs.table_name,
-            staging_name=staging_name,
-            previous_name=previous_name,
-            cancel_after_seconds=_duckgres_cancel_delay(activity_started_monotonic),
-            canary=inputs.trino_canary,
-        )
+        # The hoglake Trino import path was removed. Trino refuses writes to a team namespace, so a registration that
+        # older code started cannot have renamed a table, and there is nothing to restore or drop.
         return
 
     if inputs.engine == ENGINE_TRINO:
@@ -1763,6 +1794,7 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
             prepared_queryable_folder=loaded["prepared_queryable_folder"],
             register_through_trino=loaded.get("register_through_trino"),
             use_trino_canary=loaded.get("use_trino_canary", False),
+            destination=loaded.get("destination"),
         )
 
     @workflow.run
@@ -1776,7 +1808,9 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
         should_register = await workflow.execute_activity(
             ducklake_register_data_imports_gate_activity,
             DuckLakeRegisterDataImportsGateInputs(
-                team_id=inputs.team_id, register_through_trino=inputs.register_through_trino
+                team_id=inputs.team_id,
+                register_through_trino=inputs.register_through_trino,
+                destination=inputs.destination,
             ),
             start_to_close_timeout=dt.timedelta(seconds=30),
             retry_policy=RetryPolicy(
@@ -1791,7 +1825,9 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
 
         track_source_job_state = workflow.patched(_SOURCE_JOB_STATE_PATCH_ID)
         schema_id = str(inputs.schema_id)
-        get_ducklake_register_data_imports_started_metric(team_id=inputs.team_id, schema_id=schema_id).add(1)
+        get_ducklake_register_data_imports_started_metric(
+            team_id=inputs.team_id, schema_id=schema_id, **_metric_destination(inputs.destination)
+        ).add(1)
         status = "failed"
         try:
             if track_source_job_state:
@@ -1914,12 +1950,12 @@ class DuckLakeRegisterDataImportsWorkflow(PostHogWorkflow):
                 duration_seconds=duration_seconds,
             )
             get_ducklake_register_data_imports_finished_metric(
-                team_id=inputs.team_id, schema_id=schema_id, status=status
+                team_id=inputs.team_id, schema_id=schema_id, status=status, **_metric_destination(inputs.destination)
             ).add(1)
             get_ducklake_register_data_imports_duration_metric(
-                team_id=inputs.team_id, schema_id=schema_id, status=status
+                team_id=inputs.team_id, schema_id=schema_id, status=status, **_metric_destination(inputs.destination)
             ).record(duration_seconds)
             if status == "completed":
-                get_ducklake_register_data_imports_last_success_metric(team_id=inputs.team_id, schema_id=schema_id).set(
-                    finished_at.timestamp()
-                )
+                get_ducklake_register_data_imports_last_success_metric(
+                    team_id=inputs.team_id, schema_id=schema_id, **_metric_destination(inputs.destination)
+                ).set(finished_at.timestamp())
