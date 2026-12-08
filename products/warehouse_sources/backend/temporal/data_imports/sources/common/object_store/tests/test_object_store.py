@@ -1073,6 +1073,21 @@ class TestReadTable:
 
         assert min_rows <= rows <= max_rows
 
+    def test_a_file_with_more_kept_columns_than_one_sample_pass_is_still_sampled(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(delta, "DELTA_BATCH_BYTES", 1_000_000)
+        monkeypatch.setattr(delta, "DELTA_SAMPLE_LEAVES_PER_PASS", 2)
+        path = tmp_path / "notes.parquet"
+        # Each column repeats one wide value, so it is dictionary encoded and its footer size counts the value once.
+        columns = {f"body_{index}": [f"{index}" + "x" * 20_000] * 50 for index in range(5)}
+        pq.write_table(pa.table(columns), path)
+        fragment = next(iter(ds.dataset(str(path), format="parquet").get_fragments()))
+
+        rows = delta._file_batch_rows(fragment, frozenset(columns), max_rows=150)
+
+        assert rows <= 10
+
     def test_a_row_group_is_read_in_a_bounded_number_of_batches(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

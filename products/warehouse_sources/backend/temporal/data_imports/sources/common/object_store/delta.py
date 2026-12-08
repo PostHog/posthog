@@ -29,9 +29,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     DELTA_MAX_BATCHES_PER_ROW_GROUP,
     DELTA_MISSING_RETRY_DELAYS_SECONDS,
     DELTA_SAMPLE_BUFFER_BYTES,
-    DELTA_SAMPLE_MIN_BUFFER_BYTES,
+    DELTA_SAMPLE_LEAVES_PER_PASS,
     DELTA_SAMPLE_ROWS,
-    DELTA_SAMPLE_TOTAL_BUFFER_BYTES,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
 
@@ -148,35 +147,32 @@ def _sampled_row_bytes(fragment: ds.ParquetFileFragment, leaves: list[int]) -> f
     """Decoded bytes per row of the file's first rows, over the leaves the read keeps.
 
     The Parquet footer counts a dictionary-encoded value once, but each row decodes to the whole value,
-    so only decoded rows show the real width. The rows are decoded one at a time, and the sample stops
-    at DELTA_BATCH_BYTES, so a file of very wide rows can't take more than one batch budget here.
+    so only decoded rows show the real width. The rows are decoded one at a time, and each pass stops
+    at DELTA_BATCH_BYTES, so a file of very wide rows can't take more than one batch budget at once.
     """
-    if not leaves:
+    first_group = next(
+        (index for index in range(fragment.metadata.num_row_groups) if fragment.metadata.row_group(index).num_rows),
+        None,
+    )
+    if first_group is None:
         return 0.0
-    # The reader gives each leaf its own input buffer, so the leaves share one total budget, and a file
-    # with too many kept leaves for a useful buffer each is sized from its footer alone.
-    buffer_size = min(DELTA_SAMPLE_BUFFER_BYTES, DELTA_SAMPLE_TOTAL_BUFFER_BYTES // len(leaves))
-    if buffer_size < DELTA_SAMPLE_MIN_BUFFER_BYTES:
-        return 0.0
+    # The reader gives each leaf its own input buffer and its own range reads, so the leaves are
+    # sampled in passes of a bounded size, from the first row group only.
+    return sum(
+        _sampled_pass_bytes(fragment, first_group, leaves[start : start + DELTA_SAMPLE_LEAVES_PER_PASS])
+        for start in range(0, len(leaves), DELTA_SAMPLE_LEAVES_PER_PASS)
+    )
+
+
+def _sampled_pass_bytes(fragment: ds.ParquetFileFragment, row_group: int, leaves: list[int]) -> float:
     # Unlike the dataset scanner, this reader decodes one batch at a time instead of a whole row group.
     # It is opened bare because ParquetFile also indexes every nested path prefix, which this read by
     # leaf index doesn't use. Pre-buffering would load whole column chunks, so it is off.
     reader = pq.ParquetReader()
-    reader.open(fragment.open(), metadata=fragment.metadata, buffer_size=buffer_size, pre_buffer=False)
-    # The reader copies the row group list once per leaf, so it gets only the groups the sample can reach.
-    row_groups: list[int] = []
-    reachable_rows = 0
-    for index in range(fragment.metadata.num_row_groups):
-        if reachable_rows >= DELTA_SAMPLE_ROWS:
-            break
-        group_rows = fragment.metadata.row_group(index).num_rows
-        if group_rows:
-            row_groups.append(index)
-            reachable_rows += group_rows
-    batches = reader.iter_batches(1, row_groups=row_groups, column_indices=leaves, use_threads=False)
+    reader.open(fragment.open(), metadata=fragment.metadata, buffer_size=DELTA_SAMPLE_BUFFER_BYTES, pre_buffer=False)
     rows = 0
     decoded_bytes = 0
-    for batch in batches:
+    for batch in reader.iter_batches(1, row_groups=[row_group], column_indices=leaves, use_threads=False):
         rows += batch.num_rows
         decoded_bytes += batch.nbytes
         if rows >= DELTA_SAMPLE_ROWS or decoded_bytes >= DELTA_BATCH_BYTES:
