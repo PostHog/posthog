@@ -12,7 +12,7 @@ reached nobody or brought no regression.
   keeps them, and each tick reads only the days that it lacks and the current day.
 - A query that runs out of time or memory leaves its windows without a score for the hour. They try again on the next
   tick, and expire like any other window when they never fit.
-- The score starts no query after its budget, and the windows that it didn't read wait for the next tick. A thread
+- The score starts no read after its budget, and the windows that it didn't read wait for the next tick. A thread
   keeps running after its activity times out, so without a budget a slow score would overlap the next one.
 - The life cycle closes the windows by the config of the flag, because it opens the successor of a superseded window.
   The score leaves those closes to it.
@@ -82,7 +82,7 @@ CONDITION_MATCH: ConditionMatch | None = ConditionMatch.REASON
 SCORE_LIMITS = QueryLimits(timeout_seconds=300, max_threads=2)
 # Events arrive minutes after they happen, so an hour counts as complete only this long after it ends.
 SETTLE = timedelta(minutes=15)
-# The activity of the score times out one query timeout after this, so a query started before it can still end.
+# The activity of the score times out the queries of one read after this, so a read started before it can still end.
 SCORE_BUDGET = timedelta(minutes=20)
 
 _QUERY_FAILURES = (

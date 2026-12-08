@@ -12,6 +12,7 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
 from products.feature_flags.backend.flag_windows.scoring import SCORE_BUDGET, SCORE_LIMITS
+from products.feature_flags.backend.flag_windows.window_data import QUERIES_PER_READ
 from products.feature_flags.backend.temporal.flag_windows.activities import (
     list_flag_window_teams_activity,
     score_team_flag_windows_activity,
@@ -26,9 +27,12 @@ from products.feature_flags.backend.temporal.flag_windows.types import (
 
 _TIMEOUT = timedelta(minutes=5)
 _RETRY = RetryPolicy(maximum_attempts=2)
-# The score starts no query after its budget, so it ends at most one query timeout after the budget. A failed score
-# runs again on the next run, so a retry would only repeat the queries.
-_SCORE_TIMEOUT = SCORE_BUDGET + timedelta(seconds=SCORE_LIMITS.timeout_seconds) + timedelta(minutes=5)
+# The score starts no read after its budget, and a read runs its queries one after the other, so the score ends at
+# most the timeouts of one read after the budget. A failed score runs again on the next run, so a retry would only
+# repeat the queries.
+_SCORE_TIMEOUT = (
+    SCORE_BUDGET + QUERIES_PER_READ * timedelta(seconds=SCORE_LIMITS.timeout_seconds) + timedelta(minutes=5)
+)
 _SCORE_RETRY = RetryPolicy(maximum_attempts=1)
 # A worker that stops mid-score fails the activity after this, instead of after the whole timeout, so the later teams
 # don't wait for it.

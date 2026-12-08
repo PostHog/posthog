@@ -29,6 +29,8 @@ from products.feature_flags.backend.flag_windows.window import (
 
 # The edits that one query reads. Each edit adds columns, so a day with many edits splits into several queries.
 EDITS_PER_QUERY = 10
+# `read_window_data` runs at most this many queries, one after the other.
+QUERIES_PER_READ = 3
 
 
 @frozen
