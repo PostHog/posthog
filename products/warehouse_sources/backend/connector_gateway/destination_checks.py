@@ -1,8 +1,8 @@
 """The destination connection probes that open a connection to the customer's system.
 
 Each probe returns the failure as a plain string, or None when the destination is usable. The
-strings are the values of `CheckFailure` in `presentation/destination_connection_check.py`, which
-also holds the messages the user sees.
+strings are the values of the contract's `DestinationCheckFailure`, which `CheckFailure` in
+`presentation/destination_connection_check.py` mirrors. That module also holds the messages the user sees.
 """
 
 import socket
@@ -18,6 +18,7 @@ from psycopg import errors as pg_errors
 
 from posthog.psycopg_helpers import UserServerCursor
 
+from products.warehouse_sources.backend.connector_gateway.contract.actions.destination import DestinationCheckFailure
 from products.warehouse_sources.backend.facade.destinations import probe_motherduck_destination
 from products.warehouse_sources.backend.facade.source_management import HostNotAllowedError, pinned_host_kwargs
 
@@ -31,10 +32,10 @@ MOTHERDUCK_CONNECT_TIMEOUT_SECONDS = 15
 # directory, so the connection names this path for the root certificate, client certificate and key.
 MISSING_CERT_PATH = "/tmp/posthog/batch-exports/MISSING.crt"
 
-UNREACHABLE = "unreachable"
-AUTHENTICATION = "authentication"
-UNKNOWN_DATABASE = "unknown_database"
-MISSING_PRIVILEGE = "missing_privilege"
+UNREACHABLE = DestinationCheckFailure.UNREACHABLE.value
+AUTHENTICATION = DestinationCheckFailure.AUTHENTICATION.value
+UNKNOWN_DATABASE = DestinationCheckFailure.UNKNOWN_DATABASE.value
+MISSING_PRIVILEGE = DestinationCheckFailure.MISSING_PRIVILEGE.value
 
 
 @contextmanager
