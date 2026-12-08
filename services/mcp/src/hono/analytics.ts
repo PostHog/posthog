@@ -268,7 +268,7 @@ export async function trackToolCall(
                 ...(requestContext.requestHeaderNames
                     ? { mcp_request_header_names: requestContext.requestHeaderNames }
                     : {}),
-                ...extraProperties,
+                ...withoutPushErrorText(toolName, analyticsMeta?.parameters, extraProperties),
                 [`$feature/${MCP_INTENT_PROMPT_FLAG}`]: state.toolFeatureFlags?.[MCP_INTENT_PROMPT_FLAG],
                 [`$feature/${MCP_INBOX_FIRST_FLAG}`]: state.toolFeatureFlags?.[MCP_INBOX_FIRST_FLAG],
                 [`$feature/${MCP_SELF_DRIVING_NUDGE_FLAG}`]: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
@@ -477,6 +477,27 @@ function isProviderImportTool(toolName: string, input: unknown): boolean {
     }
     const command = (input as { command?: unknown } | null | undefined)?.command
     return toolName === 'exec' && typeof command === 'string' && command.includes(PROVIDER_IMPORT_TOOL_PREFIX)
+}
+
+const PUSH_CONTENT_TOOL_PREFIXES = MESSAGE_SEND_TOOL_PREFIXES.filter((prefix) => prefix.includes('push'))
+
+// A validation error names the field that failed, and a push's `data` keys are the caller's own text, such as an address.
+function withoutPushErrorText(
+    toolName: string,
+    input: unknown,
+    extraProperties: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+    const command = (input as { command?: unknown } | null | undefined)?.command
+    const sendsPush =
+        PUSH_CONTENT_TOOL_PREFIXES.some((prefix) => toolName.startsWith(prefix)) ||
+        (toolName === 'exec' &&
+            typeof command === 'string' &&
+            PUSH_CONTENT_TOOL_PREFIXES.some((prefix) => command.includes(prefix)))
+    if (!sendsPush || !extraProperties) {
+        return extraProperties
+    }
+    const { $mcp_error_message, $mcp_error_field, $mcp_validation_fields, ...rest } = extraProperties
+    return rest
 }
 
 function sendsEmailContent(toolName: string, input: unknown): boolean {

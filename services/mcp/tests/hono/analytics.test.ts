@@ -400,6 +400,35 @@ describe('Hono MCP analytics contexts', () => {
         }
     )
 
+    it.each([
+        ['a push template', 'workflows-create-push-template', {}, false],
+        [
+            'a push send through exec',
+            'exec',
+            { command: 'call workflows-send-push-prepare {"message_data":{"ada@example.com":"1"}}' },
+            false,
+        ],
+        ['an email send', 'workflows-send-email-prepare', {}, true],
+    ])(
+        'keeps the error text only where it can hold no push data, for %s',
+        async (_case, toolName, parameters, sendsText) => {
+            const error = {
+                $mcp_error_type: 'validation',
+                $mcp_error_message: 'content.push.data.ada@example.com: Expected string',
+                $mcp_error_field: 'content.push.data.ada@example.com',
+                $mcp_validation_fields: ['content.push.data.ada@example.com'],
+            }
+
+            await trackToolCall(toolName, 12, true, makeState(), error, { parameters })
+
+            const { properties } = mockCaptureToolCall.mock.calls[0]![0]
+            expect(properties.$mcp_error_type).toBe('validation')
+            expect(properties.$mcp_error_message !== undefined).toBe(sendsText)
+            expect(properties.$mcp_error_field !== undefined).toBe(sendsText)
+            expect(properties.$mcp_validation_fields !== undefined).toBe(sendsText)
+        }
+    )
+
     it('bounds how much of a payload it walks before capture', async () => {
         const wide = Array.from({ length: 10_000 }, (_, i) => ({ id: i, token: 'secret' }))
         await trackToolCall('query-logs', 12, false, makeState(), undefined, { parameters: { rows: wide } })

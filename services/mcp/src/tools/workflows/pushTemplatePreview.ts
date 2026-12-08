@@ -153,7 +153,7 @@ const previewPushTemplate: ConfirmedActionPreviewLoader<{ id: string }> = async 
         ...describeData(push?.data ?? {}),
         ...(channels.length ? channels.map((channel) => `Channel: ${channel}`) : ['Channel: (none)']),
         template.sensitive === true
-            ? 'Sensitive: yes, PostHog keeps no copy of what each send shows'
+            ? 'Sensitive: yes, PostHog keeps no copy of the values each send passes in. The text shown here is stored as is'
             : "Sensitive: no, PostHog keeps each send's title, body and image, and shows them in the push log",
         ...(sending ? [sending] : []),
     ]

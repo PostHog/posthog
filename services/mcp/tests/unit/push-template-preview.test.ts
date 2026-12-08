@@ -191,10 +191,12 @@ describe('push template preview', () => {
         expect((await prepare()).message).toContain(expected)
     })
 
-    it('says when PostHog keeps no copy of what each send shows', async () => {
+    it('says when PostHog keeps no copy of the values each send passes in', async () => {
         template!.sensitive = true
 
-        expect((await prepare()).message).toContain('Sensitive: yes, PostHog keeps no copy of what each send shows')
+        expect((await prepare()).message).toContain(
+            'Sensitive: yes, PostHog keeps no copy of the values each send passes in. The text shown here is stored as is'
+        )
     })
 
     it('adds no link note to plain data', async () => {
