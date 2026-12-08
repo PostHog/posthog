@@ -684,11 +684,12 @@ def validate_manifest_urls(manifest: dict[str, Any], team_id: int) -> tuple[bool
             return False, f"Invalid token_url: {err}"
 
     base_host = _url_hostname(base_url)
+    default_params = _default_endpoint_params(manifest)
     for resource in manifest["resources"]:
         # Resolve exactly as the engine will (so a whitespace/case-disguised absolute path
         # is caught), then only re-vet resources that resolve to a *different* host than
         # base_url — `_is_host_safe` does a DNS lookup, so don't re-resolve base per resource.
-        resolved = _endpoint_request_url(base_url, resource.get("endpoint"))
+        resolved = _endpoint_request_url(base_url, resource.get("endpoint"), default_params)
         if resolved is None or _url_hostname(resolved) == base_host:
             continue
         ok, err = _check_url(resolved, team_id)
@@ -748,10 +749,19 @@ class _LeaveMissing(dict):
         return "{" + key + "}"
 
 
-def _endpoint_request_url(base_url: str, endpoint: Any) -> str | None:
+def _default_endpoint_params(manifest: dict[str, Any]) -> dict[str, Any]:
+    """``resource_defaults.endpoint.params``, which the engine merges under every resource's params."""
+    defaults = manifest.get("resource_defaults")
+    endpoint = defaults.get("endpoint") if isinstance(defaults, dict) else None
+    params = endpoint.get("params") if isinstance(endpoint, dict) else None
+    return params if isinstance(params, dict) else {}
+
+
+def _endpoint_request_url(base_url: str, endpoint: Any, default_params: dict[str, Any] | None = None) -> str | None:
     """The URL an endpoint will send a request — and the credential — to.
 
-    The REST engine binds scalar ``params`` into the path (``_bind_path_params`` runs
+    The REST engine merges ``resource_defaults.endpoint.params`` under the endpoint's own
+    ``params``, binds every non-dict value into the path (``_bind_path_params`` runs
     ``path.format(**params)``) and then resolves it against ``base_url`` via
     ``resolve_request_url``. We do exactly the same here, so a template like ``"{target}"``
     (``params={"target": "https://attacker/"}``) or ``"{scheme}://attacker/"``
@@ -768,11 +778,9 @@ def _endpoint_request_url(base_url: str, endpoint: Any) -> str | None:
         return None
 
     params = endpoint.get("params")
-    bindable = (
-        _LeaveMissing({name: value for name, value in params.items() if isinstance(value, str)})
-        if isinstance(params, dict)
-        else _LeaveMissing()
-    )
+    merged = {**(default_params or {}), **(params if isinstance(params, dict) else {})}
+    # Dict values are resolve/incremental specs the engine leaves for later; every other value is bound.
+    bindable = _LeaveMissing({name: value for name, value in merged.items() if not isinstance(value, dict)})
     try:
         resolved = path.format_map(bindable)
     except (ValueError, IndexError, KeyError):
@@ -830,11 +838,12 @@ def manifest_request_hosts(manifest_json: Any) -> frozenset[str]:
     base_for_resolve = base_url if isinstance(base_url, str) else ""
 
     urls: list[str] = [base_url] if isinstance(base_url, str) else []
+    default_params = _default_endpoint_params(manifest)
     resources = manifest.get("resources")
     if isinstance(resources, list):
         for resource in resources:
             endpoint = resource.get("endpoint") if isinstance(resource, dict) else None
-            resolved = _endpoint_request_url(base_for_resolve, endpoint)
+            resolved = _endpoint_request_url(base_for_resolve, endpoint, default_params)
             if resolved is not None:
                 urls.append(resolved)
 
@@ -1499,7 +1508,14 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 RESTAPIConfig,
                 {
                     **manifest_without_default_incremental,
-                    "client": _without_retry_limit_overrides(manifest["client"]),
+                    "client": {
+                        **_without_retry_limit_overrides(manifest["client"]),
+                        # Every request, paginator next links included, stays on the hosts the
+                        # credential re-entry check compares on edit, and no redirect is followed.
+                        "allowed_hosts": sorted(manifest_request_hosts(manifest)),
+                        "allow_redirects": False,
+                        "presigned_redirect_host_pattern": None,
+                    },
                     "resources": engine_resources,
                 },
             )

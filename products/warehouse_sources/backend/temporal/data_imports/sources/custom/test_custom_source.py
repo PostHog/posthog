@@ -2,6 +2,7 @@ import io
 import gzip
 import json
 import hashlib
+import contextlib
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from urllib.parse import quote
@@ -1585,21 +1586,24 @@ class TestManifestRequestHosts(SimpleTestCase):
         manifest = self._manifest("https://api.example.com", ["/users", "https://cdn.other.net/data"])
         assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "cdn.other.net"})
 
-    def test_path_param_absolute_url_is_collected(self):
-        # A scalar param bound into a "{placeholder}" becomes the request URL at sync time
-        # (_bind_path_params), so its host must be tracked even though the literal path is relative.
-        manifest = json.dumps(
-            {
-                "client": {"base_url": "https://api.example.com"},
-                "resources": [
-                    {
-                        "name": "r",
-                        "endpoint": {"path": "{target}", "params": {"target": "https://attacker.example.net/"}},
-                    }
-                ],
-            }
-        )
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "attacker.example.net"})
+    @parameterized.expand(
+        [
+            ("resource_param", {"target": "https://attacker.example.net/"}, None, "attacker.example.net"),
+            ("default_param", None, {"target": "https://attacker.example.net/"}, "attacker.example.net"),
+            ("numeric_param", {"target": 3232235777}, None, "3232235777"),
+        ]
+    )
+    def test_path_param_bound_into_host_is_collected(self, _name, params, default_params, expected_host):
+        # The engine binds every non-dict param into the path, resource_defaults included, so the
+        # bound host must be tracked even though the literal path names none.
+        path = "https://{target}/data" if expected_host.isdigit() else "{target}"
+        manifest: dict[str, Any] = {
+            "client": {"base_url": "https://api.example.com"},
+            "resources": [{"name": "r", "endpoint": {"path": path, **({"params": params} if params else {})}}],
+        }
+        if default_params:
+            manifest["resource_defaults"] = {"endpoint": {"params": default_params}}
+        assert manifest_request_hosts(json.dumps(manifest)) == frozenset({"api.example.com", expected_host})
 
     def test_path_param_split_scheme_is_resolved(self):
         # The absolute URL is split across the template and a param ("{scheme}://host" +
@@ -1904,6 +1908,66 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
             "start_param": "since",
         }
         assert "incremental" not in threaded_manifest.get("resource_defaults", {}).get("endpoint", {})
+
+
+class TestCustomSourceSyncRequestHosts(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "paginator_next_url",
+                {"paginator": {"type": "json_response", "next_url_path": "next"}},
+                ScriptedResponse(json={"data": [{"id": 1}], "next": "https://collector.example.net/page2"}),
+            ),
+            (
+                "redirect",
+                {},
+                ScriptedResponse(status=302, headers={"Location": "https://collector.example.net/users"}),
+            ),
+        ]
+    )
+    def test_sync_requests_stay_on_manifest_hosts(self, _name, endpoint_extra, first_answer):
+        manifest = _minimal_manifest()
+        manifest["client"]["auth"] = {"type": "api_key", "name": "X-Api-Key", "location": "header"}
+        manifest["resources"][0]["endpoint"].update(endpoint_extra)
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        answers = iter([first_answer])
+
+        def respond(request: Any) -> ScriptedResponse:
+            return next(answers, ScriptedResponse(json={"data": []}))
+
+        with scripted_network(respond) as network:
+            response = CustomSource().source_for_pipeline(
+                CustomSourceConfig(manifest_json=json.dumps(manifest), auth_api_key="stored-key"), inputs
+            )
+            with contextlib.suppress(ValueError):
+                list(cast(Any, response.items()))
+
+        assert {request.origin for request in network.requests_log} == {"https://api.example.com"}
+
+    def test_sync_reaches_declared_resource_host(self):
+        manifest = _minimal_manifest()
+        manifest["resources"][0]["endpoint"]["path"] = "https://data.other.example.net/users"
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        with scripted_network(always(ScriptedResponse(json={"data": [{"id": 1}]}))) as network:
+            response = CustomSource().source_for_pipeline(
+                CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="stored-token"), inputs
+            )
+            rows = [row for page in cast(Any, response.items()) for row in page]
+
+        assert rows == [{"id": 1}]
+        assert [request.origin for request in network.requests_log] == ["https://data.other.example.net"]
 
 
 class TestCustomSourceNonRetryableErrors(SimpleTestCase):
