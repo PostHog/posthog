@@ -1325,14 +1325,15 @@ class TestUserIntegrationEndpoints(APIBaseTest):
             REMOTE_ADDR="203.0.113.7" if policy == "allowed" else "198.51.100.7",
         )
 
-        if policy in (
-            "blocked",
-            "removed_member",
-            "demoted",
-            "missing_team",
-            "new_member_blocked",
-            "new_member_inaccessible_sibling",
-        ):
+        if policy == "new_member_inaccessible_sibling":
+            self.assertEqual(response.status_code, 302)
+            self.assertIn("installation_not_authorized", response["Location"])
+            mock_integration_from_install.assert_not_called()
+            self.assertFalse(UserIntegration.objects.filter(user=self.user).exists())
+            self.assertFalse(Integration.objects.filter(team=self.team, kind="github").exists())
+            return
+
+        if policy in ("blocked", "removed_member", "demoted", "missing_team", "new_member_blocked"):
             self.assertEqual(response.status_code, 403 if policy in ("blocked", "new_member_blocked") else 302)
             mock_user_from_code.assert_not_called()
             mock_integration_from_install.assert_not_called()
@@ -1343,8 +1344,6 @@ class TestUserIntegrationEndpoints(APIBaseTest):
                 self.assertEqual(team_integration.sensitive_config, {"access_token": "ghs_install_token"})
             else:
                 self.assertFalse(Integration.objects.filter(team=self.team, kind="github").exists())
-            if policy == "new_member_inaccessible_sibling":
-                self.assertIn("installation_not_authorized", response["Location"])
             return
 
         self.assertEqual(response.status_code, 302)

@@ -4350,9 +4350,8 @@ class TestGitHubIntegrationStateValidation:
         AccessControl.objects.create(
             team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
         )
-        Integration.objects.create(
-            team=private_team, kind="github", integration_id="12345", config={"installation_id": "12345"}
-        )
+        # No config installation_id: older rows keep it only in integration_id.
+        Integration.objects.create(team=private_team, kind="github", integration_id="12345", config={})
         store_unified_authorize_state(
             GitHubAuthorizeState(
                 token="private-token", flow=FlowKind.TEAM_INSTALL, user_id=member.id, team_id=self.team.pk
@@ -5524,8 +5523,9 @@ class TestGitHubTeamIntegrationComplete:
         self, mock_from_install, mock_build_oauth_url, client: HttpClient
     ):
         # A project admin of the target who can't access a private sibling must not pull that
-        # sibling's installation in through the state-less setup_action=update callback, either
-        # directly or through the OAuth fallback.
+        # sibling's installation in through the state-less setup_action=update callback. It gets the
+        # same OAuth redirect as an unlinked id, and OAuth completion refuses it after GitHub proof.
+        mock_build_oauth_url.return_value = "https://github.com/login/oauth/authorize?client_id=test"
         member = self._org_member_with_access_control()
         AccessControl.objects.create(
             team=self.team,
@@ -5558,8 +5558,7 @@ class TestGitHubTeamIntegrationComplete:
         )
 
         assert response.status_code == status.HTTP_302_FOUND
-        assert "github_setup_error=installation_not_authorized" in response["Location"]
-        mock_build_oauth_url.assert_not_called()
+        assert response["Location"].startswith("https://github.com/login/oauth/authorize")
         mock_from_install.assert_not_called()
         assert not Integration.objects.filter(team=self.team, kind="github", integration_id="777").exists()
 
@@ -5908,10 +5907,11 @@ class TestGitHubTeamIntegrationComplete:
         assert usable_personal_github_token(self.user) == "gho_older_token"
         assert mock_get_token.call_count == 2
 
+    @pytest.mark.parametrize("installation_id", ["0111", "111\u0661"])
     @patch("posthog.models.integration.github.GitHubIntegration.verify_user_installation_access", return_value=True)
-    def test_link_existing_rejects_leading_zero_installation_id(self, mock_verify):
-        # "0111" would miss the string-equality check against the stored "111" and fall through to
-        # adoption of an installation a private sibling already holds, so it must fail validation.
+    def test_link_existing_rejects_non_canonical_installation_id(self, mock_verify, installation_id):
+        # A leading zero or a non-ASCII digit would miss the string-equality check against the stored
+        # "111" and fall through to adoption of an installation a private sibling already holds.
         member = self._org_member_with_access_control()
         self._personal_github_integration(member)
         self._sibling_github_integration("Private Project", "111", private=True)
@@ -5922,7 +5922,7 @@ class TestGitHubTeamIntegrationComplete:
                 organization=self.organization,
                 team_id=self.team.pk,
                 source_team_id=None,
-                installation_id_param="0111",
+                installation_id_param=installation_id,
             )
 
         mock_verify.assert_not_called()

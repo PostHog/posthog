@@ -131,9 +131,6 @@ def create_team_github_integration_from_oauth_code(
         installation_id=installation_id,
     )
     audit.record("link_started", path="oauth")
-    if is_installation_held_only_by_inaccessible_projects(user, organization, str(installation_id)):
-        audit.record("link_rejected", path="oauth", rejection_reason=GITHUB_INSTALLATION_NOT_AUTHORIZED)
-        raise ValidationError(INACCESSIBLE_PROJECT_INSTALLATION_MESSAGE, code=GITHUB_INSTALLATION_NOT_AUTHORIZED)
     try:
         has_access = GitHubIntegration.verify_user_installation_access(installation_id, authorization.access_token)
     except (requests.RequestException, GitHubEgressBudgetExhausted):
@@ -153,6 +150,9 @@ def create_team_github_integration_from_oauth_code(
         )
         audit.record("link_rejected", path="oauth", rejection_reason="installation_access_denied")
         raise ValidationError("You do not have access to this GitHub installation", code="installation_access_denied")
+    if is_installation_held_only_by_inaccessible_projects(user, organization, str(installation_id)):
+        audit.record("link_rejected", path="oauth", rejection_reason=GITHUB_INSTALLATION_NOT_AUTHORIZED)
+        raise ValidationError(INACCESSIBLE_PROJECT_INSTALLATION_MESSAGE, code=GITHUB_INSTALLATION_NOT_AUTHORIZED)
 
     instance: IntegrationRecord = GitHubIntegration.integration_from_installation_id(installation_id, team_id, user)
     instance = IntegrationManager.github.oauth.update(
@@ -323,16 +323,13 @@ def execute_team_github_finish_setup(
 
     if is_already_installed:
         try:
-            # Same source-project boundary as `link_existing_team_github_integration`: an installation
-            # held only by projects the user can't access is refused, never sent to the OAuth fallback.
+            # Same source-project boundary as `link_existing_team_github_integration`. An installation held
+            # only by projects the user can't access takes the orphan path to OAuth, which refuses it after
+            # GitHub proof, so this response can't reveal which ids private projects hold.
             existing_install = IntegrationManager.github.oauth.find(
                 team_ids=_accessible_org_team_ids(user, team.organization), external_id=installation_id_str
             )
             if existing_install is None:
-                if installation_id_str in _org_linked_github_installation_ids(team.organization):
-                    raise ValidationError(
-                        INACCESSIBLE_PROJECT_INSTALLATION_MESSAGE, code=GITHUB_INSTALLATION_NOT_AUTHORIZED
-                    )
                 raise ValidationError(
                     "No team in your organization has this GitHub installation linked",
                     code=GITHUB_LINK_EXISTING_ERROR_ORPHAN_INSTALLATION,
@@ -494,10 +491,12 @@ def _org_linked_github_installation_ids(organization: Organization) -> set[str]:
     org_github = IntegrationManager.github.oauth.list_across_teams(
         CrossTeamFilter(team_ids=tuple(organization.teams.values_list("id", flat=True)))
     )
+    # Older rows keep the installation id only in `integration_id`.
     return {
         str(installation_id)
         for integration in org_github
-        if (installation_id := (integration.config or {}).get("installation_id"))
+        for installation_id in ((integration.config or {}).get("installation_id"), integration.integration_id)
+        if installation_id
     }
 
 
