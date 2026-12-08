@@ -1764,13 +1764,17 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         insight_id, _ = self.dashboard_api.create_insight({"dashboards": [dashboard_id], "name": "insight"})
         tile = DashboardTile.objects.get(insight_id=insight_id, dashboard_id=dashboard_id)
 
+        variables = {"stale": {"variableId": "stale", "code_name": "target", "value": 1}}
         _, response = self.dashboard_api.update_dashboard(
             dashboard_id,
-            {"tiles": [{"id": tile.id, "layouts": {"sm": layout}}]},
+            {"name": "Renamed", "variables": variables, "tiles": [{"id": tile.id, "layouts": {"sm": layout}}]},
             expected_status=status.HTTP_400_BAD_REQUEST,
         )
 
         assert response["attr"].startswith("layouts__sm__")
+        dashboard = Dashboard.objects.get(id=dashboard_id)
+        assert dashboard.name == "dashboard"
+        assert not dashboard.variables
 
     def test_layout_patch_merges_breakpoint_with_existing_layout(self) -> None:
         dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "dashboard"})

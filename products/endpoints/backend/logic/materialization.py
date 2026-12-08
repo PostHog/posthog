@@ -304,10 +304,12 @@ class EndpointMaterializationService:
             # re-reconciling materialization) must not restart the workflow.
             newly_materialized = saved_query._state.adding
             query_before = None if newly_materialized else saved_query.query
+            # A reverted materialization keeps its saved query row, so the row alone doesn't say it still runs.
+            was_materialized = not newly_materialized and bool(saved_query.is_materialized)
             self._configure_saved_query(saved_query, version, bucket_overrides)
             # Materialization runs with no user. Raising here unwinds the saved query written above.
-            # A retained enable that leaves the query unchanged materializes nothing new, so it isn't checked.
-            if newly_materialized or saved_query.query != query_before:
+            # An enable that keeps a running materialization's query materializes nothing new, so it isn't checked.
+            if not was_materialized or saved_query.query != query_before:
                 if version.query.get("kind") == "HogQLQuery":
                     assert_user_can_read_saved_query(saved_query, self.user)
                 else:

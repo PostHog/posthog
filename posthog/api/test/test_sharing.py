@@ -3509,6 +3509,16 @@ class TestCohortPublishGate(APIBaseTest):
                 lambda t: t._slow_cohort_on_action([{"type": "cohort", "key": "id", "value": f"+{t.hidden.pk}"}]),
                 ["cohort"],
             ),
+            *[
+                (
+                    f"too_slow_to_inline_with_an_action_step_{reference_type}_filter_on_a_dynamic_cohort_over_hidden",
+                    lambda t, reference_type=reference_type: t._slow_cohort_on_action(
+                        [{"type": reference_type, "key": "id", "value": t._outer_cohort(t.hidden).pk}]
+                    ),
+                    ["cohort"],
+                )
+                for reference_type in ("static-cohort", "precalculated-cohort")
+            ],
             (
                 "too_slow_to_inline_on_an_action_named_by_a_signed_id",
                 lambda t: t._slow_cohort_on_action(
@@ -3591,6 +3601,8 @@ class TestCohortPublishGate(APIBaseTest):
                 "restore_with_variables",
                 "restore_with_variables_partial_subscription",
                 "subscription_create",
+                "restore_partial_subscription",
+                "restore_with_tile_override",
             )
             for reference in ("hidden", "visible")
         ]
@@ -3603,7 +3615,8 @@ class TestCohortPublishGate(APIBaseTest):
         saved_id = "00000000-0000-0000-0000-000000000000" if path == "share_stale_variable_id" else variable_id
         sql = (
             "SELECT event FROM events WHERE {filters}"
-            if path in ("filters_save_naming_a_variable", "filters_and_variables_save") or path.startswith("tile_")
+            if path in ("filters_save_naming_a_variable", "filters_and_variables_save", "restore_with_tile_override")
+            or path.startswith("tile_")
             else "SELECT id FROM persons WHERE id IN COHORT {variables.target}"
         )
         filters_naming_a_variable = {"properties": [{"type": "hogql", "key": "person_id IN COHORT {variables.target}"}]}
@@ -3656,7 +3669,11 @@ class TestCohortPublishGate(APIBaseTest):
             )
         if path == "insight_edit_unshared_dashboard":
             SharingConfiguration.objects.create(team=self.team, insight=insight, enabled=True)
-        elif path in ("variables_save_partial_subscription", "restore_with_variables_partial_subscription"):
+        elif path in (
+            "variables_save_partial_subscription",
+            "restore_with_variables_partial_subscription",
+            "restore_partial_subscription",
+        ):
             create_subscription(
                 team_id=self.team.id, dashboard_id=dashboard.id, dashboard_export_insight_ids=[insight.id]
             )
@@ -3690,9 +3707,15 @@ class TestCohortPublishGate(APIBaseTest):
                     },
                     format="json",
                 )
-        elif path == "restore":
+        elif path in ("restore", "restore_partial_subscription"):
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}", {"deleted": False}, format="json"
+            )
+        elif path == "restore_with_tile_override":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {"deleted": False, "tiles": [{"id": tile.id, "filters_overrides": filters_naming_a_variable}]},
+                format="json",
             )
         elif path.startswith("restore_with_variables"):
             response = self.client.patch(
@@ -3752,7 +3775,7 @@ class TestCohortPublishGate(APIBaseTest):
         else:
             assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_403_FORBIDDEN), response.content
             assert "`cohort`" in str(response.json())
-        if path.startswith("restore_with_variables"):
+        if path.startswith("restore"):
             tile.refresh_from_db()
             assert tile.deleted == (reference == "hidden")
 

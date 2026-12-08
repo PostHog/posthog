@@ -15,7 +15,7 @@ from products.cohorts.backend.models.cohort import Cohort
 
 
 def _pageviews(**fields: Any) -> dict[str, Any]:
-    return {"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "$pageview"}], **fields}
+    return {"kind": "LifecycleQuery", "series": [{"kind": "EventsNode", "event": "$pageview"}], **fields}
 
 
 class TestInsightCohortPublishGate(APIBaseTest):
@@ -41,20 +41,18 @@ class TestInsightCohortPublishGate(APIBaseTest):
                 lambda t: _pageviews(properties=[{"type": "cohort", "key": "id", "value": t.hidden.pk}]),
                 ["cohort"],
             ),
-            (
-                "cohort_breakdown",
-                lambda t: _pageviews(breakdownFilter={"breakdown_type": "cohort", "breakdown": [t.hidden.pk]}),
-                ["cohort"],
-            ),
-            (
-                "funnel_breakdown_on_readable",
-                lambda t: {
-                    "kind": "FunnelsQuery",
-                    "series": [{"kind": "EventsNode", "event": "a"}, {"kind": "EventsNode", "event": "b"}],
-                    "breakdownFilter": {"breakdown_type": "cohort", "breakdown": [t.visible.pk, "all"]},
-                },
-                [],
-            ),
+            *[
+                (
+                    f"funnel_breakdown_on_{reference}",
+                    lambda t, reference=reference: {
+                        "kind": "FunnelsQuery",
+                        "series": [{"kind": "EventsNode", "event": "a"}, {"kind": "EventsNode", "event": "b"}],
+                        "breakdownFilter": {"breakdown_type": "cohort", "breakdown": [getattr(t, reference).pk, "all"]},
+                    },
+                    expected,
+                )
+                for reference, expected in (("hidden", ["cohort"]), ("visible", []))
+            ],
         ]
     )
     def test_insight_cohort_reads_are_denied_when_they_reach_a_hidden_cohort(self, _name, build_query, expected):
@@ -74,12 +72,13 @@ class TestInsightEndpointMaterializationCohortGate(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("filter_on_hidden", True, status.HTTP_403_FORBIDDEN),
-            ("filter_on_readable_while_another_cohort_is_hidden", False, status.HTTP_200_OK),
+            ("filter_on_hidden", True, False, status.HTTP_403_FORBIDDEN),
+            ("filter_on_readable_while_another_cohort_is_hidden", False, False, status.HTTP_200_OK),
+            ("re_enable_after_an_admin_reverted_it", True, True, status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_enabling_materialization_checks_only_the_cohorts_the_insight_reads(
-        self, _name: str, filter_on_hidden: bool, expected_status: int
+        self, _name: str, filter_on_hidden: bool, reverted_by_admin: bool, expected_status: int
     ):
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
@@ -100,9 +99,20 @@ class TestInsightEndpointMaterializationCohortGate(APIBaseTest):
             format="json",
         )
         assert created.status_code == status.HTTP_201_CREATED, created.json()
+        endpoint_url = f"/api/environments/{self.team.id}/endpoints/cohort-pageviews/"
+        if reverted_by_admin:
+            self.organization_membership.level = OrganizationMembership.Level.ADMIN
+            self.organization_membership.save()
+            enabled = self.client.patch(endpoint_url, {"is_materialized": True}, format="json")
+            assert enabled.status_code == status.HTTP_200_OK, enabled.json()
+            saved_query_id = self.client.get(endpoint_url).json()["materialization"]["saved_query_id"]
+            reverted = self.client.post(
+                f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query_id}/revert_materialization/"
+            )
+            assert reverted.status_code == status.HTTP_200_OK, reverted.json()
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
 
-        response = self.client.patch(
-            f"/api/environments/{self.team.id}/endpoints/cohort-pageviews/", {"is_materialized": True}, format="json"
-        )
+        response = self.client.patch(endpoint_url, {"is_materialized": True}, format="json")
 
         assert response.status_code == expected_status, response.json()

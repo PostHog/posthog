@@ -97,6 +97,8 @@ class InlineCohortReads:
 _COHORT_REFERENCE_TYPES = frozenset({"cohort"})
 # HogQLCohortQuery reads the stored members of these, whatever the referenced cohort's type.
 _STORED_MEMBERSHIP_REFERENCE_TYPES = frozenset({"static-cohort", "dynamic-cohort", "precalculated-cohort"})
+# An action step compiles through property_to_expr, which reads each of these as `IN COHORT` on the referenced cohort.
+_ACTION_STEP_COHORT_REFERENCE_TYPES = frozenset({"cohort", "static-cohort", "precalculated-cohort"})
 
 
 def cohort_ids_read_inline(
@@ -174,7 +176,7 @@ def _action_step_reads(step_filters: list[list[Mapping[str, object]]]) -> Inline
     for filters in step_filters:
         for f in filters:
             if (value := _as_id(f.get("value"))) is not None:
-                if f.get("type") in _COHORT_REFERENCE_TYPES:
+                if f.get("type") in _ACTION_STEP_COHORT_REFERENCE_TYPES:
                     expanded.add(value)
                 elif f.get("type") in _STORED_MEMBERSHIP_REFERENCE_TYPES:
                     stored.add(value)

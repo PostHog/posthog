@@ -75,7 +75,6 @@ from posthog.api.sharing_publish_gate import (
     check_dashboard_renders,
     dashboard_filter_leaves,
     dashboard_shared_or_delivered,
-    dashboard_shared_or_subscribed,
     dashboard_tile_queries,
 )
 from posthog.api.streaming import sse_streaming_response
@@ -2432,6 +2431,12 @@ class DashboardSerializer(DashboardMetadataSerializer):
 
     @monitor(feature=Feature.DASHBOARD, endpoint="dashboard", method="PATCH")
     def update(self, instance: Dashboard, validated_data: dict, *args: Any, **kwargs: Any) -> Dashboard:
+        # The tile writes run after the dashboard save. A refused or invalid tile must roll back the dashboard's
+        # filters and variables too, or the stored values would apply to the tiles without a check.
+        with transaction.atomic():
+            return self._update(instance, validated_data)
+
+    def _update(self, instance: Dashboard, validated_data: dict) -> Dashboard:
         previous_layout_compaction = _effective_layout_compaction(instance.customization)
         previous_group_display = instance.group_display
         self._validate_tile_ids(self.initial_data.get("tiles"))
@@ -3129,7 +3134,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             lambda: dashboard_tile_queries(instance.id, deleted_tiles=True),
             filters=filters,
             variables=variables,
-            exposure_of=dashboard_shared_or_subscribed,
+            exposure_of=dashboard_shared_or_delivered,
             user_access_control=user_access_control,
         )
 

@@ -34,7 +34,10 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
             execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
         ) -> object:
             nonlocal first_lock
-            is_first_lock = first_lock and "FOR UPDATE" in sql and DashboardTile._meta.db_table in sql
+            # A PATCH updates the dashboard row and locks its tiles in one transaction, so either statement can wait.
+            locks_tiles = "FOR UPDATE" in sql and DashboardTile._meta.db_table in sql
+            updates_dashboard = sql.startswith("UPDATE") and f'"{Dashboard._meta.db_table}"' in sql
+            is_first_lock = first_lock and (locks_tiles or updates_dashboard)
             if is_first_lock:
                 first_lock = False
                 with conn.cursor() as cursor:
