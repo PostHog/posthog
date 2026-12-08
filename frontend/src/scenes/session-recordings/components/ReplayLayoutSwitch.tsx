@@ -9,7 +9,6 @@ import { ReplayLayout, STAFF_REPLAY_LAYOUTS } from 'scenes/session-recordings/pl
 const STAFF_REPLAY_LAYOUT_LABELS: Partial<Record<ReplayLayout, string>> = {
     classic: 'Legacy',
     compact: 'Compact',
-    youtube: 'YouTube',
 }
 
 export function ReplayLayoutSwitch(): JSX.Element | null {

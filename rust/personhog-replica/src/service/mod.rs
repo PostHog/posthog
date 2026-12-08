@@ -14,19 +14,18 @@ use std::sync::Arc;
 use personhog_common::persons::COOKIELESS_SENTINEL_VALUE;
 use personhog_proto::personhog::replica::v1::person_hog_replica_server::PersonHogReplica;
 use personhog_proto::personhog::types::v1::{
-    AckPersonTombstonesRequest, AckPersonTombstonesResponse, CheckCohortMembershipRequest,
-    CohortMembership, CohortMembershipResponse, CountCohortMembersRequest,
-    CountCohortMembersResponse, CountGroupTypeMappingsRequest, CountGroupTypeMappingsResponse,
-    CreateGroupRequest, CreateGroupResponse, DeleteCohortMemberRequest, DeleteCohortMemberResponse,
-    DeleteCohortMembersBulkRequest, DeleteCohortMembersBulkResponse,
-    DeleteCohortMembersByPersonIdsRequest, DeleteCohortMembersByPersonIdsResponse,
-    DeleteGroupTypeMappingRequest, DeleteGroupTypeMappingResponse,
-    DeleteGroupTypeMappingsBatchForTeamRequest, DeleteGroupTypeMappingsBatchForTeamResponse,
-    DeleteGroupsBatchForTeamRequest, DeleteGroupsBatchForTeamResponse,
-    DeleteHashKeyOverridesByTeamsRequest, DeleteHashKeyOverridesByTeamsResponse,
-    DeletePersonsBatchForTeamRequest, DeletePersonsBatchForTeamResponse,
-    DeleteTombstonedPersonsRequest, DeleteTombstonedPersonsResponse,
-    DistinctIdRow as ProtoDistinctIdRow, DistinctIdWithVersion,
+    CheckCohortMembershipRequest, CohortMembership, CohortMembershipResponse,
+    CountCohortMembersRequest, CountCohortMembersResponse, CountGroupTypeMappingsRequest,
+    CountGroupTypeMappingsResponse, CreateGroupRequest, CreateGroupResponse,
+    DeleteCohortMemberRequest, DeleteCohortMemberResponse, DeleteCohortMembersBulkRequest,
+    DeleteCohortMembersBulkResponse, DeleteCohortMembersByPersonIdsRequest,
+    DeleteCohortMembersByPersonIdsResponse, DeleteGroupTypeMappingRequest,
+    DeleteGroupTypeMappingResponse, DeleteGroupTypeMappingsBatchForTeamRequest,
+    DeleteGroupTypeMappingsBatchForTeamResponse, DeleteGroupsBatchForTeamRequest,
+    DeleteGroupsBatchForTeamResponse, DeleteHashKeyOverridesByTeamsRequest,
+    DeleteHashKeyOverridesByTeamsResponse, DeletePersonsBatchForTeamRequest,
+    DeletePersonsBatchForTeamResponse, DeleteTombstonedPersonsRequest,
+    DeleteTombstonedPersonsResponse, DistinctIdRow as ProtoDistinctIdRow, DistinctIdWithVersion,
     DistinctIdWriteAction as ProtoDistinctIdWriteAction,
     DistinctIdWriteOutcome as ProtoDistinctIdWriteOutcome,
     DistinctIdWriteResult as ProtoDistinctIdWriteResult, EnsurePersonVersionFloorsRequest,
@@ -46,12 +45,11 @@ use personhog_proto::personhog::types::v1::{
     GroupTypeMappingsByKey, GroupTypeMappingsResponse, GroupWithKey, GroupsResponse,
     HashKeyOverride, HashKeyOverrideContext as ProtoHashKeyOverrideContext,
     InsertCohortMembersRequest, InsertCohortMembersResponse, ListCohortMemberIdsRequest,
-    ListCohortMemberIdsResponse, ListGroupsRequest, ListGroupsResponse,
-    ListPersonTombstoneQueueRequest, ListPersonTombstoneQueueResponse, ListPersonsForTeamRequest,
+    ListCohortMemberIdsResponse, ListGroupsRequest, ListGroupsResponse, ListPersonsForTeamRequest,
     ListPersonsForTeamResponse, PersonDistinctIds, PersonListEntry as ProtoPersonListEntry,
-    PersonTombstoneQueueEntry, PersonVersionFloorResult, PersonWithDistinctIds,
-    PersonWithTeamDistinctId, PersonsByDistinctIdsInTeamResponse, PersonsByDistinctIdsResponse,
-    PersonsResponse, ResolvePersonIdsRequest, ResolvePersonIdsResponse, ResolvedPersonId,
+    PersonVersionFloorResult, PersonWithDistinctIds, PersonWithTeamDistinctId,
+    PersonsByDistinctIdsInTeamResponse, PersonsByDistinctIdsResponse, PersonsResponse,
+    ResolvePersonIdsRequest, ResolvePersonIdsResponse, ResolvedPersonId,
     RestoreOutcome as ProtoRestoreOutcome, RestorePersonResult, RestorePersonsRequest,
     RestorePersonsResponse, SetPersonDistinctIdVersionFloorRequest,
     SetPersonDistinctIdVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
@@ -498,71 +496,6 @@ impl PersonHogReplica for PersonHogReplicaService {
 
         Ok(Response::new(GetPersonTombstonesResponse {
             tombstones: tombstones.into_iter().map(tombstone_to_proto).collect(),
-        }))
-    }
-
-    async fn ack_person_tombstones(
-        &self,
-        request: Request<AckPersonTombstonesRequest>,
-    ) -> Result<Response<AckPersonTombstonesResponse>, Status> {
-        let req = request.into_inner();
-
-        if req.tombstones.len() > 1000 {
-            return Err(Status::invalid_argument(
-                "Maximum 1000 tombstones per request",
-            ));
-        }
-
-        let acked: Vec<(Uuid, i64)> = req
-            .tombstones
-            .iter()
-            .map(|t| Uuid::parse_str(&t.person_uuid).map(|uuid| (uuid, t.version)))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| Status::invalid_argument(format!("Invalid UUID: {e}")))?;
-
-        let cleared_count = self
-            .storage
-            .ack_person_tombstones(req.team_id, &acked)
-            .await
-            .map_err(|e| log_and_convert_error(e, "ack_person_tombstones"))?;
-
-        Ok(Response::new(AckPersonTombstonesResponse { cleared_count }))
-    }
-
-    async fn list_person_tombstone_queue(
-        &self,
-        request: Request<ListPersonTombstoneQueueRequest>,
-    ) -> Result<Response<ListPersonTombstoneQueueResponse>, Status> {
-        let req = request.into_inner();
-
-        let limit = match req.limit {
-            0 => 1000,
-            1..=1000 => req.limit,
-            _ => return Err(Status::invalid_argument("limit must be between 0 and 1000")),
-        };
-        let after_uuid = if req.after_person_uuid.is_empty() {
-            Uuid::nil()
-        } else {
-            Uuid::parse_str(&req.after_person_uuid)
-                .map_err(|e| Status::invalid_argument(format!("Invalid UUID: {e}")))?
-        };
-
-        let entries = self
-            .storage
-            .list_person_tombstone_queue((req.after_team_id, after_uuid), req.team_id, limit)
-            .await
-            .map_err(|e| log_and_convert_error(e, "list_person_tombstone_queue"))?;
-
-        Ok(Response::new(ListPersonTombstoneQueueResponse {
-            entries: entries
-                .into_iter()
-                .map(|entry| PersonTombstoneQueueEntry {
-                    team_id: entry.team_id,
-                    person_uuid: entry.person_uuid.to_string(),
-                    person_version: entry.person_version,
-                    tombstoned_at: entry.tombstoned_at_ms,
-                })
-                .collect(),
         }))
     }
 
