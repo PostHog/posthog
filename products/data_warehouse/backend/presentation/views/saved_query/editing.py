@@ -83,6 +83,12 @@ GENERIC_LINEAGE_SYNC_ERROR = (
 BREAKING_COLUMN_CHANGE_CODE = "breaking_column_change"
 NAME_TAKEN_ERROR = "A table or view with this name already exists. Choose a different name."
 MAX_CLIENT_TYPE_COLUMNS = 1600
+POSTGRES_COLUMN_NAME_MAX_LENGTH = 63
+CONNECTION_COLUMN_TYPE_MAX_LENGTH = 64
+CONNECTION_COLUMN_SIZE_ERROR = (
+    f"A view on a connection can have column names of at most {POSTGRES_COLUMN_NAME_MAX_LENGTH} characters "
+    f"and column types of at most {CONNECTION_COLUMN_TYPE_MAX_LENGTH} characters."
+)
 MAX_NAMED_AFFECTED_VIEWS = 3
 
 
@@ -474,7 +480,7 @@ class DataWarehouseSavedQuerySerializer(
             capture_exception(e)
             logger.exception("Failed to report view action", analytics_event=event)
 
-    def _columns_from_request_types(self) -> dict[str, dict[str, Any]]:
+    def _columns_from_request_types(self, engine: ViewEngine) -> dict[str, dict[str, Any]]:
         client_types = self.context["request"].data.get("types", [])
         if not isinstance(client_types, list) or any(
             not isinstance(item, list | tuple)
@@ -488,6 +494,11 @@ class DataWarehouseSavedQuerySerializer(
             raise serializers.ValidationError("Run the query in the SQL editor before saving it as a view.")
         if len(client_types) > MAX_CLIENT_TYPE_COLUMNS:
             raise serializers.ValidationError(f"A view can have at most {MAX_CLIENT_TYPE_COLUMNS} columns.")
+        if engine.target == ViewEngineTarget.CONNECTION and any(
+            len(name) > POSTGRES_COLUMN_NAME_MAX_LENGTH or len(column_type) > CONNECTION_COLUMN_TYPE_MAX_LENGTH
+            for name, column_type in client_types
+        ):
+            raise serializers.ValidationError(CONNECTION_COLUMN_SIZE_ERROR)
         return _columns_from_client_types(client_types)
 
     def _materialize(self, view: DataWarehouseSavedQuery, sync_frequency: str) -> None:
@@ -677,7 +688,7 @@ class DataWarehouseSavedQuerySerializer(
         if sync_frequency not in (None, "never") and not engine.can_materialize.available:
             raise serializers.ValidationError(engine.can_materialize.reason)
         if engine.column_source == ViewColumnSource.CLIENT_TYPES:
-            view.set_columns(self._columns_from_request_types())
+            view.set_columns(self._columns_from_request_types(engine))
         if engine.has_lineage.available:
             self._validate_view_dependencies(
                 self.context["get_team"](),
@@ -828,7 +839,7 @@ class DataWarehouseSavedQuerySerializer(
                 "Save it as a new view."
             )
         if engine.column_source == ViewColumnSource.CLIENT_TYPES and "query" in validated_data and not soft_update:
-            inferred_columns = self._columns_from_request_types()
+            inferred_columns = self._columns_from_request_types(engine)
             inferred_external_tables = []
         if engine.has_lineage.available and ("query" in validated_data or "name" in validated_data):
             self._validate_view_dependencies(
@@ -1033,7 +1044,7 @@ class DataWarehouseSavedQuerySerializer(
                 )
             except (ExposedHogQLError, ResolutionError) as err:
                 raise exceptions.ValidationError(detail=f"Invalid query: {err}")
-            return {**query, "connectionId": str(uuid.UUID(query["connectionId"]))}
+            return {**query, "connectionId": str(uuid.UUID(query["connectionId"])), "sendRawQuery": False}
 
         # Saved connection views stay as they are; this only blocks writing a connection query.
         if engine.target == ViewEngineTarget.CONNECTION:

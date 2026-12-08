@@ -371,13 +371,20 @@ class TestSavedQuery(APIBaseTest):
         name: str = "paid_orders",
         columns: tuple[str, ...] = ("id",),
         connection_id: str | None = None,
+        column_type: str = "Int64",
+        query_fields: dict[str, Any] | None = None,
     ) -> Any:
         return self.client.post(
             f"/api/environments/{self.team.id}/warehouse_saved_queries/",
             {
                 "name": name,
-                "query": {"kind": "HogQLQuery", "query": sql, "connectionId": connection_id or str(source.pk)},
-                "types": [[column, "Int64"] for column in columns],
+                "query": {
+                    "kind": "HogQLQuery",
+                    "query": sql,
+                    "connectionId": connection_id or str(source.pk),
+                    **(query_fields or {}),
+                },
+                "types": [[column, column_type] for column in columns],
             },
             format="json",
         )
@@ -394,10 +401,14 @@ class TestSavedQuery(APIBaseTest):
             ("canonical", str),
             ("uppercase", lambda source_id: str(source_id).upper()),
             ("unhyphenated", lambda source_id: source_id.hex),
+            ("raw_flag_sent_as_a_string", str, {"sendRawQuery": "true"}),
         ]
     )
     def test_a_hogql_view_on_a_direct_connection_saves_with_the_connection_models_flag(
-        self, _name: str, spell_connection_id: Callable[[uuid.UUID], str]
+        self,
+        _name: str,
+        spell_connection_id: Callable[[uuid.UUID], str],
+        query_fields: dict[str, Any] | None = None,
     ) -> None:
         source = self._direct_postgres_source_with_orders()
 
@@ -405,11 +416,15 @@ class TestSavedQuery(APIBaseTest):
             "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
         ):
             saved = self._save_view_on_connection(
-                source, "SELECT id FROM orders WHERE id > 1", connection_id=spell_connection_id(source.pk)
+                source,
+                "SELECT id FROM orders WHERE id > 1",
+                connection_id=spell_connection_id(source.pk),
+                query_fields=query_fields,
             )
 
         self.assertEqual(saved.status_code, 201, saved.content)
         self.assertEqual(saved.json()["query"]["connectionId"], str(source.pk))
+        self.assertIs(saved.json()["query"]["sendRawQuery"], False)
         self.assertFalse(saved.json()["engine"]["capabilities"]["materialize"]["available"])
         self.assertTrue(Node.objects.filter(team=self.team, saved_query__name="paid_orders").exists())
 
@@ -504,17 +519,26 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(response.status_code, 400, response.content)
         self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
 
-    def test_a_view_on_a_direct_connection_with_more_columns_than_a_postgres_table_holds_is_refused(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "more_columns_than_a_postgres_table_holds",
+                tuple(f"c{i}" for i in range(MAX_CLIENT_TYPE_COLUMNS + 1)),
+                "Int64",
+            ),
+            ("a_column_name_longer_than_postgres_allows", ("c" * 64,), "Int64"),
+            ("a_column_type_no_connection_reports", ("id",), "Array(" * 20 + "String" + ")" * 20),
+        ]
+    )
+    def test_a_view_on_a_direct_connection_with_columns_a_postgres_table_cannot_hold_is_refused(
+        self, _name: str, columns: tuple[str, ...], column_type: str
+    ) -> None:
         source = self._direct_postgres_source_with_orders()
 
         with patch(
             "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
         ):
-            response = self._save_view_on_connection(
-                source,
-                "SELECT 1 AS id",
-                columns=tuple(f"c{index}" for index in range(MAX_CLIENT_TYPE_COLUMNS + 1)),
-            )
+            response = self._save_view_on_connection(source, "SELECT 1 AS id", columns=columns, column_type=column_type)
 
         self.assertEqual(response.status_code, 400, response.content)
         self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="paid_orders").exists())
