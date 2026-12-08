@@ -147,8 +147,9 @@ export function dataScopeKey(values: {
     utcDateRange: unknown
     filters: { serviceNames: string[] }
     queryFilterGroup: unknown
+    sessionId: string | null
 }): string {
-    return JSON.stringify([values.utcDateRange, values.filters.serviceNames, values.queryFilterGroup])
+    return JSON.stringify([values.utcDateRange, values.filters.serviceNames, values.queryFilterGroup, values.sessionId])
 }
 
 export interface TracingFiltersLogicProps {
@@ -201,6 +202,7 @@ export interface tracingFiltersLogicValues {
     previousWindowMs: OverlayWindow
     queryFilterGroup: UniversalFiltersGroup
     serviceNames: string[]
+    sessionId: string | null
     sparklineWindowMs: OverlayWindow
     suppressAutoOpenFilter: UniversalFiltersGroupValue | null
     timeComparison: TimeComparison | null
@@ -260,6 +262,13 @@ export interface tracingFiltersLogicActions {
     }
     setServiceNames: (serviceNames: string[]) => {
         serviceNames: string[]
+    }
+    setSessionId: (
+        sessionId: string | null,
+        skipQuery?: boolean
+    ) => {
+        sessionId: string | null
+        skipQuery: boolean
     }
     setSort: (
         orderBy: TracingOrderBy,
@@ -339,6 +348,8 @@ export const tracingFiltersLogic = kea<tracingFiltersLogicType>([
         setDateRange: (dateRange: DateRange, source?: TracingDateRangeSource) => ({ dateRange, source }),
         setTimezone: (timezone: string) => ({ timezone }),
         setServiceNames: (serviceNames: string[]) => ({ serviceNames }),
+        // Kept out of `filterGroup` because the backend ANDs that group, and a session must match any of the team's session id keys.
+        setSessionId: (sessionId: string | null, skipQuery: boolean = false) => ({ sessionId, skipQuery }),
         setFilterGroup: (filterGroup: UniversalFiltersGroup, skipQuery: boolean = false) => ({
             filterGroup,
             skipQuery,
@@ -450,6 +461,12 @@ export const tracingFiltersLogic = kea<tracingFiltersLogicType>([
                 // `filters.comparison` can legitimately be null (exit comparison), so check presence
                 // rather than nullish-coalescing.
                 setFilters: (state, { filters }) => (filters.comparison !== undefined ? filters.comparison : state),
+            },
+        ],
+        sessionId: [
+            null as string | null,
+            {
+                setSessionId: (_, { sessionId }) => sessionId,
             },
         ],
         pinnedFilters: [

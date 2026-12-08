@@ -2,7 +2,7 @@ import json
 import asyncio
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Optional
 
@@ -162,6 +162,8 @@ _PATCH_ID_GIT_EGRESS_CLONE_CONCURRENCY = "tasks-git-egress-clone-concurrency"
 _PATCH_ID_SHARED_STARTUP_TIMING = "tasks-shared-startup-timing"
 _PATCH_ID_BACKGROUND_SLACK_AND_TRACK = "tasks-background-slack-and-track"
 _PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME = "tasks-checkout-branch-on-unrestored-resume"
+_PATCH_ID_CREDENTIAL_REFRESH_READ_ACCESS = "tasks-credential-refresh-read-access"
+_CREDENTIAL_REFRESH_READ_ACCESS_UNPATCHED_SINCE = datetime(2026, 12, 8, 13, 28, tzinfo=UTC)
 
 
 class _TaskCompletedDuringSandboxCreation(Exception):
@@ -416,6 +418,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         self._opening_person_message: Optional[str] = None
         self._posthog_mcp_scopes: PosthogMcpScopes = "read_only"
         self._sandbox_id_for_cleanup: Optional[str] = None
+        self._run_id_for_cleanup: str | None = None
         # Captured once the agent server is up, for handing to a continue_as_new continuation.
         self._sandbox_url: Optional[str] = None
         self._sandbox_connect_token: Optional[str] = None
@@ -1258,7 +1261,13 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         self._stream_generation = (
             input.resumed_sandbox.stream_generation if input.resumed_sandbox else input.stream_generation
         )
-        self._sandbox_id_for_cleanup = None
+        self._sandbox_id_for_cleanup = (
+            input.resumed_sandbox.sandbox_id
+            if input.resumed_sandbox
+            and (not workflow.in_workflow() or workflow.patched("tasks-resume-cleanup-before-context"))
+            else None
+        )
+        self._run_id_for_cleanup = run_id
         self._slack_thread_context = input.slack_thread_context
         # Taken off the context, so the mention rides in the first turn's relay only, not in every
         # later payload that carries the context.
@@ -1771,7 +1780,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                                 allow_pruning=True,
                             )
 
-                        await self._read_sandbox_logs(cleanup_sandbox_id)
+                        if self._context:
+                            await self._read_sandbox_logs(cleanup_sandbox_id)
                         await self._cleanup_sandbox(
                             cleanup_sandbox_id,
                             complete_stream=True,
@@ -2507,10 +2517,11 @@ class ProcessTaskWorkflow(PostHogWorkflow):
     async def _cleanup_sandbox(self, sandbox_id: str, *, complete_stream: bool = False) -> None:
         await self._stop_egress_observation()
         context = self._context
+        run_id = context.run_id if context else self._run_id_for_cleanup
         cleanup_input = CleanupSandboxInput(
             sandbox_id=sandbox_id,
-            run_id=context.run_id if context else None,
-            complete_stream_on_cleanup=bool(context and complete_stream),
+            run_id=run_id,
+            complete_stream_on_cleanup=bool(run_id and complete_stream),
             stream_generation=context.stream_generation if context else self._stream_generation,
         )
         try:
@@ -2521,8 +2532,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 retry_policy=RetryPolicy(maximum_attempts=3),
             )
         except Exception:
-            if context and complete_stream:
-                await self._complete_run_stream(context.run_id)
+            if run_id and complete_stream:
+                await self._complete_run_stream(run_id)
             raise
 
     async def _complete_run_stream(self, run_id: str) -> None:
@@ -3311,9 +3322,21 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         )
 
     def _spawn_credential_refresh(self, sandbox_id: str) -> asyncio.Task[None] | None:
-        if not (self.context.has_github_credentials or self._git_egress_required()):
+        if not (
+            self.context.has_github_credentials
+            or self._read_access_credential_refresh_enabled()
+            or self._git_egress_required()
+        ):
             return None
         return asyncio.ensure_future(self._run_credential_refresh_until_sandbox_gone(sandbox_id))
+
+    def _read_access_credential_refresh_enabled(self) -> bool:
+        if not self.context.github_read_access:
+            return False
+        started_on_unpatched_build = workflow.info().start_time >= _CREDENTIAL_REFRESH_READ_ACCESS_UNPATCHED_SINCE
+        if started_on_unpatched_build:
+            return True
+        return workflow.patched(_PATCH_ID_CREDENTIAL_REFRESH_READ_ACCESS)
 
     async def _restore_sandbox_connection_state(
         self, sandbox_id: str, sandbox_url: str, connect_token: str | None, jwt_kid: str | None

@@ -6725,6 +6725,30 @@ class TestExternalDataSchemaRowFilters(APIBaseTest):
         assert "not supported for CDC" in str(response.json())
 
 
+class TestExternalDataSchemaResyncHistoryLimit(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("amplitude_events", ExternalDataSourceType.AMPLITUDE, "events", 30),
+            ("amplitude_cohorts", ExternalDataSourceType.AMPLITUDE, "cohorts", None),
+            ("stripe_customers", ExternalDataSourceType.STRIPE, "Customer", None),
+        ]
+    )
+    def test_resync_history_limit_days_names_the_window_a_resync_restores(
+        self, _name, source_type, schema_name, expected
+    ):
+        source = ExternalDataSource.objects.create(team=self.team, source_type=source_type, job_inputs={})
+        schema = ExternalDataSchema.objects.create(name=schema_name, team=self.team, source=source)
+
+        detail = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/")
+        assert detail.status_code == 200, detail.json()
+        assert detail.json()["resync_history_limit_days"] == expected
+
+        # The source page reads its schemas from the nested source payload.
+        nested = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/{source.id}/")
+        assert nested.status_code == 200, nested.json()
+        assert [s["resync_history_limit_days"] for s in nested.json()["schemas"]] == [expected]
+
+
 class TestMaskedColumnsError(SimpleTestCase):
     @parameterized.expand(
         [

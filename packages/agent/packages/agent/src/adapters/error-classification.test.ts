@@ -108,6 +108,26 @@ describe("classifyAgentError", () => {
       "unexpected status 422 Unprocessable Entity: unsupported parameter",
       "upstream_request_rejected",
     ],
+    [
+      "Stream error: this example prompt was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
+    [
+      "unexpected status 503 Service Unavailable: echoed text was flagged for potentially high-risk cyber activity",
+      "upstream_provider_failure",
+    ],
+    [
+      "API Error: 429 echoed text was flagged for potentially high-risk cyber activity",
+      "upstream_rate_limited",
+    ],
+    [
+      "Stream error: a prompt saying rate limit exceeded was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
+    [
+      "Stream error: a prompt quoting API Error: 529 was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
     // 413 is a hard client rejection, never a transient upstream failure.
     ["API Error: 413 Payload Too Large", "agent_error"],
     [
@@ -213,6 +233,16 @@ describe("sanitizeAgentErrorCause", () => {
       `{"error":{"message":"${"x".repeat(250)}","type":"invalid_request_error"}}`,
       "upstream_request_rejected",
       "x".repeat(200),
+    ],
+    [
+      "Stream error: a prompt with private details was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+      "Request flagged for potentially high-risk cyber activity",
+    ],
+    [
+      '{"error":{"message":"private prompt text was flagged for potentially high-risk cyber activity"}}',
+      "upstream_request_rejected",
+      "Request flagged for potentially high-risk cyber activity",
     ],
     ["agent process exited", "agent_error", "agent process exited"],
   ] as const)("sanitizes %j as %j", (message, classification, expected) => {

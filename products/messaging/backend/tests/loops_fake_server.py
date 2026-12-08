@@ -3,7 +3,7 @@
 Written from https://loops.so/docs/api-reference and its pages for the API key test, mailing lists, transactional
 emails, campaigns and email messages. Nothing here has been compared with a real account.
 
-Tests start it in a thread. To drive the import by hand, run it on its own and point `MESSAGING_LOOPS_API_URL` at it:
+Tests start it in a thread. To drive the import by hand, run it on its own and patch `_API_URL` in `posthog/egress/loops/transport.py` to point at it:
 
     python products/messaging/backend/tests/loops_fake_server.py --port 18960 --transactional 120
 

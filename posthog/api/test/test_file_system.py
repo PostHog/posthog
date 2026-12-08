@@ -35,7 +35,8 @@ from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
-from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
+from products.session_replay.backend.facade.contracts import PlaylistType
+from products.session_replay.backend.facade.testing import create_playlist_row
 from products.surveys.backend.models import Survey
 
 
@@ -170,12 +171,12 @@ FILE_SYSTEM_ACTIVITY_CASES: list[tuple[str, FileSystemActivityCase]] = [
         FileSystemActivityCase(
             type_string="session_recording_playlist",
             scope="SessionRecordingPlaylist",
-            create_instance=lambda test: SessionRecordingPlaylist.objects.create(
-                team=test.team,
+            create_instance=lambda test: create_playlist_row(
+                team_id=test.team.id,
                 name="File system playlist",
-                created_by=test.user,
-                last_modified_by=test.user,
-                type=SessionRecordingPlaylist.PlaylistType.COLLECTION,
+                created_by_id=test.user.id,
+                last_modified_by_id=test.user.id,
+                type=PlaylistType.COLLECTION,
             ),
             ref_getter=lambda instance: instance.short_id,
             item_id_getter=lambda instance: str(instance.id),

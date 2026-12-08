@@ -13,6 +13,7 @@ from posthog.models import Team
 
 from products.signals.backend.emission.fetchers.data_warehouse import escape_table_name
 from products.signals.backend.emission.registry import SignalSourceTableConfig
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.models import SignalEmissionRecord
 
 logger = structlog.get_logger(__name__)
@@ -30,7 +31,7 @@ LEDGER_LOOKUP_BATCH = 1_000
 # page-capped sync left for the next one, and rows that the source indexed late.
 # The ledger plus the weekly fingerprint make a second read of the same rows safe.
 # The window covers a page-capped sync that resumes on the next run and late-indexed rows.
-GROUPED_WINDOW_DAYS = 2
+GROUPED_WINDOW_DAYS = SIGNAL_BACKLOG_WINDOW.days
 
 
 def week_period(value: Any) -> str:
@@ -103,8 +104,11 @@ class GroupedWarehouseRecordFetcher:
             raise ValueError("The grouped warehouse fetcher does not support scope_field")
         table_name: str = context["table_name"]
         extra: dict[str, Any] = context.get("extra", {})
+        window_days = self._window_days
+        if window_days is not None and context.get("catching_up", not context.get("last_synced_at")):
+            window_days = min(window_days, SIGNAL_BACKLOG_WINDOW.days)
         conditions = [
-            *([grouped_window_clause(config, self._window_days)] if self._window_days is not None else []),
+            *([grouped_window_clause(config, window_days)] if window_days is not None else []),
             *([config.where_clause] if config.where_clause else []),
         ]
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
@@ -116,14 +120,19 @@ class GroupedWarehouseRecordFetcher:
             "Querying grouped records for signal emission",
             table_name=table_name,
             where_clause=config.where_clause,
-            window_days=self._window_days,
+            window_days=window_days,
             max_records=config.max_records,
             scan_limit=GROUP_SCAN_LIMIT,
             signals_type="data-import-signals",
             **extra,
         )
+        observation = (
+            f", max(toDateTime64({config.partition_expression}, 3, 'UTC')) AS _signal_observed_at"
+            if window_days is not None
+            else ""
+        )
         query = f"""
-            SELECT {self._select_sql}
+            SELECT {self._select_sql}{observation}
             FROM {from_sql}
             {where_sql}
             GROUP BY {self._group_by_sql}

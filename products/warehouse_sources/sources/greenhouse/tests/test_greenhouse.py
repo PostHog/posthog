@@ -225,6 +225,13 @@ class TestGreenhousePaginationAndResume:
             ("demographic_answers", "/v3/demographic_answers"),
             ("eeoc", "/v3/eeoc"),
             ("notes", "/v3/notes"),
+            ("demographic_question_sets", "/v3/demographic_question_sets"),
+            ("prospect_pools", "/v3/prospect_pools"),
+            ("prospect_pool_stages", "/v3/prospect_pool_stages"),
+            # v3 replaced `/jobs/{id}/approval_flows` and `/users/{id}/pending_approvals`.
+            ("approval_flows", "/v3/approval_flows"),
+            ("approver_groups", "/v3/approver_groups"),
+            ("approvers", "/v3/approvers"),
         ],
     )
     def test_v3_only_endpoint_syncs_incrementally_from_its_v3_path(self, endpoint: str, expected_path: str) -> None:
@@ -240,6 +247,24 @@ class TestGreenhousePaginationAndResume:
         assert result.raised is None
         assert result.paths == ["/token", expected_path]
         assert result.requests[1].param("updated_at") == "gte|2026-03-04T02:58:14.000Z"
+        assert result.rows == [{"id": 1}]
+
+    @pytest.mark.parametrize("endpoint", ["demographic_questions", "demographic_answer_options"])
+    def test_v3_lookup_without_timestamp_filter_syncs_full_refresh(self, endpoint: str) -> None:
+        # These lists take no `created_at` / `updated_at` filter, so a stray watermark must not
+        # reach the request.
+        result = _driver().run(
+            endpoint,
+            [_token(), _page([{"id": 1}])],
+            api_version=GREENHOUSE_V3,
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=WATERMARK,
+            incremental_field="updated_at",
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/token", f"/v3/{endpoint}"]
+        assert result.requests[1].param("updated_at") is None
         assert result.rows == [{"id": 1}]
 
     def test_resume_seeds_first_request_with_saved_next_url(self) -> None:

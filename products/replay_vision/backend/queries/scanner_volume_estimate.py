@@ -5,13 +5,16 @@ import datetime as dt
 import dataclasses
 from dataclasses import dataclass
 
+from django.conf import settings
+
 from posthog.schema import FilterLogicalOperator, RecordingsQuery
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 
 from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.clickhouse.client.execute import kill_switch_overrides
+from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags, is_api_key_access_method, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import (
@@ -25,7 +28,7 @@ from posthog.utils import get_safe_cache, safe_cache_set
 from products.replay_vision.backend.billing import ESTIMATE_MONTH_DAYS
 from products.replay_vision.backend.queries.execution import run_query
 from products.replay_vision.backend.queries.scanner_candidate_query import eligibility_predicates
-from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
+from products.session_replay.backend.facade import api as session_replay_api
 
 # The estimate always projects to a calendar month.
 ESTIMATE_WINDOW_DAYS = ESTIMATE_MONTH_DAYS
@@ -54,6 +57,8 @@ class EstimateBudget:
     unsampled_scan_window_days: int | None = None
     # Skips the exact attempt so the caller blocks for at most one query.
     sampled_only: bool = False
+    # One sampled query of this length for API-key callers such as MCP agents, whose queries run on the slower offline cluster.
+    key_auth_max_execution_seconds: int | None = None
     # Reuses a result for the same team, user, and filter for this long. A user tweaking a draft re-sends
     # the same estimate many times a minute, and each one re-reads a week of events.
     result_cache_seconds: int = 0
@@ -80,6 +85,8 @@ PREVIEW_ESTIMATE_BUDGET = EstimateBudget(
     unsampled_scan_window_days=2,
     result_cache_seconds=300,
 )
+# Only the `/estimate/` endpoint opts in, because its throttle is the project-wide one that bounds the longer reads.
+ESTIMATE_ENDPOINT_BUDGET = dataclasses.replace(PREVIEW_ESTIMATE_BUDGET, key_auth_max_execution_seconds=20)
 
 # The exact count is the expensive half of the exact-then-sampled pair, and on a large team it reads terabytes in
 # its few seconds before timing out. Past this cap it stops and the sampled count answers instead. ClickHouse checks
@@ -164,7 +171,7 @@ def has_recent_matching_recording(
     windowed.offset = None
     windowed.after = None
     extra_having = eligibility_predicates()
-    listing = SessionRecordingListFromQuery(
+    listing = session_replay_api.recordings_listing(
         team=team,
         query=windowed,
         user=user,
@@ -206,7 +213,7 @@ def estimate_scanner_session_volume(
 ) -> ScannerVolumeEstimate:
     """Count sessions matching `query` over a recent window, for the scanner cost preview.
 
-    Reuses `SessionRecordingListFromQuery`'s filter compilation so the estimate and the real
+    Reuses the recordings listing's filter compilation so the estimate and the real
     recordings list agree on what "matches". The exact count runs first; when it times out, is
     rejected as too slow, or hits a memory limit, it retries with sampled events subqueries and
     corrects the count back up (`sampled=True` on the result).
@@ -279,6 +286,28 @@ def _estimate_scanner_session_volume(
         ch_user=ch_user,
     )
 
+    api_key_seconds = (
+        budget.key_auth_max_execution_seconds
+        if sampled_plan.sampled and is_api_key_access_method(get_query_tags().access_method)
+        else None
+    )
+    extended_max_bytes: int | None = None
+    if api_key_seconds is not None:
+        # The query renders these into SETTINGS, which override the kill switch's and the project's own ceilings.
+        limits = [
+            settings.CLICKHOUSE_PER_TEAM_QUERY_SETTINGS.get(str(team.id), {}),
+            kill_switch_overrides(team.id, ch_user),
+        ]
+        budget = dataclasses.replace(
+            budget,
+            max_execution_seconds=min(
+                [api_key_seconds, *(c["max_execution_time"] for c in limits if c.get("max_execution_time"))]
+            ),
+            sampled_only=True,
+        )
+        extended_max_bytes = min(
+            [EXACT_ESTIMATE_MAX_BYTES, *(c["max_bytes_to_read"] for c in limits if c.get("max_bytes_to_read"))]
+        )
     if (
         not sampled_plan.sampled
         or budget.sampled_only
@@ -298,6 +327,8 @@ def _estimate_scanner_session_volume(
             scan_window_days=scan_window_days,
             ch_user=ch_user,
             workload=budget.workload,
+            # The longer budget would otherwise let a recording-scoped join read the whole window uncapped.
+            max_bytes_to_read=extended_max_bytes,
         )
 
     exact_plan = _plan_estimate_query(
@@ -361,7 +392,7 @@ def _plan_estimate_query(
     if query.experiment_exposure is not None and user is None:
         estimate_query = query.model_copy(deep=True)
         estimate_query.experiment_exposure = None
-    list_query = SessionRecordingListFromQuery(
+    list_query = session_replay_api.recordings_listing(
         team=team,
         query=estimate_query,
         user=user,

@@ -40229,7 +40229,9 @@
             "textInclude": []
         },
         "input": {
-            "aliases": {},
+            "aliases": {
+                "key": ["attribute", "attribute_key"]
+            },
             "casts": {},
             "validators": []
         }

@@ -12,9 +12,9 @@ import requests
 from posthog.egress.dataforseo.limiter import ACCOUNT_SCOPE_ID, consume_dataforseo_project_sync, consume_dataforseo_sync
 from posthog.egress.dataforseo.observability import dataforseo_egress
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
 
-DATAFORSEO_API_URL = "https://api.dataforseo.com"
+_API_URL = "https://api.dataforseo.com"
 
 # The budget counts one unit per request, which matches the bill only for a live endpoint: it takes one task per
 # request. A task_post endpoint bills every task in the array, and pixel rankings double a live call's price.
@@ -72,7 +72,7 @@ def dataforseo_request(
     json_body: list[dict[str, DataForSEOJSON]] | None = None,
     session: requests.Session | None = None,
 ) -> requests.Response:
-    """Send one gated request to ``DATAFORSEO_API_URL + path``, for example
+    """Send one gated request to ``https://api.dataforseo.com`` + ``path``, for example
     ``/v3/serp/google/ai_mode/live/advanced``. ``json_body`` is DataForSEO's array of tasks.
 
     Only live endpoints with one task are accepted, so one budget unit is one billed task. ``CRITICAL`` is
@@ -92,7 +92,7 @@ def dataforseo_request(
         raise ValueError("A live call takes one task, without pixel rankings")
     return DataForSEOClient(project_id).request(
         method,
-        f"{DATAFORSEO_API_URL}{path}",
+        api_url(_API_URL, path),
         source=source,
         scope=ACCOUNT_SCOPE_ID,
         priority=priority,

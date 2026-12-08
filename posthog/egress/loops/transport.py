@@ -5,19 +5,15 @@ holding the same key share. The customer's own sending draws on the same Loops l
 itself and backs off on a 429.
 """
 
-from urllib.parse import urlparse
-
-from django.conf import settings
-
 import requests
 
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.loops.limiter import consume_loops_sync
 from posthog.egress.loops.observability import loops_egress
 from posthog.egress.observability.observability import scope_fingerprint
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_API_URL = "https://app.loops.so/api"
 
 
 class LoopsEgressBudgetExhausted(EgressBudgetExhausted):
@@ -56,7 +52,7 @@ def loops_request(
     params: dict[str, str | int] | None = None,
     key_check: bool = False,
 ) -> requests.Response:
-    """Send one gated request to the Loops API base plus ``path``, for example ``/v1/lists``.
+    """Send one gated request to ``https://app.loops.so/api`` + ``path``, for example ``/v1/lists``.
 
     The request never follows a redirect, because the key header would go to the redirect target. Response handling,
     including a 429, stays with the caller. Raises ``LoopsEgressBudgetExhausted`` when the key's budget sheds the call.
@@ -66,15 +62,9 @@ def loops_request(
     """
     if not path.startswith("/v1/"):
         raise ValueError(f"Loops API path must start with /v1/, got {path!r}")
-    base_url = settings.MESSAGING_LOOPS_API_URL
-    parsed = urlparse(base_url)
-    # The key gives full access to the Loops account, so it only leaves PostHog over TLS. A local fake server is the
-    # exception.
-    if parsed.scheme != "https" and parsed.hostname not in _LOOPBACK_HOSTS:
-        raise ValueError("MESSAGING_LOOPS_API_URL must use https")
     return _loops_client.request(
         method,
-        f"{base_url}{path}",
+        api_url(_API_URL, path),
         source=source,
         headers={"Authorization": f"Bearer {api_key}"},
         scope=None if key_check else scope_fingerprint(api_key),

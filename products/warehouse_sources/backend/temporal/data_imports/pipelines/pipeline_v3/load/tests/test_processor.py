@@ -91,6 +91,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import manifest_table
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.test_mocks import mock_delta_table
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.job_context import (
+    JobContext,
+    current_job_context,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 from products.warehouse_sources_queue.backend.core.batch_consumer import CoalescingDeclined
@@ -547,6 +551,48 @@ class TestProcessMessageOwnershipGate:
             process_message(_message(is_final_batch=True), verify_ownership=verify_ownership)
 
         mock_analytics.capture.assert_not_called()
+
+
+class TestSyncLogAttribution:
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=True)
+    @patch(f"{_PROCESSOR}.DeltaTableRef")
+    @patch(f"{_PROCESSOR}.ExternalDataJob")
+    @patch(f"{_PROCESSOR}.close_old_connections")
+    def test_load_runs_under_the_job_context_of_its_sync(
+        self,
+        _close: MagicMock,
+        mock_job_model: MagicMock,
+        _helper_cls: MagicMock,
+        _already: MagicMock,
+        _analytics: MagicMock,
+    ) -> None:
+        # The job's ids differ from the queue message's, so the test shows which record the context reads.
+        job = MagicMock(id="job-from-db", team_id=2, workflow_run_id="wf-run-1")
+        job.schema.id = "schema-from-db"
+        job.schema.source_id = "source-from-db"
+        job.schema.source.source_type = "Postgres"
+        mock_job_model.objects.prefetch_related.return_value.get.return_value = job
+        seen: list[JobContext | None] = []
+
+        def verify_ownership() -> None:
+            seen.append(current_job_context())
+            raise _LeaseLost()
+
+        with pytest.raises(_LeaseLost):
+            process_message(_message(is_final_batch=True), verify_ownership=verify_ownership)
+
+        assert seen == [
+            JobContext(
+                team_id=2,
+                source_type="Postgres",
+                external_data_source_id="source-from-db",
+                external_data_schema_id="schema-from-db",
+                external_data_job_id="job-from-db",
+                workflow_run_id="wf-run-1",
+            )
+        ]
+        assert current_job_context() is None
 
 
 class TestMarkJobCompleted:
@@ -1889,11 +1935,12 @@ class TestDuckLakeRegistrationTrigger:
             patch(
                 "products.managed_warehouse.backend.backfill_trino.get_feature_flag_or_none",
                 side_effect=lambda key, *args, **kwargs: key == "managed-warehouse-gigahog-imports",
-            ),
+            ) as flag_read,
         ):
             trigger_ducklake_register_data_imports(signal, "prepared/folder")
 
         assert [call.args[1].destination for call in client.start_workflow.call_args_list] == [None]
+        assert [call.kwargs["only_evaluate_locally"] for call in flag_read.call_args_list] == [True]
 
     @patch("posthog.models.Team.objects")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)

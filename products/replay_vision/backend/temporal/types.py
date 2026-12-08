@@ -82,9 +82,7 @@ class CreateObservationInputs(BaseModel, frozen=True):
 
 
 class CreateObservationOutput(BaseModel, frozen=True):
-    # `was_created=False` means no row was persisted (either the row already existed, or the org's monthly quota is exhausted); the caller should no-op.
     observation_id: UUID | None
-    was_created: bool
     scanner_type: ScannerType
     # Whether the scan's scope names an experiment, so the workflow can gate variant attribution on
     # the scope rather than the scanner type. Recorded here because the workflow needs the answer to
@@ -95,8 +93,9 @@ class CreateObservationOutput(BaseModel, frozen=True):
     # gated on when it started. Defaulting to False instead would skip attribution for an in-flight
     # experiment scan and leave its session unlabeled.
     watches_experiment: bool | None = None
-    # The row's `created_at` for this attempt, which a retry resets, so a write from an earlier attempt that
-    # outlived its workflow cannot land on the retry. None in histories and callers that predate it, unfenced.
+    # The row's `created_at` for the attempt this run owns. A retry resets it, so a write from an earlier attempt
+    # that outlived its workflow cannot land on the retry. None means this run owns no row: another run has it, or
+    # admission refused the scan, so the workflow stops.
     attempt_created_at: dt.datetime | None = None
 
 
