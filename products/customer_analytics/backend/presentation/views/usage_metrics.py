@@ -1,11 +1,21 @@
 from typing import Any, cast
 
+from django.db.models import QuerySet
+
 from rest_framework import serializers, viewsets
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.request import Request
+from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.models import GroupUsageMetric
+from posthog.models import GroupUsageMetric, User
+from posthog.models.utils import strict_fetch
+from posthog.permissions import request_subject
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 _DW_FILTER_REQUIRED_FIELDS = ("table_name", "timestamp_field", "key_field")
@@ -145,5 +155,30 @@ class GroupUsageMetricViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     queryset = GroupUsageMetric.objects.all()
     serializer_class = GroupUsageMetricSerializer
 
+    def safely_get_queryset(self, queryset: QuerySet[GroupUsageMetric]) -> QuerySet[GroupUsageMetric]:
+        queryset = queryset.filter(team_id=self.team.pk)
+        return strict_fetch(queryset) if self.action == "list" else queryset
+
+    def _require_project_admin(self) -> None:
+        user_access_control = self.user_access_control
+        if (
+            user_access_control.access_controls_supported
+            and isinstance(self.request.user, User)
+            and not authorization.check(
+                resource=Resource.project(self.team.pk),
+                action=Action.EDIT,
+                subject=request_subject(self.request),
+            )
+        ):
+            raise PermissionDenied()
+
+    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        self._require_project_admin()
+        return super().create(request, *args, **kwargs)
+
     def perform_create(self, serializer: serializers.BaseSerializer) -> None:
         serializer.save(team=self.team, group_type_index=self.parents_query_dict["group_type_index"])
+
+    def perform_destroy(self, instance: GroupUsageMetric) -> None:
+        self._require_project_admin()
+        super().perform_destroy(instance)
