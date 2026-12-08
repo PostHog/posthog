@@ -1,11 +1,8 @@
-from collections.abc import Iterator
+from collections.abc import Iterable
 from copy import deepcopy
 from typing import Any, Optional
 
-from posthog.hogql import ast
-from posthog.hogql.parser import parse_string_template
-
-from products.cdp.backend.abuse.rules import template_url_input_keys
+from products.cdp.backend.abuse.rules import input_renders_an_expression, template_url_input_keys
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.validation import (
     MASKED_SECRET_VALUE,
@@ -104,7 +101,7 @@ def recover_or_drop_masked_inputs(inputs: Any, secret_keys: set[str], existing: 
         return
     for key in secret_keys:
         value = inputs.get(key)
-        if isinstance(value, dict) and value.get("secret") and "value" not in value:
+        if is_masked_secret(value):
             stored = existing.get(key)
             if stored:
                 inputs[key] = stored
@@ -126,20 +123,35 @@ def saved_secrets(
     """Every stored secret a re-save can carry forward, by action id and input key, with the step it was saved
     with. Later sources win: legacy plaintext (live, then draft), the encrypted live map, then the encrypted draft
     map."""
-    draft_actions = (flow.draft or {}).get("actions") if include_draft else None
-    sources = [
-        (plaintext_secret_map(flow.actions, template_cache), flow.actions),
-        (plaintext_secret_map(draft_actions, template_cache), draft_actions),
-        (flow.encrypted_inputs, flow.actions),
-        (flow.draft_encrypted_inputs if include_draft else None, draft_actions),
-    ]
+    layers: list[tuple[Any, Optional[dict[str, Any]]]] = [(flow.actions, flow.encrypted_inputs)]
+    if include_draft:
+        layers.append(((flow.draft or {}).get("actions"), flow.draft_encrypted_inputs))
+    plaintext_sources = []
+    encrypted_sources = []
+    for actions, encrypted in layers:
+        steps = _saved_steps(actions, encrypted)
+        plaintext_sources.append((plaintext_secret_map(actions, template_cache), steps))
+        encrypted_sources.append((encrypted, steps))
     result: dict[str, dict[str, SavedSecret]] = {}
-    for secrets, actions in sources:
-        steps = {step.get("id"): step for step in actions or [] if isinstance(step, dict)}
+    for secrets, steps in [*plaintext_sources, *encrypted_sources]:
         for action_id, values in (secrets or {}).items():
             for key, value in values.items():
                 result.setdefault(action_id, {})[key] = SavedSecret(value=value, step=steps.get(action_id) or {})
     return result
+
+
+def _saved_steps(actions: Any, encrypted: Optional[dict]) -> dict[Any, dict[str, Any]]:
+    steps: dict[Any, dict[str, Any]] = {}
+    for step in actions if isinstance(actions, list) else []:
+        if not isinstance(step, dict):
+            continue
+        raw_config = step.get("config")
+        config: dict[str, Any] = raw_config if isinstance(raw_config, dict) else {}
+        raw_inputs = config.get("inputs")
+        inputs: dict[str, Any] = raw_inputs if isinstance(raw_inputs, dict) else {}
+        own_secrets = (encrypted or {}).get(step.get("id")) or {}
+        steps[step.get("id")] = {**step, "config": {**config, "inputs": {**inputs, **own_secrets}}}
+    return steps
 
 
 def secrets_carried_forward(
@@ -165,6 +177,14 @@ def secrets_sent_elsewhere(
     return sorted(key for key in carried if _sends_elsewhere(action, saved[key].step, saved, template_cache))
 
 
+def _with_saved_secrets(inputs: Any, keys: Iterable[str], saved: dict[str, SavedSecret]) -> dict[str, Any]:
+    inputs = inputs if isinstance(inputs, dict) else {}
+    restored = {
+        key: saved[key].value for key in keys if key in saved and (key not in inputs or is_masked_secret(inputs[key]))
+    }
+    return {**inputs, **restored}
+
+
 def _holds_credential(stored: Any) -> bool:
     return isinstance(stored, dict) and stored.get("value") not in (None, "", {}, [])
 
@@ -183,11 +203,8 @@ def _sends_elsewhere(
     saved_config = saved_step.get("config") or {}
     if config.get("template_id") != saved_config.get("template_id"):
         return True
-    rendered = _rendered_inputs(config.get("inputs"))
-    saved_rendered = {
-        **_rendered_inputs(saved_config.get("inputs")),
-        **_rendered_inputs({key: secret.value for key, secret in saved.items()}),
-    }
+    rendered = _rendered_inputs(_with_saved_secrets(config.get("inputs"), saved.keys(), saved))
+    saved_rendered = _rendered_inputs(saved_config.get("inputs"))
     changed = {key for key in rendered.keys() | saved_rendered.keys() if rendered.get(key) != saved_rendered.get(key)}
     if not changed:
         return False
@@ -211,27 +228,7 @@ def _rendered_inputs(inputs: Any) -> dict[str, tuple[Any, str]]:
 
 
 def _renders_an_expression(rendered: Optional[tuple[Any, str]]) -> bool:
-    if rendered is None:
-        return False
-    value, templating = rendered
-    if templating == "liquid":
-        return any("{" in text for text in _texts(value))
-    return not all(_is_literal_hog_text(text) for text in _texts(value))
-
-
-def _is_literal_hog_text(text: str) -> bool:
-    try:
-        return isinstance(parse_string_template(text), ast.Constant)
-    except Exception:
-        return False
-
-
-def _texts(value: Any) -> Iterator[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict | list):
-        for item in value.values() if isinstance(value, dict) else value:
-            yield from _texts(item)
+    return rendered is not None and input_renders_an_expression(*rendered)
 
 
 def mask_secret_action_inputs(

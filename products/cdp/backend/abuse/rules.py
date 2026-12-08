@@ -970,6 +970,20 @@ def template_url_input_keys(template_id: str, hog: str) -> frozenset[str] | None
         return None
 
 
+def input_renders_an_expression(value: JsonValue, templating: str) -> bool:
+    texts = list(_strings(value))
+    if templating == "liquid":
+        return any("{" in text for text in texts)
+    return not all(_is_literal_template(text) for text in texts)
+
+
+def _is_literal_template(text: str) -> bool:
+    try:
+        return isinstance(_parse_template(text), ast.Constant)
+    except Exception:
+        return False
+
+
 def _url_inputs_of(program: ast.AST) -> frozenset[str]:
     code = _RequestCodeVisitor()
     code.visit(program)

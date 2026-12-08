@@ -349,7 +349,6 @@ from products.workflows.backend.facade.secrets import (
     mask_secret_action_inputs,
     mask_workflow_fields,
     recover_or_drop_masked_inputs,
-    rehydrate_flow_secrets,
     saved_secrets,
     secret_keys_for_action,
     secrets_carried_forward,
@@ -684,13 +683,22 @@ def refuse_secrets_sent_elsewhere(action: dict, kept: list[str], input_schema: O
     )
 
 
-def refuse_draft_step_secrets_sent_elsewhere(step: Any, saved: dict[str, SavedSecret]) -> None:
-    config = (step.get("config") if isinstance(step, dict) else None) or {}
-    template = get_function_template_schema(config.get("template_id") or "")
-    input_schema = (template.inputs_schema if template else None) or []
-    secret_keys = {schema["key"] for schema in input_schema if schema.get("secret")}
-    carried = secrets_carried_forward(config.get("inputs"), secret_keys, saved)
-    refuse_secrets_sent_elsewhere(step, secrets_sent_elsewhere(step, carried, saved), input_schema)
+def draft_step_to_dispatch(step: Any, saved: dict[str, SavedSecret], template_cache: TemplateCache) -> Any:
+    if not saved or not isinstance(step, dict):
+        return step
+    secret_keys = secret_keys_for_action(step, template_cache)
+    raw_config = step.get("config")
+    config: dict[str, Any] = raw_config if isinstance(raw_config, dict) else {}
+    raw_inputs = config.get("inputs")
+    inputs: dict[str, Any] = raw_inputs if isinstance(raw_inputs, dict) else {}
+    restored = {key: saved[key].value for key in secret_keys & saved.keys() if key not in inputs}
+    dispatched = {**step, "config": {**config, "inputs": {**inputs, **restored}}}
+    carried = secrets_carried_forward(inputs, secret_keys, saved)
+    refused = secrets_sent_elsewhere(dispatched, carried, saved, template_cache)
+    if refused:
+        template = get_function_template_schema(config.get("template_id") or "")
+        refuse_secrets_sent_elsewhere(dispatched, refused, template.inputs_schema if template else None)
+    return dispatched
 
 
 def snapshot_flow_content(flow: WorkflowEditState) -> dict:
@@ -4655,17 +4663,12 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         # Status-only activation revalidates live actions and must exclude draft values.
         # Must be set before super() runs, since the nested action serializers validate inside it.
         if instance is not None:
-            # A server-side rewrite of the live actions sets live_secrets_only, so a staged credential
+            # A write to the live actions sets live_secrets_only, so a staged credential
             # rotation stays in the draft until someone publishes it.
             status_only_activation = (
                 status == HogFlowState.ACTIVE and instance.status != HogFlowState.ACTIVE and "actions" not in data
             )
-            writes_live_actions = (
-                instance.status == HogFlowState.ACTIVE
-                and getattr(self.context.get("view"), "action", None) in ("update", "partial_update", "graph")
-                and not (self._stages_draft() or self.context.get("stages_draft"))
-            )
-            use_live_secrets = self.context.get("live_secrets_only") or status_only_activation or writes_live_actions
+            use_live_secrets = self.context.get("live_secrets_only") or status_only_activation
             self.context["saved_secrets"] = saved_secrets(
                 instance,
                 include_draft=not use_live_secrets,
@@ -7010,17 +7013,7 @@ class HogFlowViewSet(
                     "changes steps by id and leaves the rest of the graph untouched."
                 )
 
-            # Content edits on active workflows, and workflows disabled from active, stage a draft.
-            # Status-only lifecycle PATCHes and metadata-only edits apply straight to the live row.
-            if (
-                serializer.instance.status == HogFlowState.ACTIVE or serializer.instance.disabled_from_active
-            ) and has_non_status:
-                route_to_draft = bool(keys & set(DRAFT_CONTENT_FIELDS))
-        elif serializer.instance.status == HogFlowState.ACTIVE and self.request.data.get("stage_draft"):
-            # The web builder opts into the same draft routing per request ("stage_draft" rides the
-            # raw body like "base_updated_at"). Callers that don't send it keep deploy-on-save, so
-            # existing raw-API automation is unaffected.
-            route_to_draft = bool(set(self.request.data.keys()) & set(DRAFT_CONTENT_FIELDS))
+        route_to_draft = self._update_routes_to_draft(serializer.instance)
 
         try:
             result = update_workflow(
@@ -7033,8 +7026,7 @@ class HogFlowViewSet(
                 base_live_updated_at=self.request.data.get("base_live_updated_at"),
                 # Raw body like "base_updated_at": the web builder says whether it warned about the test sender.
                 sandbox_sender_warned=self._sandbox_sender_warned(),
-                includes_staged_draft=bool(self.request.data.get("includes_staged_draft"))
-                and WRITABLE_DRAFT_CONTENT_FIELDS <= self.request.data.keys(),
+                includes_staged_draft=self._includes_staged_draft(),
                 validated_status=serializer.instance.status,
                 validated_disabled_from_active=serializer.instance.disabled_from_active,
                 requested_exit_condition=serializer.initial_data.get("exit_condition"),
@@ -7075,9 +7067,33 @@ class HogFlowViewSet(
                 },
             )
 
+    def _update_routes_to_draft(self, instance: WorkflowEditState) -> bool:
+        stages_content = bool(set(self.request.data.keys()) & set(DRAFT_CONTENT_FIELDS))
+        if self._is_mcp_request(self.request):
+            # Content edits on active workflows, and workflows disabled from active, stage a draft.
+            # Status-only lifecycle PATCHes and metadata-only edits apply straight to the live row.
+            return stages_content and (instance.status == HogFlowState.ACTIVE or bool(instance.disabled_from_active))
+        # The web builder opts into the same draft routing per request ("stage_draft" rides the
+        # raw body like "base_updated_at"). Callers that don't send it keep deploy-on-save, so
+        # existing raw-API automation is unaffected.
+        return stages_content and instance.status == HogFlowState.ACTIVE and bool(self.request.data.get("stage_draft"))
+
+    def _includes_staged_draft(self) -> bool:
+        return (
+            bool(self.request.data.get("includes_staged_draft"))
+            and WRITABLE_DRAFT_CONTENT_FIELDS <= self.request.data.keys()
+        )
+
+    def _update_writes_draft(self, instance: WorkflowEditState) -> bool:
+        if self._update_routes_to_draft(instance):
+            return True
+        return instance.status != HogFlowState.ACTIVE and instance.draft is not None and self._includes_staged_draft()
+
     def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         partial = kwargs.pop("partial", False)
-        serializer = self.get_serializer(self._edit_state(), data=request.data, partial=partial)
+        state = self._edit_state()
+        serializer = self.get_serializer(state, data=request.data, partial=partial)
+        serializer.context["live_secrets_only"] = not self._update_writes_draft(state)
         serializer.is_valid(raise_exception=True)
         self.perform_update(serializer)
         return Response(serializer.data)
@@ -7140,7 +7156,13 @@ class HogFlowViewSet(
             )
 
     def _validate_locked_content(
-        self, state: WorkflowEditState, data: dict, enforce_graph_structure: bool = False, stages_draft: bool = False
+        self,
+        state: WorkflowEditState,
+        data: dict,
+        enforce_graph_structure: bool = False,
+        stages_draft: bool = False,
+        promotes_draft: bool = False,
+        template_cache: Optional[TemplateCache] = None,
     ) -> dict:
         # Runs inside the write's row lock, against the locked row the service passes in.
         serializer = self.get_serializer(state, data=data, partial=True)
@@ -7149,6 +7171,9 @@ class HogFlowViewSet(
             # so they enforce graph validation as a hard error (unlike the lenient full-save path).
             serializer.context["enforce_graph_structure"] = True
         serializer.context["stages_draft"] = stages_draft
+        serializer.context["live_secrets_only"] = not (stages_draft or promotes_draft)
+        if template_cache is not None:
+            serializer.context["_hogflow_template_cache"] = template_cache
         serializer.is_valid(raise_exception=True)
         self._set_up_sandbox_sender_for_save(serializer)
         return serializer.validated_data
@@ -7236,14 +7261,17 @@ class HogFlowViewSet(
         # Authorize + team-scope via the normal lookup; the service re-reads FOR UPDATE inside the transaction.
         workflow_ref = self._workflow_ref()
 
+        template_cache: TemplateCache = {}
+
         def edit(state: WorkflowEditState, base_actions: list[dict], base_edges: list[dict]) -> dict:
-            base_actions = mask_secret_action_inputs(deepcopy(base_actions), {})
+            base_actions = mask_secret_action_inputs(deepcopy(base_actions), {}, template_cache)
             new_actions, new_edges = apply_graph_operations(base_actions, base_edges, operations)
             return self._validate_locked_content(
                 state,
                 {"actions": new_actions, "edges": new_edges},
                 enforce_graph_structure=True,
                 stages_draft=self._stages_surgical_edit(state),
+                template_cache=template_cache,
             )
 
         try:
@@ -7527,7 +7555,7 @@ class HogFlowViewSet(
 
         def validate(state: WorkflowEditState, content: dict) -> dict:
             try:
-                return self._validate_locked_content(state, content)
+                return self._validate_locked_content(state, content, promotes_draft=True)
             except exceptions.ValidationError as error:
                 action_errors: Any = error.detail.get("actions") if isinstance(error.detail, dict) else None
                 actions = content.get("actions")
@@ -8204,14 +8232,13 @@ class HogFlowViewSet(
             # The draft's actions are stripped of secrets, and this inline path bypasses the worker's
             # manager (which normally decrypts), so fold the draft's secrets back in before dispatch.
             draft = dict(hog_flow.draft)
-            saved = saved_secrets(hog_flow, include_draft=True)
             if isinstance(draft.get("actions"), list):
-                for step in draft["actions"]:
-                    refuse_draft_step_secrets_sent_elsewhere(step, saved.get(item_id(step)) or {})
-                draft_secrets = {
-                    action_id: {key: secret.value for key, secret in keys.items()} for action_id, keys in saved.items()
-                }
-                draft["actions"] = rehydrate_flow_secrets(draft["actions"], draft_secrets)
+                template_cache: TemplateCache = {}
+                saved = saved_secrets(hog_flow, include_draft=True, template_cache=template_cache)
+                draft["actions"] = [
+                    draft_step_to_dispatch(step, saved.get(item_id(step)) or {}, template_cache)
+                    for step in draft["actions"]
+                ]
             payload["configuration"] = draft
 
         configuration = payload.get("configuration") or {}

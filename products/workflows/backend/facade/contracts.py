@@ -1093,8 +1093,8 @@ class WorkflowEditState:
 
 @frozen
 class SavedSecret:
-    """A stored secret input and the stored step it was saved with, so a save that keeps the secret can check
-    that the step still sends where it did."""
+    """A stored secret input and the stored step it was saved with, that step's own secrets included, so a save
+    that keeps the secret can check that the step still sends where it did."""
 
     value: dict[str, Any] = field(repr=False)
     step: dict[str, Any]
