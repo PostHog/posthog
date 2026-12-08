@@ -72,7 +72,7 @@ _BEARER = re.compile(rf"({_WORD_START}(?i:bearer)(?:\s++|%20|\+))([A-Za-z0-9._~+
 # The longest prefix comes first, so `sk-ant-` is tried before `sk-`.
 _KEY_PREFIXES = re.compile(
     rf"{_WORD_START}(?P<prefix>{'|'.join(re.escape(prefix) for prefix in sorted(_KEY_LENGTHS, key=len, reverse=True))})"
-    r"(?P<key>[A-Za-z0-9_-]++(?:\.[A-Za-z0-9_-]++)*+)"
+    r"(?P<key>[A-Za-z0-9_-]++(?:\.\.?+[A-Za-z0-9_-]++)*+)"
 )
 
 

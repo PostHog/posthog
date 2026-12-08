@@ -168,7 +168,7 @@ static KEY_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     prefixes.sort_by_key(|prefix| std::cmp::Reverse(prefix.len()));
     let prefixes: Vec<String> = prefixes.into_iter().map(regex::escape).collect();
     Regex::new(&format!(
-        r"(?P<lead>%[0-9A-Fa-f]{{2}}|^|[^A-Za-z0-9_])(?P<prefix>{})(?P<key>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)",
+        r"(?P<lead>%[0-9A-Fa-f]{{2}}|^|[^A-Za-z0-9_])(?P<prefix>{})(?P<key>[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+)*)",
         prefixes.join("|")
     ))
     .expect("the key prefix pattern is valid")

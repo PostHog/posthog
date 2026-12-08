@@ -395,6 +395,8 @@
         ["Cookie: theme=dark; access_token=&fake-opaque-7 sent", "Cookie: [REDACTED] sent"],
         ["{\"cookie\":\"sid=\",\"authorization\":\"Basic ZmFrZTpmYWtl\"}", "{\"cookie\":\"[REDACTED]\",\"authorization\":\"Basic [REDACTED]\"}"],
         ["cookie=fake-1; token=Bearer fake0bearer0value0123 sent", "cookie=[REDACTED]; token=[REDACTED] sent"],
+        ["jwe eyJhbGciOiJkaXIifQ..fakeiv0001.fakeciphertext.faketag0001 sent", "jwe [REDACTED] sent"],
+        ["see eyJhbGciOiJIUzI1NiJ9.fakepayload0001.", "see [REDACTED]."],
         ["Cookie: ph_current_project_name=\"Acme\\\"Inc\"; ph_admin_verified=fake-opaque", "Cookie: [REDACTED]"],
         ["Cookie: ph_current_project_name=\"C:\\\\dir\"; sessionid=fake-session sent", "Cookie: [REDACTED] sent"],
         ["Cookie: Authorization=Basic ZmFrZTpmYWtlLTI= sent", "Cookie: Authorization=Basic [REDACTED] sent"],
