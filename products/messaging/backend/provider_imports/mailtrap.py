@@ -56,6 +56,7 @@ from products.messaging.backend.provider_imports.contacts import (
 )
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
 from products.messaging.backend.provider_imports.mailtrap_templates import ConvertedTemplate, convert_template
+from products.messaging.backend.services import imported_data
 from products.messaging.backend.services.imported_data import (
     ImportedSuppression,
     code_email_keys,
@@ -788,7 +789,11 @@ def _save_contacts(
 ) -> SavedPage:
     saved = save_contact_lists(context, everyone, lists, other_spellings)
     entries = list(suppressed.by_address.values())
-    return _merged(saved, _save_suppressions(context, padded, entries, 0, 0)) if entries else saved
+    # Up to every contact can be suppressed, so the entries save in parts that each fit in one query.
+    size = imported_data.LOOKUP_CHUNK_SIZE
+    for start in range(0, len(entries), size):
+        saved = _merged(saved, _save_suppressions(context, padded, entries[start : start + size], 0, 0))
+    return saved
 
 
 def _fetch_templates(

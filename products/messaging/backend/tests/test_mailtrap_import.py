@@ -1,4 +1,6 @@
+import re
 import json
+from contextlib import AbstractContextManager, nullcontext
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -287,7 +289,12 @@ class TestMailtrapImport(_MailtrapTestCase):
         ) == {"Imported from Mailtrap contacts of account 3814.", "Imported from Mailtrap contacts of account 5150."}
 
     def _suppress_between_steps(
-        self, team_id: int, emails: list[str], kind: str, stream: str = "bulk"
+        self,
+        team_id: int,
+        emails: list[str],
+        kind: str,
+        stream: str = "bulk",
+        during_contacts: AbstractContextManager[Any] | None = None,
     ) -> ProviderImportRun:
         run = runs.start_run(team_id, "mailtrap", CONTACT_RUN, FULL_TOKEN, self.user.id)
         for step in ("suppressions", "opt_outs"):
@@ -295,7 +302,10 @@ class TestMailtrapImport(_MailtrapTestCase):
         for n, email in enumerate(emails):
             next(row for row in self.state.account["contacts"] if row["email"] == email)["status"] = "unsubscribed"
             self.state.account["suppressions"].append(suppression(9100 + n, kind, email, stream))
-        with self.captureOnCommitCallbacks(execute=True):
+        with (
+            self.captureOnCommitCallbacks(execute=True),
+            during_contacts if during_contacts is not None else nullcontext(),
+        ):
             runs.run_step(team_id, run.id, "contacts", attempt=1)
         run.refresh_from_db()
         return run
@@ -335,9 +345,20 @@ class TestMailtrapImport(_MailtrapTestCase):
     def test_suppressions_between_the_steps_save_in_chunks(self) -> None:
         PeopleImportRecorder(self)
 
+        queries = CaptureQueriesContext(connection)
         with patch.object(imported_data, "LOOKUP_CHUNK_SIZE", 1):
-            self._suppress_between_steps(self.team.id, ["ana@example.com", "emile@example.com"], "unsubscription")
+            self._suppress_between_steps(
+                self.team.id, ["ana@example.com", "emile@example.com"], "unsubscription", during_contacts=queries
+            )
 
+        # Every suppressed contact's entry is saved, so a large account needs its lookups split to fit in one query.
+        lookups = [
+            values
+            for query in queries.captured_queries
+            if "messagesuppression" in query["sql"] or "messagerecipientpreference" in query["sql"]
+            for values in re.findall(r'"identifier"\) IN \(([^)]*)\)|"identifier" IN \(([^)]*)\)', query["sql"])
+        ]
+        assert lookups and all(len("".join(found).split(", ")) <= 1 for found in lookups)
         assert {email: self._preferences().get(email) for email in ("ana@example.com", "emile@example.com")} == {
             "ana@example.com": {"$all": "OPTED_OUT"},
             "emile@example.com": {"$all": "OPTED_OUT"},
