@@ -50,6 +50,7 @@ from posthog.api.test.test_team import create_team
 from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.client_build_middleware import ClientBuildSkewMiddleware
 from posthog.constants import AvailableFeature
+from posthog.csrf_failure import CSRF_FAILURE_METRIC
 from posthog.ip_restrictions import enforce_ip_restrictions, get_ip_restriction_denial
 from posthog.middleware import (
     ActivityLoggingMiddleware,
@@ -470,7 +471,7 @@ class TestCsrfOnSessionRequests(APIBaseTest):
     @parameterized.expand(
         [
             ("query_parameter", "query_string", False),
-            ("authorization_header", "authorization_header", False),
+            ("authorization_header", "header", False),
             ("another_users_valid_key", "query_string", True),
         ]
     )
@@ -485,14 +486,19 @@ class TestCsrfOnSessionRequests(APIBaseTest):
         client = DjangoClient(enforce_csrf_checks=True)
         client.force_login(self.user)
         client.cookies[settings.CSRF_COOKIE_NAME] = "a" * 32
+        metrics_client = MagicMock()
 
-        if source == "query_string":
-            response = client.post(f"/logout?personal_api_key={key}")
-        else:
-            response = client.post("/logout", headers={"Authorization": f"Bearer {key}"})
+        with patch("posthog.csrf_failure.posthoganalytics.default_client", metrics_client):
+            if source == "query_string":
+                response = client.post(f"/logout?personal_api_key={key}")
+            else:
+                response = client.post("/logout", headers={"Authorization": f"Bearer {key}"})
 
         assert response.status_code == 403
         assert b"CSRF verification failed" in response.content
+        metrics_client.metrics.count.assert_called_once_with(
+            CSRF_FAILURE_METRIC, 1, attributes={"reason": "token_missing", "api_key_source": source}
+        )
         assert client.get("/api/users/@me/").status_code == 200
 
 
