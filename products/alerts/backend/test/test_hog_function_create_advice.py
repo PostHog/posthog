@@ -99,6 +99,12 @@ class TestStockInsightAlertDestinationAdvice(SimpleTestCase):
                 },
             ),
             "pagerduty on the firing event": _advice(PAGERDUTY),
+            "filter group": _advice(
+                slack, filters={**slack["filters"], "filter_group": {"type": "AND", "values": [1]}}
+            ),
+            "oversized url": _advice(
+                webhook, inputs={**webhook["inputs"], "url": {"value": "https://hooks.example.com/" + "a" * 3000}}
+            ),
             "unknown template": _advice(slack, template_id="template-custom"),
         }
 

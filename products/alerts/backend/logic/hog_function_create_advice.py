@@ -21,6 +21,13 @@ _NATIVE_PATH_BY_TYPE: Final[dict[DestinationType, str]] = {
     DestinationType.DISCORD: "destinations/webhook",
     DestinationType.TEAMS: "destinations/webhook",
 }
+# Filter keys that select nothing beyond the alert's events, so a native row sends the same firings.
+_UNRESTRICTING_FILTER_KEYS: Final = frozenset(
+    {"source", "events", "properties", "bytecode", "transpiled", "bytecode_error", "bytecode_contract"}
+)
+_UNRESTRICTING_EVENT_KEYS: Final = frozenset({"id", "type", "name", "order"})
+# Longer than any provider's webhook URL. Skipping the advice keeps an oversized URL out of the parser's cache.
+_MAX_ADDRESS_LENGTH: Final = 2048
 
 
 def stock_insight_alert_destination_advice(
@@ -37,6 +44,8 @@ def stock_insight_alert_destination_advice(
     alert_id = _bound_alert_id(filters)
     # Native PagerDuty listens on the incident events, so a firing-event PagerDuty function has no equivalent.
     if spec is None or spec.type not in _NATIVE_PATH_BY_TYPE or alert_id is None:
+        return None
+    if any(len(str(input_value(inputs, key) or "")) > _MAX_ADDRESS_LENGTH for key in spec.address_input_keys):
         return None
     # A refused address is left out too, because the native endpoint refuses it as well.
     if unsaved_hold_backs(
@@ -58,15 +67,19 @@ def stock_insight_alert_destination_advice(
 
 
 def _bound_alert_id(filters: dict[str, Any]) -> str | None:
+    if any(value for key, value in filters.items() if key not in _UNRESTRICTING_FILTER_KEYS):
+        return None
     events = filters.get("events") or []
     if not events or not all(
-        isinstance(event, dict) and event.get("id") in INSIGHT_ALERT_EVENT_IDS and not event.get("properties")
+        isinstance(event, dict)
+        and event.get("id") in INSIGHT_ALERT_EVENT_IDS
+        and not any(value for key, value in event.items() if key not in _UNRESTRICTING_EVENT_KEYS)
         for event in events
     ):
         return None
-    # Only an exact match on one alert id, and no narrower filter, matches what a native row sends.
+    # Only an exact match on one alert id has a native equivalent. Any other property narrows the firings.
     properties = filters.get("properties") or []
-    if len(properties) != 1 or filters.get("actions") or filters.get("filter_test_accounts"):
+    if len(properties) != 1:
         return None
     alert_filter = properties[0]
     if not isinstance(alert_filter, dict) or alert_filter.get("key") != "alert_id":
