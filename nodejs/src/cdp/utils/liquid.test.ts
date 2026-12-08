@@ -1,5 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
+import { register } from 'prom-client'
 
 import { parseJSON } from '../../common/utils/json-parse'
 import { HogFunctionInvocationGlobalsWithInputs } from '../types'
@@ -519,6 +520,38 @@ describe('LiquidRenderer', () => {
                 LiquidRenderer['_liquid'] = null
             }
         })
+
+        it.each(['toString', 'constructor', 'valueOf'])(
+            'rejects both quoted and bare inherited prototype key %s with a fixed diagnostic',
+            (key) => {
+                expect(() => LiquidRenderer.renderWithHogFunctionGlobals(`{% ${tag} '${key}' %}`, globals)).toThrow(
+                    `liquid tag ${tag} is not supported`
+                )
+                expect(() => LiquidRenderer.renderWithHogFunctionGlobals(`{% ${tag} ${key} %}`, globals)).toThrow(
+                    `liquid tag ${tag} is not supported`
+                )
+            }
+        )
+
+        it.each([
+            ['bare identifier', 'dynamic_name'],
+            ['embedded expression', 'prefix-{{ dynamic_name }}'],
+            ['quoted embedded expression', "'{{ dynamic_name }}'"],
+        ])('does not leak runtime values via %s in partial tag errors', (_kind, target) => {
+            const marker = 'runtime-field-value-9f8e7d'
+            const template = `{% ${tag} ${target} %}`
+            let errorMessage = ''
+            try {
+                LiquidRenderer.renderWithHogFunctionGlobals(template, {
+                    ...globals,
+                    dynamic_name: marker,
+                } as unknown as HogFunctionInvocationGlobalsWithInputs)
+            } catch (error) {
+                errorMessage = error instanceof Error ? error.message : String(error)
+            }
+            expect(errorMessage).toContain(`liquid tag ${tag} is not supported`)
+            expect(errorMessage).not.toContain(marker)
+        })
     })
 
     describe('resource limits', () => {
@@ -584,6 +617,102 @@ describe('LiquidRenderer', () => {
             ).toThrow('parse length limit exceeded')
             expect(LiquidRenderer.renderWithHogFunctionGlobals('Hello {{ person.name }}!', globals)).toBe(
                 'Hello test_person!'
+            )
+        })
+
+        it('warns and counts over-budget tag counts without failing the render by default', async () => {
+            const metricBefore = await register.getSingleMetric('cdp_liquid_render_check_budget_exceeded_total')?.get()
+            const beforeWarn = metricBefore?.values.find((entry) => entry.labels.mode === 'warn')?.value ?? 0
+            const template = '{{ person.name }}'.repeat(10_001)
+
+            const rendered = LiquidRenderer.renderWithHogFunctionGlobals(template, globals)
+
+            expect(rendered).toHaveLength('test_person'.length * 10_001)
+            const metricAfter = await register.getSingleMetric('cdp_liquid_render_check_budget_exceeded_total')?.get()
+            const afterWarn = metricAfter?.values.find((entry) => entry.labels.mode === 'warn')?.value ?? 0
+            expect(afterWarn).toBe(beforeWarn + 1)
+        })
+
+        it('rejects over-budget tag counts when checkBudgetMode is enforce', async () => {
+            const metricBefore = await register.getSingleMetric('cdp_liquid_render_check_budget_exceeded_total')?.get()
+            const beforeEnforce = metricBefore?.values.find((entry) => entry.labels.mode === 'enforce')?.value ?? 0
+            const template = '{{ person.name }}'.repeat(10_001)
+
+            expect(() =>
+                LiquidRenderer.renderWithHogFunctionGlobals(template, globals, new LiquidRenderBudget(), {
+                    checkBudgetMode: 'enforce',
+                })
+            ).toThrow(LiquidCheckBudgetExceeded)
+
+            const metricAfter = await register.getSingleMetric('cdp_liquid_render_check_budget_exceeded_total')?.get()
+            const afterEnforce = metricAfter?.values.find((entry) => entry.labels.mode === 'enforce')?.value ?? 0
+            expect(afterEnforce).toBe(beforeEnforce + 1)
+        })
+
+        it('shares tag check budget across renders in enforce mode', () => {
+            const budget = new LiquidRenderBudget()
+            const first = '{{x}}'.repeat(6_000)
+            const second = '{{x}}'.repeat(5_000)
+
+            expect(
+                LiquidRenderer.renderWithHogFunctionGlobals(first, globals, budget, { checkBudgetMode: 'enforce' })
+            ).toBe('')
+            expect(() =>
+                LiquidRenderer.renderWithHogFunctionGlobals(second, globals, budget, { checkBudgetMode: 'enforce' })
+            ).toThrow(LiquidCheckBudgetExceeded)
+        })
+
+        it('honors CDP_LIQUID_RENDER_CHECK_BUDGET_MODE environment setting', () => {
+            const previous = process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
+            process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE = 'enforce'
+            try {
+                expect(() => LiquidRenderer.renderWithHogFunctionGlobals('{{x}}'.repeat(10_001), globals)).toThrow(
+                    LiquidCheckBudgetExceeded
+                )
+            } finally {
+                if (previous === undefined) {
+                    delete process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
+                } else {
+                    process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE = previous
+                }
+            }
+        })
+
+        it('skips tag budget counting when checkBudgetMode is off', async () => {
+            const metricBefore = await register.getSingleMetric('cdp_liquid_render_check_budget_exceeded_total')?.get()
+            const beforeTotal = metricBefore?.values.reduce((sum, entry) => sum + entry.value, 0) ?? 0
+
+            expect(
+                LiquidRenderer.renderWithHogFunctionGlobals('{{x}}'.repeat(10_001), globals, undefined, {
+                    checkBudgetMode: 'off',
+                })
+            ).toBe('')
+
+            const metricAfter = await register.getSingleMetric('cdp_liquid_render_check_budget_exceeded_total')?.get()
+            const afterTotal = metricAfter?.values.reduce((sum, entry) => sum + entry.value, 0) ?? 0
+            expect(afterTotal).toBe(beforeTotal)
+        })
+
+        it('scans bare partial filenames without stopping enforce mode early on subsequent tags', () => {
+            const template = `{% if false %}{% include header.liquid %}{% endif %}${'{{x}}'.repeat(10_001)}`
+            expect(() =>
+                LiquidRenderer.renderWithHogFunctionGlobals(template, globals, new LiquidRenderBudget(), {
+                    checkBudgetMode: 'enforce',
+                })
+            ).toThrow(LiquidCheckBudgetExceeded)
+        })
+
+        it('rejects a render immediately when the shared time budget is already exhausted', () => {
+            const budget = new LiquidRenderBudget()
+            budget.useTime(1_000)
+            expect(() =>
+                LiquidRenderer.renderWithHogFunctionGlobals('Hello {{ person.name }}', globals, budget)
+            ).toThrow('template render limit exceeded')
+        })
+
+        it('rejects bare embedded expressions in partial filenames over the check budget', () => {
+            expect(() => findLiquidTemplateError({ body: `{% include prefix-${'{{a}}'.repeat(10_001)} %}` })).toThrow(
+                LiquidCheckBudgetExceeded
             )
         })
     })

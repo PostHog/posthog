@@ -1,16 +1,7 @@
-import {
-    Context,
-    Emitter,
-    Liquid,
-    QuotedToken,
-    Tag,
-    TagToken,
-    Template,
-    TokenKind,
-    Tokenizer,
-    TopLevelToken,
-    evalQuotedToken,
-} from 'liquidjs'
+import { Context, Emitter, Liquid, Tag, TagToken, Template, TokenKind, Tokenizer, TopLevelToken } from 'liquidjs'
+import { Counter } from 'prom-client'
+
+import { logger } from '~/common/utils/logger'
 
 import { rowScopedTriggerTypeForEvent } from '../schema/hogflow'
 import { HogFunctionInvocationGlobalsWithInputs } from '../types'
@@ -73,11 +64,42 @@ export const countLiquidTags = (template: string): number => {
     return count
 }
 
+export type LiquidCheckBudgetMode = 'off' | 'warn' | 'enforce'
+
+export const liquidRenderCheckBudgetExceededTotal = new Counter({
+    name: 'cdp_liquid_render_check_budget_exceeded_total',
+    help: 'Number of Liquid template renders that exceeded the tag or tag-character budget',
+    labelNames: ['mode'],
+})
+
+const resolveLiquidCheckBudgetMode = (override?: LiquidCheckBudgetMode): LiquidCheckBudgetMode => {
+    const raw = override ?? process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
+    if (raw === 'off' || raw === 'warn' || raw === 'enforce') {
+        return raw
+    }
+    return 'warn'
+}
+
 export class LiquidRenderBudget {
     private usedMs = 0
     private outputChars = 0
+    private checkBudget: LiquidCheckBudget | null = null
+    private warnedCheckBudget = false
 
     constructor(private readonly deadline?: AbortSignal) {}
+
+    chargeTemplateTags(decoded: string): void {
+        this.checkBudget ??= new LiquidCheckBudget()
+        this.checkBudget.chargeTags(decoded)
+    }
+
+    consumeCheckBudgetWarning(): boolean {
+        if (this.warnedCheckBudget) {
+            return false
+        }
+        this.warnedCheckBudget = true
+        return true
+    }
 
     remainingMs(): number {
         const ownMs = Math.max(0, LIQUID_RENDER_LIMIT_MS - this.usedMs)
@@ -294,12 +316,19 @@ class UnsubscribeUrlTag extends Tag {
     }
 }
 
+class UnsupportedPartialTag extends Tag {
+    *render(): Generator<unknown, void, unknown> {
+        throw new Error(`liquid tag ${this.token.name} is not supported`)
+    }
+}
+
 const createLiquid = (outputEscape: 'escape' | undefined): Liquid => {
     const liquid = new Liquid({
         outputEscape,
         // Render partials from an in-memory map only: this disables LiquidJS's filesystem-backed
         // partial loading, so user-controlled templates can't read local files via include/render/layout.
-        templates: {},
+        templates: Object.create(null),
+        dynamicPartials: false,
         parseLimit: LIQUID_PARSE_LIMIT_CHARS,
         renderLimit: LIQUID_RENDER_LIMIT_MS,
         memoryLimit: LIQUID_MEMORY_LIMIT_UNITS,
@@ -309,6 +338,9 @@ const createLiquid = (outputEscape: 'escape' | undefined): Liquid => {
             throw new Error(`liquid filter ${name} is not supported`)
         })
     }
+    for (const name of PARTIAL_FILE_TAGS) {
+        liquid.registerTag(name, UnsupportedPartialTag)
+    }
     liquid.registerFilter('currency', formatCurrency)
     liquid.registerTag('unsubscribe_url', UnsubscribeUrlTag)
     return liquid
@@ -317,6 +349,7 @@ const createLiquid = (outputEscape: 'escape' | undefined): Liquid => {
 export type LiquidRenderOptions = {
     // Only for output that is never parsed as HTML, such as an email subject or its plain-text part.
     escapeHtml?: boolean
+    checkBudgetMode?: LiquidCheckBudgetMode
 }
 
 export class LiquidRenderer {
@@ -350,30 +383,57 @@ export class LiquidRenderer {
         template: string,
         globals: HogFunctionInvocationGlobalsWithInputs,
         budget: LiquidRenderBudget = new LiquidRenderBudget(),
-        { escapeHtml = true }: LiquidRenderOptions = {}
+        { escapeHtml = true, checkBudgetMode }: LiquidRenderOptions = {}
     ): string {
         // Checked before decoding so the decoder never sees a string LiquidJS would reject anyway.
         if (template.length > LIQUID_PARSE_LIMIT_CHARS) {
             throw new Error(`liquid parse length limit exceeded (${LIQUID_PARSE_LIMIT_CHARS} characters)`)
         }
 
-        // A warehouse row arrives under `event.properties`, and `record` is the alias the trigger
-        // panel tells people to write. A hog-templated input gets that alias rewritten at save time,
-        // but a liquid-templated input renders here, so the alias has to exist in the context.
-        const isWarehouseRow = rowScopedTriggerTypeForEvent(globals.event?.event) !== null
-
-        const context = {
-            ...globals,
-            now: new Date(),
-            ...(isWarehouseRow ? { record: globals.event?.properties ?? {} } : {}),
-        }
-
         const start = performance.now()
+        const remainingAllowanceMs = (): number => Math.max(0, budget.remainingMs() - (performance.now() - start))
         try {
+            const decoded = decodeLiquidTags(template)
+            const resolvedBudgetMode = resolveLiquidCheckBudgetMode(checkBudgetMode)
+            if (resolvedBudgetMode !== 'off') {
+                try {
+                    budget.chargeTemplateTags(decoded)
+                } catch (error) {
+                    if (error instanceof LiquidCheckBudgetExceeded) {
+                        liquidRenderCheckBudgetExceededTotal.inc({ mode: resolvedBudgetMode })
+                        if (budget.consumeCheckBudgetWarning()) {
+                            logger.warn('Liquid template render exceeded check budget', { mode: resolvedBudgetMode })
+                        }
+                        if (resolvedBudgetMode === 'enforce') {
+                            throw error
+                        }
+                    } else if (resolvedBudgetMode === 'enforce') {
+                        throw error
+                    }
+                }
+            }
+
+            // A warehouse row arrives under `event.properties`, and `record` is the alias the trigger
+            // panel tells people to write. A hog-templated input gets that alias rewritten at save time,
+            // but a liquid-templated input renders here, so the alias has to exist in the context.
+            const isWarehouseRow = rowScopedTriggerTypeForEvent(globals.event?.event) !== null
+
+            const context = {
+                ...globals,
+                now: new Date(),
+                ...(isWarehouseRow ? { record: globals.event?.properties ?? {} } : {}),
+            }
+
+            if (remainingAllowanceMs() <= 0) {
+                throw new Error('template render limit exceeded')
+            }
             const liquid = escapeHtml ? this.liquid : this.plainTextLiquid
-            const result: string = liquid.parseAndRenderSync(decodeLiquidTags(template), context, {
-                renderLimit: budget.remainingMs(),
-            })
+            const templates = liquid.parse(decoded)
+            const renderLimit = remainingAllowanceMs()
+            if (renderLimit <= 0) {
+                throw new Error('template render limit exceeded')
+            }
+            const result: string = liquid.renderSync(templates, context, { renderLimit })
             // String length is O(1) on a V8 rope, so this rejects a huge result before anything flattens it.
             budget.useOutput(result.length)
             return result
@@ -459,17 +519,12 @@ export class LiquidCheckBudget {
         }
     }
 
-    private enqueuePartialFile(tagToken: TagToken, pendingTemplates: string[]): void {
-        const file = tagToken.tokenizer.readValue()
-        if (!file || file.kind !== TokenKind.Quoted) {
+    private enqueuePartialFile(tagToken: TagToken, options: Liquid['options'], pendingTemplates: string[]): void {
+        const args = tagToken.args
+        if (!args.includes(options.outputDelimiterLeft) && !args.includes(options.tagDelimiterLeft)) {
             return
         }
-        const partialTemplate = evalQuotedToken(file as QuotedToken)
-        this.tagChars -= partialTemplate.length
-        if (this.tagChars < 0) {
-            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
-        }
-        pendingTemplates.push(partialTemplate)
+        pendingTemplates.push(args)
     }
 
     private chargeLiquidBlock(initialToken: TagToken, options: Liquid['options'], pendingTemplates: string[]): void {
@@ -507,7 +562,7 @@ export class LiquidCheckBudget {
                     }
                     pending.push(statement)
                 } else if (PARTIAL_FILE_TAGS.has(statement.name)) {
-                    this.enqueuePartialFile(statement, pendingTemplates)
+                    this.enqueuePartialFile(statement, options, pendingTemplates)
                 }
             }
         }
@@ -571,7 +626,7 @@ export class LiquidCheckBudget {
                         if (tagToken.name === 'liquid') {
                             this.chargeLiquidBlock(tagToken, options, pendingTemplates)
                         } else if (PARTIAL_FILE_TAGS.has(tagToken.name)) {
-                            this.enqueuePartialFile(tagToken, pendingTemplates)
+                            this.enqueuePartialFile(tagToken, options, pendingTemplates)
                         }
                     }
                 }
