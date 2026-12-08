@@ -56,9 +56,17 @@ def fake_slack_client() -> MagicMock:
 
 
 class TestSlackImageIngest(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("other_host", "https://example.com/a.png"),
+            ("slack_web_api", "https://slack.com/api/conversations.history"),
+        ]
+    )
     @patch("products.conversations.backend.slack.build_opener")
-    def test_download_rejects_non_slack_host(self, mock_build_opener: MagicMock) -> None:
-        image_bytes = _download_slack_image_bytes("https://example.com/a.png", "xoxb-token")
+    def test_download_rejects_a_url_that_is_not_a_slack_file(
+        self, _label: str, url: str, mock_build_opener: MagicMock
+    ) -> None:
+        image_bytes = _download_slack_image_bytes(url, "xoxb-token")
         assert image_bytes is None
         mock_build_opener.assert_not_called()
 
@@ -124,6 +132,23 @@ class TestSlackImageIngest(SimpleTestCase):
         assert images[0]["url"] == "https://app.posthog.com/uploaded_media/abc"
         assert mock_download.call_args.args[0] == "https://files.slack.com/files-pri/T/F/test.png"
         mock_save.assert_called_once()
+
+    @parameterized.expand([("external_mode", {"mode": "external"}), ("is_external_flag", {"is_external": True})])
+    @patch("products.conversations.backend.slack._download_slack_image_bytes")
+    def test_extract_slack_files_skips_remote_files(
+        self, _label: str, remote: dict[str, object], mock_download: MagicMock
+    ) -> None:
+        remote_file = {
+            "id": "F123",
+            "mimetype": "application/pdf",
+            "name": "report.pdf",
+            "url_private": "https://files.slack.com/files-pri/T/F/report.pdf",
+            **remote,
+        }
+
+        extract_slack_files([remote_file], fake_slack_team(), fake_slack_client())
+
+        mock_download.assert_not_called()
 
     @parameterized.expand(
         [

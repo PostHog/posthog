@@ -30,6 +30,7 @@ from posthog.comment.formatting import (
     strip_slack_user_mentions,
 )
 from posthog.egress.slack.client import SlackWebClient as WebClient
+from posthog.egress.slack.transport import is_slack_file_url
 from posthog.event_usage import groups, report_team_action
 from posthog.exceptions_capture import capture_exception
 from posthog.models.comment import Comment
@@ -249,7 +250,9 @@ def _is_allowed_slack_file_url(url: str) -> bool:
 
 
 def _download_slack_image_bytes(url: str, bot_token: str, expected_mimetype: str = "") -> bytes | None:
-    if not _is_allowed_slack_file_url(url):
+    # The bot token goes with every hop, so each hop takes the egress domain's file URL check, which
+    # also refuses Slack Web API paths. _is_allowed_slack_file_url only judges links that are shown.
+    if not is_slack_file_url(url):
         logger.warning("🖼️ slack_file_download_invalid_host", url=url)
         return None
 
@@ -266,7 +269,7 @@ def _download_slack_image_bytes(url: str, bot_token: str, expected_mimetype: str
                     logger.warning("🖼️ slack_file_download_redirect_missing_location", url=next_url, status=status)
                     return None
                 redirect_url = urljoin(next_url, location)
-                if not _is_allowed_slack_file_url(redirect_url):
+                if not is_slack_file_url(redirect_url):
                     logger.warning("🖼️ slack_file_download_invalid_redirect_host", url=redirect_url)
                     return None
                 next_url = redirect_url
@@ -349,6 +352,11 @@ def _rehost_slack_file(f: dict, team: Team, bot_token: str | None) -> dict | Non
     mimetype = f.get("mimetype", "")
     is_image = mimetype.startswith("image/")
     file_id = f.get("id")
+
+    # A remote file points at storage outside Slack, so there is nothing to fetch with the bot token.
+    if f.get("is_external") is True or f.get("mode") == "external":
+        logger.info("🖼️ slack_file_external_skipped", file_id=file_id)
+        return None
 
     source_url = f.get("url_private_download") or f.get("url_private")
     if not source_url or not bot_token:
