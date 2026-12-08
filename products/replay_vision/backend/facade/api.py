@@ -282,9 +282,9 @@ def start_workflow_observation_request(
     ReplayObservationRequest.objects.for_team(team.id).filter(id=request.id, completed_at__isnull=True).update(
         completed_at=timezone.now()
     )
-    return StartedObservationRequest(
-        request_id=request.id, status="completed", created=created, result=step_result(request, progress)
-    )
+    with authorization.authorization_session(fresh=True):
+        result = step_result(request, progress)
+    return StartedObservationRequest(request_id=request.id, status="completed", created=created, result=result)
 
 
 def can_view_observation(access: UserAccessControl, team_id: int, observation_id: str) -> bool:

@@ -15,6 +15,7 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade import api as authorization
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend.facade.api import (
     fetch_page_session_observations,
@@ -29,6 +30,7 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_observation_request import ReplayObservationRequest
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.observation_requests import RequestProgress, request_progress
 from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for
 
 
@@ -220,6 +222,40 @@ class TestStartWorkflowObservationRequest(APIBaseTest):
 
         assert (output["confidence"], output["title"]) == (0.8, "Checkout stalls")
         assert len(output["summary"]) < 20000
+
+    @pytest.mark.ee
+    def test_withholds_an_immediate_answer_when_scanner_access_changes_after_dispatch(self) -> None:
+        self.organization.available_product_features = [
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        owner = User.objects.create_and_join(self.organization, "workflow-owner@example.com", None)
+        membership = OrganizationMembership.objects.get(user=owner, organization=self.organization)
+        scanner = self._scanner_with_answer({"verdict": "yes"})
+        grant = AccessControl.objects.create(
+            team=self.team,
+            resource="replay_scanner",
+            resource_id=str(scanner.id),
+            organization_member=membership,
+            access_level="editor",
+        )
+
+        def progress_after_revocation(request: ReplayObservationRequest) -> RequestProgress:
+            AccessControl.objects.filter(pk=grant.pk).update(access_level="none")
+            return request_progress(request)
+
+        with (
+            authorization.authorization_session(),
+            patch(
+                "products.replay_vision.backend.facade.api.request_progress",
+                side_effect=progress_after_revocation,
+            ),
+        ):
+            started = self._start(scanner_id=scanner.id, inline=None, owner_id=owner.pk)
+
+        assert started.result is not None
+        assert (started.status, started.result["state"], started.result["output"]) == ("completed", "failed", None)
 
     def test_withholds_a_cached_answer_recorded_under_an_experiment_the_owner_cannot_view(self) -> None:
         experiment = create_experiment(self.team, "restricted-flag")
