@@ -98,6 +98,7 @@ describe('broadcastWizardLogic', () => {
     let holdPatch: Promise<void> | null
     let onPatchStarted: (() => void) | null
     let failPatches: number
+    let failReplaces: number
     // What the fake replace_schedules endpoint received. It refuses a draft-only replace once the broadcast is live,
     // as the server does under the flow's row lock.
     let replacedSchedules: { schedule: Record<string, any> | null; require_draft: boolean }[]
@@ -110,6 +111,7 @@ describe('broadcastWizardLogic', () => {
         holdPatch = null
         onPatchStarted = null
         failPatches = 0
+        failReplaces = 0
         replacedSchedules = []
         latest = savedBroadcast({ name: '', subject: '', updatedAt: '2026-09-24T10:00:00Z' })
         const created = new Promise<void>((resolve) => {
@@ -126,6 +128,10 @@ describe('broadcastWizardLogic', () => {
             post: {
                 '/api/projects/:team_id/hog_flows/:id/replace_schedules/': async ({ request }) => {
                     const body = (await request.json()) as (typeof replacedSchedules)[number]
+                    if (failReplaces > 0) {
+                        failReplaces--
+                        return [503, { detail: 'Service unavailable' }]
+                    }
                     if (body.require_draft && latest.status !== 'draft') {
                         return [409, { detail: 'This workflow is no longer a draft.' }]
                     }
@@ -902,9 +908,15 @@ describe('broadcastWizardLogic', () => {
     })
 
     it.each([
-        { outcome: 'saves it', launchedElsewhere: false, saved: 1 },
-        { outcome: 'is refused once another tab launched the broadcast', launchedElsewhere: true, saved: 0 },
-    ])('on a send time picked on the schedule step, $outcome', async ({ launchedElsewhere, saved }) => {
+        { outcome: 'saves it', launchedElsewhere: false, failures: 0, saved: 1 },
+        { outcome: 'saves it on a retry after a failed save', launchedElsewhere: false, failures: 1, saved: 1 },
+        {
+            outcome: 'is refused once another tab launched the broadcast',
+            launchedElsewhere: true,
+            failures: 0,
+            saved: 0,
+        },
+    ])('on a send time picked on the schedule step, $outcome', async ({ launchedElsewhere, failures, saved }) => {
         router.actions.push('/broadcasts/new')
         logic.actions.setStep('content')
         releaseCreate()
@@ -912,8 +924,10 @@ describe('broadcastWizardLogic', () => {
         latest = { ...logic.values.broadcast!, status: launchedElsewhere ? 'active' : 'draft' }
         logic.actions.setStep('schedule')
         const sendAt = dayjs().add(1, 'day').startOf('minute').toISOString()
-
         logic.actions.setScheduleMode('later')
+        await expectLogic(logic).toFinishAllListeners()
+        failReplaces = failures
+
         logic.actions.setSendAt(sendAt)
         await expectLogic(logic).toFinishAllListeners()
 

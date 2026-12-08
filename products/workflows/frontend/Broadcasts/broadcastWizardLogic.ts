@@ -141,8 +141,8 @@ import {
 export type BroadcastWizardStep = 'recipients' | 'goal' | 'content' | 'schedule' | 'review'
 
 const DEFAULT_BROADCAST_NAME = 'New broadcast'
-const EMAIL_AUTOSAVE_RETRIES = 3
-const EMAIL_AUTOSAVE_RETRY_MS = 2000
+const AUTOSAVE_RETRIES = 3
+const AUTOSAVE_RETRY_MS = 2000
 
 export const BROADCAST_WIZARD_STEPS: BroadcastWizardStep[] = ['recipients', 'goal', 'content', 'schedule', 'review']
 
@@ -2329,12 +2329,12 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     cache.autosaveConflict = true
                     actions.applyExternalEdit(error.latest, values.broadcast)
                     lemonToast.info(EDITED_ELSEWHERE_MESSAGE)
-                } else if ((cache.emailAutosaveRetries ?? 0) < EMAIL_AUTOSAVE_RETRIES) {
+                } else if ((cache.emailAutosaveRetries ?? 0) < AUTOSAVE_RETRIES) {
                     // The edit stays pending, which keeps a new draft on /broadcasts/new until it saves, so retry
                     // a failed save rather than wait for Continue. Continue saves it and reports a lasting failure.
                     cache.emailAutosaveRetries = (cache.emailAutosaveRetries ?? 0) + 1
                     actions.replayDeferredEdit()
-                    await breakpoint(EMAIL_AUTOSAVE_RETRY_MS)
+                    await breakpoint(AUTOSAVE_RETRY_MS)
                     actions.setEmail(values.email)
                     return
                 }
@@ -2918,8 +2918,22 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                     }
                     actions.draftAutosaved(await saveDraftSchedule(projectId, values.broadcast!, values))
                 })
-            } catch {
-                // A broadcast launched in another tab refuses the save. Continue reports that and any lasting failure.
+                cache.scheduleAutosaveRetries = 0
+            } catch (error: any) {
+                // A broadcast launched in another tab refuses the save, and Continue reports that.
+                if (!(error instanceof EditedElsewhereError)) {
+                    if ((cache.scheduleAutosaveRetries ?? 0) < AUTOSAVE_RETRIES) {
+                        cache.scheduleAutosaveRetries = (cache.scheduleAutosaveRetries ?? 0) + 1
+                        actions.replayDeferredEdit()
+                        await breakpoint(AUTOSAVE_RETRY_MS)
+                        actions.autosaveSchedule()
+                        return
+                    }
+                    cache.scheduleAutosaveRetries = 0
+                    lemonToast.error(
+                        `Couldn't save the send time: ${error?.detail || error?.message || 'unknown error'}`
+                    )
+                }
             }
             actions.replayDeferredEdit()
         },
