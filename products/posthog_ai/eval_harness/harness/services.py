@@ -62,7 +62,9 @@ FLAGS_SERVICE_UNREACHABLE_S3_ENDPOINT = "http://127.0.0.1:1"
 FLAGS_SERVICE_RUST_LOG = "info,feature_flags::flags_body_log=off"
 FLAGS_SERVICE_ENV_PASSTHROUGH = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ")
 FLAGS_SERVICE_REDIS_CONTAINER = "posthog-ai-eval-flags-redis"
+FLAGS_SERVICE_REDIS_NETWORK = "posthog-ai-eval-flags-redis"
 FLAGS_SERVICE_REDIS_IMAGE = "redis:7.2-alpine"
+FLAGS_SERVICE_REDIS_SCRIPT = 'exec redis-server --save "" --appendonly no - <<EOF\nrequirepass $REDIS_PASSWORD\nEOF\n'
 FLAGS_SERVICE_REDIS_START_TIMEOUT_SECONDS = 120
 FLAGS_SERVICE_REDIS_READY_TIMEOUT_SECONDS = 30
 DOCKER_CLIENT_ENV_PASSTHROUGH = (
@@ -640,15 +642,36 @@ def _wait_for_redis_ready(url: str, *, timeout_seconds: float) -> None:
     )
 
 
+def _ensure_docker_network(name: str, env: dict[str, str]) -> None:
+    exists = subprocess.run(
+        ["docker", "network", "inspect", name], env=env, capture_output=True, check=False, timeout=60
+    )
+    if exists.returncode == 0:
+        return
+    created = subprocess.run(
+        ["docker", "network", "create", "--driver", "bridge", name],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if created.returncode != 0 and "already exists" not in created.stderr:
+        raise SubprocessStartupError(
+            f"Failed to create the Docker network for the feature-flags service Redis: {created.stderr.strip()}"
+        )
+
+
 def start_flags_service_redis() -> tuple[str, Callable[[], None]]:
     """Start a Redis container for the feature-flags service and return its URL and a stop callback.
 
     The dev Redis has no password, and a Docker sandbox can reach it, so a sandbox could plant
     flag definitions that the service trusts before it reads Postgres. This container takes a
-    random password for each run, passed through the container's environment so it never shows
-    up in the command line or the harness logs. A sandbox that reaches the port can't
-    authenticate. The container is removed when it stops, and a leftover one from a killed run
-    is removed first.
+    random password for each run. The password reaches the container through its environment
+    and Redis through stdin, so it never shows up in a command line. A sandbox that reaches the
+    port can't authenticate. The container runs on its own Docker network, so a sandbox on the
+    default bridge can't see its traffic. The container is removed when it stops, and a leftover
+    one from a killed run is removed first.
     """
     password = secrets.token_urlsafe(24)
     docker_env = _passthrough_env(DOCKER_CLIENT_ENV_PASSTHROUGH)
@@ -664,6 +687,7 @@ def start_flags_service_redis() -> tuple[str, Callable[[], None]]:
         raise SubprocessStartupError(
             "docker is not on PATH. The feature-flags service needs a Redis container for each eval run."
         ) from error
+    _ensure_docker_network(FLAGS_SERVICE_REDIS_NETWORK, docker_env)
 
     _, stop = LONG_LIVED_SUBPROCESSES.start(
         name="feature-flags-redis",
@@ -674,6 +698,8 @@ def start_flags_service_redis() -> tuple[str, Callable[[], None]]:
             "--rm",
             "--name",
             FLAGS_SERVICE_REDIS_CONTAINER,
+            "--network",
+            FLAGS_SERVICE_REDIS_NETWORK,
             "--publish",
             f"127.0.0.1:{FLAGS_SERVICE_REDIS_PORT}:6379",
             "--env",
@@ -681,7 +707,7 @@ def start_flags_service_redis() -> tuple[str, Callable[[], None]]:
             FLAGS_SERVICE_REDIS_IMAGE,
             "sh",
             "-c",
-            'exec redis-server --requirepass "$REDIS_PASSWORD" --save "" --appendonly no',
+            FLAGS_SERVICE_REDIS_SCRIPT,
         ],
         cwd=Path(settings.BASE_DIR),
         env={**docker_env, "REDIS_PASSWORD": password},

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import os
+import sys
 import json
+import time
 import asyncio
+import logging
 import zipfile
 import itertools
 import subprocess
@@ -40,6 +43,7 @@ from products.posthog_ai.eval_harness.long_lived_subprocess import (
     LongLivedSubprocessManager,
     SubprocessReadinessTimeout,
     SubprocessStartupError,
+    redact_url_credentials,
 )
 from products.tasks.backend.exceptions import ProcessTaskFatalError
 from products.tasks.backend.logic.services.local_skills import (
@@ -370,7 +374,10 @@ def test_flags_service_redis_keeps_its_password_out_of_the_command(tmp_path: Pat
         patch.dict(os.environ, {"PATH": "/usr/bin", "DOCKER_CONTEXT": "orbstack", "SECRET_KEY": "dev"}, clear=True),
         patch("products.posthog_ai.eval_harness.harness.services.settings.BASE_DIR", tmp_path),
         patch("products.posthog_ai.eval_harness.harness.services.secrets.token_urlsafe", return_value="run-password"),
-        patch("products.posthog_ai.eval_harness.harness.services.subprocess.run") as docker_rm,
+        patch(
+            "products.posthog_ai.eval_harness.harness.services.subprocess.run",
+            side_effect=lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, "", ""),
+        ) as docker,
         patch(
             "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
             return_value=(MagicMock(), stop),
@@ -381,8 +388,9 @@ def test_flags_service_redis_keeps_its_password_out_of_the_command(tmp_path: Pat
 
     cmd = start.call_args.kwargs["cmd"]
     env = start.call_args.kwargs["env"]
-    assert docker_rm.call_args.args[0] == ["docker", "rm", "--force", services.FLAGS_SERVICE_REDIS_CONTAINER]
+    assert docker.call_args_list[0].args[0] == ["docker", "rm", "--force", services.FLAGS_SERVICE_REDIS_CONTAINER]
     assert "run-password" not in " ".join(cmd)
+    assert cmd[cmd.index("--network") + 1] == services.FLAGS_SERVICE_REDIS_NETWORK
     assert f"127.0.0.1:{FLAGS_SERVICE_REDIS_PORT}:6379" in cmd
     assert env == {"PATH": "/usr/bin", "DOCKER_CONTEXT": "orbstack", "REDIS_PASSWORD": "run-password"}
     assert url == f"redis://:run-password@127.0.0.1:{FLAGS_SERVICE_REDIS_PORT}/0"
@@ -390,11 +398,65 @@ def test_flags_service_redis_keeps_its_password_out_of_the_command(tmp_path: Pat
     assert result is stop
 
 
+def test_flags_service_redis_reads_its_password_from_stdin(tmp_path: Path) -> None:
+    fake_redis = tmp_path / "redis-server"
+    fake_redis.write_text('#!/bin/sh\necho "args: $*"\necho "stdin: $(cat)"\n')
+    fake_redis.chmod(0o755)
+
+    shell = subprocess.run(
+        ["sh", "-c", services.FLAGS_SERVICE_REDIS_SCRIPT],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "REDIS_PASSWORD": "run-password"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    args_line, stdin_line = shell.stdout.splitlines()
+    assert "run-password" not in args_line
+    assert args_line.endswith(" -")
+    assert stdin_line == "stdin: requirepass run-password"
+
+
+@pytest.mark.parametrize(
+    "inspect_code, create_code, create_stderr, creates",
+    [
+        (0, 0, "", False),
+        (1, 0, "", True),
+        (1, 1, "network with name posthog-ai-eval-flags-redis already exists", True),
+    ],
+    ids=["exists", "missing", "created_by_another_run"],
+)
+def test_flags_service_redis_network_is_created_when_missing(
+    inspect_code: int, create_code: int, create_stderr: str, creates: bool
+) -> None:
+    def docker(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        code, stderr = (inspect_code, "") if cmd[2] == "inspect" else (create_code, create_stderr)
+        return subprocess.CompletedProcess(cmd, code, "", stderr)
+
+    with patch("products.posthog_ai.eval_harness.harness.services.subprocess.run", side_effect=docker) as run:
+        services._ensure_docker_network("eval-net", {})
+
+    create = ["docker", "network", "create", "--driver", "bridge", "eval-net"]
+    assert (create in [call.args[0] for call in run.call_args_list]) is creates
+
+
+def test_flags_service_redis_network_that_cannot_be_created_stops_startup() -> None:
+    with (
+        patch(
+            "products.posthog_ai.eval_harness.harness.services.subprocess.run",
+            side_effect=lambda cmd, **_: subprocess.CompletedProcess(cmd, 1, "", "permission denied"),
+        ),
+        pytest.raises(SubprocessStartupError, match="permission denied"),
+    ):
+        services._ensure_docker_network("eval-net", {})
+
+
 def test_flags_service_redis_that_never_answers_is_stopped(tmp_path: Path) -> None:
     stop = MagicMock()
     with (
         patch("products.posthog_ai.eval_harness.harness.services.settings.BASE_DIR", tmp_path),
         patch("products.posthog_ai.eval_harness.harness.services.subprocess.run"),
+        patch("products.posthog_ai.eval_harness.harness.services._ensure_docker_network"),
         patch(
             "products.posthog_ai.eval_harness.harness.services.LONG_LIVED_SUBPROCESSES.start",
             return_value=(MagicMock(), stop),
@@ -530,6 +592,41 @@ def test_service_startup_does_not_retry_permanent_errors_or_interrupts(
     with pytest.raises(type(error)):
         manager.start(name="test service", port=12345, cmd=["fake-service"], cwd=tmp_path, env={}, log_prefix="test")
     assert start.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        (
+            '{"message":"Failed to create Redis client for URL redis://:run-password@127.0.0.1:16379/0"}',
+            '{"message":"Failed to create Redis client for URL redis://***@127.0.0.1:16379/0"}',
+        ),
+        ("postgres://posthog:p%40ss@localhost:5432/test", "postgres://***@localhost:5432/test"),
+        ("writer: redis://127.0.0.1:16379/0", "writer: redis://127.0.0.1:16379/0"),
+        ("alerts go to team@example.com", "alerts go to team@example.com"),
+    ],
+    ids=["json_redis_url", "postgres_url", "url_without_credentials", "email"],
+)
+def test_url_credentials_are_redacted(line: str, expected: str) -> None:
+    assert redact_url_credentials(line) == expected
+
+
+def test_support_subprocess_logs_hide_url_credentials(caplog: pytest.LogCaptureFixture) -> None:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "print('Failed to connect to redis://:run-password@127.0.0.1:16379/0')"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    expected = "[feature-flags] Failed to connect to redis://***@127.0.0.1:16379/0"
+    with caplog.at_level(logging.INFO, logger=long_lived_subprocess.__name__):
+        LongLivedSubprocessManager()._pipe_output(proc, "feature-flags")
+        proc.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while expected not in caplog.messages and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert expected in caplog.messages
+    assert not any("run-password" in message for message in caplog.messages)
 
 
 @pytest.mark.parametrize("credit_status", [200, 503])
