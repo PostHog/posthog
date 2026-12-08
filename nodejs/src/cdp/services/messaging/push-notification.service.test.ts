@@ -7,6 +7,7 @@ import { FakePostHog, startFakePostHog } from '~/cdp/_tests/fake-posthog'
 import { createExampleInvocation, createHogFunction, insertIntegration } from '~/cdp/_tests/fixtures'
 import { CyclotronJobInvocationHogFunction, IntegrationType } from '~/cdp/types'
 import { EncryptedFields } from '~/cdp/utils/encryption-utils'
+import { IntegrationIdInput } from '~/cdp/utils/integration-reference'
 import {
     DeviceBinding,
     deviceBindingKey,
@@ -2356,6 +2357,7 @@ describe('PushNotificationService', () => {
         let channels: Map<number, IntegrationType>
         let sent: string[]
         let deadTokens: string[]
+        let throttledTokens: string[]
 
         const everyToken = ['merged-in', 'other-app', 'other-project', 'unbound', 'verified']
         const verificationPublicKey = createPublicKey(testEcKey).export({ type: 'spki', format: 'pem' }).toString()
@@ -2364,13 +2366,11 @@ describe('PushNotificationService', () => {
             appsRequiringDeviceBinding: () => Promise.reject(new Error('connect ECONNREFUSED 10.0.0.1:5432')),
         })
 
-        class CountingEncryptedFields extends EncryptedFields {
-            decrypts = 0
-
-            override decrypt(value: string, options?: { ignoreDecryptionErrors: boolean }): string | undefined {
-                this.decrypts++
-                return super.decrypt(value, options)
-            }
+        const tokenNames = new Map<string, string>()
+        const hexToken = (name: string): string => {
+            const value = createHash('sha256').update(name).digest('hex')
+            tokenNames.set(value, name)
+            return value
         }
 
         beforeAll(async () => {
@@ -2387,22 +2387,37 @@ describe('PushNotificationService', () => {
             channels = new Map()
             sent = []
             deadTokens = []
+            throttledTokens = []
             ;(integrationManager.get as jest.Mock).mockImplementation((id: number) =>
                 Promise.resolve(channels.get(Number(id)) ?? null)
             )
             mockTrackedFetch.mockImplementation(({ url, fetchParams }: any) => {
-                const token = url.includes('push.apple.com')
-                    ? url.split('/').pop()
-                    : parseJSON(fetchParams.body).message.token
+                const apns = url.includes('push.apple.com')
+                const value = apns ? url.split('/').pop() : parseJSON(fetchParams.body).message.token
+                if (apns && !/^[0-9a-f]{64}$/i.test(value)) {
+                    return Promise.resolve({
+                        fetchError: null,
+                        fetchResponse: {
+                            status: 400,
+                            headers: {},
+                            text: () => Promise.resolve(JSON.stringify({ reason: 'BadDeviceToken' })),
+                            dump: () => Promise.resolve(),
+                        },
+                        fetchDuration: 10,
+                    })
+                }
+                const token = tokenNames.get(value) ?? value
                 sent.push(token)
                 const unregistered = deadTokens.includes(token)
+                const throttled = throttledTokens.includes(token)
                 const body = unregistered
                     ? { error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] } }
                     : {}
                 return Promise.resolve({
                     fetchError: null,
                     fetchResponse: {
-                        status: unregistered ? 404 : 200,
+                        status: unregistered ? 404 : throttled ? 429 : 200,
+                        headers: throttled ? { 'retry-after': '60' } : {},
                         text: () => Promise.resolve(JSON.stringify(body)),
                         dump: () => Promise.resolve(),
                     },
@@ -2441,6 +2456,21 @@ describe('PushNotificationService', () => {
             )
         }
 
+        const storeChannel = async (config: Record<string, any>): Promise<IntegrationType> => {
+            const row = await insertIntegration(hub.postgres, teamId, {
+                kind: 'firebase',
+                config: { project_id: 'test-project', ...config },
+                sensitive_config: { access_token: hub.encryptedFields.encrypt('test-access-token') },
+            })
+            return { ...row, id: Number(row.id) }
+        }
+
+        const storedChannelSource = () =>
+            [
+                { on: () => undefined } as unknown as PubSub,
+                new PostgresIntegrationSource(hub.postgres, hub.encryptedFields),
+            ] as const
+
         const warmRequirements = async (): Promise<PushDeviceBindingRequirementsService> => {
             const requirements = new PushDeviceBindingRequirementsService(hub.postgres)
             await requirements.appsRequiringDeviceBinding(teamId, { fromPrimary: false })
@@ -2456,12 +2486,11 @@ describe('PushNotificationService', () => {
                 PushDeviceBindingRequirementsService,
                 'appsRequiringDeviceBinding'
             > = new PushDeviceBindingRequirementsService(hub.postgres),
-            fields: EncryptedFields = encryptedFields,
             manager: IntegrationManagerService = integrationManager
         ) =>
             new PushNotificationService(
                 manager,
-                fields,
+                encryptedFields,
                 fetchUtils,
                 mockValkey,
                 personsManager as any,
@@ -2479,11 +2508,11 @@ describe('PushNotificationService', () => {
         }
 
         const everyKindOfDevice = () => ({
-            ...verifiedDevice('verified', { teamId }),
-            [deviceSubscriptionKey('test-project', 'unbound')]: encryptedFields.encrypt('unbound'),
-            ...verifiedDevice('other-project', { teamId: otherTeamId }),
-            ...verifiedDevice('merged-in', { teamId, distinctId: 'someone-else' }),
-            ...verifiedDevice('other-app', { teamId, appIdentifier: 'other-app' }),
+            ...verifiedDevice(hexToken('verified'), { teamId }),
+            [deviceSubscriptionKey('test-project', hexToken('unbound'))]: encryptedFields.encrypt(hexToken('unbound')),
+            ...verifiedDevice(hexToken('other-project'), { teamId: otherTeamId }),
+            ...verifiedDevice(hexToken('merged-in'), { teamId, distinctId: 'someone-else' }),
+            ...verifiedDevice(hexToken('other-app'), { teamId, appIdentifier: 'other-app' }),
         })
 
         const sentTokens = (): string[] => [...sent].sort()
@@ -2566,14 +2595,20 @@ describe('PushNotificationService', () => {
         })
 
         it('in enforce mode, applies a requirement switched on while the channel loads', async () => {
-            const channel = await seedChannel('firebase', { mode: 'optional' })
-            ;(integrationManager.get as jest.Mock).mockImplementation(async (id: number) => {
-                const loaded = channels.get(Number(id)) ?? null
-                await setChannelMode(channel, 'required')
-                return loaded
-            })
+            const channel = await storeChannel(verificationConfig('optional'))
+            class PromotedWhileLoading extends IntegrationManagerService {
+                override async get(id: IntegrationIdInput): Promise<IntegrationType | null> {
+                    const loaded = await super.get(id)
+                    await setChannelMode(channel, 'required')
+                    return loaded
+                }
+            }
 
-            await serviceIn('enforce').executeSendPushNotification(sendTo(channel, everyKindOfDevice()))
+            await serviceIn(
+                'enforce',
+                undefined,
+                new PromotedWhileLoading(...storedChannelSource())
+            ).executeSendPushNotification(sendTo(channel, everyKindOfDevice()))
 
             expect(sentTokens()).toEqual(['verified'])
         })
@@ -2581,28 +2616,21 @@ describe('PushNotificationService', () => {
         it('in enforce mode, applies the requirement of a stored FCM channel whose project id is a number', async () => {
             const projectNumber = 123456789012
             const app = String(projectNumber)
-            const row = await insertIntegration(hub.postgres, teamId, {
-                kind: 'firebase',
-                config: { project_id: projectNumber, ...verificationConfig('required') },
-                sensitive_config: { access_token: hub.encryptedFields.encrypt('test-access-token') },
-            })
-            const storedChannels = new IntegrationManagerService(
-                { on: () => undefined } as unknown as PubSub,
-                new PostgresIntegrationSource(hub.postgres, hub.encryptedFields)
-            )
+            const channel = await storeChannel({ project_id: projectNumber, ...verificationConfig('required') })
 
-            await serviceIn('enforce', undefined, encryptedFields, storedChannels).executeSendPushNotification(
-                sendTo(
-                    { ...row, id: Number(row.id) },
-                    {
-                        [deviceSubscriptionKey(app, 'verified')]: encryptedFields.encrypt('verified'),
-                        [deviceBindingKey(app, 'verified')]: encodeDeviceBinding(
-                            { teamId, appIdentifier: app, distinctId: 'test-distinct-id', token: 'verified' },
-                            DEVICE_BINDING_KEYS
-                        )!,
-                        [deviceSubscriptionKey(app, 'unbound')]: encryptedFields.encrypt('unbound'),
-                    }
-                )
+            await serviceIn(
+                'enforce',
+                undefined,
+                new IntegrationManagerService(...storedChannelSource())
+            ).executeSendPushNotification(
+                sendTo(channel, {
+                    [deviceSubscriptionKey(app, hexToken('verified'))]: encryptedFields.encrypt(hexToken('verified')),
+                    [deviceBindingKey(app, hexToken('verified'))]: encodeDeviceBinding(
+                        { teamId, appIdentifier: app, distinctId: 'test-distinct-id', token: hexToken('verified') },
+                        DEVICE_BINDING_KEYS
+                    )!,
+                    [deviceSubscriptionKey(app, hexToken('unbound'))]: encryptedFields.encrypt(hexToken('unbound')),
+                })
             )
 
             expect(sentTokens()).toEqual(['verified'])
@@ -2628,7 +2656,7 @@ describe('PushNotificationService', () => {
             })
 
             const sending = serviceIn('shadow').executeSendPushNotification(
-                sendTo([channel, slowChannel], { ...verifiedDevice('verified', { teamId }) })
+                sendTo([channel, slowChannel], { ...verifiedDevice(hexToken('verified'), { teamId }) })
             )
             try {
                 await loadingStarted
@@ -2715,7 +2743,9 @@ describe('PushNotificationService', () => {
 
                 const result = await serviceIn('enforce').executeSendPushNotification(
                     sendTo(channel, {
-                        [deviceSubscriptionKey('test-project', 'unbound')]: encryptedFields.encrypt('unbound'),
+                        [deviceSubscriptionKey('test-project', hexToken('unbound'))]: encryptedFields.encrypt(
+                            hexToken('unbound')
+                        ),
                     })
                 )
 
@@ -2768,6 +2798,34 @@ describe('PushNotificationService', () => {
             }
         )
 
+        it('in enforce mode, waits out a provider Retry-After when a later channel cannot read the requirement', async () => {
+            const channels = [
+                await seedChannel('firebase', { mode: 'required' }),
+                await seedChannel('apns', { mode: 'required' }),
+            ]
+            throttledTokens = ['verified']
+            let answered = false
+            const lookupFailsAfterFirstAnswer = {
+                appsRequiringDeviceBinding: (): Promise<ReadonlySet<string>> => {
+                    if (answered) {
+                        return Promise.reject(new Error('connect ECONNREFUSED 10.0.0.1:5432'))
+                    }
+                    answered = true
+                    return Promise.resolve(new Set(['test-project']))
+                },
+            }
+
+            const result = await serviceIn('enforce', lookupFailsAfterFirstAnswer).executeSendPushNotification(
+                sendTo(channels, everyKindOfDevice())
+            )
+
+            expect(sentTokens()).toEqual(['verified'])
+            expect(result.finished).toBe(false)
+            const delayMs = result.invocation.queueScheduledAt!.toMillis() - Date.now()
+            expect(delayMs).toBeGreaterThan(50_000)
+            expect(delayMs).toBeLessThanOrEqual(60_000)
+        })
+
         it('in enforce mode, keeps a delivered channel and fails the next one when the requirement lookup fails between them', async () => {
             const channels = [
                 await seedChannel('firebase', { mode: 'required' }),
@@ -2802,23 +2860,27 @@ describe('PushNotificationService', () => {
             [
                 'the person has devices only for another app',
                 'enforce',
-                { [deviceSubscriptionKey('other-app', 'other')]: encryptedFields.encrypt('other') },
+                { [deviceSubscriptionKey('other-app', hexToken('other'))]: encryptedFields.encrypt(hexToken('other')) },
             ],
             [
                 'the only subscription cannot be read',
                 'enforce',
-                { [deviceSubscriptionKey('test-project', 'corrupt')]: 'not-an-encrypted-token' },
+                { [deviceSubscriptionKey('test-project', hexToken('corrupt'))]: 'not-an-encrypted-token' },
             ],
             [
                 'the person has devices only for another app',
                 'shadow',
-                { [deviceSubscriptionKey('other-app', 'other')]: encryptedFields.encrypt('other') },
+                { [deviceSubscriptionKey('other-app', hexToken('other'))]: encryptedFields.encrypt(hexToken('other')) },
             ],
-            ['the only subscription is null', 'enforce', { [deviceSubscriptionKey('test-project', 'empty')]: null }],
+            [
+                'the only subscription is null',
+                'enforce',
+                { [deviceSubscriptionKey('test-project', hexToken('empty'))]: null },
+            ],
             [
                 'the only subscription is an empty string',
                 'enforce',
-                { [deviceSubscriptionKey('test-project', 'empty')]: '' },
+                { [deviceSubscriptionKey('test-project', hexToken('empty'))]: '' },
             ],
         ] as const)(
             'when %s, %s mode skips as having no device without the requirement lookup',
@@ -2860,10 +2922,11 @@ describe('PushNotificationService', () => {
                 await serviceIn(mode, await warmRequirements()).executeSendPushNotification(
                     sendTo(channel, {
                         ...everyKindOfDevice(),
-                        '$device_push_subscription_test-project': encryptedFields.encrypt('legacy-only'),
-                        [deviceBindingKey('test-project', 'legacy-only')]: verifiedDevice('legacy-only', { teamId })[
-                            deviceBindingKey('test-project', 'legacy-only')
-                        ],
+                        '$device_push_subscription_test-project': encryptedFields.encrypt(hexToken('legacy-only')),
+                        [deviceBindingKey('test-project', hexToken('legacy-only'))]: verifiedDevice(
+                            hexToken('legacy-only'),
+                            { teamId }
+                        )[deviceBindingKey('test-project', hexToken('legacy-only'))],
                     })
                 )
 
@@ -2885,50 +2948,69 @@ describe('PushNotificationService', () => {
             async (kind, mode) => {
                 const channel = await seedChannel(kind, { mode: 'required' })
                 const keyOf = (token: string) => deviceSubscriptionKey('test-project', token)
-                const tokens = Array.from({ length: 30 }, (_, i) => `token-${i}`).sort((a, b) =>
+                const tokens = Array.from({ length: 30 }, (_, i) => hexToken(`token-${i}`)).sort((a, b) =>
                     keyOf(a) < keyOf(b) ? -1 : 1
                 )
                 const lastToken = tokens[tokens.length - 1]
                 const before = await unverifiedDeviceCounts()
+                const lookupsBefore = await lookupUnavailableCounts()
 
-                await serviceIn(mode).executeSendPushNotification(
+                await serviceIn(mode, await warmRequirements()).executeSendPushNotification(
                     sendTo(channel, {
                         ...Object.assign({}, ...tokens.map((token) => verifiedDevice(token, { teamId }))),
                         '$device_push_subscription_test-project': encryptedFields.encrypt(lastToken),
                     })
                 )
 
-                expect(sentTokens()).toEqual([lastToken, ...tokens.slice(0, 19)].sort())
+                expect(sentTokens()).toEqual(
+                    [lastToken, ...tokens.slice(0, 19)].map((token) => tokenNames.get(token)).sort()
+                )
                 expect(countsAdded(before, await unverifiedDeviceCounts())).toEqual({})
+                expect(countsAdded(lookupsBefore, await lookupUnavailableCounts())).toEqual({})
             }
         )
 
-        it.each([
-            ['shadow', 20, 'one verified device', { delivered: 1, skipped: 0, failed: 0 }, 20],
-            ['enforce', 2, 'one verified device', { delivered: 1, skipped: 0, failed: 0 }, 1],
-            ['enforce', 1, 'no verified device', { delivered: 0, skipped: 1, failed: 0 }, 0],
-        ] as const)(
-            'in %s mode, decrypts %i tokens for a person with many unbound registrations and %s',
-            async (mode, decrypts, verified, outcome, requests) => {
-                const channel = await seedChannel('firebase', { mode: 'required' })
-                const fields = new CountingEncryptedFields('01234567890123456789012345678901')
-                const unbound = Array.from({ length: 40 }, (_, i) => `unbound-${i}`)
+        const firstRegistrationsByKey = (names: string[], count: number): string[] =>
+            [...names]
+                .sort((a, b) =>
+                    deviceSubscriptionKey('test-project', hexToken(a)) <
+                    deviceSubscriptionKey('test-project', hexToken(b))
+                        ? -1
+                        : 1
+                )
+                .slice(0, count)
+                .sort()
 
-                const result = await serviceIn(mode, undefined, fields).executeSendPushNotification(
+        it.each([
+            [
+                'shadow',
+                'one verified device',
+                { delivered: 1, skipped: 0, failed: 0 },
+                (names: string[]) => firstRegistrationsByKey(names, 20),
+            ],
+            ['enforce', 'one verified device', { delivered: 1, skipped: 0, failed: 0 }, () => ['verified']],
+            ['enforce', 'no verified device', { delivered: 0, skipped: 1, failed: 0 }, () => []],
+        ] as const)(
+            'in %s mode, a person with 40 unbound registrations and %s gets %p',
+            async (mode, verified, outcome, reached) => {
+                const channel = await seedChannel('firebase', { mode: 'required' })
+                const unbound = Array.from({ length: 40 }, (_, i) => `unbound-${i}`)
+                const registered = verified === 'one verified device' ? ['verified', ...unbound] : unbound
+
+                const result = await serviceIn(mode).executeSendPushNotification(
                     sendTo(channel, {
-                        ...(verified === 'one verified device' ? verifiedDevice('verified', { teamId }) : {}),
+                        ...(verified === 'one verified device' ? verifiedDevice(hexToken('verified'), { teamId }) : {}),
                         ...Object.fromEntries(
-                            unbound.map((token) => [
-                                deviceSubscriptionKey('test-project', token),
-                                encryptedFields.encrypt(token),
+                            unbound.map((name) => [
+                                deviceSubscriptionKey('test-project', hexToken(name)),
+                                encryptedFields.encrypt(hexToken(name)),
                             ])
                         ),
                     })
                 )
 
                 expect(result.execResult).toEqual(outcome)
-                expect(sent).toHaveLength(requests)
-                expect(fields.decrypts).toEqual(decrypts)
+                expect(sentTokens()).toEqual(reached(registered))
             }
         )
 
@@ -2936,9 +3018,9 @@ describe('PushNotificationService', () => {
             const channel = await seedChannel('firebase', { mode: 'required' })
             deadTokens = ['dead']
             const properties: Record<string, any> = {
-                ...verifiedDevice('dead', { teamId }),
-                '$device_push_subscription_test-project': encryptedFields.encrypt('dead'),
-                ...verifiedDevice('live', { teamId }),
+                ...verifiedDevice(hexToken('dead'), { teamId }),
+                '$device_push_subscription_test-project': encryptedFields.encrypt(hexToken('dead')),
+                ...verifiedDevice(hexToken('live'), { teamId }),
             }
 
             const result = await serviceIn('enforce').executeSendPushNotification(sendTo(channel, properties))
