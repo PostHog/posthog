@@ -433,8 +433,9 @@ async function runSignOutTasks(): Promise<(() => void)[]> {
 }
 
 /**
- * Resolves after the first restore that read storage, with the account it made active. Stores that kept data before
- * multi-account use it to give that data to its owner, so a launch that could not read storage leaves it pending.
+ * Resolves after the first restore that read the index, the old single-account item and the active slot, with the
+ * account it made active. Stores that kept data before multi-account use it to give that data to its owner, so a
+ * launch that could not read all of them leaves it pending.
  */
 export function launchAccount(): Promise<AccountRef | null> {
     return launched
@@ -970,10 +971,14 @@ export const useAuthStore = create<AuthState>()(
                 restore: () => {
                     restoring ??= (async () => {
                         let active: StoredAccount | undefined
+                        // The data of the single-account app goes to the account this launch restores only when it
+                        // also read the old item. Without that read, the active account may be someone else.
+                        let complete = false
                         try {
                             await waitForHydration()
                             await finishSlotRemovals()
                             const loaded = await loadAccounts()
+                            complete = loaded.complete
                             const now = Date.now()
                             const state = get()
                             const accounts = reconcileAccounts(state, loaded, now)
@@ -1054,7 +1059,7 @@ export const useAuthStore = create<AuthState>()(
                                 void get().reloadAccount()
                             }
                         } finally {
-                            if (!restoreIncomplete) {
+                            if (complete) {
                                 const { status, activeAccountKey } = get()
                                 settleLaunch(
                                     active && status === 'signed_in' && activeAccountKey === active.key

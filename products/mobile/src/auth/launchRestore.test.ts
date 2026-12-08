@@ -97,9 +97,11 @@ async function answer(url: string, init?: RequestInit): Promise<Response> {
     return me(bearer.includes('bob') ? 'bob' : 'ada')
 }
 
-function storeSlot(user: 'ada' | 'bob'): void {
+const LEGACY_ITEM = 'posthog_mobile_session'
+
+function storeSlot(user: 'ada' | 'bob', item = SLOT(KEYS[user])): void {
     mockSecureItems.set(
-        SLOT(KEYS[user]),
+        item,
         JSON.stringify({
             version: 1,
             identity: { host: US, clientId: 'example-client', method: 'oauth', userUuid: user },
@@ -248,6 +250,33 @@ describe('launch restore', () => {
         expect(state).toMatchObject({ status: 'signed_out', signedOutReason: 'expired' })
         expect(state.accounts.find((account) => account.key === KEYS.bob)?.needsSignIn).toBe(false)
         expect(state.unreadableAccountKeys).toEqual([])
+    })
+
+    /** Ada's session from the single-account app cannot be read, and Bob signed in after the upgrade. */
+    function legacySessionUnreadableWithBobActive(): void {
+        storeSlot('ada', LEGACY_ITEM)
+        mockUnreadable.add(LEGACY_ITEM)
+        storeSlot('bob')
+        mockSecureItems.set(
+            'posthog_mobile_accounts',
+            JSON.stringify({ version: 1, active: KEYS.bob, keys: [KEYS.bob], legacyDigest: null })
+        )
+        persistAuth({ accounts: [storedAccount('bob')], activeAccountKey: KEYS.bob })
+    }
+
+    test('a launch that cannot read the old session gives its data to nobody, even with another account active', async () => {
+        legacySessionUnreadableWithBobActive()
+        const { auth } = launch()
+        let launched: AuthStore.AccountRef | null | 'pending' = 'pending'
+        void auth.launchAccount().then((account) => {
+            launched = account
+        })
+
+        await auth.useAuthStore.getState().restore()
+        await new Promise((resolve) => setTimeout(resolve, 5))
+
+        expect(auth.useAuthStore.getState()).toMatchObject({ status: 'signed_in', activeAccountKey: KEYS.bob })
+        expect(launched).toBe('pending')
     })
 
     test('a removal that failed before is finished at launch instead of restoring the account', async () => {
