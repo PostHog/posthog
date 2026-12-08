@@ -8,21 +8,21 @@ import { DeliveryAttempt, DeliveryCarry, DeliveryResult, MessageDelivery } from 
 import { deliveryKeyOf } from './message-id'
 import { SesSendOutcome } from './ses-transport'
 
-export type DeliveryFenceMode = 'off' | 'shadow' | 'enforce'
+type DeliveryFenceMode = 'off' | 'shadow' | 'enforce'
 
-export type DeliveryFenceTeams = { shadowTeams?: string; enforceTeams?: string }
+type DeliveryFenceTeams = { shadowTeams?: string; enforceTeams?: string }
 
 export type FencedAttempt = { deliveryKey: string; attemptToken: string; deadline: AbortSignal | null }
 
-export type FencedProviderCall = (attempt: FencedAttempt | null) => Promise<SesSendOutcome>
+type FencedProviderCall = (attempt: FencedAttempt | null) => Promise<SesSendOutcome>
 
-export type DeliveryProgress = DeliveryCarry & { deliveryKey: string; retries: number }
+type DeliveryProgress = DeliveryCarry & { deliveryKey: string; retries: number }
 
-export type FencedSend =
+type FencedSend =
     | { kind: 'outcome'; outcome: SesSendOutcome; progress?: DeliveryProgress }
     | { kind: 'already_sent'; providerMessageId: string | null }
 
-export const MAX_DELIVERY_RETRIES = 10
+const MAX_DELIVERY_RETRIES = 10
 
 const TEAM_ID = /^[1-9][0-9]*$/
 
@@ -46,7 +46,7 @@ export class DeliveryHeldError extends Error {
     }
 }
 
-export class DeliveryStoppedError extends Error {
+class DeliveryStoppedError extends Error {
     constructor(message: string) {
         super(message)
         this.name = 'DeliveryStoppedError'
@@ -64,7 +64,7 @@ export function withDeliveryProgress(error: unknown, progress: DeliveryProgress 
     return error
 }
 
-export function parseDeliveryFenceTeams(name: string, value: string | undefined): ValueMatcher<number> | null {
+function parseDeliveryFenceTeams(name: string, value: string | undefined): ValueMatcher<number> | null {
     const list = (value ?? '').trim()
     if (!list) {
         return null
