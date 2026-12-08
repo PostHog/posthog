@@ -81,6 +81,20 @@ export function latestValue(frames: DataFrame[]): number | null {
     return finite(frames[0] ? fieldValues(frames[0], 'number') : []).at(-1) ?? null
 }
 
+/** The first frame's value over the whole range: the total the query sent, or else the sum of its points. */
+export function totalValue(frames: DataFrame[]): number | null {
+    const frame = frames[0]
+    if (!frame) {
+        return null
+    }
+    const total = frame.meta?.total
+    return typeof total === 'number' && Number.isFinite(total) ? total : sumOrNull(fieldValues(frame, 'number'))
+}
+
+function sumOrNull(values: unknown[]): number | null {
+    return finite(values).length > 0 ? sum(values) : null
+}
+
 /** The mean of the first frame's points, where a point with no value counts as 0, like a day with no activity. */
 export function averageValue(frames: DataFrame[]): number | null {
     const values = frames[0] ? fieldValues(frames[0], 'number') : []
@@ -90,7 +104,8 @@ export function averageValue(frames: DataFrame[]): number | null {
 /**
  * The frames of the current period, and the percent change of the first one's total over the range from its previous
  * period's, when the query compares. The first frame because that is the one the number cards show. Totals rather than
- * latest points, so an unfinished last bucket doesn't read as a drop. With `average`, the two periods' averages, so
+ * latest points, so an unfinished last bucket doesn't read as a drop. A total the query sent wins over the sum of the
+ * points, which overcounts unique users. With `average`, the two periods' averages, so
  * periods with different bucket counts compare fairly. `change` is null when it can't be computed, such as from a
  * previous total of 0.
  */
@@ -104,8 +119,13 @@ export function splitPrevious(
         return { current, compared: false, change: null }
     }
     const total = (frame: DataFrame | undefined): number => {
-        const values = frame ? fieldValues(frame, 'number') : []
-        return summary === 'average' && values.length > 0 ? sum(values) / values.length : sum(values)
+        if (!frame) {
+            return 0
+        }
+        if (summary === 'average') {
+            return averageValue([frame]) ?? 0
+        }
+        return totalValue([frame]) ?? 0
     }
     const first = current[0]
     const repeat =
