@@ -8,21 +8,12 @@ import {
     aiHandoffReasonDescription,
     aiHandoffReasonLabel,
 } from '../../scenes/aiHandoffs/aiHandoffReasons'
-import {
-    type AiHandoffAssigneeFilter,
-    type AiHandoffReasonFilter,
-    aiHandoffsSceneLogic,
-} from '../../scenes/aiHandoffs/aiHandoffsSceneLogic'
+import { type AiHandoffReasonFilter, aiHandoffsSceneLogic } from '../../scenes/aiHandoffs/aiHandoffsSceneLogic'
 import { type TicketPriority, channelOptions, priorityMultiselectOptions } from '../../types'
-
-const ASSIGNEE_OPTIONS: { value: AiHandoffAssigneeFilter; label: string }[] = [
-    { value: 'all', label: 'Any assignee' },
-    { value: 'me', label: 'Assigned to me' },
-    { value: 'unassigned', label: 'Unassigned' },
-]
+import { AssigneeMultiSelect } from '../Assignee/AssigneeMultiSelect'
 
 export function AiHandoffsFilters(): JSX.Element {
-    const { counts, reasonFilter, assigneeFilter, channelFilter, priorityFilter, searchQuery, pageLoading } =
+    const { reasonCounts, filters, reasonFilter, channelFilter, priorityFilter, searchQuery, pageLoading } =
         useValues(aiHandoffsSceneLogic)
     const { setReasonFilter, setAssigneeFilter, setChannelFilter, setPriorityFilter, setSearchQuery, loadPage } =
         useActions(aiHandoffsSceneLogic)
@@ -52,22 +43,16 @@ export function AiHandoffsFilters(): JSX.Element {
                     value={reasonFilter}
                     onChange={setReasonFilter}
                     options={[
-                        { value: 'all', label: withCount('All handoffs', counts?.total) },
+                        { value: 'all', label: withCount('All handoffs', reasonCounts?.total) },
                         ...AI_HANDOFF_REASONS.map((reason) => ({
                             value: reason,
-                            label: withCount(aiHandoffReasonLabel[reason], counts?.[reason]),
+                            label: withCount(aiHandoffReasonLabel[reason], reasonCounts?.[reason]),
                             tooltip: aiHandoffReasonDescription[reason],
                         })),
                     ]}
                     data-attr="ai-handoffs-reason-filter"
                 />
-                <LemonSelect<AiHandoffAssigneeFilter>
-                    size="small"
-                    value={assigneeFilter}
-                    onChange={setAssigneeFilter}
-                    options={ASSIGNEE_OPTIONS}
-                    data-attr="ai-handoffs-assignee-filter"
-                />
+                <AssigneeMultiSelect value={filters.assignee} onChange={setAssigneeFilter} />
                 <LemonSelect
                     size="small"
                     value={channelFilter}

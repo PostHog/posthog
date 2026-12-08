@@ -20,15 +20,13 @@ from posthog.hogql_queries.paginators import HogQLCursorPaginator
 from posthog.models import User
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
-from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import add_distinct_id, create_person
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
-from products.access_control.backend.models.access_control import AccessControl
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import LazyComputationResult
-from products.cohorts.backend.models.cohort import Cohort
-from products.event_definitions.backend.models import EventProperty
+from products.cohorts.backend.facade.testing import create_cohort
+from products.event_definitions.backend.facade.testing import create_event_property
 from products.experiments.backend.facade.replay import (
     ACTIVATION_LIVE_SCAN_MAX_MEMORY_BYTES,
     IN_SESSION_EVIDENCE_SCAN_MAX_MEMORY_BYTES,
@@ -39,7 +37,8 @@ from products.experiments.backend.facade.testing import (
     patch_replay_precompute,
     set_team_experiments_config,
 )
-from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.feature_flags.backend.facade import api as feature_flags_api
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.session_replay.backend.queries.recordings_query_runner import RecordingsQueryRunner
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
@@ -47,6 +46,7 @@ from products.session_replay.backend.queries.test.listing_recordings.test_utils 
     assert_query_matches_session_ids,
     filter_recordings_by,
 )
+from products.session_replay.backend.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 
 FROZEN_NOW = "2021-08-21T20:00:00Z"
 BASE_TIME = datetime(2021, 8, 21, 10, 0, tzinfo=UTC)
@@ -66,25 +66,27 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
         key: str = "recordings-linkage-flag",
         excluded_variants: list[str] | None = None,
     ) -> int:
-        flag = FeatureFlag.objects.create(
-            team=self.team,
-            key=key,
-            created_by=self.user,
-            filters=flag_filters
-            or {
-                "groups": [{"properties": [], "rollout_percentage": 100}],
-                "multivariate": {
-                    "variants": [
-                        {"key": "control", "rollout_percentage": 50},
-                        {"key": "test", "rollout_percentage": 50},
-                    ]
+        flag_id = feature_flags_api.create_flag(
+            {
+                "key": key,
+                "filters": flag_filters
+                or {
+                    "groups": [{"properties": [], "rollout_percentage": 100}],
+                    "multivariate": {
+                        "variants": [
+                            {"key": "control", "rollout_percentage": 50},
+                            {"key": "test", "rollout_percentage": 50},
+                        ]
+                    },
                 },
             },
-        )
+            team=self.team,
+            user=self.user,
+        ).id
         return create_experiment(
             team_id=self.team.id,
             name=f"experiment for {key}",
-            feature_flag_id=flag.id,
+            feature_flag_id=flag_id,
             created_by_id=self.user.id,
             start_date=start_date,
             exposure_criteria=exposure_criteria or {},
@@ -459,7 +461,7 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
         experiment_id = self._create_experiment()
         # Marks the exposure event as session-linkable, so the narrowing reads the event itself
         # rather than the stamped-property fallback.
-        EventProperty.objects.create(team=self.team, event="$feature_flag_called", property="$session_id")
+        create_event_property(team_id=self.team.id, event="$feature_flag_called", property="$session_id")
         create_person(team=self.team, distinct_ids=["exposed-user"])
         exposure_time = BASE_TIME + timedelta(hours=2)
         self._create_exposure_event(
@@ -491,7 +493,7 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
 
     def test_in_session_evidence_is_narrowed_to_the_requested_variant(self) -> None:
         experiment_id = self._create_experiment(exposure_criteria={"multiple_variant_handling": "first_seen"})
-        EventProperty.objects.create(team=self.team, event="$feature_flag_called", property="$session_id")
+        create_event_property(team_id=self.team.id, event="$feature_flag_called", property="$session_id")
         create_person(team=self.team, distinct_ids=["rebucketed-user"])
         exposure_time = BASE_TIME + timedelta(hours=2)
         self._create_exposure_event(
@@ -619,7 +621,7 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
         # the ceiling, and its timeout must throw rather than return a partial session set that
         # silently drops in-session recordings.
         experiment_id = self._create_experiment()
-        EventProperty.objects.create(team=self.team, event="$feature_flag_called", property="$session_id")
+        create_event_property(team_id=self.team.id, event="$feature_flag_called", property="$session_id")
 
         executed_settings: list[HogQLGlobalSettings] = []
 
@@ -642,7 +644,7 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
         # range covering the exposure must keep the in-session session, proving the clamp narrows
         # the scan without dropping evidence the listed window still holds.
         experiment_id = self._create_experiment()
-        EventProperty.objects.create(team=self.team, event="$feature_flag_called", property="$session_id")
+        create_event_property(team_id=self.team.id, event="$feature_flag_called", property="$session_id")
         create_person(team=self.team, distinct_ids=["exposed-user"])
         exposure_time = BASE_TIME + timedelta(hours=2)
         self._create_exposure_event(
@@ -668,7 +670,7 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
         # the query range, a pinned session with older exposure evidence would list under
         # all-exposed but silently vanish under in-session.
         experiment_id = self._create_experiment(start_date=BASE_TIME - timedelta(days=10))
-        EventProperty.objects.create(team=self.team, event="$feature_flag_called", property="$session_id")
+        create_event_property(team_id=self.team.id, event="$feature_flag_called", property="$session_id")
         create_person(team=self.team, distinct_ids=["exposed-user"])
         exposure_time = BASE_TIME - timedelta(days=5)
         self._create_exposure_event(
@@ -896,13 +898,13 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
         # activation scan filtered by it would silently undercount the exposed population;
         # the linkage must refuse with the retryable cohort error instead.
         self._enable_precomputation()
-        cohort = Cohort.objects.create(team=self.team, name="mid first calculation", is_static=False)
+        cohort = create_cohort(team_id=self.team.id, name="mid first calculation", is_static=False)
         experiment_id = self._create_experiment(
             exposure_criteria={
                 "activation_config": {
                     "kind": "ExperimentEventExposureConfig",
                     "event": "task_completed",
-                    "properties": [{"key": "id", "type": "cohort", "value": cohort.pk}],
+                    "properties": [{"key": "id", "type": "cohort", "value": cohort}],
                 }
             }
         )
@@ -976,8 +978,8 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
         ]
         self.organization.save()
         experiment_id = self._create_experiment()
-        AccessControl.objects.create(
-            team=self.team, resource="experiment", resource_id=str(experiment_id), access_level="none"
+        create_access_control(
+            team_id=self.team.id, resource="experiment", resource_id=str(experiment_id), access_level="none"
         )
         return experiment_id, self._create_user("denied-viewer@posthog.com")
 

@@ -13,6 +13,7 @@ const LIMITS: ProjectLimitsApi = {
     max_live_pipelines: 3,
     live_pipelines: 1,
     max_training_spend_usd_per_month: 100,
+    training_spend_ceiling_usd_per_month: 100,
     training_spend_usd: 12.5,
     training_spend_resets_at: '2026-04-01T00:00:00Z',
     max_training_runs_per_day_source: 'code',
@@ -47,9 +48,27 @@ describe('trainingScheduleLogic limits', () => {
             'This project has used its $100 monthly training budget. Training can start again on Apr 1.',
         ],
         [
-            'the monthly budget is 0',
-            { max_training_spend_usd_per_month: 0, training_spend_usd: 0 },
+            'the project has used a budget it set below the maximum',
+            {
+                max_training_spend_usd_per_month: 40,
+                max_training_spend_usd_per_month_source: 'project_setting',
+                training_spend_usd: 40,
+            },
+            'This project has used its $40 monthly training budget. Training can start again on Apr 1, or raise the budget on the Autoresearch page.',
+        ],
+        [
+            'staff set the monthly budget to 0',
+            { max_training_spend_usd_per_month: 0, training_spend_ceiling_usd_per_month: 0, training_spend_usd: 0 },
             'Training is turned off for this project. Contact support to turn it on.',
+        ],
+        [
+            'the project set its monthly budget to 0',
+            {
+                max_training_spend_usd_per_month: 0,
+                max_training_spend_usd_per_month_source: 'project_setting',
+                training_spend_usd: 0,
+            },
+            "Training is off because this project's training budget is $0. Change the budget on the Autoresearch page to turn it on.",
         ],
     ])('status line when %s', (_name, overrides, expected) => {
         expect(trainingScheduleStatus(PIPELINE, { ...LIMITS, ...overrides }, NOW)).toEqual(expected)

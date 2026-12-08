@@ -22,7 +22,7 @@ from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.core.exceptions import ValidationError
-from django.db import DatabaseError, connection, models, transaction
+from django.db import DatabaseError, connection, models, router, transaction
 from django.db.models.fields.json import KeyTransform
 from django.utils import timezone as django_timezone
 
@@ -76,6 +76,7 @@ from products.tasks.backend.feature_flags import (
     is_task_run_stream_thin_tail,
     run_stream_presence_gated,
 )
+from products.tasks.backend.github_api_resume import supports_github_api_resume
 from products.tasks.backend.logic.model_access import resolve_model_access
 from products.tasks.backend.logic.stream.redis_stream import publish_task_run_stream_event
 from products.tasks.backend.metrics import (
@@ -88,6 +89,7 @@ from products.tasks.backend.metrics import (
 from products.tasks.backend.pr_urls import read_pr_urls
 from products.tasks.backend.redis import dedicated_stream_configured, run_uses_dedicated_stream
 from products.tasks.backend.run_options import RunSettings, apply_run_options, run_options_record, validate_run_options
+from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.storage import TaskRunLog, append_jsonl_object, read_run_log
 from products.tasks.backend.task_sources import apply_task_source, idempotency_key_startswith_q
 
@@ -147,7 +149,6 @@ MCP_BUILT_IN_AGENT_STATE_KEY = "mcp_builtin_agent_key"
 MCP_CREDENTIAL_OWNER_STATE_KEY = "mcp_credential_owner_id"
 MCP_GATEWAY_SERVER_ALLOWLIST_STATE_KEY = "mcp_gateway_server_ids"
 MCP_TOOL_ALLOWLIST_STATE_KEY = "mcp_tool_allowlist"
-TASK_OWNERSHIP_VERSION_STATE_KEY = "task_ownership_version"
 TASK_RUN_SUMMARY_STATE_KEY = "task_summary"
 PRIOR_RUN_SUMMARY_STATE_KEY = "prior_run_summary"
 TASK_RUN_TAGS_STATE_KEY = "task_tags"
@@ -172,11 +173,6 @@ def resolve_schema(schema: type[BaseModel] | dict) -> dict:
     if isinstance(schema, dict):
         return schema
     return schema.model_json_schema()
-
-
-def _task_ownership_version(state: dict | None) -> str | None:
-    value = (state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY)
-    return value if isinstance(value, str) else None
 
 
 def _has_pending_user_input(state: dict[str, Any]) -> bool:
@@ -264,6 +260,11 @@ class TaskOwnershipChangedError(RuntimeError):
 
 class InvalidTaskOriginError(ValueError):
     pass
+
+
+class TaskGitHubApiResumeError(ValueError):
+    def __init__(self) -> None:
+        super().__init__("Scoped GitHub API runs cannot be resumed into a successor")
 
 
 class TaskRunAlreadyLiveError(ValueError):
@@ -1047,7 +1048,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
 
     @property
     def ownership_version(self) -> str | None:
-        return _task_ownership_version(self.state)
+        return OwnershipVersion.of(self)
 
     def _apply_ai_run_defaults(self, state: dict, acting_user_id: int | None) -> None:
         """Fill the run state's AI runtime selection from the acting user's / team's
@@ -1278,8 +1279,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 state[f"{model_access.adapter}_subscription_user_id"] = (
                     subscription_owner_id or acting_user_id or task.created_by_id
                 )
-            if task.ownership_version is not None:
-                state[TASK_OWNERSHIP_VERSION_STATE_KEY] = task.ownership_version
+            OwnershipVersion.copy_to_run(task, state)
 
             # Both conditions withhold the stamp, so a caller can only cost itself the mint.
             # `internal` marks a pipeline-created task, whose reruns and resumes carry no stage
@@ -1319,6 +1319,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 resume_source = TaskRun.objects.filter(id=resume_from_run_id, task_id=task.id).only("state").first()
                 if resume_source is None or not resume_source.matches_task_ownership(task):
                     raise TaskOwnershipChangedError("The resume source belongs to a previous task owner")
+                if not resume_source.supports_github_api_resume(reserve_successor=True):
+                    raise TaskGitHubApiResumeError()
                 if "analytics_query_context" in (resume_source.state or {}):
                     state["analytics_query_context"] = resume_source.state["analytics_query_context"]
                 if resume_source.task_summary:
@@ -2828,6 +2830,7 @@ class TaskRun(models.Model):
         blank=True,
         help_text="Run state data for resuming or tracking execution state",
     )
+    github_api_read_access = models.JSONField(null=True, editable=False)
 
     # Local url-based MCP servers imported from the creating client (PostHog Desktop),
     # merged into the sandbox agent server's --mcpServers at spawn. Encrypted because
@@ -3038,17 +3041,17 @@ class TaskRun(models.Model):
             run = cls.objects.select_for_update().filter(id=run_id).only("id", "team_id").first()
             if run is None:
                 return 0
-            registrations = AgentEgressRegistration.objects.for_team(run.team_id).filter(
-                task_run_id=run.id, revoked=False
-            )
+            registrations = AgentEgressRegistration.objects.for_team(run.team_id).filter(task_run_id=run.id)
             if sandbox_id is not None:
                 registrations = registrations.filter(sandbox_id=sandbox_id)
-            return registrations.update(
+            registrations.filter(revoked=True).update(git_read_grant=None, github_api_read_grant=None)
+            return registrations.filter(revoked=False).update(
                 revoked=True,
                 revoked_at=django_timezone.now(),
                 revoked_by="tasks-worker",
                 revocation_reason=reason,
                 git_read_grant=None,
+                github_api_read_grant=None,
             )
 
     def prepare_for_cloud_resume(self) -> None:
@@ -3358,6 +3361,15 @@ class TaskRun(models.Model):
         """Base prefix for storing artifacts in S3."""
         return f"{team_task_artifacts_s3_prefix(self.team_id)}task_{self.task_id}/run_{self.id}"
 
+    def supports_github_api_resume(self, *, reserve_successor: bool = False) -> bool:
+        return supports_github_api_resume(
+            run_id=self.id,
+            task_id=self.task_id,
+            team_id=self.team_id,
+            database=router.db_for_write(TaskRun),
+            reserve_successor=reserve_successor,
+        )
+
     def get_resume_chain(self, max_depth: int = 10) -> list["TaskRun"]:
         """Walk `state.resume_from_run_id` from this run upward.
 
@@ -3365,22 +3377,13 @@ class TaskRun(models.Model):
         depth and a seen-set guard against cycles. The walk is scoped to this
         task — a stale cross-task `resume_from_run_id` is silently dropped.
 
-        Loads sibling runs in a single query and walks in-memory so chain depth
-        doesn't translate to per-hop database round trips.
+        Loads one row per ancestor, so the cost follows the chain depth and not
+        the number of runs on the task.
         """
         chain: list[TaskRun] = [self]
-        if max_depth <= 0:
-            return chain
-
-        # Walking the chain only needs id/state/artifacts and the bits that
-        # `log_url` derives from (team_id, task_id). Fetching the full row would
-        # pull every column for every historical run on the task.
-        siblings_qs = self.task.runs.only("id", "team_id", "task_id", "state", "artifacts")
-        siblings_by_id: dict[str, TaskRun] = {str(run.id): run for run in siblings_qs}
         seen: set[str] = {str(self.id)}
-        current: TaskRun | None = self
-        depth = 0
-        while current is not None and depth < max_depth:
+        current = self
+        while len(chain) <= max_depth:
             prior_id_raw = (current.state or {}).get("resume_from_run_id")
             if not prior_id_raw:
                 break
@@ -3391,11 +3394,18 @@ class TaskRun(models.Model):
             if prior_id in seen:
                 break
             seen.add(prior_id)
-            current = siblings_by_id.get(prior_id)
-            if current is None:
+            # Walking the chain only needs id/state/artifacts, the bits that
+            # `log_url` derives from (team_id, task_id), and created_at for the
+            # Pi run markers. Fetching the full row would pull every column.
+            prior = (
+                self.task.runs.only("id", "team_id", "task_id", "state", "artifacts", "created_at")
+                .filter(id=prior_id)
+                .first()
+            )
+            if prior is None:
                 break
-            chain.append(current)
-            depth += 1
+            chain.append(prior)
+            current = prior
         chain.reverse()
         return chain
 
@@ -3417,7 +3427,7 @@ class TaskRun(models.Model):
 
     def _task_session_chain(self, max_depth: int) -> list["TaskRun"]:
         earlier = list(
-            self.task.runs.only("id", "team_id", "task_id", "created_at")
+            self.task.runs.only("id", "team_id", "task_id", "state", "created_at")
             .filter(active_task_session_id=self.active_task_session_id, created_at__lt=self.created_at)
             .order_by("-created_at")[:max_depth]
         )
@@ -4094,7 +4104,7 @@ class TaskRun(models.Model):
 
     @property
     def ownership_version(self) -> str | None:
-        return _task_ownership_version(self.state)
+        return OwnershipVersion.of(self)
 
     def matches_task_ownership(self, task: Task | None = None) -> bool:
         current_task = task or self.task
@@ -4134,6 +4144,8 @@ class AgentEgressRegistration(models.Model):
     revocation_reason = models.CharField(max_length=64, null=True)
     git_read_grant = EncryptedJSONStringField(null=True)
     git_read_grant_version = models.UUIDField(null=True, editable=False)
+    github_api_read_grant = EncryptedJSONStringField(null=True)
+    github_api_read_grant_version = models.UUIDField(null=True, editable=False)
 
     objects = EnvironmentScopedManager()
 

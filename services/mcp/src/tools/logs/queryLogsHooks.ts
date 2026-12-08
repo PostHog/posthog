@@ -1,4 +1,5 @@
 import { assignKey, isRecord } from '@/lib/plain-object'
+import { withResponseReferences } from '@/lib/response-budget'
 import redactCredentialsHooks from '@/tools/logs/redactCredentialsHooks'
 import type { ToolHooks } from '@/tools/tool-hooks'
 import { omitResponseFields } from '@/tools/tool-utils'
@@ -20,7 +21,12 @@ function groupResourceAttributes(result: unknown): unknown {
         }
         return rest
     })
-    return Object.keys(resources).length ? { ...result, results, resources } : { ...result, results }
+    return Object.keys(resources).length
+        ? withResponseReferences(
+              { ...result, results, resources },
+              { rows: 'results', referenceField: 'resource_fingerprint', entries: 'resources' }
+          )
+        : { ...result, results }
 }
 
 // Log bodies and attribute values are application text, so they can carry credentials the field filters cannot reach.

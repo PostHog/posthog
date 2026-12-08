@@ -459,16 +459,20 @@ const SEVERITIES: HealthFinding['severity'][] = ['critical', 'warning', 'info']
 const CHECK_STATUSES: HealthCheck['status'][] = ['passed', 'finding', 'not_applicable', 'not_checked']
 
 // The exposure checks whose warning says that the variants compare users who were not assigned the way the split says.
-// They run on the exposure query, apart from `/health/`, so the server's `result_ready` can't step aside for them as it
-// does for the checks of `/health/`. The health panel applies the same rule.
+// They run on the exposure query, apart from `/health/`, so the server's result checks can't step aside for them as
+// they do for the checks of `/health/`. The health panel applies the same rule.
 const BIAS_EXPOSURE_CHECKS: ReadonlySet<string> = new Set([
     'srm',
     'multiple_variants_share',
     'bias_risk_multiple_excluded',
     'unserved_variant_exposures',
 ] satisfies Schemas.ExperimentExposureHealthFindingCode[])
-// The server's reason when a warning of `/health/` makes `result_ready` step aside.
-const RESULT_READY_QUESTIONED_REASON = 'A warning says that the results can be biased'
+const QUESTIONED_RESULT_CHECKS: ReadonlySet<string> = new Set([
+    'result_ready',
+    'secondary_significance',
+] satisfies Schemas.ExperimentHealthCheckKeyEnum[])
+// The server's reason when a warning of `/health/` makes a result check step aside.
+const RESULTS_QUESTIONED_REASON = 'A warning says that the results can be biased'
 
 export function collectHealth(
     sources: { findings?: HealthFinding[] | null; checks?: HealthCheck[] | null }[],
@@ -479,13 +483,13 @@ export function collectHealth(
     const questioned = findings.some(({ code, severity }) => severity !== 'info' && BIAS_EXPOSURE_CHECKS.has(code))
     return {
         findings: findings
-            .filter(({ code }) => !(questioned && code === 'result_ready'))
+            .filter(({ code }) => !(questioned && QUESTIONED_RESULT_CHECKS.has(code)))
             .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity)),
         checks: sources
             .flatMap((source) => source.checks ?? [])
             .map((check) =>
-                questioned && check.key === 'result_ready' && check.status === 'finding'
-                    ? { ...check, status: 'not_applicable' as const, reason: RESULT_READY_QUESTIONED_REASON }
+                questioned && QUESTIONED_RESULT_CHECKS.has(check.key) && check.status === 'finding'
+                    ? { ...check, status: 'not_applicable' as const, reason: RESULTS_QUESTIONED_REASON }
                     : check
             ),
         not_run: notRun,

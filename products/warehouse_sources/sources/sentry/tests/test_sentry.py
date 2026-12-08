@@ -19,6 +19,7 @@ from products.warehouse_sources.sources.sdk.testing import (
 from products.warehouse_sources.sources.sentry._config import SentrySourceConfig
 from products.warehouse_sources.sources.sentry.sentry import (
     _MAX_RETRY_AFTER_SECONDS,
+    SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE,
     SentryPaginator,
     SentryRateLimitedError,
     SentryResumeConfig,
@@ -324,21 +325,36 @@ class TestSentryTransport:
         for scope in REQUIRED_SENTRY_SCOPES:
             assert scope in error
 
-    def test_validate_credentials_404_does_not_echo_org_slug(self) -> None:
-        with scripted_network(always(ScriptedResponse(status=404))):
+    @parameterized.expand(
+        [
+            (
+                "rejected_token",
+                401,
+                "Your Sentry auth token is invalid or has been revoked. "
+                "Create a new personal token in your Sentry account settings, then reconnect.",
+            ),
+            (
+                "unknown_org",
+                404,
+                "Sentry organization not found. Verify your organization slug, then reconnect.",
+            ),
+            (
+                "unexpected_status",
+                500,
+                "Could not connect to Sentry. Check your auth token and organization slug, then reconnect.",
+            ),
+        ]
+    )
+    def test_validate_credentials_error_status_shows_actionable_message(
+        self, _name: str, status: int, expected_error: str
+    ) -> None:
+        # The raw body and the org slug must never reach the customer.
+        with scripted_network(always(ScriptedResponse(status=status, json={"detail": "internal sentry detail"}))):
             valid, error = validate_credentials(auth_token="token", organization_slug="secret-org-slug")
 
         assert not valid
-        assert error == "Sentry organization not found. Verify your organization slug, then reconnect."
+        assert error == expected_error
         assert "secret-org-slug" not in (error or "")
-
-    def test_validate_credentials_unexpected_status_hides_vendor_detail(self) -> None:
-        # The raw body must never reach the customer.
-        with scripted_network(always(ScriptedResponse(status=500, json={"detail": "internal sentry detail"}))):
-            valid, error = validate_credentials(auth_token="token", organization_slug="acme")
-
-        assert not valid
-        assert error == "Could not connect to Sentry. Check your auth token and organization slug, then reconnect."
 
     def test_sentry_source_rejects_unknown_api_base_url_at_runtime(self) -> None:
         with pytest.raises(
@@ -1370,6 +1386,31 @@ class TestSentryNewFlatEndpoints:
         parsed = datetime.strptime(incremental["initial_value"], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
         assert abs((parsed - floor).total_seconds()) < 60
         assert resource["write_disposition"]["disposition"] == "merge"
+
+    @parameterized.expand(
+        [
+            # Sentry 404s this endpoint for an internal integration token, so the message names the token.
+            ("installations_404_names_token_type", "sentry_app_installations", 404, "personal token"),
+            ("installations_403_keeps_scope_message", "sentry_app_installations", 403, "missing required scopes"),
+            ("other_table_404_keeps_generic_message", "integrations", 404, "Check that your plan includes it"),
+        ]
+    )
+    def test_flat_endpoint_error_shows_matching_message(self, _name, endpoint, status, expected_text) -> None:
+        result = _driver().run(endpoint, always(_json({"detail": "Could not find requested organization"}, status)))
+
+        assert result.raised is not None
+        error = str(result.raised)
+        non_retryable = SentrySource().get_non_retryable_errors()
+        assert error_message_matches(error, non_retryable)
+        # Same pick as the import job: the first matching key with a message, else the error text.
+        shown = next(
+            (message for key, message in non_retryable.items() if message and error_message_matches(error, [key])),
+            error,
+        )
+        assert expected_text in shown
+        if endpoint == "sentry_app_installations" and status == 404:
+            assert shown == SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE
+            assert "acme" not in shown
 
 
 class TestSentryNewFanoutEndpoints:

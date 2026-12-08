@@ -90,7 +90,16 @@ RETRYABLE_FALLBACK_REASONS = frozenset(
 )
 
 # The input parts that `input_parts` hashes one by one. The report parts have one hash for each candidate.
-REPORT_PARTS = ("text", "status", "priority", "pull_request_state", "needs_you", "scores")
+REPORT_PARTS = (
+    "text",
+    "status",
+    "priority",
+    "pull_request_state",
+    "review_decision",
+    "pull_request_checks",
+    "needs_you",
+    "scores",
+)
 INPUT_PARTS = (
     "candidate_set",
     *REPORT_PARTS,
@@ -259,7 +268,10 @@ def input_hash(
     focus: str | None,
     inbox_activity: InboxActivityBlock | None,
 ) -> str:
-    """Changes when a candidate, its text, status, priority, PR state, needs-you facts or score, the summary, the prompt, the config, the focus or the hashed inbox activity changes."""
+    """Changes when a candidate, its text, status, priority, PR state, review decision, PR conflict or failing CI, needs-you facts or score, the summary, the prompt, the config, the focus or the hashed inbox activity changes.
+
+    Pending, passing and unknown CI all hash as not failing, so a check run that starts or ends green calls no model.
+    """
     rows = sorted(
         [
             candidate.report_id,
@@ -269,6 +281,8 @@ def input_hash(
             candidate.status,
             candidate.priority,
             candidate.pull_request_state,
+            candidate.review_decision,
+            _pull_request_checks(candidate),
             list(candidate.needs_you),
             candidate.predictions.status if candidate.predictions else None,
             [[entry.outcome, round(entry.probability, 2)] for entry in candidate.predictions.predictions]
@@ -289,6 +303,10 @@ def input_hash(
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _pull_request_checks(candidate: Candidate) -> list[bool]:
+    return [candidate.pull_request_conflict, candidate.pull_request_ci_failing]
+
+
 def _part_hash(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:_PART_HASH_CHARS]
 
@@ -300,6 +318,8 @@ def _report_parts(candidate: Candidate) -> dict[str, Any]:
         "status": candidate.status,
         "priority": candidate.priority,
         "pull_request_state": candidate.pull_request_state,
+        "review_decision": candidate.review_decision,
+        "pull_request_checks": _pull_request_checks(candidate),
         "needs_you": list(candidate.needs_you),
         "scores": [
             predictions.status if predictions else None,
@@ -391,6 +411,69 @@ def compare_inputs(previous: PersonalInboxRanking | None, current: dict[str, Any
         return InputChanges(changed_parts=(CHANGED_UNKNOWN,))
 
 
+def _possible_checks_hashes(candidate: Candidate) -> set[str]:
+    """The `pull_request_checks` part hashes that agree with a read that missed some of the open pull requests.
+
+    A blocker that GitHub reported is true. A blocker that the read does not show can still be on an unread pull
+    request, so it can be true or false.
+    """
+    return {
+        _part_hash([conflict, ci_failing])
+        for conflict in {candidate.pull_request_conflict, True}
+        for ci_failing in {candidate.pull_request_ci_failing, True}
+    }
+
+
+def matches_row(
+    row: PersonalInboxRanking,
+    candidates: list[Candidate],
+    *,
+    config: PersonalRankingConfig,
+    limit: int,
+    activity_summary_version: int | None,
+    focus: str | None,
+    inbox_activity: InboxActivityBlock | None,
+) -> bool:
+    """Whether `row` was built from these inputs.
+
+    A candidate whose live pull request state this read does not know keeps the state that the row was built with,
+    when that state agrees with the blockers GitHub did report. So a throttled, failed or skipped GitHub read never makes
+    a list stale, or calls the model, on that ground alone, and a new blocker on a readable pull request still does.
+    """
+    current_hash = input_hash(
+        candidates,
+        config=config,
+        limit=limit,
+        activity_summary_version=activity_summary_version,
+        focus=focus,
+        inbox_activity=inbox_activity,
+    )
+    if row.input_hash == current_hash:
+        return True
+    unknown = {candidate.report_id for candidate in candidates if not candidate.pull_request_checks_known}
+    if not unknown or not row.input_parts:
+        return False
+    current = input_parts(
+        candidates,
+        config=config,
+        limit=limit,
+        activity_summary_version=activity_summary_version,
+        focus=focus,
+        inbox_activity=inbox_activity,
+    )
+    by_id = {candidate.report_id: candidate for candidate in candidates}
+    try:
+        stored_reports: dict[str, dict[str, str]] = row.input_parts["reports"]
+        for report_id in unknown & stored_reports.keys():
+            stored_checks = stored_reports[report_id].get("pull_request_checks")
+            if stored_checks in _possible_checks_hashes(by_id[report_id]):
+                current["reports"][report_id]["pull_request_checks"] = stored_checks
+    except (KeyError, TypeError, AttributeError):
+        return False
+    # The parts hash the same values as `input_hash`, so no changed part means the same inputs.
+    return compare_inputs(row, current, rank_top=0).changed_parts == ()
+
+
 def latest_row(team: Team, user: User) -> PersonalInboxRanking | None:
     return PersonalInboxRanking.objects.for_team(team.id).filter(user_id=user.id).order_by("-created_at", "-id").first()
 
@@ -459,7 +542,8 @@ def check_inputs(
                 return InputCheck(unchanged=True, calls_model=False, precheck="hit")
             sampled = True
     candidates = gather_candidates(team, user, config, now=now, with_sources=False)
-    current_hash = input_hash(
+    unchanged = reusable is not None and matches_row(
+        reusable,
         candidates,
         config=config,
         limit=limit,
@@ -467,7 +551,6 @@ def check_inputs(
         focus=None,
         inbox_activity=read_inbox_activity(team, user, config, now=now),
     )
-    unchanged = reusable is not None and reusable.input_hash == current_hash
     outcome: PrecheckOutcome | None = None
     if sampled:
         outcome = "agreed" if unchanged else "disagreed"

@@ -7,7 +7,7 @@ import { ConditionRowProps, OPERATOR_DISPLAY } from './triggerGroupHelpers'
 
 const LABELS: Record<ConditionRowProps['type'], string> = {
     events: 'Event',
-    urls: 'User has visited URL matching pattern',
+    urls: 'User has visited URL or screen matching pattern',
     flag: 'Feature flag',
 }
 
