@@ -21,6 +21,7 @@ class QueryRow:
     page_url: str
     text: str
     at: datetime
+    page_week_rows: int
 
 
 def row_week(at: datetime) -> str:
@@ -61,7 +62,7 @@ class QueryAdapter:
             source=self.source,
             subject_id=dedupe_id,
             needs_docs=True,
-            reason=f"{len(rows)} rows in {week}",
+            reason=f"{max(row.page_week_rows for row in rows)} rows in {week}",
             check_id=check_id,
             request=DocsRequest(
                 source=self.source,

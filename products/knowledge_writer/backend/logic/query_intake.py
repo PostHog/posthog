@@ -20,6 +20,7 @@ from ...merge_check.sources import UnexpectedGitHubResponse
 from ..adapters.query import (
     MAX_PAGES_PER_RUN,
     MAX_ROW_CHARACTERS,
+    MAX_ROWS_PER_REQUEST,
     MAX_ROWS_READ,
     QUERY_VIEW,
     READ_WINDOW,
@@ -91,18 +92,20 @@ def query_rows(
     team: Team, docs_url_prefix: str, page_keys: frozenset[str], *, since: datetime, until: datetime
 ) -> list[QueryRow] | None:
     query = parse_select(
-        "SELECT cutQueryStringAndFragment(toString(page_url)) AS page_url_without_query, "
-        "left(toString(text), {max_characters}) AS text, toDateTime(at) AS at FROM "
+        "SELECT trim(replaceOne(cutQueryStringAndFragment(toString(page_url)), {docs_url_prefix}, ''), '/') "
+        "AS page_key, left(toString(text), {max_characters}) AS text, toDateTime(at) AS at, "
+        "count() OVER (PARTITION BY page_key, toYearWeek(at, 3)) AS page_week_rows FROM "
         f"{QUERY_VIEW} "
-        "WHERE at >= {since} AND at <= {until} AND startsWith(page_url_without_query, {docs_url_prefix}) "
-        "AND trim(replaceOne(page_url_without_query, {docs_url_prefix}, ''), '/') IN {page_keys} "
-        "ORDER BY at DESC LIMIT {limit}",
+        "WHERE at >= {since} AND at <= {until} "
+        "AND startsWith(cutQueryStringAndFragment(toString(page_url)), {docs_url_prefix}) AND page_key IN {page_keys} "
+        "ORDER BY at DESC LIMIT {rows_per_page_week} BY page_key, toYearWeek(at, 3) LIMIT {limit}",
         placeholders={
             "max_characters": Constant(value=MAX_ROW_CHARACTERS),
             "since": Constant(value=since),
             "until": Constant(value=until),
             "docs_url_prefix": Constant(value=docs_url_prefix),
             "page_keys": Tuple(exprs=[Constant(value=page_key) for page_key in sorted(page_keys)]),
+            "rows_per_page_week": Constant(value=MAX_ROWS_PER_REQUEST),
             "limit": Constant(value=MAX_ROWS_READ),
         },
     )
@@ -111,12 +114,16 @@ def query_rows(
     except TransientQueryError:
         raise
     except ExposedHogQLError as error:
-        logger.info("knowledge_writer_query_skipped", reason="query_unreadable", error=str(error))
+        logger.info("knowledge_writer_query_skipped", reason="query_unreadable", error_code=error.code_name)
         return None
     return [
-        QueryRow(page_url=page_url, text=text, at=at)
-        for page_url, text, at in response.results or []
-        if isinstance(page_url, str) and isinstance(text, str) and text.strip() and isinstance(at, datetime)
+        QueryRow(page_url=f"{docs_url_prefix}{page_key}", text=text, at=at, page_week_rows=page_week_rows)
+        for page_key, text, at, page_week_rows in response.results or []
+        if isinstance(page_key, str)
+        and isinstance(page_week_rows, int)
+        and isinstance(text, str)
+        and text.strip()
+        and isinstance(at, datetime)
     ]
 
 
@@ -139,7 +146,9 @@ def page_week_groups(rows: list[QueryRow], docs_url_prefix: str, page_keys: froz
         if page_key not in page_keys:
             continue
         rows_by_page_week[(f"{docs_url_prefix}{page_key}", row_week(row.at))].append(row)
-    ranked = sorted(rows_by_page_week.items(), key=lambda group: len(group[1]), reverse=True)
+    ranked = sorted(
+        rows_by_page_week.items(), key=lambda group: max(row.page_week_rows for row in group[1]), reverse=True
+    )
     return [PageWeekGroup(page_url=page_url, week=week, rows=page_rows) for (page_url, week), page_rows in ranked]
 
 
