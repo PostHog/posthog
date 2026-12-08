@@ -1,8 +1,9 @@
-import { htmlBlockPreviewDocument } from './htmlBlockPreview'
+import { htmlBlockPreviewDocument, uploadedImageUrls } from './htmlBlockPreview'
 
 describe('htmlBlockPreviewDocument', () => {
-    const preview = (html: string): Document =>
-        new DOMParser().parseFromString(htmlBlockPreviewDocument(html, 'https://us.posthog.com'), 'text/html')
+    const appOrigin = 'https://us.posthog.com'
+    const preview = (html: string, uploadedImages?: Record<string, string>): Document =>
+        new DOMParser().parseFromString(htmlBlockPreviewDocument(html, appOrigin, uploadedImages), 'text/html')
     const policy = (doc: Document): Record<string, string[]> =>
         Object.fromEntries(
             (doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '')
@@ -11,17 +12,20 @@ describe('htmlBlockPreviewDocument', () => {
                 .map(([name, ...sources]) => [name, sources])
         )
 
-    it('loads images only from the hosts the html names outside PostHog, and uploaded images', () => {
-        const doc = preview(
+    it('loads images only from the hosts the html names outside PostHog, and shows uploaded images inline', () => {
+        const html =
             '<!DOCTYPE html><html><head><style>body{background:url(https://cdn.example.com/bg.png)}</style></head>' +
-                '<body><img src="/api/users/@me/"><img src="https://eu.posthog.com/api/users/@me/">' +
-                '<img src="https://us.posthog.com./api/users/@me/">' +
-                '<img src="https://us.posthog.com/uploaded_media/1"><img src="https://images.example.org/a.png"></body></html>'
-        )
+            '<body><img src="/api/users/@me/"><img src="https://eu.posthog.com/api/users/@me/">' +
+            '<img src="https://us.posthog.com./api/users/@me/">' +
+            '<!-- https://%2a/ --><img src="https://us.posthog.com/uploaded_media/0a1b"><img src="/uploaded_media/2c3d">' +
+            '<img src="https://images.example.org/uploaded_media/0a1b"></body></html>'
+        const doc = preview(html, {
+            'https://us.posthog.com/uploaded_media/0a1b': 'data:image/png;base64,AAAA',
+            '/uploaded_media/2c3d': '',
+        })
 
         expect(policy(doc)['img-src']).toEqual([
             'data:',
-            'https://us.posthog.com/uploaded_media/',
             'https://fonts.gstatic.com',
             'https://cdn.example.com',
             'https://images.example.org',
@@ -29,7 +33,15 @@ describe('htmlBlockPreviewDocument', () => {
         expect(policy(doc)['frame-src']).toEqual(["'none'"])
         expect(policy(doc)['default-src']).toEqual(["'none'"])
         expect(doc.head.firstElementChild?.getAttribute('http-equiv')).toEqual('Content-Security-Policy')
-        expect(doc.querySelectorAll('img')).toHaveLength(5)
+        expect([...doc.querySelectorAll('img')].slice(-3).map((img) => img.getAttribute('src'))).toEqual([
+            'data:image/png;base64,AAAA',
+            '/uploaded_media/2c3d',
+            'https://images.example.org/uploaded_media/0a1b',
+        ])
+        expect(uploadedImageUrls(html, appOrigin)).toEqual([
+            'https://us.posthog.com/uploaded_media/0a1b',
+            '/uploaded_media/2c3d',
+        ])
     })
 
     it('turns off nested documents, meta refreshes and referrers', () => {

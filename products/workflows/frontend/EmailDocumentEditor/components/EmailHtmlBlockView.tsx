@@ -10,7 +10,7 @@ import { CodeEditor } from 'lib/monaco/CodeEditor'
 
 import { EmailBlockStyle, emailFontUrls, resolvePageStyle } from '../emailDocument'
 import { useEmailEditorContext } from '../emailEditorContext'
-import { htmlBlockPreviewDocument } from '../htmlBlockPreview'
+import { htmlBlockPreviewDocument, uploadedImageDataUrl, uploadedImageUrls } from '../htmlBlockPreview'
 import { isFullHtmlDocument, lineHeightCss, oldEditorCss } from '../renderEmailHtml'
 
 // Past the usual 600px and 640px phone breakpoints, so the desktop layout shows even in a narrow editor.
@@ -59,7 +59,32 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
     }, [editing, node.attrs.html])
 
     const editorHtml = previewDocument(node.attrs.html, editor, sentAsWritten)
-    const srcDoc = useMemo(() => htmlBlockPreviewDocument(editorHtml, window.location.origin), [editorHtml])
+    const [uploadedImages, setUploadedImages] = useState<Record<string, string>>({})
+    const srcDoc = useMemo(
+        () => htmlBlockPreviewDocument(editorHtml, window.location.origin, uploadedImages),
+        [editorHtml, uploadedImages]
+    )
+    const missingImages = uploadedImageUrls(editorHtml, window.location.origin)
+        .filter((url) => !(url in uploadedImages))
+        .join(' ')
+    useEffect(() => {
+        if (!missingImages) {
+            return
+        }
+        let cancelled = false
+        void Promise.all(
+            missingImages
+                .split(' ')
+                .map(async (url) => [url, await uploadedImageDataUrl(url, window.location.origin)] as const)
+        ).then((loaded) => {
+            if (!cancelled) {
+                setUploadedImages((current) => ({ ...current, ...Object.fromEntries(loaded) }))
+            }
+        })
+        return () => {
+            cancelled = true
+        }
+    }, [missingImages])
 
     // The shown frame has no origin, so its size is read from a hidden copy that shares the app's origin. The copy runs
     // no script either, and its policy keeps it from requesting anything from PostHog.
