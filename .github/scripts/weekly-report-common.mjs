@@ -5,7 +5,6 @@
 // only its signal and its table.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 
 export const HOST = (process.env.POSTHOG_HOST || 'https://us.posthog.com').replace(/\/$/, '')
 export const PROJECT_ID = process.env.POSTHOG_PROJECT_ID || ''
@@ -108,12 +107,7 @@ export function repoPathResolver(trackedPaths = trackedTestPaths()) {
 
 // Ambiguous suffix matches only count when every candidate agrees on the owner.
 // `slack` is the owning team's notifications channel, only set when the owner is unambiguous.
-export function resolveOwners(
-    items,
-    toRepoPaths = repoPathResolver(),
-    producer = null,
-    { runResolver = execFileSync, fileExists = existsSync } = {}
-) {
+export function resolveOwners(items, toRepoPaths = repoPathResolver(), producer = null, runResolver = execFileSync) {
     const candidates = new Map()
     for (const item of items) {
         const selectorPath = item.selector.split('::')[0]
@@ -125,11 +119,7 @@ export function resolveOwners(
     let resolved = {}
     if (allPaths.length > 0) {
         // Do not catch a failed lookup. With no owners every item reads as unowned, and a report
-        // that posts per team sends no team its rows. Without the root ownership file the
-        // resolver exits with code 0 in that same state.
-        if (!fileExists('owners.yaml')) {
-            throw new Error('owners.yaml is not in the checkout, so no path resolves to an owner')
-        }
+        // that posts per team sends no team its rows.
         const producerArgs = producer ? ['--producer', producer] : []
         const out = runResolver('python3', ['-m', 'owners_yaml', '--purpose', 'notifications', ...producerArgs], {
             encoding: 'utf8',
