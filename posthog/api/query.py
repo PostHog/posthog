@@ -133,7 +133,6 @@ from products.managed_warehouse.backend.facade.query_execution import validate_m
 from products.metrics.backend.facade.api import derived_metric_resources
 from products.metrics.backend.facade.contracts import DERIVED_SOURCE_QUERY_STATUS_LABEL_PREFIX
 from products.session_replay.backend.facade.contracts import (
-    REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX,
     REPLAY_EMAILS_QUERY_STATUS_LABEL,
     REPLAY_RECORDINGS_QUERY_STATUS_LABEL,
 )
@@ -730,14 +729,16 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         labels = query_status.labels or []
         if REPLAY_RECORDINGS_QUERY_STATUS_LABEL not in labels and REPLAY_EMAILS_QUERY_STATUS_LABEL not in labels:
             return
-        missing = scopes_caller_lacks(request, ["session_recording:read"])
-        if missing:
-            raise InsufficientScope(missing, detail="Replay query results also need: session_recording:read.")
         # Deferred: the replay facade pulls in its temporal activities, which import this module's package.
         from products.session_replay.backend.facade.api import (  # noqa: PLC0415
             can_read_person_emails,
+            recordings_result_scopes,
             validate_recordings_result_access,
         )
+
+        missing = scopes_caller_lacks(request, recordings_result_scopes(labels))
+        if missing:
+            raise InsufficientScope(missing, detail=f"Replay query results also need: {', '.join(missing)}.")
 
         user = request.user
         if not isinstance(user, User):
@@ -747,18 +748,10 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             return
         if REPLAY_EMAILS_QUERY_STATUS_LABEL in labels and not can_read_person_emails(self.team, user):
             raise PermissionDenied("You do not have access to person emails.")
-        collection = next(
-            (
-                label.removeprefix(REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX)
-                for label in labels
-                if label.startswith(REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX)
-            ),
-            None,
-        )
         rows = query_status.results.get("results") if isinstance(query_status.results, dict) else None
         session_ids = [row["id"] for row in rows or [] if isinstance(row, dict) and isinstance(row.get("id"), str)]
         try:
-            validate_recordings_result_access(self.team, user, collection, session_ids)
+            validate_recordings_result_access(self.team, user, labels, session_ids)
         except UserAccessControlError as error:
             raise PermissionDenied(str(error)) from error
 

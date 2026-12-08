@@ -24,6 +24,9 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.event_definitions.backend.models import PropertyDefinition
 from products.session_replay.backend.facade.contracts import (
+    REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX,
+    REPLAY_EXPERIMENT_QUERY_STATUS_LABEL_PREFIX,
+    REPLAY_SAVED_FILTER_QUERY_STATUS_LABEL_PREFIX,
     Recording,
     RecordingBlock,
     RecordingViewers,
@@ -137,8 +140,23 @@ def collection_session_ids(team: Team, short_id: str, user: User | None, *, limi
     return [session_id for session_id in session_ids if access.get(session_id)]
 
 
+def _labelled(labels: Collection[str], prefix: str) -> list[str]:
+    return [label.removeprefix(prefix) for label in labels if label.startswith(prefix)]
+
+
+def recordings_result_scopes(labels: Collection[str]) -> list[str]:
+    scopes = ["session_recording:read"]
+    if _labelled(labels, REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX) or _labelled(
+        labels, REPLAY_SAVED_FILTER_QUERY_STATUS_LABEL_PREFIX
+    ):
+        scopes.append("session_recording_playlist:read")
+    if _labelled(labels, REPLAY_EXPERIMENT_QUERY_STATUS_LABEL_PREFIX):
+        scopes.append("experiment:read")
+    return scopes
+
+
 def validate_recordings_result_access(
-    team: Team, user: User, collection_short_id: str | None, session_ids: Collection[str]
+    team: Team, user: User, labels: Collection[str], session_ids: Collection[str]
 ) -> None:
     if not authorization.check(
         resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team.pk),
@@ -146,8 +164,20 @@ def validate_recordings_result_access(
         subject=Subject(user_id=user.pk),
     ):
         raise UserAccessControlError("session_recording", "viewer")
-    if collection_short_id is not None and _viewable_playlist(team, collection_short_id, "collection", user) is None:
-        raise UserAccessControlError("session_recording_playlist", "viewer")
+    for playlist_type, prefix in (
+        ("collection", REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX),
+        ("filters", REPLAY_SAVED_FILTER_QUERY_STATUS_LABEL_PREFIX),
+    ):
+        for short_id in _labelled(labels, prefix):
+            if _viewable_playlist(team, short_id, playlist_type, user) is None:
+                raise UserAccessControlError("session_recording_playlist", "viewer")
+    experiment_ids = _labelled(labels, REPLAY_EXPERIMENT_QUERY_STATUS_LABEL_PREFIX)
+    if experiment_ids:
+        # Deferred: the experiments facade package imports posthog.api on init, which circles back into this module.
+        from products.experiments.backend.facade.replay import validate_experiment_exposure_access  # noqa: PLC0415
+
+        for experiment_id in experiment_ids:
+            validate_experiment_exposure_access(team, user, int(experiment_id))
     access = recording_viewer_access(team.pk, session_ids, Subject(user_id=user.pk))
     if not all(access.values()):
         raise UserAccessControlError("session_recording", "viewer")

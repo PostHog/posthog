@@ -29,7 +29,12 @@ from posthog.models import OrganizationMembership, User
 from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.session_replay.backend.facade.api import validate_recordings_result_access
-from products.session_replay.backend.facade.contracts import REPLAY_EMAILS_QUERY_STATUS_LABEL
+from products.session_replay.backend.facade.contracts import (
+    REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX,
+    REPLAY_EMAILS_QUERY_STATUS_LABEL,
+    REPLAY_EXPERIMENT_QUERY_STATUS_LABEL_PREFIX,
+    REPLAY_SAVED_FILTER_QUERY_STATUS_LABEL_PREFIX,
+)
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
@@ -263,8 +268,8 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)
         assert runner.validate_query_runner_access(admin)
 
-    @parameterized.expand([("collection",), ("recording",)])
-    def test_a_stored_collection_result_rechecks_the_reader(self, hidden: str):
+    @parameterized.expand([("collection",), ("saved_filter",), ("recording",)])
+    def test_a_stored_scoped_result_rechecks_the_reader(self, hidden: str):
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -274,22 +279,35 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         collection = SessionRecordingPlaylist.objects.create(
             team=self.team, name="Pinned", type="collection", created_by=self.user
         )
+        saved = SessionRecordingPlaylist.objects.create(
+            team=self.team, name="Saved", type="filters", created_by=self.user
+        )
         recording = SessionRecording.objects.create(team=self.team, session_id="s1")
+        labels = [
+            f"{REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX}{collection.short_id}",
+            f"{REPLAY_SAVED_FILTER_QUERY_STATUS_LABEL_PREFIX}{saved.short_id}",
+        ]
 
-        validate_recordings_result_access(self.team, member, collection.short_id, ["s1"])
-        if hidden == "collection":
-            create_access_control(
-                team_id=self.team.pk,
-                resource="session_recording_playlist",
-                resource_id=str(collection.pk),
-                access_level="none",
-            )
-        else:
-            create_access_control(
-                team_id=self.team.pk, resource="session_recording", resource_id=str(recording.pk), access_level="none"
-            )
+        validate_recordings_result_access(self.team, member, labels, ["s1"])
+        resource, hidden_pk = {
+            "collection": ("session_recording_playlist", collection.pk),
+            "saved_filter": ("session_recording_playlist", saved.pk),
+            "recording": ("session_recording", recording.pk),
+        }[hidden]
+        create_access_control(team_id=self.team.pk, resource=resource, resource_id=str(hidden_pk), access_level="none")
         with self.assertRaises(UserAccessControlError):
-            validate_recordings_result_access(self.team, member, collection.short_id, ["s1"])
+            validate_recordings_result_access(self.team, member, labels, ["s1"])
+
+    def test_a_stored_experiment_result_rechecks_the_experiment(self):
+        with patch(
+            "products.experiments.backend.facade.replay.validate_experiment_exposure_access",
+            side_effect=UserAccessControlError("experiment", "viewer"),
+        ) as check:
+            with self.assertRaises(UserAccessControlError):
+                validate_recordings_result_access(
+                    self.team, self.user, [f"{REPLAY_EXPERIMENT_QUERY_STATUS_LABEL_PREFIX}7"], []
+                )
+        check.assert_called_once_with(self.team, self.user, 7)
 
     def test_result_field_mapping(self):
         self._produce_replay("session-1", first_url="https://posthog.com")

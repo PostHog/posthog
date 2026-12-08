@@ -2214,11 +2214,29 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         ):
             assert self._retrieve(labels=[REPLAY_EMAILS_QUERY_STATUS_LABEL]).status_code == expected
 
-    @parameterized.expand([(["query:read"], 403), (["query:read", "session_recording:read"], 200)])
-    def test_a_replay_result_needs_the_replay_scope(self, scopes: list[str], expected: int):
+    @parameterized.expand(
+        [
+            ("no_replay_scope", [], ["query:read"], 403),
+            ("replay_scope", [], ["query:read", "session_recording:read"], 200),
+            (
+                "saved_filter_without_playlist_scope",
+                ["replay-saved-filter:abc"],
+                ["query:read", "session_recording:read"],
+                403,
+            ),
+            (
+                "experiment_without_experiment_scope",
+                ["replay-experiment:7"],
+                ["query:read", "session_recording:read"],
+                403,
+            ),
+        ]
+    )
+    def test_a_replay_result_needs_the_replay_scopes(self, _name: str, extra: list[str], scopes: list[str], expected):
         value = generate_random_token_personal()
         PersonalAPIKey.objects.create(label="replay", user=self.user, secure_value=hash_key_value(value), scopes=scopes)
-        response = self._retrieve({"Authorization": f"Bearer {value}"}, labels=[REPLAY_RECORDINGS_QUERY_STATUS_LABEL])
+        labels = [REPLAY_RECORDINGS_QUERY_STATUS_LABEL, *extra]
+        response = self._retrieve({"Authorization": f"Bearer {value}"}, labels=labels)
         assert response.status_code == expected
 
     @parameterized.expand([("none", 403), ("viewer", 200)])

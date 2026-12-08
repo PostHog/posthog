@@ -152,11 +152,16 @@ def can_read_person_emails(team: Team, user: User | None) -> bool:
     return not recordings.email_restricted(team, user)
 
 
+def recordings_result_scopes(labels: Collection[str]) -> list[str]:
+    """The API scopes a caller needs to read back a stored recordings list with these labels."""
+    return recordings.recordings_result_scopes(labels)
+
+
 def validate_recordings_result_access(
-    team: Team, user: User, collection_short_id: str | None, session_ids: Collection[str]
+    team: Team, user: User, labels: Collection[str], session_ids: Collection[str]
 ) -> None:
-    """Raise UserAccessControlError unless the user may read a stored recordings list with these rows."""
-    recordings.validate_recordings_result_access(team, user, collection_short_id, session_ids)
+    """Raise UserAccessControlError unless the user may read a stored recordings list with these labels and rows."""
+    recordings.validate_recordings_result_access(team, user, labels, session_ids)
 
 
 def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) -> RecordingsQuery | None:

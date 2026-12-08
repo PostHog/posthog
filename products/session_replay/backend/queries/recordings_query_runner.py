@@ -28,7 +28,9 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.session_replay.backend.facade.contracts import (
     REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX,
     REPLAY_EMAILS_QUERY_STATUS_LABEL,
+    REPLAY_EXPERIMENT_QUERY_STATUS_LABEL_PREFIX,
     REPLAY_RECORDINGS_QUERY_STATUS_LABEL,
+    REPLAY_SAVED_FILTER_QUERY_STATUS_LABEL_PREFIX,
 )
 from products.session_replay.backend.logic import recordings
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
@@ -40,11 +42,17 @@ if TYPE_CHECKING:
 MAX_COLLECTION_SESSION_IDS = 1000
 
 # Two lookups on the sort keys; joining persons onto person_distinct_ids reads all of the team's persons.
-PERSON_IDS_QUERY = "SELECT distinct_id, person_id FROM person_distinct_ids WHERE distinct_id IN {distinct_ids}"
+# Without a LIMIT the default 100-row cap would drop people from a larger page.
+PERSON_LOOKUP_LIMIT = 10000
+PERSON_IDS_QUERY = (
+    "SELECT distinct_id, person_id FROM person_distinct_ids WHERE distinct_id IN {distinct_ids} "
+    f"LIMIT {PERSON_LOOKUP_LIMIT}"
+)
 # A client can send any string as `email`, and one person's value repeats on every row of a page, so cap it.
 PERSON_EMAILS_QUERY = (
     "SELECT id, if(JSONType(properties, 'email') = 'String' AND length(properties.email) <= 254, "
-    "properties.email, NULL) FROM persons WHERE id IN {person_ids}"
+    "properties.email, NULL) FROM persons WHERE id IN {person_ids} "
+    f"LIMIT {PERSON_LOOKUP_LIMIT}"
 )
 
 
@@ -133,8 +141,14 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
 
     def query_status_labels(self) -> list[str] | None:
         labels = [REPLAY_RECORDINGS_QUERY_STATUS_LABEL]
-        if self.query.scope and self.query.scope.collection:
-            labels.append(f"{REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX}{self.query.scope.collection}")
+        scope = self.query.scope
+        if scope and scope.collection:
+            labels.append(f"{REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX}{scope.collection}")
+        if scope and scope.saved_filter:
+            labels.append(f"{REPLAY_SAVED_FILTER_QUERY_STATUS_LABEL_PREFIX}{scope.saved_filter}")
+        experiment_exposure = self._scoped[0].experiment_exposure
+        if experiment_exposure is not None:
+            labels.append(f"{REPLAY_EXPERIMENT_QUERY_STATUS_LABEL_PREFIX}{experiment_exposure.experiment_id}")
         if not self._email_restricted:
             labels.append(REPLAY_EMAILS_QUERY_STATUS_LABEL)
         return labels
