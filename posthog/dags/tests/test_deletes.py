@@ -815,6 +815,13 @@ def test_plan_old_events_cleanup_lists_the_due_teams_per_month(cluster: Clickhou
         period_months_by_team={eighteen.id: 18},
     )
 
+    with override_settings(EVENTS_DELETION_EXEMPT_TEAM_IDS=[thirteen.id]):
+        without_exempt = plan_old_events_cleanup(context, MonthlyCleanupConfig(), cluster, no_passes)
+    assert without_exempt == OldEventsCleanupPlan(
+        partitions=[PartitionCleanup(partition=_partition(_mid_month(20)), team_ids=[eighteen.id])],
+        period_months_by_team={eighteen.id: 18},
+    )
+
 
 @pytest.mark.django_db
 @time_machine.travel("2025-09-15", tick=False)

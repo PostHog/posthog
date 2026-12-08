@@ -18,6 +18,7 @@ type FileSystemLogViewType =
     | 'link'
     | 'notebook'
     | 'canvas'
+    | 'dashboard_v2'
     | 'session_recording_playlist'
     | `hog_function/${string}`
 
@@ -40,10 +41,12 @@ export function trackFileSystemLogView({ type, ref, enabled = true }: TrackFileS
     }
 
     const recents = recentItemsModel.findMounted()
-    // A listed item moves to the top locally, and scene views feed a separate list. Any other item has no row to
-    // move, so the list reads again once the server has recorded this view.
+    // A listed item moves to the top locally, and scene and dashboard_v2 views never appear in Recents. Any other
+    // item has no row to move, so the list reads again once the server has recorded this view.
     const needsReload =
-        type !== 'scene' && !recents?.values.recents.some((entry) => entry.type === type && entry.ref === String(ref))
+        type !== 'scene' &&
+        type !== 'dashboard_v2' &&
+        !recents?.values.recents.some((entry) => entry.type === type && entry.ref === String(ref))
     recents?.actions.recordView(type, String(ref))
     // Fire-and-forget view tracking: a failure must not surface as an unhandled rejection.
     api.fileSystemLogView

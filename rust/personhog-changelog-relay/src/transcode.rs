@@ -1,5 +1,4 @@
-//! A changelog record as the `clickhouse_person` row Node's
-//! `generateKafkaPersonUpdateMessage` produces.
+//! A changelog record as a `clickhouse_person` row.
 
 use chrono::DateTime;
 use personhog_proto::personhog::types::v1::Person;

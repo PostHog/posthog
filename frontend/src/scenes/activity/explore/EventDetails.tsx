@@ -21,8 +21,6 @@ import { PropertyDefinitionType } from '~/types'
 import { ConversationDisplay } from 'products/ai_observability/frontend/ConversationDisplay/ConversationDisplay'
 import { EvaluationDisplay } from 'products/ai_observability/frontend/ConversationDisplay/EvaluationDisplay'
 
-import { MCPEventView } from './MCPEventView'
-
 interface EventDetailsProps {
     event: ErrorPropertyTabEvent
     tableProps?: Partial<LemonTableProps<Record<string, any>>>
@@ -117,8 +115,6 @@ export function EventDetails({ event, tableProps }: EventDetailsProps): JSX.Elem
                                 />
                             </div>
                         )
-                    case 'mcp':
-                        return <MCPEventView properties={properties} />
                     case 'exception_properties':
                         return (
                             <div className="mx-3 -mt-4">
@@ -204,11 +200,7 @@ export function EventDetails({ event, tableProps }: EventDetailsProps): JSX.Elem
                                     sortProperties
                                     // metadata is so short, that serachable is wasted space
                                     searchable={tabKey !== 'metadata'}
-                                    parent={
-                                        tabKey === 'properties'
-                                            ? (event.event as KNOWN_PROMOTED_PROPERTY_PARENTS)
-                                            : undefined
-                                    }
+                                    parent={event.event as KNOWN_PROMOTED_PROPERTY_PARENTS}
                                     collapsible
                                 />
                             </div>

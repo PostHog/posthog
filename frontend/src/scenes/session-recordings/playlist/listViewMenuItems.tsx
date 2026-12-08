@@ -6,7 +6,6 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { TimestampFormatToLabel } from 'scenes/session-recordings/utils'
 
 import { TimestampFormat, playerSettingsLogic } from '../player/playerSettingsLogic'
-import { replayLayoutFeedbackLogic } from './replayLayoutFeedbackLogic'
 
 export function useHideRecordingsMenuItems(): LemonMenuItem[] {
     const { hideViewedRecordings, hideRecordingsMenuLabelFor } = useValues(playerSettingsLogic)
@@ -50,30 +49,6 @@ export function useTimestampFormatMenuItems(): LemonMenuItem[] {
         active: playlistTimestampFormat === format,
         'data-attr': `filters-timestamp-${String(format).toLowerCase()}`,
     }))
-}
-
-export function useLayoutMenuItems(): LemonMenuItem[] {
-    const { watchLayoutOffered, replayLayout, canOverrideLayout } = useValues(playerSettingsLogic)
-    const { switchLayout } = useActions(replayLayoutFeedbackLogic)
-
-    if (!watchLayoutOffered || canOverrideLayout) {
-        return []
-    }
-
-    return [
-        {
-            label: 'New',
-            onClick: () => switchLayout(false, 'layout_menu'),
-            active: replayLayout !== 'classic',
-            'data-attr': 'list-layout-new',
-        },
-        {
-            label: 'Legacy',
-            onClick: () => switchLayout(true, 'layout_menu'),
-            active: replayLayout === 'classic',
-            'data-attr': 'list-layout-classic',
-        },
-    ]
 }
 
 export function useAutoplayMenuItems(): LemonMenuItem[] {

@@ -1,10 +1,24 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonBanner, LemonCollapse, LemonDivider, LemonLabel, LemonTab, LemonTabs, Tooltip } from '@posthog/lemon-ui'
+import {
+    LemonBanner,
+    LemonCollapse,
+    LemonDivider,
+    LemonLabel,
+    LemonTab,
+    LemonTabs,
+    Link,
+    Tooltip,
+} from '@posthog/lemon-ui'
 
 import IngestionControls from 'lib/components/IngestionControls'
 import { IngestionControlsSummary } from 'lib/components/IngestionControls/Summary'
 import { replayTriggersV2Logic } from 'lib/components/IngestionControls/triggers/triggerGroups/replayTriggersV2Logic'
+import {
+    REACT_NATIVE_PLUGIN_MIGRATION_GUIDE_URL,
+    TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS,
+    TRIGGER_GROUPS_MIN_SDK_VERSION,
+} from 'lib/components/IngestionControls/triggers/triggerGroups/triggerGroupSdkVersions'
 import { TriggerGroupsEditor } from 'lib/components/IngestionControls/triggers/triggerGroups/TriggerGroupsEditor'
 import { FeatureFlagTrigger, Trigger, TriggerType } from 'lib/components/IngestionControls/types'
 import { PayGateMini } from 'lib/components/PayGateMini/PayGateMini'
@@ -13,11 +27,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
-import {
-    ReplayPlatform,
-    replayTriggersLogic,
-    TRIGGER_GROUPS_MIN_SDK_VERSION,
-} from 'scenes/settings/environment/replayTriggersLogic'
+import { ReplayPlatform, replayTriggersLogic } from 'scenes/settings/environment/replayTriggersLogic'
 import { Since } from 'scenes/settings/environment/SessionRecordingSettings'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -36,8 +46,6 @@ import { QuillSampling } from './QuillSampling'
 import { QuillSdkCompatibilityBanner } from './QuillSdkCompatibilityBanner'
 import { QuillUrlBlocklistOptions } from './QuillUrlBlocklistOptions'
 import { QuillUrlTriggerOptions } from './QuillUrlTriggerOptions'
-
-export { TRIGGER_GROUPS_MIN_SDK_VERSION }
 
 /** Convert the stored sample-rate string (decimal 0–1) to a display percentage (0–100). */
 function toDisplaySampleRate(rate: string | null | undefined): number {
@@ -660,6 +668,26 @@ function RecordingExclusions(): JSX.Element {
     )
 }
 
+function MobileTriggerGroupsBanner(): JSX.Element {
+    const { ios, android, reactNative, flutter, reactNativePlugin } = TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS
+    return (
+        <LemonBanner type="info">
+            <p className="mb-1">
+                Trigger groups apply to every platform, including web. Mobile SDKs use them from iOS {ios}, Android{' '}
+                {android}, React Native {reactNative}, and Flutter {flutter}. Older mobile SDKs keep using the legacy
+                settings below. Groups are shared across platforms, so editing one here also changes it on web.
+            </p>
+            <p className="mb-0">
+                On React Native, a group's minimum duration also needs @posthog/react-native-plugin {reactNativePlugin}{' '}
+                or later and a native rebuild. Older plugins ignore it.{' '}
+                <Link to={REACT_NATIVE_PLUGIN_MIGRATION_GUIDE_URL} target="_blank">
+                    Plugin migration guide
+                </Link>
+            </p>
+        </LemonBanner>
+    )
+}
+
 function SdkCompatibilityBanner(): JSX.Element {
     const {
         shouldMinimizeLegacyConditions,
@@ -792,6 +820,17 @@ export function ReplayTriggers(): JSX.Element {
         )
     }
 
+    const legacyMobileControls = (
+        <>
+            {currentTeam && <RecordingTriggersSummary currentTeam={currentTeam} selectedPlatform={selectedPlatform} />}
+            <IngestionControls.MatchTypeSelect lockedToAllReason="Mobile only supports trigger matching of type 'all'." />
+            <MobileEventTriggers />
+            <LinkedFlagSelector />
+            <MobileSampling />
+            <MobileMinimumDuration />
+        </>
+    )
+
     const tabs: LemonTab<'web' | 'mobile'>[] = [
         {
             key: 'web',
@@ -853,18 +892,29 @@ export function ReplayTriggers(): JSX.Element {
             label: 'Mobile',
             content: (
                 <div className="flex flex-col gap-y-2">
-                    <LemonBanner type="info">
-                        Trigger groups aren't available on mobile yet. Mobile recording uses the settings below, which
-                        are shared with web. Changing a setting here also changes it on web.
-                    </LemonBanner>
-                    {currentTeam && (
-                        <RecordingTriggersSummary currentTeam={currentTeam} selectedPlatform={selectedPlatform} />
+                    {isV2TriggersEnabled ? (
+                        <>
+                            <MobileTriggerGroupsBanner />
+                            <TriggerGroupsEditor showLegacyMigration={false} />
+                            <div className="mt-2">
+                                <LemonDivider className="mb-4" />
+                                <h3 className="text-base font-semibold mb-1">Legacy recording conditions</h3>
+                            </div>
+                            <LemonBanner type="warning">
+                                Used by mobile SDKs older than the versions above, and as the fallback when no trigger
+                                groups exist. Changing a setting here also changes the web legacy recording conditions.
+                            </LemonBanner>
+                            {legacyMobileControls}
+                        </>
+                    ) : (
+                        <>
+                            <LemonBanner type="info">
+                                Trigger groups aren't available on mobile yet. Mobile recording uses the settings below,
+                                which are shared with web. Changing a setting here also changes it on web.
+                            </LemonBanner>
+                            {legacyMobileControls}
+                        </>
                     )}
-                    <IngestionControls.MatchTypeSelect lockedToAllReason="Mobile only supports trigger matching of type 'all'." />
-                    <MobileEventTriggers />
-                    <LinkedFlagSelector />
-                    <MobileSampling />
-                    <MobileMinimumDuration />
                 </div>
             ),
         },

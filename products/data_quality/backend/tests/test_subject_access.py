@@ -22,6 +22,7 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.data_catalog.backend.facade.api import upsert_metric
 from products.data_catalog.backend.facade.models import Metric
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
@@ -152,7 +153,7 @@ class TestMetricSubjectAccess(BaseTest):
             ),
         ):
             database = Database.create_for(team=self.team, user=member, user_access_control=access)
-            context = denial_context(self.team.id, database)
+            context = denial_context(self.team, Subject(user_id=member.id), database)
 
         assert context.readable.table_ids == frozenset({self.metric_table.id, granted_table.id})
         assert context.readable.view_ids == frozenset({self.extra_view.id})
@@ -169,7 +170,7 @@ class TestMetricSubjectAccess(BaseTest):
                 context,
                 subject=self.subject,
             )
-        writable = writable_subjects(context, access, allowed=frozenset(SubjectType))
+        writable = writable_subjects(context, self.team, Subject(user_id=member.id), allowed=frozenset(SubjectType))
         assert writable.table_ids == (context.readable.table_ids if access_level == "editor" else frozenset())
         assert writable.view_ids == (context.readable.view_ids if access_level == "editor" else frozenset())
 

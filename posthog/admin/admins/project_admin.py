@@ -64,10 +64,10 @@ class ProjectAdmin(admin.ModelAdmin):
         )
 
     @admin.display(description="Deletion")
-    def deletion_moved(self, project: Project):
+    def deletion_moved(self, project: Project) -> str:
         if not project.pk:
             return "-"
-        return MovedToConsole.action("project", project, "deletion", "Deleting the project")
+        return MovedToConsole.action("team", project, "deletion", "Deleting the project")
 
     @admin.display(description="Members")
     def organization_members(self, project: Project):

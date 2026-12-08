@@ -86,7 +86,6 @@ from posthog.permissions import (
     get_authenticator_scopes,
     is_service_auth,
 )
-from posthog.ph_client import feature_enabled_or_false
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 from posthog.temporal.common.client import sync_connect
 from posthog.user_permissions import UserPermissions
@@ -140,6 +139,7 @@ from products.signals.backend.briefing_reports import reports_for_person, report
 from products.signals.backend.contracts import alert_patterns_problem
 from products.signals.backend.dismissal_notes import forward_dismissal_note, principal_may_steer_scouts
 from products.signals.backend.enums import ReportPriority, ReportTaskActionKind, ReviewerRemovalReason
+from products.signals.backend.error_tracking_reports import inbox_report_ids_for_error_tracking_issue
 from products.signals.backend.facade.api import emit_signal
 from products.signals.backend.facade.source_configs import AlertNamePatterns, evaluate_alert_filter
 from products.signals.backend.feedback_notes import forward_feedback_note
@@ -165,6 +165,7 @@ from products.signals.backend.models import (
     SignalReportCheck,
     SignalReportMonitoringAttempt,
     SignalReportRefund,
+    SignalReportSuggestedReviewer,
     SignalScoutConfig,
     SignalSourceConfig,
     SignalTeamConfig,
@@ -237,6 +238,7 @@ from products.signals.backend.report_generation.resolve_reviewers import (
     source_skills_from_suggested_reviewer_artefacts,
 )
 from products.signals.backend.report_generation.reviewer_telemetry import capture_suggested_reviewers_resolved
+from products.signals.backend.report_generation.select_repo import with_server_selection_fields
 from products.signals.backend.report_link_summary import ReportLinkSummary, link_summaries
 from products.signals.backend.report_merge import (
     MAX_MERGE_REASON_LENGTH,
@@ -273,8 +275,17 @@ from products.signals.backend.report_read_state import (
     ReportReadStateResponseSerializer,
     report_read_states,
 )
+from products.signals.backend.report_relationships import (
+    RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+    RELATIONSHIP_PAGE_MAX_LIMIT,
+    ReportRelationshipPage,
+    ReportRelationshipSummary,
+    relationship_summaries,
+    report_relationship_page,
+)
 from products.signals.backend.report_repository import update_report_repository
 from products.signals.backend.report_search import (
+    DEFAULT_CREATED_AFTER_DAYS as REPORT_SEARCH_DEFAULT_CREATED_AFTER_DAYS,
     search_enabled as report_search_enabled,
     search_reports,
 )
@@ -361,7 +372,10 @@ from products.signals.backend.serializers import (
     SignalReportCheckReplacementSerializer,
     SignalReportCheckSerializer,
     SignalReportClaimSerializer,
+    SignalReportErrorTrackingIssueQuerySerializer,
+    SignalReportErrorTrackingIssueResponseSerializer,
     SignalReportFilterQuerySerializer,
+    SignalReportForYouCountSerializer,
     SignalReportLeaveReviewersSerializer,
     SignalReportListQuerySerializer,
     SignalReportListSerializer,
@@ -440,6 +454,7 @@ from products.signals.backend.temporal.types import (
     SignalReportReingestionWorkflowInputs,
 )
 from products.signals.backend.throttles import (
+    ReportErrorTrackingIssueThrottle,
     ReportMetricRefreshThrottle,
     ReportSearchThrottle,
     ReportTaskActionRunBurstThrottle,
@@ -465,6 +480,7 @@ tracer = trace.get_tracer(__name__)
 
 AVAILABLE_REVIEWERS_LIMIT = 100
 PR_GITHUB_CACHE_SECONDS = 15
+FOR_YOU_COUNT_CACHE_SECONDS = 5 * 60
 _PULL_REQUEST_ID_PARAMETER = OpenApiParameter(
     "pull_request_id",
     OpenApiTypes.UUID,
@@ -1149,8 +1165,10 @@ _DISMISSAL_REASON_HELP_TEXT = (
     "resolves too, so a fix that landed is recorded as a fix rather than as a dismissal. These three "
     "codes claim the issue is gone, so a later signal about the same issue starts a fresh report linked "
     "to this one. Fixed reason codes require state='suppressed' or state='resolved', not 'potential'. "
-    "The dismissal codes (report_unclear, analysis_wrong, wrong_assignee, "
-    "wontfix_*) go with state='suppressed' and absorb later signals silently. "
+    "The dismissal codes go with state='suppressed'. Only 'wontfix_intentional' and 'wontfix_irrelevant' say "
+    "the issue itself is unwanted, so later matching signals join the dismissed report silently. Every other "
+    "code leaves the issue open: the next matching signal starts a fresh report linked to this one, and "
+    "further signals join that report. "
     "'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds "
     "work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. "
     "'wrong_repo' when the agent picked the wrong repository for this report, ideally with "
@@ -1483,6 +1501,25 @@ class SignalReportPlanStepAddRequestSerializer(serializers.Serializer):
     )
 
 
+class SignalReportRetrieveQuerySerializer(serializers.Serializer):
+    relationships_offset = serializers.IntegerField(
+        required=False,
+        default=0,
+        min_value=0,
+        help_text="Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`.",
+    )
+    relationships_limit = serializers.IntegerField(
+        required=False,
+        default=RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+        min_value=1,
+        max_value=RELATIONSHIP_PAGE_MAX_LIMIT,
+        help_text=(
+            f"How many links one page of `relationships` holds. Defaults to {RELATIONSHIP_PAGE_DEFAULT_LIMIT}, "
+            f"at most {RELATIONSHIP_PAGE_MAX_LIMIT}."
+        ),
+    )
+
+
 class SignalReportPlanStepRemoveQuerySerializer(serializers.Serializer):
     reason = serializers.CharField(
         required=False, allow_blank=True, max_length=MAX_REPORT_LINK_REASON_LENGTH, help_text=_PLAN_STEP_REASON_HELP
@@ -1570,7 +1607,6 @@ class SignalReportFeedbackResponseSerializer(serializers.Serializer):
 # Whole PR-refund feature gate. Checked server-side (not just in the UI) and keyed on the
 # organization, matching the refund window (the org's billing period).
 SIGNALS_PR_REFUNDS_FEATURE_FLAG = "signals-pr-refunds"
-USER_REPORT_CREATE_FEATURE_FLAG = "inbox-reports-create-mcp"
 
 
 # User-facing message for each shared `refund_ineligibility_reason` the refund action rejects on
@@ -2327,9 +2363,10 @@ class SignalReportViewSet(
         summary="Search inbox reports",
         description=(
             "Rank the project's inbox reports by how well they match a query, best match first. A hybrid search "
-            "merges keyword matches on the title and summary with semantic matches on the report's meaning. Reports "
-            "older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no "
-            "pages: rephrase the query for different results."
+            "merges keyword matches on the title and summary with semantic matches on the report's meaning. Covers "
+            "reports created in the last 30 days unless `created_after` sets an earlier start. Reports older than 3 "
+            "months can match on keywords only. Returns at most 25 results, with no total count and no pages: "
+            "rephrase the query for different results."
         ),
         operation_id="signals_reports_search",
     )
@@ -2348,9 +2385,10 @@ class SignalReportViewSet(
         if trial_store_for_request(request, self.team_id) is not None:
             raise exceptions.PermissionDenied("Private scout trials cannot search inbox reports.")
         query = request.validated_query_data
-        reports = self.get_queryset()
-        if query.get("created_after") is not None:
-            reports = reports.filter(created_at__gte=query["created_after"])
+        created_after = query.get("created_after") or timezone.now() - timedelta(
+            days=REPORT_SEARCH_DEFAULT_CREATED_AFTER_DAYS
+        )
+        reports = self.get_queryset().filter(created_at__gte=created_after)
         try:
             result = search_reports(
                 self.team,
@@ -2362,6 +2400,35 @@ class SignalReportViewSet(
         except SemanticSearchUnavailable:
             raise _SemanticSearchUnavailable()
         return Response(SignalReportSearchResponseSerializer(result).data)
+
+    @validated_request(
+        query_serializer=SignalReportErrorTrackingIssueQuerySerializer,
+        responses={
+            200: OpenApiResponse(response=SignalReportErrorTrackingIssueResponseSerializer),
+            504: OpenApiResponse(description="The lookup did not finish in time."),
+        },
+        summary="List the inbox reports that reference an error tracking issue",
+        description=(
+            "Ids of the inbox reports that reference an error tracking issue, most recently updated first, at "
+            "most 10. Suppressed reports, deleted reports, and reports kept out of the inbox are left out."
+        ),
+        operation_id="signals_reports_for_error_tracking_issue",
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="for_error_tracking_issue",
+        required_scopes=["inbox:read"],
+        pagination_class=None,
+        throttle_classes=[ReportErrorTrackingIssueThrottle],
+    )
+    def for_error_tracking_issue(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        if trial_store_for_request(request, self.team_id) is not None:
+            raise exceptions.PermissionDenied("Private scout trials cannot read inbox reports by error tracking issue.")
+        report_ids = inbox_report_ids_for_error_tracking_issue(
+            team=self.team, issue_id=request.validated_query_data["issue_id"]
+        )
+        return Response(SignalReportErrorTrackingIssueResponseSerializer({"report_ids": report_ids}).data)
 
     @extend_schema(
         responses={200: RankingOutcomesResponseSerializer},
@@ -2493,6 +2560,32 @@ class SignalReportViewSet(
         )
         return Response(SignalReportSectionCountsSerializer(counts).data)
 
+    @validated_request(
+        responses={200: SignalReportForYouCountSerializer},
+        description=(
+            "Count the reports in the requesting person's own inbox: the total a list request with "
+            "`view=for_you` returns. The count is cached for each person for a few minutes, so a client "
+            "can read it at the start of every session. Takes no parameters."
+        ),
+    )
+    @action(detail=False, methods=["get"], required_scopes=["inbox:read"], pagination_class=None)
+    @tracer.start_as_current_span("signals.reports.for_you_count")
+    def for_you_count(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        if trial_store_for_request(request, self.team_id) is not None:
+            raise exceptions.PermissionDenied("Private scout trials cannot read the personal inbox count.")
+        if request.query_params:
+            # The list's filters read the query string, and a filtered total would be cached as the person's count.
+            raise serializers.ValidationError(
+                dict.fromkeys(sorted(request.query_params), "The personal inbox count takes no parameters.")
+            )
+        cache_key = f"signals:reports:for-you-count:{self.team_id}:{cast(User, request.user).id}"
+        count = cache.get(cache_key)
+        trace.get_current_span().set_attribute("signals.reports.for_you_count.cache_hit", count is not None)
+        if count is None:
+            count = self.filter_queryset(self.get_queryset()).order_by().count()
+            cache.set(cache_key, count, timeout=FOR_YOU_COUNT_CACHE_SECONDS)
+        return Response(SignalReportForYouCountSerializer({"count": count}).data)
+
     @extend_schema(request=ReportReadStateRequestSerializer, responses=ReportReadStateResponseSerializer)
     @action(detail=False, methods=["post"], required_scopes=["inbox:read"])
     def read_state(self, request, **kwargs):
@@ -2595,7 +2688,7 @@ class SignalReportViewSet(
         if self.action in {"list", "section_counts"}:
             qs = self._apply_signal_report_ranking_filters(qs)
         qs = self._prefetch_signal_report_priority_artefacts(qs)
-        if self.action not in {"bulk_state", "bulk_claim", "section_counts"}:
+        if self.action not in {"bulk_state", "bulk_claim", "section_counts", "for_you_count"}:
             # `bulk_state` and `bulk_claim` answer with one outcome per id, never a serialized report, and
             # the list ordering that reads this value does not apply to them either.
             qs = self._annotate_is_suggested_reviewer(qs)
@@ -2661,7 +2754,7 @@ class SignalReportViewSet(
     }
 
     # Actions that work on many reports at once, so per-row annotations are wasted work there.
-    _MULTI_REPORT_ACTIONS = frozenset({"list", "bulk_state", "bulk_claim", "section_counts"})
+    _MULTI_REPORT_ACTIONS = frozenset({"list", "bulk_state", "bulk_claim", "section_counts", "for_you_count"})
 
     # Actions allowed to resolve a suppressed report by ID even without an explicit
     # `status` filter. These are the read/reopen paths the inbox's Dismissed tab needs:
@@ -2792,7 +2885,7 @@ class SignalReportViewSet(
     def _apply_signal_report_listed_filter(self, queryset):
         # List-only: a report a scout kept out of the inbox stays reachable by id and by its other actions.
         if (
-            self.action not in {"list", "section_counts", "search"}
+            self.action not in {"list", "section_counts", "for_you_count", "search"}
             or self._bool_query_param("include_unlisted") is True
             or self._plan_step_order is not None
         ):
@@ -3148,7 +3241,7 @@ class SignalReportViewSet(
         return queryset.filter(latest_already_addressed=already_addressed)
 
     def _apply_signal_report_inbox_view_filter(self, queryset):
-        inbox_view = self.request.query_params.get("view")
+        inbox_view = "for_you" if self.action == "for_you_count" else self.request.query_params.get("view")
         if not inbox_view:
             return queryset
         if inbox_view not in self._INBOX_VIEWS:
@@ -3527,6 +3620,16 @@ class SignalReportViewSet(
             clauses = [*clauses, "id"]
         ranking_annotations = {self._SIGNAL_REPORT_ORDERING_FIELDS[field] for field in self._RANKING_ORDERING_HEADS}
         order_by: list[str | OrderBy] = []
+        if self.action == "list" and self._bool_query_param("for_you_first") is True:
+            for_person = reports_for_person(self.team_id, cast(User, self.request.user))
+            queryset = queryset.annotate(
+                for_you_rank=Case(
+                    When(id__in=for_person.values("id"), then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            )
+            order_by.append(F("for_you_rank").asc())
         plan_step_order = self._plan_step_order
         if plan_step_order is not None:
             queryset = queryset.annotate(
@@ -3593,7 +3696,13 @@ class SignalReportViewSet(
             "implementation_pr_merged_ids": {rid for rid, pr in implementation_pr_by_report.items() if pr.merged},
         }
 
-    def _enriched_report_context(self, report: SignalReport) -> dict:
+    def _enriched_report_context(
+        self,
+        report: SignalReport,
+        *,
+        relationships_offset: int = 0,
+        relationships_limit: int = RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+    ) -> dict:
         # Detail-view parity with list(): inject the source metadata map the serializer reads.
         # This lookup is best-effort so a ClickHouse failure cannot hide the report.
         report_ids = [str(report.id)]
@@ -3617,6 +3726,18 @@ class SignalReportViewSet(
         except Exception:
             logger.exception("signals.enriched_context.report_plan_failed", report_id=str(report.id))
             plan = None
+        relationships: ReportRelationshipPage | None
+        try:
+            relationships = report_relationship_page(
+                team_id=self.team_id,
+                report_id=str(report.id),
+                monitoring_enabled=self._report_monitoring_enabled,
+                offset=relationships_offset,
+                limit=relationships_limit,
+            )
+        except Exception:
+            logger.exception("signals.enriched_context.relationships_failed", report_id=str(report.id))
+            relationships = None
         claims = get_active_claims(team_id=self.team_id, report_ids=report_ids)
         return {
             **self.get_serializer_context(),
@@ -3628,6 +3749,7 @@ class SignalReportViewSet(
             ),
             "source_suggestions_map": {str(report.id): source_suggestion},
             "report_plans_map": {str(report.id): plan},
+            "report_relationships_map": {str(report.id): relationships} if relationships is not None else {},
             "source_issues_map": source_issues_by_report(team_id=self.team_id, report_ids=report_ids),
         }
 
@@ -3647,23 +3769,6 @@ class SignalReportViewSet(
             raise error
         super().throttled(request, wait)
 
-    def _user_report_create_enabled(self, user: User) -> bool:
-        # Fails closed: a flag-service error must not open report filing to a member who is not opted in.
-        try:
-            return feature_enabled_or_false(
-                USER_REPORT_CREATE_FEATURE_FLAG,
-                str(user.distinct_id),
-                groups={"organization": str(self.organization.id), "project": str(self.team.uuid)},
-                group_properties={
-                    "organization": {"id": str(self.organization.id)},
-                    "project": {"id": str(self.team.uuid)},
-                },
-                send_feature_flag_events=False,
-            )
-        except Exception:
-            logger.warning("signals.reports.create.flag_check_failed", team_id=self.team.id, exc_info=True)
-            return False
-
     @validated_request(
         request_serializer=EmitReportRequestSerializer,
         responses={
@@ -3678,8 +3783,8 @@ class SignalReportViewSet(
             400: OpenApiResponse(description="Invalid report shape (empty title, summary, or evidence)."),
             403: OpenApiResponse(
                 description=(
-                    "The caller is not a person, is a task sandbox, report filing is not enabled, or the "
-                    "organization has not approved AI data processing."
+                    "The caller is not a person, is a task sandbox, or the organization has not approved AI "
+                    "data processing."
                 )
             ),
             429: OpenApiResponse(description="The caller filed the daily maximum of reports for this project."),
@@ -3700,8 +3805,6 @@ class SignalReportViewSet(
         # A task-bound token authenticates as its acting member, so the user check above does not refuse it.
         if is_sandbox_origin_request(request):
             raise exceptions.PermissionDenied("A task sandbox cannot file an inbox report.")
-        if not self._user_report_create_enabled(user):
-            raise exceptions.PermissionDenied("Filing inbox reports is not enabled for this project.")
         author = UserReportAuthor(
             user_id=user.id,
             user_distinct_id=str(user.distinct_id),
@@ -3729,15 +3832,21 @@ class SignalReportViewSet(
             emit_report_response_data(result), status=status.HTTP_201_CREATED if filed else status.HTTP_200_OK
         )
 
-    def retrieve(self, request, *args, **kwargs):
+    @validated_request(query_serializer=SignalReportRetrieveQuerySerializer, responses={200: SignalReportSerializer})
+    def retrieve(self, request: ValidatedRequest, *args, **kwargs):
+        paging = {
+            "relationships_offset": request.validated_query_data["relationships_offset"],
+            "relationships_limit": request.validated_query_data["relationships_limit"],
+        }
         with trial_state_errors():
             store = trial_store_for_request(request, self.team_id)
             if store is not None:
-                private = TrialInboxReads(self, store).detail(str(kwargs["pk"]))
+                private = TrialInboxReads(self, store).detail(str(kwargs["pk"]), **paging)
                 if private is not None:
                     return Response(private)
         report = self.get_object()
-        serializer = self.get_serializer(report, context=self._enriched_report_context(report))
+        context = self._enriched_report_context(report, **paging)
+        serializer = self.get_serializer(report, context=context)
         return Response(serializer.data)
 
     @extend_schema(
@@ -4157,10 +4266,12 @@ class SignalReportViewSet(
                 report_ids, monitoring_enabled=self._report_monitoring_enabled
             )
             live_channel_ids = SignalReportArtefact.live_channel_ids_by_report(report_ids)
+            reviewer_counts = SignalReportSuggestedReviewer.counts_by_report(report_ids, team_id=self.team_id)
             for report in reports:
                 report.__dict__.update(
                     artefact_count=artefact_counts.get(str(report.id), 0),
                     channel_id=live_channel_ids.get(str(report.id)),
+                    suggested_reviewer_count=reviewer_counts.get(str(report.id), 0),
                 )
         claims = get_active_claims(team_id=self.team_id, report_ids=report_ids)
         monitoring_summaries_map: dict[str, ReportMonitoringSummary] = {}
@@ -4192,6 +4303,17 @@ class SignalReportViewSet(
                     )
                 except Exception:
                     logger.exception("signals.reports.list.link_summaries_failed", report_count=len(report_ids))
+        relationship_summaries_map: dict[str, ReportRelationshipSummary] = {}
+        # A failed read leaves `relationship_summary` null, which a reader tells apart from `total` 0.
+        with tracer.start_as_current_span("signals.reports.list.fetch_relationship_summaries"):
+            try:
+                relationship_summaries_map = relationship_summaries(
+                    team_id=self.team_id,
+                    report_ids=report_ids,
+                    monitoring_enabled=self._report_monitoring_enabled,
+                )
+            except Exception:
+                logger.exception("signals.reports.list.relationship_summaries_failed", report_count=len(report_ids))
         context = {
             **self.get_serializer_context(),
             "source_products_map": {rid: meta.source_products for rid, meta in signal_meta_map.items()},
@@ -4204,6 +4326,7 @@ class SignalReportViewSet(
             "monitoring_summaries_map": monitoring_summaries_map,
             "monitoring_outcomes_map": monitoring_outcomes_map,
             "link_summaries_map": link_summaries_map,
+            "relationship_summaries_map": relationship_summaries_map,
             "ranked_inbox_sort": self._ranked_inbox_sort,
             "personal_order": self._personal_order,
             "source_issues_map": source_issues_by_report(team_id=self.team_id, report_ids=report_ids),
@@ -7169,6 +7292,7 @@ def append_suggested_reviewers(
             if (requested.get(user_uuid=prior.get("user_uuid"), github_login=prior.get("github_login")) is not None)
             == (edit.action == "remove")
         ]
+        removed_positions = [prior_identities.index(label) + 1 for label in chosen_removals]
         default_owner_labels = _default_owner_labels(prior_payloads)
         evidence_removals = [label for label in chosen_removals if label not in default_owner_labels]
         correction: ReviewerCorrection | None = None
@@ -7263,6 +7387,7 @@ def append_suggested_reviewers(
                     entry["user_uuid"] for entry in new_content if entry["user_uuid"] and not entry["github_login"]
                 ],
                 correction=correction,
+                removed_positions=removed_positions,
             )
         )
 
@@ -7471,6 +7596,8 @@ def remove_suggested_reviewer(
         new_content = SuggestedReviewers.model_validate_json(new_artefact.content).model_dump(mode="json")
         default_owner_labels = _default_owner_labels(prior)
         removed_default_owner = any(entry.get("is_default_owner") for entry in prior if entry not in kept)
+        prior_identities = list(dict.fromkeys(_reviewer_identity_label(entry) for entry in prior))
+        removed_identity = _reviewer_identity_label(next(entry for entry in prior if entry not in kept))
 
         log_activity(
             organization_id=None,
@@ -7487,7 +7614,7 @@ def remove_suggested_reviewer(
                         type="SignalReport",
                         action="changed",
                         field="suggested_reviewers",
-                        before=list(dict.fromkeys(_reviewer_identity_label(entry) for entry in prior)),
+                        before=prior_identities,
                         after=list(dict.fromkeys(_reviewer_identity_label(entry) for entry in new_content)),
                     ),
                     *_removal_reason_changes(
@@ -7525,6 +7652,7 @@ def remove_suggested_reviewer(
                 correction=correction,
                 forward_note=forward_note,
                 self_removal=True,
+                removed_positions=[prior_identities.index(removed_identity) + 1],
             )
         )
     return True
@@ -7539,6 +7667,7 @@ def _record_reviewer_edit(
     correction: ReviewerCorrection | None,
     forward_note: bool = True,
     self_removal: bool = False,
+    removed_positions: list[int] | None = None,
 ) -> None:
     """The post-commit tail of a reviewer edit: steer the scouts, then record what the edit did.
 
@@ -7559,6 +7688,7 @@ def _record_reviewer_edit(
         removal_reason=correction.removal_reason if correction else None,
         has_removal_note=bool(correction.removal_note) if correction and correction.removed_reviewers else None,
         self_removal=self_removal,
+        removed_reviewer_positions=removed_positions,
     )
 
 
@@ -8110,6 +8240,8 @@ class SignalReportArtefactViewSet(
             )
         if isinstance(parsed_content, ChannelAssignment):
             self._validate_channel_assignment(parsed_content, request)
+        if isinstance(parsed_content, RepoSelectionResult):
+            parsed_content = with_server_selection_fields(parsed_content)
         claim_id = request.validated_data.get("claim_id")
         if isinstance(parsed_content, SuggestedReviewers):
             try:
@@ -8263,10 +8395,13 @@ class SignalReportArtefactViewSet(
             else None
         )
         try:
-            parsed_content = parse_artefact_content(artefact.type, request.validated_data["content"])
+            content = request.validated_data["content"]
+            parsed_content = parse_artefact_content(artefact.type, content)
             if isinstance(parsed_content, ChannelAssignment):
                 self._validate_channel_assignment(parsed_content, request)
-            artefact.update_content(request.validated_data["content"])
+            if isinstance(parsed_content, RepoSelectionResult):
+                content = with_server_selection_fields(parsed_content).model_dump(mode="json")
+            artefact.update_content(content)
         except ArtefactContentValidationError as e:
             return Response(
                 {"error": f"content does not match the '{artefact.type}' schema: {e}"},

@@ -41,6 +41,7 @@ import {
     ClusteringParams,
     ClusteringRun,
     ClusteringRunOption,
+    ClusteringTarget,
     TraceSummary,
     getLevelFromRunId,
     getTimestampBoundsFromRunId,
@@ -184,8 +185,8 @@ export interface clustersLogicActions {
     setClusterMetricsLoading: (loading: boolean) => {
         loading: boolean
     }
-    setClusteringLevel: (level: ClusteringLevel) => {
-        level: ClusteringLevel
+    setClusteringLevel: (level: ClusteringTarget) => {
+        level: import('../generated/api.schemas').ClusteringAnalysisLevelEnumApi
     }
     setEvalEvaluatorNamesFilter: (names: string[]) => {
         names: string[]
@@ -298,7 +299,7 @@ export const clustersLogic = kea<clustersLogicType>([
     })),
 
     actions({
-        setClusteringLevel: (level: ClusteringLevel) => ({ level }),
+        setClusteringLevel: (level: ClusteringTarget) => ({ level }),
         // Declared explicitly so kea-typegen emits a no-arg signature for the loader
         // action below — without this, the `(_, breakpoint)` loader signature forces
         // every call site to pass a placeholder argument.
@@ -1076,6 +1077,11 @@ export const clustersLogic = kea<clustersLogicType>([
 
     urlToAction(({ actions, values }) => ({
         [urls.aiObservabilityClusters()]: () => {
+            if (values.clusteringLevel === 'evaluation') {
+                actions.syncClusteringLevelFromRun('trace')
+                actions.loadClusteringRun(null)
+                actions.loadClusteringRuns()
+            }
             if (values.selectedRunId !== null) {
                 actions.setSelectedRunId(null)
             }

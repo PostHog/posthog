@@ -198,7 +198,7 @@ const meta: Meta = {
         viewMode: 'story',
         mockDate: '2026-06-07T12:00:00Z',
         pageUrl: urls.mcpAnalyticsTool(TOOL_NAME),
-        featureFlags: [FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN],
+        featureFlags: [FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN, FEATURE_FLAGS.MCP_ANALYTICS_QUICK_FILTERS],
     },
 }
 export default meta

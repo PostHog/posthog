@@ -214,6 +214,8 @@ class TestSearchCriteria:
             ("carts", "carts", "entity_id"),
             ("orders", "orders", "entity_id"),
             ("transactions", "transactions", "transaction_id"),
+            ("companies", "companies", "entity_id"),
+            ("inventory_source_items", "inventory_source_items", "source_item_id"),
         ]
     )
     def test_full_refresh_sorts_on_the_table_column_not_the_response_field(

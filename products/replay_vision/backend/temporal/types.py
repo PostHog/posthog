@@ -10,9 +10,9 @@ from products.replay_vision.backend.core.scanners.experiment import ExperimentOu
 from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.core.scanners.scorer import ScorerOutput
 from products.replay_vision.backend.core.scanners.summarizer import SummarizerOutput
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger
 from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.temporal.snapshots import (
     BackfillScannerSnapshot as BackfillScannerSnapshot,
     ScannerSnapshot as ScannerSnapshot,
@@ -82,9 +82,7 @@ class CreateObservationInputs(BaseModel, frozen=True):
 
 
 class CreateObservationOutput(BaseModel, frozen=True):
-    # `was_created=False` means no row was persisted (either the row already existed, or the org's monthly quota is exhausted); the caller should no-op.
     observation_id: UUID | None
-    was_created: bool
     scanner_type: ScannerType
     # Whether the scan's scope names an experiment, so the workflow can gate variant attribution on
     # the scope rather than the scanner type. Recorded here because the workflow needs the answer to
@@ -95,10 +93,15 @@ class CreateObservationOutput(BaseModel, frozen=True):
     # gated on when it started. Defaulting to False instead would skip attribution for an in-flight
     # experiment scan and leave its session unlabeled.
     watches_experiment: bool | None = None
+    # The row's `created_at` for the attempt this run owns. A retry resets it, so a write from an earlier attempt
+    # that outlived its workflow cannot land on the retry. None means this run owns no row: another run has it, or
+    # admission refused the scan, so the workflow stops.
+    attempt_created_at: dt.datetime | None = None
 
 
 class MarkObservationRunningInputs(BaseModel, frozen=True):
     observation_id: UUID
+    attempt_created_at: dt.datetime | None = None
 
 
 # Coarse progress phases, surfaced live via ApplyScannerWorkflow's `get_progress` query and streamed over SSE.
@@ -122,6 +125,7 @@ class MarkObservationFailedInputs(BaseModel, frozen=True):
     # `kind:message` — kind is one of FailureKind values.
     error_reason: str
     scanner_type: ScannerType
+    attempt_created_at: dt.datetime | None = None
 
 
 class MarkObservationIneligibleInputs(BaseModel, frozen=True):
@@ -129,18 +133,21 @@ class MarkObservationIneligibleInputs(BaseModel, frozen=True):
     # `kind:message` — kind is one of IneligibleSessionKind values.
     error_reason: str
     scanner_type: ScannerType
+    attempt_created_at: dt.datetime | None = None
 
 
 class FetchSessionEventsInputs(BaseModel, frozen=True):
     observation_id: UUID
     team_id: int
     session_id: str
+    attempt_created_at: dt.datetime | None = None
 
 
 class FetchSessionNetworkInputs(BaseModel, frozen=True):
     observation_id: UUID
     team_id: int
     session_id: str
+    attempt_created_at: dt.datetime | None = None
 
 
 class EventTable(BaseModel, frozen=True):
@@ -323,12 +330,14 @@ class EmitObservationSignalInputs(BaseModel, frozen=True):
     observation_id: UUID
     exported_asset_id: int
     signals: list[SignalFinding]
+    attempt_created_at: dt.datetime | None = None
 
 
 class MarkObservationSucceededInputs(BaseModel, frozen=True):
     observation_id: UUID
     scanner_result: ScannerResult
     scanner_type: ScannerType
+    attempt_created_at: dt.datetime | None = None
 
 
 class ResolveExperimentVariantInputs(BaseModel, frozen=True):
@@ -364,6 +373,7 @@ class PrepareObservationInputs(BaseModel, frozen=True):
     team_id: int
     session_id: str
     resolve_experiment: bool
+    attempt_created_at: dt.datetime | None = None
 
 
 class PrepareObservationOutput(BaseModel, frozen=True):
@@ -381,6 +391,7 @@ class FinalizeObservationInputs(BaseModel, frozen=True):
     call_output: ScannerCallOutput
     experiment_resolution: ResolveExperimentVariantOutput | None = None
     gemini_file_name: str | None = None
+    attempt_created_at: dt.datetime | None = None
 
 
 def scanner_result(

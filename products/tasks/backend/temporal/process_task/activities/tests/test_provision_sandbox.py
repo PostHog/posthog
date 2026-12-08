@@ -127,10 +127,11 @@ def test_environment_variables_name_the_git_provider(mocker, github_token, gitla
     assert {key: environment.get(key) for key in expected} == expected
 
 
-@pytest.mark.parametrize("source", ["context", "state"])
+@pytest.mark.parametrize("source", ["context", "state", "api_scope"])
 def test_git_egress_never_resolves_or_injects_a_guest_github_token(mocker, source: str) -> None:
     context = _context_for_desktop_bootstrap()
     context.agent_egress_git_reads = source == "context"
+    context.github_api_read_access_requested = source == "api_scope"
     context.state = {"agent_egress_git_reads": source == "state", "github_read_access": True}
     mocker.patch.object(provision_sandbox_module, "get_readonly_github_token", side_effect=AssertionError("guest mint"))
     for name in ("run_gateway_env_vars", "mcp_exec_skills_env_vars", "get_git_identity_env_vars"):
@@ -995,6 +996,32 @@ def test_denied_clone_without_resolved_installation_remains_retryable(mocker, ac
     assert error.value.non_retryable is False
     assert error.value.next_retry_delay == timedelta(seconds=1)
     assert installation.called is bool(github_token)
+
+
+def test_egress_capacity_refusal_backs_off_instead_of_burning_clone_retries(mocker, activity_environment):
+    _mock_clone_sandbox(
+        mocker,
+        ExecutionResult(
+            stdout="",
+            stderr=(
+                "fatal: unable to access "
+                "'http://egress-relay-0123456789abcdef0123456789abcdef:8080/v1/git/acme/repo.git/': "
+                "The requested URL returned error: 429\n"
+            ),
+            exit_code=128,
+            error=None,
+        ),
+    )
+    mocker.patch("products.tasks.backend.exceptions.capture_exception")
+
+    with pytest.raises(RepositoryCloneError) as error:
+        async_to_sync(activity_environment.run)(
+            clone_repository_in_sandbox, _clone_input(_clone_context(), github_token="")
+        )
+
+    assert error.value.next_retry_delay == timedelta(
+        seconds=provision_sandbox_module.EGRESS_CAPACITY_RETRY_DELAYS_SECONDS[0]
+    )
 
 
 @pytest.mark.parametrize(

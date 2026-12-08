@@ -90,4 +90,15 @@ ENDPOINTS = {
         windowed=True,
         per_flow=True,
     ),
+    "custom_link_play_time": ArcadeEndpoint(
+        path="insights",
+        selector="$",
+        primary_keys=("team_id", "flowId", "customLinkId"),
+        insight_type="playTimeByCustomLinkId",
+        windowed=True,
+        per_flow=True,
+    ),
+    "team_play_time": ArcadeEndpoint(
+        path="insights", selector="$", primary_keys=("team_id",), insight_type="playTimeByTeam", windowed=True
+    ),
 }

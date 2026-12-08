@@ -22,13 +22,6 @@ export const SHARED_SKILL_FOLDER = '.agents/skills'
 
 export const LIST_HINT = 'Run `hog skills list` to see every skill you can add.'
 
-const SKILL_NAMESPACE = 'posthog:'
-
-// `hog skills list` names skills without a prefix. Older skill text also names them as `posthog:<name>`.
-export function skillName(input: string): string {
-    return input.startsWith(SKILL_NAMESPACE) ? input.slice(SKILL_NAMESPACE.length) : input
-}
-
 export function skillsError(error: SkillsError): HogError {
     switch (error.code) {
         case 'offline':

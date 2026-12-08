@@ -31,8 +31,10 @@ if TYPE_CHECKING:
 
 # `activities` pulls in Django, which the workflow sandbox can't safely re-import.
 with workflow.unsafe.imports_passed_through():
-    from products.replay_vision.backend.temporal.activities import (
+    from products.replay_vision.backend.temporal.activities.list_stale_scanner_estimates import (
         list_stale_scanner_estimates_activity,
+    )
+    from products.replay_vision.backend.temporal.activities.refresh_scanner_estimate import (
         refresh_scanner_estimate_activity,
     )
 

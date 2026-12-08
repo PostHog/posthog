@@ -77,7 +77,7 @@ function reclassifyByRequestType(event: PluginEvent): void {
         return
     }
     const requestType = event.properties!['llm.request.type']
-    if (typeof requestType === 'string' && requestType in REQUEST_TYPE_TO_EVENT) {
+    if (typeof requestType === 'string' && Object.hasOwn(REQUEST_TYPE_TO_EVENT, requestType)) {
         event.event = REQUEST_TYPE_TO_EVENT[requestType]
     }
 }
@@ -446,7 +446,7 @@ function convertOlderSpecEvents(event: PluginEvent): void {
                 continue
             }
 
-            if (eventName in OLDER_SPEC_INPUT_EVENT_NAMES) {
+            if (Object.hasOwn(OLDER_SPEC_INPUT_EVENT_NAMES, eventName)) {
                 const message = reconstructInputMessage(entry, eventName)
                 if (message) {
                     const index =

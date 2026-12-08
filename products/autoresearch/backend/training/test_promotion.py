@@ -1,6 +1,8 @@
 import json
 import hashlib
+from datetime import timedelta
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
@@ -55,10 +57,11 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
             iteration_budget_remaining=10,
         )
 
-    def _run(self) -> AutoresearchTrainingRun:
+    def _run(self, kickoff_reason: str | None = None) -> AutoresearchTrainingRun:
         return AutoresearchTrainingRun.objects.create(
             pipeline=self.pipeline,
             status=AutoresearchTrainingRun.Status.RUNNING,
+            kickoff_reason=kickoff_reason,
             iteration_budget=10,
             started_at=django_timezone.now(),
         )
@@ -560,6 +563,13 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
         # A shadow set member is scored every cadence, so a candidate that cannot score must stay out.
         assert result["model_id"] not in {str(m.pk) for m in shadow_set(self.pipeline)}
 
+        third = self._run()
+        self._iteration(third, number=0, holdout=0.6)
+        complete_training_run(third)
+        third.refresh_from_db()
+        # A promotion that rolled back is no gain, so every completed run counts.
+        assert third.summary["research_evidence"]["research_runs_since_gain"] == 3
+
     def test_a_refreshed_champion_that_cannot_score_rolls_back(self):
         first = self._run()
         self._iteration(first, number=0, holdout=0.9)
@@ -644,3 +654,180 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
         assert second["model_id"] is None
         assert second["promoted"] is False
         assert AutoresearchModel.objects.filter(pipeline=self.pipeline).count() == 1
+
+    def _evidence(self, run: AutoresearchTrainingRun) -> dict[str, object]:
+        run.refresh_from_db()
+        return run.summary["research_evidence"]
+
+    def test_research_evidence_counts_runs_since_the_last_gain_and_failures_before_the_run(self):
+        first = self._run()
+        self._iteration(first, number=0, holdout=0.8)
+        complete_training_run(first)
+        # A cold start replaces no champion, so it is not a gain.
+        assert self._evidence(first)["research_runs_since_gain"] == 1
+
+        gain = self._run()
+        self._iteration(gain, number=0, holdout=0.8, baseline_of=self._champion())
+        self._iteration(gain, number=1, holdout=0.9)
+        complete_training_run(gain)
+        assert self._evidence(gain)["research_runs_since_gain"] == 0
+
+        refresh = self._run()
+        self._iteration(refresh, number=0, holdout=0.85, baseline_of=self._champion())
+        self._iteration(refresh, number=1, holdout=0.852)
+        complete_training_run(refresh)
+        assert self._champion().metrics["promotion_reason"] == "refreshed"
+        assert self._evidence(refresh)["research_runs_since_gain"] == 1
+
+        for kickoff_reason in (None, AutoresearchTrainingRun.KickoffReason.RESCUE, None):
+            AutoresearchTrainingRun.objects.create(
+                pipeline=self.pipeline,
+                status=AutoresearchTrainingRun.Status.FAILED,
+                kickoff_reason=kickoff_reason,
+                iteration_budget=10,
+            )
+        kept_champion = self._run()
+        self._iteration(kept_champion, number=0, holdout=0.5)
+        result = complete_training_run(kept_champion)
+
+        assert result["promoted"] is False
+        evidence = self._evidence(kept_champion)
+        assert evidence["research_runs_since_gain"] == 2
+        # The failed rescue run neither counts nor breaks the streak.
+        assert evidence["consecutive_failed_runs"] == 2
+
+    @parameterized.expand(
+        [
+            # Day offsets from today. The pipeline's horizon is 7 days.
+            ("nothing_scored_yet", [], [], 0, 7),
+            ("scored_not_validated", [-2, -4], [], 0, 3),
+            ("validated", [-12, -11], [-12, -11], 2, None),
+        ]
+    )
+    def test_research_evidence_dates_the_champions_first_outcome(
+        self, _name, scored_offsets, validated_offsets, expected_validated, expected_due_offset
+    ):
+        with time_machine.travel(django_timezone.now(), tick=False):
+            first = self._run()
+            self._iteration(first, number=0, holdout=0.8)
+            complete_training_run(first)
+            champion = self._champion()
+            today = django_timezone.now().date()
+            for offset in scored_offsets:
+                AutoresearchRun.objects.create(
+                    pipeline=self.pipeline,
+                    model=champion,
+                    run_type=AutoresearchRun.RunType.INFERENCE,
+                    status=AutoresearchRun.Status.COMPLETED,
+                    rows_scored=100,
+                    metrics={"prediction_date": (today + timedelta(days=offset)).isoformat(), "horizon_days": 7},
+                )
+            for offset in validated_offsets:
+                AutoresearchRun.objects.create(
+                    pipeline=self.pipeline,
+                    run_type=AutoresearchRun.RunType.VALIDATION,
+                    status=AutoresearchRun.Status.COMPLETED,
+                    metrics={
+                        "prediction_date": (today + timedelta(days=offset)).isoformat(),
+                        "horizon_days": 7,
+                        "per_model": {str(champion.pk): {"n_scored": 100, "realized_auc": 0.7}},
+                    },
+                )
+
+            second = self._run()
+            self._iteration(second, number=0, holdout=0.5)
+            complete_training_run(second)
+
+            evidence = self._evidence(second)
+            assert evidence["champion_validated_dates"] == expected_validated
+            assert evidence["first_outcome_due"] == (
+                (today + timedelta(days=expected_due_offset)).isoformat() if expected_due_offset is not None else None
+            )
+
+    def test_a_failed_evidence_read_never_fails_completion(self):
+        def failing_read(*args, **kwargs):
+            # A real database error, which aborts the enclosing transaction unless a savepoint holds it.
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1 / 0")
+
+        run = self._run()
+        self._iteration(run, number=0, holdout=0.8)
+        with patch(
+            "products.autoresearch.backend.training.evidence.schedule_runs_for",
+            side_effect=failing_read,
+        ):
+            result = complete_training_run(run)
+
+        assert result["promoted"] is True
+        run.refresh_from_db()
+        assert run.status == AutoresearchTrainingRun.Status.COMPLETED
+        assert "research_evidence" not in run.summary
+        assert self._champion().holdout_score == 0.8
+
+    @parameterized.expand(
+        [
+            (
+                "refresh_only_after_three_runs_without_a_gain",
+                "scheduled",
+                2,
+                None,
+                "refresh_only",
+                "refresh",
+                "agent",
+                True,
+            ),
+            ("refresh_only_after_one_run_changes_nothing", "scheduled", 0, None, "refresh_only", "search", None, False),
+            ("needs_attention_stops_research", "explore", 0, None, "needs_attention", "needs_attention", "agent", True),
+            ("a_manual_run_is_advice_only", "manual", 0, None, "needs_attention", "search", None, False),
+            ("a_persons_mode_wins", "scheduled", 0, "refresh", "continue", "refresh", "person", False),
+        ]
+    )
+    def test_completion_applies_a_supported_verdict_to_the_research_mode(
+        self,
+        _name,
+        kickoff_reason,
+        prior_runs,
+        person_mode,
+        verdict,
+        expected_mode,
+        expected_source,
+        expected_applied,
+    ):
+        for _ in range(prior_runs):
+            prior = self._run(AutoresearchTrainingRun.KickoffReason.SCHEDULED)
+            self._iteration(prior, number=0, holdout=0.8)
+            complete_training_run(prior)
+        if person_mode is not None:
+            self.pipeline.research_mode = person_mode
+            self.pipeline.research_mode_source = AutoresearchPipeline.ResearchModeSource.PERSON
+            self.pipeline.save()
+        run = self._run(kickoff_reason)
+        self._iteration(run, number=0, holdout=0.5 if prior_runs else 0.8)
+
+        complete_training_run(run, verdict=verdict, verdict_reason="The target event stopped arriving.")
+
+        run.refresh_from_db()
+        self.pipeline.refresh_from_db()
+        assert run.summary["verdict_applied"] is expected_applied
+        assert (self.pipeline.research_mode, self.pipeline.research_mode_source) == (expected_mode, expected_source)
+        if expected_source == "agent":
+            assert self.pipeline.research_mode_reason == "The target event stopped arriving."
+            assert self.pipeline.research_mode_changed_at is not None
+
+    def test_a_failed_verdict_application_never_fails_completion(self):
+        def failing_apply(*args, **kwargs):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1 / 0")
+
+        run = self._run(AutoresearchTrainingRun.KickoffReason.EXPLORE)
+        self._iteration(run, number=0, holdout=0.8)
+        with patch(
+            "products.autoresearch.backend.training.promotion.research_mode.apply_verdict", side_effect=failing_apply
+        ):
+            result = complete_training_run(run, verdict="needs_attention")
+
+        assert result["promoted"] is True
+        run.refresh_from_db()
+        assert run.status == AutoresearchTrainingRun.Status.COMPLETED
+        assert "verdict_applied" not in run.summary
+        assert "research_evidence" in run.summary

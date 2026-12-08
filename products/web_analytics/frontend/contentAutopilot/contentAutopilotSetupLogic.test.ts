@@ -43,9 +43,23 @@ const CONTEXT: AEOSetupContextApi = {
     website_days: 7,
     first_run_checks: [],
     engines: [
-        { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-        { engine: 'perplexity-web-search', mode: 'web_search', available: false, enabled: true, frequency: 'daily' },
-        { engine: 'exa-answer', mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
+        {
+            engine: 'claude-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
+        {
+            engine: 'perplexity-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: false,
+            enabled: true,
+            frequency: 'daily',
+        },
+        { engine: 'exa-answer', notice: null, mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
     ],
 }
 
@@ -80,7 +94,7 @@ describe('contentAutopilotSetupLogic', () => {
         expect(logic.values.wizardStep).toBe('review')
     })
 
-    it('a first run skipped while setup saves prompts opens the first results once the backend says no run is left', async () => {
+    it('a first run stopped while setup saves prompts stays on the review once the backend says no run is left', async () => {
         await expectLogic(logic).toDispatchActions(['loadSetupContextSuccess'])
         jest.mocked(aeoSetupCreate).mockResolvedValue({ id: 'job', status: 'pending', steps: [], error: '' })
         jest.mocked(aeoSetupRetrieve).mockResolvedValue({
@@ -99,7 +113,7 @@ describe('contentAutopilotSetupLogic', () => {
 
         expect(aeoSetupStopChecks).toHaveBeenCalledWith(String(MOCK_DEFAULT_TEAM.id))
         expect(logic.values.firstChecksWatching).toBe(false)
-        expect(logic.values.wizardStep).toBe('results')
+        expect(logic.values.wizardStep).toBe('review')
     })
 
     it.each([
@@ -175,7 +189,12 @@ describe('contentAutopilotSetupLogic', () => {
         expect(logic.values.jobRef?.id ?? null).toBe(expectedJobId)
     })
 
-    it('follows the first run until the backend says it has ended, then opens the first results', async () => {
+    it.each([
+        ['a run the person started opens the first results', true, 'results'],
+        ["setup's own run leaves the person on the review until they click Next", false, 'review'],
+    ])('follows the first run until the backend says it has ended: %s', async (_name, onlyFirstRun, expectedStep) => {
+        logic.actions.setWizardStep('review')
+        logic.actions.setJobRef({ id: 'job', teamId: MOCK_DEFAULT_TEAM.id, onlyFirstRun, startedAt: Date.now() })
         const running = { ...CONTEXT, active_prompts: 2, own_domains: ['example.com'], checks_running: true }
         jest.mocked(aeoSetupContext).mockResolvedValue({
             ...running,
@@ -192,7 +211,7 @@ describe('contentAutopilotSetupLogic', () => {
         logic.actions.pollFirstChecks(Date.now() + 60_000)
         await expectLogic(logic).toDispatchActions(['finishFirstChecks']).toFinishAllListeners()
         expect(logic.values.firstChecksWatching).toBe(false)
-        expect(logic.values.wizardStep).toBe('results')
+        expect(logic.values.wizardStep).toBe(expectedStep)
     })
 
     it('does not ask for the context again while the last read is still in flight', async () => {

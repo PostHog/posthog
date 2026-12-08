@@ -21,6 +21,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_source_type_paused
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.source import ClickHouseSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
@@ -108,6 +109,10 @@ def sync_new_schemas_activity(inputs: SyncNewSchemasActivityInputs) -> None:
             "Skipping schema discovery: stored source type is not a registered source",
             source_type=source.source_type,
         )
+        return
+
+    if is_source_type_paused(inputs.team_id, source.source_type):
+        logger.info("Skipping schema discovery: syncs for this source type are paused", source_type=source.source_type)
         return
 
     if SourceRegistry.is_registered(source_type_key):

@@ -8,6 +8,7 @@ export const ADMIN_ONLY_SECTION_IDS: SettingSectionId[] = [
     'organization-legal-documents',
     'environment-trusted-workloads',
     'organization-oauth-apps',
+    'organization-service-accounts',
 ]
 
 interface FindUnavailableSectionInput {

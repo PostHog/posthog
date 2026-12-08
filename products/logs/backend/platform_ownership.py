@@ -48,6 +48,9 @@ from products.logs.backend.platform_source_config import filters_of
 GROUPING_NOT_AVAILABLE: Final = "Grouping isn't available for this alert yet. Set the mode to single to save it."
 LABELS_NOT_AVAILABLE: Final = "Labels aren't available for this alert yet. Remove them to save it."
 ANNOTATIONS_NOT_AVAILABLE: Final = "Annotations aren't available for this alert yet. Remove them to save it."
+SEND_RESOLVED_NOT_AVAILABLE: Final = (
+    "Turning off resolve notifications isn't available for this alert yet. Turn them back on to save it."
+)
 
 
 def in_an_environment(alert: LogsAlertConfiguration) -> bool:
@@ -55,12 +58,14 @@ def in_an_environment(alert: LogsAlertConfiguration) -> bool:
     return alert.team.parent_team_id is not None
 
 
-def hand_over(alert: LogsAlertConfiguration, at: datetime, *, grouping: Grouping | None = None) -> bool:
+def hand_over(
+    alert: LogsAlertConfiguration, at: datetime, *, grouping: Grouping | None = None, send_resolved: bool = True
+) -> bool:
     """Copies a logs alert locked by the caller onto the platform and makes the platform its owner,
     on both rows. False, changing nothing, when the platform copy is inside a firing of its own.
 
-    `grouping` applies only to a copy this creates, because the logs row stores none."""
-    upsert = platform_upsert_of(alert)
+    `grouping` and `send_resolved` apply only to a copy this creates, because the logs row stores neither."""
+    upsert = replace(platform_upsert_of(alert), send_resolved=send_resolved)
     savepoint = transaction.savepoint_create()
     upsert_configuration(upsert if grouping is None else replace(upsert, grouping=grouping))
     taken = take_ownership(
@@ -100,20 +105,6 @@ def creates_native_alert(team_id: int) -> bool:
     return bool(team_flag_enabled(NATIVE_CREATE_FLAG, team))
 
 
-def _refuse_grouping_on_logs(grouping: Grouping | None) -> None:
-    # The logs stack cannot group. A single grouping is what the API reads for such an alert, so a
-    # client that sends back what it read still saves.
-    if grouping is not None and grouping.mode != GroupingMode.SINGLE:
-        raise InvalidPlatformAlertEdit("grouping", GROUPING_NOT_AVAILABLE)
-
-
-def _refuse_metadata_on_logs(labels: dict[str, str] | None, annotations: dict[str, str] | None) -> None:
-    if labels:
-        raise InvalidPlatformAlertEdit("labels", LABELS_NOT_AVAILABLE)
-    if annotations:
-        raise InvalidPlatformAlertEdit("annotations", ANNOTATIONS_NOT_AVAILABLE)
-
-
 def on_created(
     alert: LogsAlertConfiguration,
     at: datetime,
@@ -121,21 +112,21 @@ def on_created(
     grouping: Grouping | None = None,
     labels: dict[str, str] | None = None,
     annotations: dict[str, str] | None = None,
+    send_resolved: bool | None = None,
 ) -> bool:
-    """Hands a new alert to the platform, and creates the copy with `grouping`, `labels` and
-    `annotations`, unless it belongs to an environment. False when the alert stays with logs.
+    """Hands a new alert to the platform, and creates the copy with `grouping`, `labels`, `annotations`
+    and `send_resolved`, unless it belongs to an environment. False when the alert stays with logs.
 
-    Raises `InvalidPlatformAlertEdit` when the alert cannot take the grouping, the labels or the
-    annotations.
+    Raises `InvalidPlatformAlertEdit` when the alert cannot take the grouping, the labels, the
+    annotations or `send_resolved`.
     """
     grouping = grouping if grouping is not None else Grouping()
     if in_an_environment(alert):
-        _refuse_grouping_on_logs(grouping)
-        _refuse_metadata_on_logs(labels, annotations)
+        refuse_platform_only_settings(grouping, labels, annotations, send_resolved)
         return False
     if grouping.mode != GroupingMode.SINGLE and (problem := grouping_problem(grouping.keys, alert.threshold_operator)):
         raise InvalidPlatformAlertEdit("grouping", problem)
-    if hand_over(alert, at, grouping=grouping):
+    if hand_over(alert, at, grouping=grouping, send_resolved=send_resolved is not False):
         if labels or annotations:
             # The hand-over's upsert validates neither labels nor annotations. The edit path does.
             update_owned_copy(
@@ -146,8 +137,7 @@ def on_created(
                 snooze_changed=False,
             )
         return True
-    _refuse_grouping_on_logs(grouping)
-    _refuse_metadata_on_logs(labels, annotations)
+    refuse_platform_only_settings(grouping, labels, annotations, send_resolved)
     return False
 
 
@@ -188,12 +178,23 @@ def create_platform_owned(*, team_id: int, edit: PlatformAlertConfigurationEdit,
 
 
 def refuse_platform_only_settings(
-    grouping: Grouping | None, labels: dict[str, str] | None, annotations: dict[str, str] | None
+    grouping: Grouping | None,
+    labels: dict[str, str] | None,
+    annotations: dict[str, str] | None,
+    send_resolved: bool | None,
 ) -> None:
-    """Raises `InvalidPlatformAlertEdit` for a grouping, labels or annotations on an edit of an alert the
-    logs stack owns, which has no copy to store them."""
-    _refuse_grouping_on_logs(grouping)
-    _refuse_metadata_on_logs(labels, annotations)
+    """Raises `InvalidPlatformAlertEdit` for a grouping, labels, annotations or a resolve turned off on an
+    alert the logs stack owns, which has no copy to store them."""
+    # The logs stack cannot group, and always sends a resolve. A client that sends back what the API
+    # reads for such an alert, a single grouping and a resolve turned on, still saves.
+    if grouping is not None and grouping.mode != GroupingMode.SINGLE:
+        raise InvalidPlatformAlertEdit("grouping", GROUPING_NOT_AVAILABLE)
+    if labels:
+        raise InvalidPlatformAlertEdit("labels", LABELS_NOT_AVAILABLE)
+    if annotations:
+        raise InvalidPlatformAlertEdit("annotations", ANNOTATIONS_NOT_AVAILABLE)
+    if send_resolved is False:
+        raise InvalidPlatformAlertEdit("send_resolved", SEND_RESOLVED_NOT_AVAILABLE)
 
 
 def on_deleted(*, team_id: int, alert_id: UUID) -> bool:
@@ -206,6 +207,7 @@ def platform_edit_of(
     grouping: Grouping,
     labels: dict[str, str] | None,
     annotations: dict[str, str] | None,
+    send_resolved: bool | None,
 ) -> PlatformAlertConfigurationEdit:
     """A logs alert's settings as a whole platform edit."""
     upsert = platform_upsert_of(alert)
@@ -214,6 +216,7 @@ def platform_edit_of(
         grouping=grouping,
         labels=labels or {},
         annotations=annotations or {},
+        send_resolved=True if send_resolved is None else send_resolved,
         **{field: getattr(upsert, field) for field in SETTINGS_FIELDS},
     )
 
@@ -223,9 +226,10 @@ def platform_change_of(
     grouping: Grouping | None,
     labels: dict[str, str] | None,
     annotations: dict[str, str] | None,
+    send_resolved: bool | None,
 ) -> Callable[[PlatformAlertConfigurationEdit], PlatformAlertConfigurationEdit]:
     """The platform edit that carries a logs alert's settings onto its configuration."""
-    # Only the settings a logs alert has, and the grouping, labels and annotations the edit named. The logs
+    # Only the settings a logs alert has, and the platform-only settings the edit named. The logs
     # row stores none of them, so an edit that names none keeps what the copy stores rather than resetting it.
     upsert = platform_upsert_of(alert)
     shared = {field: getattr(upsert, field) for field in SETTINGS_FIELDS}
@@ -235,6 +239,7 @@ def platform_change_of(
         grouping=grouping if grouping is not None else stored.grouping,
         labels=labels if labels is not None else stored.labels,
         annotations=annotations if annotations is not None else stored.annotations,
+        send_resolved=send_resolved if send_resolved is not None else stored.send_resolved,
         **shared,
     )
 

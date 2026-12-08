@@ -76,10 +76,12 @@ class SkillBuilder:
             skill_files = [skill_manifest.SkillFile(path="SKILL.md", content=rendered_entry_content.strip())]
             source = str(skill.source_file.relative_to(self.repo_root))
 
+        aliases: list[str] = []
         if metadata:
             validated_metadata = frontmatter.validate_frontmatter(rendered_entry_content, source)
             display_name = validated_metadata.name
             description = validated_metadata.description
+            aliases = validated_metadata.aliases
         else:
             display_name = skill.name
             description = f"Skill: {skill.name}"
@@ -95,6 +97,7 @@ class SkillBuilder:
             description=description,
             files=skill_files,
             source=source,
+            aliases=aliases,
         )
 
     def build_manifest(

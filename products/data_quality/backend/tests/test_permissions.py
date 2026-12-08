@@ -27,7 +27,5 @@ class TestAuthorizedSubjectTypes(SimpleTestCase):
     def test_a_scope_reaches_the_subject_kinds_it_names(
         self, _name: str, scopes: list[str] | None, write: bool, expected: set[SubjectType]
     ) -> None:
-        access = MagicMock(team=None)
-
         with patch("products.data_quality.backend.logic.permissions.can_access", return_value=True):
-            assert authorized_subject_types(access, scopes, write=write) == frozenset(expected)
+            assert authorized_subject_types(MagicMock(), None, scopes, write=write) == frozenset(expected)

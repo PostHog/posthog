@@ -2,7 +2,7 @@ import { Tooltip } from '@posthog/lemon-ui'
 
 import { ExperimentMetric } from '~/queries/schema/schema-general'
 
-import { getDefaultMetricTitle } from './utils'
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 
 export const MetricTitle = ({ metric }: { metric: ExperimentMetric }): JSX.Element => {
     const title = metric.name || getDefaultMetricTitle(metric)

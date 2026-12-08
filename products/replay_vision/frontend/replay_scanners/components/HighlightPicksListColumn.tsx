@@ -9,9 +9,10 @@ import { HighlightPicksList } from './HighlightPicksList'
 
 interface HighlightPicksListColumnProps {
     recordingsList: ReactNode
+    onCollapse?: () => void
 }
 
-export function HighlightPicksListColumn({ recordingsList }: HighlightPicksListColumnProps): JSX.Element {
+export function HighlightPicksListColumn({ recordingsList, onCollapse }: HighlightPicksListColumnProps): JSX.Element {
     const picksLogic = useMountedLogic(highlightPicksLogic)
     const { effectiveListMode, unwatchedCount } = useValues(picksLogic)
     const { setListMode } = useActions(picksLogic)
@@ -45,7 +46,7 @@ export function HighlightPicksListColumn({ recordingsList }: HighlightPicksListC
                     },
                 ]}
             />
-            {effectiveListMode === 'picks' ? <HighlightPicksList /> : recordingsList}
+            {effectiveListMode === 'picks' ? <HighlightPicksList onCollapse={onCollapse} /> : recordingsList}
         </>
     )
 }

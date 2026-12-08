@@ -1,6 +1,8 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import {
     createNewDefinition,
     decodeDefinitionId,
@@ -33,6 +35,19 @@ describe('definitionLogic', () => {
             await expectLogic(logic).toDispatchActions(['loadDefinition', 'loadDefinitionSuccess']).toMatchValues({
                 definition: mockEventDefinitions[0],
             })
+        })
+
+        it.each([
+            ['loads', {}, true],
+            ['skips', { [FEATURE_FLAGS.DEFINITION_USAGE_SECTION]: true }, false],
+        ])('%s the old query metrics depending on the usage section flag', async (_, flags, expectMetrics) => {
+            featureFlagLogic.actions.setFeatureFlags(Object.keys(flags), flags)
+            router.actions.push(urls.eventDefinition('1'))
+            logic = definitionLogic({ id: '1' })
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadDefinitionSuccess'])
+
+            expect(logic.values.metricsLoading || logic.values.metrics !== null).toBe(expectMetrics)
         })
 
         it('reports the loaded event as a Data recent, which stays an event after the page changes', async () => {

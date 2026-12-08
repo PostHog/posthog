@@ -10,6 +10,8 @@ import dataclasses
 from typing import Any, Optional
 
 from posthog.dataclasses import frozen
+from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
+from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 
 from products.growth.backend.enrichment.fields import EnrichmentFields
@@ -77,10 +79,16 @@ def _parent_company_urn(company: dict[str, Any]) -> Optional[str]:
 
 
 class HarmonicEnrichmentProvider(EnrichmentProvider):
+    """`priority` is the egress lane for every Harmonic call this provider makes. A BATCH caller must
+    let `HarmonicEgressBudgetExhausted` reach a retry, because a shed call never asked Harmonic."""
+
     name = "harmonic"
 
+    def __init__(self, *, priority: Priority) -> None:
+        self.priority = priority
+
     async def enrich_by_domain(self, domain: str) -> ProviderLookup:
-        async with AsyncHarmonicClient(source="growth_enrichment_provider") as client:
+        async with AsyncHarmonicClient(priority=self.priority, source="growth_enrichment_provider") as client:
             lookup = await client.enrich_company_by_domain_strict(domain)
             company = lookup.company
             fields = transform_harmonic_company(company)
@@ -91,7 +99,7 @@ class HarmonicEnrichmentProvider(EnrichmentProvider):
     async def enrichment_statuses_for(self, urns: list[str]) -> dict[str, str]:
         if not urns:
             return {}
-        async with AsyncHarmonicClient(source="growth_enrichment_provider") as client:
+        async with AsyncHarmonicClient(priority=self.priority, source="growth_enrichment_provider") as client:
             statuses = await client.get_enrichment_status(urns)
         return {
             urn: entry["status"]
@@ -102,13 +110,16 @@ class HarmonicEnrichmentProvider(EnrichmentProvider):
     async def _with_parent_company(
         self, client: AsyncHarmonicClient, company: dict[str, Any], fields: EnrichmentFields
     ) -> EnrichmentFields:
-        """Best-effort parent-company resolution: never fails the lookup, just leaves the fields unset."""
+        """Best-effort parent-company resolution: a failed lookup leaves the fields unset. A shed call
+        propagates instead, so a BATCH caller retries rather than storing the company without its parent."""
         urn = _parent_company_urn(company)
         if urn is None:
             return fields
 
         try:
             parent = await client.get_company_by_urn(urn)
+        except HarmonicEgressBudgetExhausted:
+            raise
         except Exception as e:
             capture_exception(e)
             return fields

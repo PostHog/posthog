@@ -1,8 +1,25 @@
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+import time_machine
 
 from posthog.models.integration import sign_slack_request
 
-__all__ = ["action_ids", "all_block_text", "render_blocks", "sign_slack_request", "url_buttons"]
+from products.slack_app.backend.services.slack_user_oauth import CallbackState, InviteToken
+
+__all__ = [
+    "action_ids",
+    "all_block_text",
+    "encoded_minutes_ago",
+    "render_blocks",
+    "sign_slack_request",
+    "url_buttons",
+]
+
+
+def encoded_minutes_ago(token: InviteToken | CallbackState, minutes: int) -> str:
+    with time_machine.travel(datetime.now(UTC) - timedelta(minutes=minutes), tick=False):
+        return token.encode()
 
 
 def render_blocks(blocks: list[dict[str, Any]]) -> str:

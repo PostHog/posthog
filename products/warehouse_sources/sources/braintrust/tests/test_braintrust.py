@@ -58,6 +58,7 @@ def make_driver(config: BraintrustSourceConfig | None = None) -> SourceDriver:
         ("prompts", "prompt"),
         ("functions", "function"),
         ("users", "user"),
+        ("dataset_snapshots", "dataset_snapshot"),
     ],
 )
 def test_pagination_auth_and_checkpoints(http: responses.RequestsMock, table: str, path: str) -> None:
@@ -165,6 +166,46 @@ def test_event_fanout_resumes_from_saved_parent_cursor() -> None:
     p1_bodies = [request.json() for request in resumed.requests if request.path == "/v1/project_logs/p1/fetch"]
     assert p1_bodies == [{"limit": 100, "cursor": "c1"}]
     assert [row["id"] for row in resumed.rows] == ["c"]
+
+
+def test_experiment_summaries_fan_out_one_summary_per_experiment() -> None:
+    result = make_driver().run(
+        "experiment_summaries",
+        route(
+            {
+                "/v1/experiment": [
+                    ScriptedResponse(json={"objects": [{"id": "e1"}, {"id": "e2"}]}),
+                    ScriptedResponse(json={"objects": []}),
+                ],
+                "/v1/experiment/e1/summarize": [
+                    ScriptedResponse(
+                        json={
+                            "experiment_name": "first",
+                            "comparison_experiment_name": "baseline",
+                            "scores": {"accuracy": {"name": "accuracy", "score": 0.8, "diff": 0.1}},
+                        }
+                    )
+                ],
+                "/v1/experiment/e2/summarize": [
+                    ScriptedResponse(json={"experiment_name": "second", "scores": None, "metrics": None})
+                ],
+            }
+        ),
+    )
+    assert result.raised is None
+    assert [(row["experiment_id"], row["experiment_name"]) for row in result.rows] == [
+        ("e1", "first"),
+        ("e2", "second"),
+    ]
+    assert result.rows[0]["scores"] == {"accuracy": {"name": "accuracy", "score": 0.8, "diff": 0.1}}
+    assert all("_experiments_id" not in row for row in result.rows)
+    summary_requests = [request for request in result.requests if request.path.endswith("/summarize")]
+    assert [(request.method, request.param("summarize_scores")) for request in summary_requests] == [
+        ("GET", "true"),
+        ("GET", "true"),
+    ]
+    assert result.response is not None
+    assert result.response.primary_keys == ["experiment_id"]
 
 
 @pytest.mark.parametrize("cursor", [None, "saved"])

@@ -1686,6 +1686,19 @@ export function defineExecModeTests(
             expect(tools.map((t) => t.name).sort()).toEqual(['exec'])
         })
 
+        it.each([
+            ['Replay Vision', 'use Replay Vision instead of SQL over the replay tables'],
+            ['endpoint', 'offer to save the query as an endpoint'],
+        ])('gives a cli client the %s routing in its exec schema and in learn analytics', async (_, line) => {
+            const { tools } = await client.listTools()
+            const schema = JSON.stringify(tools.find((tool) => tool.name === 'exec')?.inputSchema)
+            const learned = await client.callTool({ name: 'exec', arguments: { command: 'learn analytics' } })
+            const guide = (learned.content as Array<{ type: string; text: string }>)[0]?.text ?? ''
+
+            expect(schema).toContain(line)
+            expect(guide).toContain(line)
+        })
+
         it('exec "tools" lists available inner tools', async () => {
             const result = await client.callTool({ name: 'exec', arguments: { command: 'tools' } })
             expect(result.isError).toBeFalsy()

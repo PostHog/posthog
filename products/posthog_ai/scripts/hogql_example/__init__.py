@@ -147,9 +147,9 @@ def _render_recordings_query(query_dict: dict[str, Any], team: Any) -> str:
 
     from posthog.hogql.printer.utils import to_printed_hogql
 
-    from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
+    from products.session_replay.backend.facade import api as session_replay_api
 
     query = RecordingsQuery(**{k: v for k, v in query_dict.items() if k != "kind"})
-    listing = SessionRecordingListFromQuery(team=team, query=query, now=_FROZEN_DATETIME)
+    listing = session_replay_api.recordings_listing(team=team, query=query, now=_FROZEN_DATETIME)
     ast_query = listing.get_query()
     return to_printed_hogql(ast_query, team)

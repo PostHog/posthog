@@ -34,9 +34,9 @@ export interface CIStatusRollupApi {
     passing: number
     /** Latest runs that ended in failure, timeout, startup failure, or staleness. */
     failing: number
-    /** Latest runs not yet completed (queued or in progress). */
+    /** Latest runs not yet completed (queued or in progress), except runs that stopped reporting. */
     pending: number
-    /** Latest runs that completed without a pass-or-fail verdict: cancelled, skipped, neutral, or action required. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
+    /** Latest runs without a pass-or-fail verdict: cancelled, skipped, neutral, action required, or stopped reporting. A run stops reporting when it has not completed and has had no update for a day. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
     inconclusive: number
     /** The workflow names behind `failing`, sorted - names what is failing instead of leaving a bare count. */
     failing_workflows?: string[]
@@ -48,13 +48,13 @@ export interface PushCISampleApi {
     /** Earliest workflow-run start on this push. */
     started_at: string
     /**
-     * Wall-clock CI seconds for this push: earliest run start to latest completed run end. Null while nothing has completed.
+     * Wall-clock CI seconds for this push, from the earliest start to the latest completed end among runs that did CI work. A skipped run, or one that finishes in seconds without failing, sets neither end. Null until a run that did CI work completes.
      * @nullable
      */
     wall_seconds: number | null
     /** True when any latest-per-workflow run on this push ended in a decisive failure. */
     failed: boolean
-    /** True when any latest-per-workflow run on this push hasn't completed yet. */
+    /** True when any latest-per-workflow run on this push hasn't completed yet and hasn't stopped reporting. A run stops reporting after a day with no update. */
     pending: boolean
 }
 
@@ -864,7 +864,7 @@ export interface DeliverySummaryApi {
     before_first_approval_share: ScopeRepoFigureApi
     /** Mean pushes after the first approval per merged PR, over PRs with an approval. */
     pushes_after_approval_per_merged_pr: ScopeRepoFigureApi
-    /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe folds into its attempt. */
+    /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe counts as its own attempt. */
     merge_queue_attempts_per_merged_pr: ScopeRepoFigureApi
     /** Share (0 to 1) of queue-landed merged PRs with at least one failed gate attempt. A failure caused by another PR ahead in the queue also counts, because the queue history is not in the warehouse. */
     failed_merge_queue_share: ScopeRepoFigureApi
@@ -918,14 +918,14 @@ export interface DepotCIRepoUsageApi {
 }
 
 export interface DeploymentFrequencyBucketApi {
-    /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /** Deployments whose first success status landed in this bucket, within the environment scope. Zero-filled: 0 means nothing shipped. */
     deployment_count: number
 }
 
 export interface LeadTimeBucketApi {
-    /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
+    /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
     bucket_start: string
     /** PRs whose first post-merge successful deployment landed in this bucket (bots and drafts excluded; narrowed by github_team when given). The same population backs every lead-time series, so the stages compare bucket by bucket. */
     deployed_pr_count: number
@@ -1317,7 +1317,7 @@ export interface PRCostSummaryApi {
     /** Billable CI minutes: each costed (self-hosted) job's elapsed time, summed. Parallel jobs add up, so this is compute time spent, not wall-clock run duration. */
     billable_minutes: number
     /**
-     * Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x reference rate). Null when no job was costable.
+     * Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.
      * @nullable
      */
     estimated_cost_usd: number | null
@@ -1545,7 +1545,7 @@ export interface PullRequestFrictionBreakdownApi {
      */
     queue_seconds: number | null
     /**
-     * Merge queue attempts where at least one workflow run failed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
+     * Merge queue attempts where a workflow run failed, or where a job failed in a run that did not succeed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
      * @nullable
      */
     kickout_count: number | null
@@ -1895,7 +1895,7 @@ export interface QuarantineRequestResultApi {
 }
 
 export interface CostPerMergeBucketApi {
-    /** Bucket start, aligned to cost_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to cost_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
      * Estimated Depot CI cost (USD) of all runs started in this bucket. Null when nothing was costable (no billable self-hosted Linux jobs) or the job source isn't synced.
@@ -1912,17 +1912,17 @@ export interface CostPerMergeBucketApi {
 }
 
 export interface TimeToGreenBucketApi {
-    /** Bucket start, aligned to time_to_green_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to time_to_green_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
-     * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed benign, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). Null when the bucket had no fully green round (a gap, not instant CI).
+     * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed as success or neutral, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had no fully green round (a gap, not instant CI).
      * @nullable
      */
     p50_seconds: number | null
 }
 
 export interface PassRateBucketApi {
-    /** Bucket start, aligned to success_rate_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to success_rate_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
      * Fraction (0-1) of conclusive runs started in this bucket that succeeded. Skipped, cancelled, neutral, and action_required runs are excluded. Null when the bucket had no conclusive run (a gap, not a 0% pass rate).
@@ -1932,7 +1932,7 @@ export interface PassRateBucketApi {
 }
 
 export interface OpenToMergeBucketApi {
-    /** Bucket start, aligned to open_to_merge_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to open_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
      * Median merged_at - created_at seconds over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged in the bucket (a gap, not instant merges).
@@ -1980,7 +1980,7 @@ export interface DeliveryPipelineApi {
 }
 
 export interface ReadyToMergeBucketApi {
-    /** Bucket start, aligned to ready_to_merge_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to ready_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
      * Median per-PR ready_to_merge_seconds (merged_at minus the last observed ready-for-review transition) over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged with an observed value (a gap, never zero).
@@ -1990,11 +1990,11 @@ export interface ReadyToMergeBucketApi {
 }
 
 export interface RevertShareBucketApi {
-    /** Bucket start, aligned to revert_share_series_granularity (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
+    /** Bucket start as a UTC timestamp, aligned to revert_share_series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
     bucket_start: string
     /** PRs merged in this bucket, all authors and bots included. */
     merged_pr_count: number
-    /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
+    /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
     reverting_pr_count: number
     /**
      * reverting_pr_count divided by merged_pr_count. Null when nothing merged in the bucket.
@@ -2040,7 +2040,7 @@ export interface RepoOverviewApi {
     merged_pr_count: number
     /** Merged-PR count over the previous window. */
     merged_pr_count_prev: number
-    /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
+    /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
     reverting_pr_count: number
     /** Reverting-PR count over the previous window. */
     reverting_pr_count_prev: number
@@ -2169,7 +2169,7 @@ export interface RepoOverviewApi {
      */
     merge_queue_p99_first_gate_to_merge_seconds_prev: number | null
     /**
-     * Mean distinct gate attempts (distinct gate branches, flake-bisection branches collapsed) per queue-landed merge. Null when no queue-landed merges.
+     * Mean gate attempts (distinct gate branches, each bisection probe included) per queue-landed merge. Null when no queue-landed merges.
      * @nullable
      */
     merge_queue_avg_attempts_per_merge: number | null
@@ -2189,7 +2189,7 @@ export interface RepoOverviewApi {
      */
     merge_queue_multi_attempt_merge_share_prev: number | null
     /**
-     * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run conclusions, not the queue's own eviction records. Null when no queue-landed merges.
+     * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run and job conclusions, not the queue's own eviction records. Null when no queue-landed merges.
      * @nullable
      */
     merge_queue_failed_gate_merge_share: number | null
@@ -2620,7 +2620,7 @@ export interface TrunkQuarantineDebtApi {
 }
 
 export interface WorkflowHealthBucketApi {
-    /** Bucket start, aligned to the item's granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to the item's granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /** Runs started in this bucket. */
     run_count: number
@@ -2868,11 +2868,11 @@ export type EngineeringAnalyticsAuthorLlmSpendParams = {
      */
     author: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -2895,11 +2895,11 @@ export type EngineeringAnalyticsAuthorWorkflowCostsParams = {
      */
     author: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3052,11 +3052,11 @@ export type EngineeringAnalyticsDeliveryComparisonParams = {
      */
     author: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3079,11 +3079,11 @@ export type EngineeringAnalyticsDeliverySummaryParams = {
      */
     author?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3102,22 +3102,22 @@ export type EngineeringAnalyticsDeliverySummaryParams = {
 
 export type EngineeringAnalyticsDepotCiUsageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
 }
 
 export type EngineeringAnalyticsDoraParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3161,7 +3161,7 @@ export type EngineeringAnalyticsFlakyTestsParams = {
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3208,11 +3208,11 @@ export type EngineeringAnalyticsJobAggregatesParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3281,11 +3281,11 @@ export const EngineeringAnalyticsJobLogInsightsCiEngine = {
 
 export type EngineeringAnalyticsLlmSpendCoverageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3304,11 +3304,11 @@ export type EngineeringAnalyticsMasterFailuresParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3387,11 +3387,11 @@ export type EngineeringAnalyticsPullRequestTimelinesParams = {
      */
     author?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3418,7 +3418,7 @@ export type EngineeringAnalyticsPullRequestsParams = {
      */
     author?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
@@ -3469,11 +3469,11 @@ export type EngineeringAnalyticsQuarantineParams = {
 
 export type EngineeringAnalyticsRepoOverviewParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3496,11 +3496,11 @@ export type EngineeringAnalyticsRepoRunActivityParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3534,11 +3534,11 @@ export type EngineeringAnalyticsResolveBranchParams = {
 
 export type EngineeringAnalyticsRevertOutcomesParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3584,7 +3584,7 @@ export type EngineeringAnalyticsTeamCiActivityParams = {
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3611,7 +3611,7 @@ export type EngineeringAnalyticsTeamCiHealthParams = {
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3642,7 +3642,7 @@ export type EngineeringAnalyticsTeamMergeTrendParams = {
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3676,11 +3676,11 @@ export type EngineeringAnalyticsWorkflowHealthParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3696,7 +3696,7 @@ export type EngineeringAnalyticsWorkflowHealthParams = {
      */
     source_id?: string
     /**
-     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow. Pass it when you want one workflow's figures over the whole window rather than the top slice.
+     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow.
      */
     workflow_name?: string
 }
@@ -3775,11 +3775,11 @@ export type EngineeringAnalyticsWorkflowRunActivityParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3816,11 +3816,11 @@ export type EngineeringAnalyticsWorkflowRunnerCostsParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3857,11 +3857,11 @@ export type EngineeringAnalyticsWorkflowRunsParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**

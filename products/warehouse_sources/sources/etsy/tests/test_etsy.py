@@ -519,6 +519,68 @@ class TestEtsyTransport:
         assert (listing_pages[0].param("state"), listing_pages[0].param("offset")) == ("draft", str(PAGE_SIZE))
         assert result.rows == [{"property_id": 200, "listing_id": 10}]
 
+    def test_shipping_profile_destinations_page_each_profile(self) -> None:
+        result = _driver().run(
+            "shipping_profile_destinations",
+            route(
+                {
+                    "/oauth/token": [_scripted_token()],
+                    "/shops/1/shipping-profiles": [
+                        _scripted_page([{"shipping_profile_id": 5}, {"shipping_profile_id": 6}], 2)
+                    ],
+                    "/shops/1/shipping-profiles/5/destinations": [
+                        _scripted_page(_rows(PAGE_SIZE, key="shipping_profile_destination_id"), PAGE_SIZE + 1),
+                        _scripted_page(_rows(1, start=PAGE_SIZE, key="shipping_profile_destination_id"), PAGE_SIZE + 1),
+                    ],
+                    # A profile deleted after the profiles list was read must not fail the sync.
+                    "/shops/1/shipping-profiles/6/destinations": [ScriptedResponse(status=404, json={"error": "x"})],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [row["shipping_profile_destination_id"] for row in result.rows] == list(range(PAGE_SIZE + 1))
+        assert {row["shipping_profile_id"] for row in result.rows} == {5}
+        # Etsy pages destinations 25 at a time unless asked for more.
+        destination_pages = [r for r in _get_requests(result) if r.path.endswith("/5/destinations")]
+        assert [(r.param("limit"), r.param("offset")) for r in destination_pages] == [
+            (str(PAGE_SIZE), "0"),
+            (str(PAGE_SIZE), str(PAGE_SIZE)),
+        ]
+
+    def test_taxonomy_node_properties_request_each_node_the_listings_use_once(self) -> None:
+        result = _driver().run(
+            "seller_taxonomy_node_properties",
+            route(
+                {
+                    "/oauth/token": [_scripted_token()],
+                    "/shops/1/listings": [
+                        _scripted_page(
+                            [
+                                {"listing_id": 1, "taxonomy_id": 7},
+                                {"listing_id": 2, "taxonomy_id": 7},
+                                {"listing_id": 3, "taxonomy_id": None},
+                            ],
+                            3,
+                        ),
+                        _scripted_page([{"listing_id": 4, "taxonomy_id": 8}, {"listing_id": 5, "taxonomy_id": 7}], 2),
+                        *[_scripted_page([], 0) for _ in range(len(LISTING_STATES) - 2)],
+                    ],
+                    "/seller-taxonomy/nodes/7/properties": [_scripted_page([{"property_id": 200}], 1)],
+                    "/seller-taxonomy/nodes/8/properties": [_scripted_page([{"property_id": 200}], 1)],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [r.path for r in _get_requests(result) if "/seller-taxonomy/" in r.path] == [
+            "/v3/application/seller-taxonomy/nodes/7/properties",
+            "/v3/application/seller-taxonomy/nodes/8/properties",
+        ]
+        assert result.rows == [{"property_id": 200, "taxonomy_id": 7}, {"property_id": 200, "taxonomy_id": 8}]
+        # The ids already requested do not survive a resume, so a resumed attempt would re-request them.
+        assert result.saved_states == []
+
     def test_seller_taxonomy_flattens_the_tree_without_looking_up_a_shop(self) -> None:
         tree: list[dict[str, Any]] = [
             {

@@ -21,14 +21,14 @@ from lib.posthog_api import build_session, request_with_retries, resolve_host
 
 - `lib.errors` - `PostHogScriptError`.
 - `lib.console` - `log` (stderr output), `printable` (escape untrusted text), `confirm` (typed-keyword prompt, EOF-safe), `format_status_counts` (status histogram), `resolve_output_base` (numbers `--output` around an existing findings/log pair instead of overwriting it), `set_log_file`/`close_log_file` (stream every `log()` line to a file too, in addition to stderr - see Output below).
-- `lib.posthog_api` - `resolve_host`, `request_with_retries` (every HTTP call), `build_session` (auth per the standard `--personal-api-key`/`--session-id` flags), `setup_session_auth` (the browser-session half of `build_session`, for a script that needs bespoke auth flow), `log_session_expiry` (logs the impersonated session's remaining idle-timeout time; no-op for personal-API-key auth), plus `MAX_RETRIES`.
+- `lib.posthog_api` - `resolve_host`, `request_with_retries` (every HTTP call except capture), `send_capture_batch` (capture v1 events: resends only the events capture marks `retry`), `build_session` (auth per the standard `--personal-api-key`/`--session-id` flags), `setup_session_auth` (the browser-session half of `build_session`, for a script that needs bespoke auth flow), `log_session_expiry` (logs the impersonated session's remaining idle-timeout time; no-op for personal-API-key auth), plus `MAX_RETRIES`.
 
 Never re-implement retries, host resolution, auth, output, or the error type inside a script.
 If a second script needs a new shared helper, add it to `lib/` (`errors` / `console` / `posthog_api`) instead of copying it.
 
 ## Networking
 
-Route every request through `request_with_retries(session, method, url, ...)`.
+Route every request through `request_with_retries(session, method, url, ...)`, except capture events, which go through `send_capture_batch`.
 It already retries 429 (with defensive Retry-After parsing) and 5xx with backoff.
 Do not call `session.request` or `requests.get` directly.
 

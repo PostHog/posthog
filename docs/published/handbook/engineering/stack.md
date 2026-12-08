@@ -29,7 +29,7 @@ showTitle: true
 
 - CI/CD: [GitHub Actions](https://github.com/features/actions)
 - Containerization: [Docker](https://www.docker.com/) and [Docker Compose](https://docs.docker.com/compose/)
-- Linter (frontend): [ESLint](https://eslint.org/)
+- Linter (frontend): [Oxlint](https://oxc.rs/docs/guide/usage/linter)
 - Formatter (backend): [Black](https://pypi.org/project/black/)
 
 ### Infrastructure

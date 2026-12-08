@@ -83,3 +83,9 @@ export const consumerStaleStoreOffsetsSkipped = new Counter({
     help: 'Number of times an offset store was skipped because the task spanned a rebalance generation',
     labelNames: ['topic', 'groupId'],
 })
+
+export const consumerBatchesHeld = new Counter({
+    name: 'kafka_consumer_batches_held_total',
+    help: 'Number of times a batch failed on a dependency and was held to be read again',
+    labelNames: ['topic', 'groupId'],
+})

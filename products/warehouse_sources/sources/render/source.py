@@ -108,6 +108,7 @@ An API key grants access to every workspace your user belongs to. To sync a sing
             "Read timed out",
             "Connection aborted",
             "Connection broken",
+            "Response ended prematurely",
             "Render API error (retryable)",
         }
 

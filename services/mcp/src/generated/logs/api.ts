@@ -1893,6 +1893,12 @@ export const LogsAlertsCreateBody = () => zod.object({
         .describe(
             'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.'
         ),
+    send_resolved: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value."
+        ),
 })
 
 export const LogsAlertsRetrieveParams = () => zod.object({
@@ -3769,6 +3775,12 @@ export const LogsAlertsPartialUpdateBody = () => zod.object({
         .describe(
             'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.'
         ),
+    send_resolved: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value."
+        ),
 })
 
 export const LogsAlertsDestroyParams = () => zod.object({
@@ -3781,7 +3793,7 @@ export const LogsAlertsDestroyParams = () => zod.object({
 })
 
 /**
- * Create a notification destination for this alert. One HogFunction is created per alert event kind (firing, resolved, ...) atomically. A PagerDuty destination gets the incident opened and incident closed kinds instead. They follow every start and end of a firing, cooldown included, so each incident it opens is resolved.
+ * Create a notification destination for this alert. The returned `id` identifies the destination; delete it by passing that `id` in `destination_ids`. The alerts platform sends the destination's message itself, so `hog_function_ids` is empty until someone customizes the message. A PagerDuty destination opens an incident when the alert starts firing and resolves it when the firing ends, cooldown included. Terraform providers older than 1.0.32 get a 400 with code `terraform_provider_upgrade_required` and nothing is created.
  */
 export const LogsAlertsDestinationsCreateParams = () => zod.object({
     id: zod.string().describe('A UUID string identifying this logs alert configuration.'),

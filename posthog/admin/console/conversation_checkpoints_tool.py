@@ -93,7 +93,7 @@ def preview_compaction(request: HttpRequest, form: forms.Form) -> Page:
                 )
             ),
             Table(
-                columns=("Conversation", "Team ID", "Status", "Checkpoints", "What happens"),
+                columns=("Conversation", "Project ID", "Status", "Checkpoints", "What happens"),
                 rows=tuple(_preview_row(conversation) for conversation in conversations),
             ),
         )

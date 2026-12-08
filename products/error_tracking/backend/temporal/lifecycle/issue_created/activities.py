@@ -1,6 +1,7 @@
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import UTC
 from typing import TYPE_CHECKING
 
@@ -26,6 +27,7 @@ from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 from posthog.temporal.common.worker import DEFAULT_MAX_CONCURRENT_TASKS
 
+from products.error_tracking.backend.logic.issue_tags.taggers.base import ModelCallBusyError, ModelCallSlot
 from products.error_tracking.backend.logic.severity_inference import (
     apply_inferred_severity,
     build_exception_state,
@@ -82,12 +84,16 @@ ERROR_TRACKING_SEVERITY_INFERENCE_OUTCOMES = Counter(
     "Issue-created severity inference attempts by outcome and by the severity stored afterwards",
     labelnames=("outcome", "severity"),
 )
-# A tag run holds an activity slot for its whole model call, and this worker also delivers alerts.
-# Tags get an eighth of the slots, beside the quarter that summaries get.
+# This worker also delivers alerts, so tags get an eighth of the activity slots, beside the quarter that summaries get.
 ISSUE_TAG_WORKER_SLOTS = threading.BoundedSemaphore(
     max(1, (settings.MAX_CONCURRENT_ACTIVITIES or DEFAULT_MAX_CONCURRENT_TASKS) // 8)
 )
-# Rule runs on merge targets block on event reads, so they get their own eighth. A slow Jev run then cannot hold them.
+# A Jev call can wait seconds on the model. It gives back its tag slot and takes one of these instead, so slow answers
+# for one team's questions cannot cost another team's new issues their rule tags.
+JEV_CALL_WORKER_SLOTS = threading.BoundedSemaphore(
+    max(1, (settings.MAX_CONCURRENT_ACTIVITIES or DEFAULT_MAX_CONCURRENT_TASKS) // 16)
+)
+# Rule runs on merge targets block on event reads, so they get their own eighth.
 MERGE_TARGET_TAG_WORKER_SLOTS = threading.BoundedSemaphore(
     max(1, (settings.MAX_CONCURRENT_ACTIVITIES or DEFAULT_MAX_CONCURRENT_TASKS) // 8)
 )
@@ -315,6 +321,14 @@ def _tagger_outcome(inputs: IssueCreatedWorkflowInputs, run: "TaggerRun") -> Iss
     match run.error:
         case None:
             return IssueTaggerOutcome.ANSWERED
+        case ModelCallBusyError():
+            logger.warning(
+                "error_tracking_issue_tagger_model_busy",
+                team_id=inputs.team_id,
+                issue_id=inputs.issue_id,
+                tagger=run.source,
+            )
+            return IssueTaggerOutcome.MODEL_BUSY
         case DecisionsDisabledError() | GatewayNotConfiguredError():
             return IssueTaggerOutcome.DECISIONS_UNAVAILABLE
         case DecisionGatewayUnreachableError():
@@ -344,7 +358,9 @@ def tag_issue_created_activity(inputs: IssueCreatedWorkflowInputs) -> None:
         inputs,
         ISSUE_TAG_WORKER_SLOTS,
         ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES,
-        lambda load_event_properties: run_issue_taggers(inputs.team_id, inputs.issue_id, load_event_properties),
+        lambda load_event_properties, model_call_slot: run_issue_taggers(
+            inputs.team_id, inputs.issue_id, load_event_properties, model_call_slot=model_call_slot
+        ),
     )
 
 
@@ -359,27 +375,59 @@ def tag_issue_created_merge_target_activity(inputs: IssueCreatedWorkflowInputs) 
         inputs,
         MERGE_TARGET_TAG_WORKER_SLOTS,
         ERROR_TRACKING_MERGE_TARGET_TAGGER_OUTCOMES,
-        lambda load_event_properties: run_rule_tagger_on_merge_target(
+        lambda load_event_properties, _model_call_slot: run_rule_tagger_on_merge_target(
             inputs.team_id, inputs.fingerprint, load_event_properties
         ),
     )
+
+
+class _HeldSlot:
+    """A slot taken without waiting. Its holder can give it back early, and a second release does nothing."""
+
+    def __init__(self, slots: threading.BoundedSemaphore) -> None:
+        self._slots = slots
+        self.held = slots.acquire(blocking=False)
+
+    def release(self) -> None:
+        if self.held:
+            self.held = False
+            self._slots.release()
+
+
+@contextmanager
+def _jev_call_slot(tag_slot: _HeldSlot, run_end: ExitStack) -> Iterator[None]:
+    """Trade the tag slot for a Jev slot for the rest of the run, not only for the model call.
+
+    The writes of the Jev answers can wait on row locks, so they stay under the Jev bound until the run ends.
+    """
+    tag_slot.release()
+    if not JEV_CALL_WORKER_SLOTS.acquire(blocking=False):
+        raise ModelCallBusyError
+    run_end.callback(JEV_CALL_WORKER_SLOTS.release)
+    yield
 
 
 def _tag_issue_created(
     inputs: IssueCreatedWorkflowInputs,
     slots: threading.BoundedSemaphore,
     outcomes: Counter,
-    run_taggers: Callable[[Callable[[Team], dict[str, object]]], "tuple[TaggerRun, ...] | IssueTaggingSkipReason"],
+    run_taggers: Callable[
+        [Callable[[Team], dict[str, object]], ModelCallSlot], "tuple[TaggerRun, ...] | IssueTaggingSkipReason"
+    ],
 ) -> None:
+    tag_slot = _HeldSlot(slots)
     # Skip instead of wait, because a waiting activity still holds its slot. The issue then gets no tags.
-    if not slots.acquire(blocking=False):
+    if not tag_slot.held:
         logger.warning("error_tracking_issue_tags_worker_busy", team_id=inputs.team_id, issue_id=inputs.issue_id)
         outcomes.labels(tagger="none", outcome=IssueTaggerOutcome.WORKER_BUSY).inc()
         return
-    try:
-        _run_taggers(inputs, outcomes, run_taggers)
-    finally:
-        slots.release()
+    with ExitStack() as run_end:
+        run_end.callback(tag_slot.release)
+        _run_taggers(
+            inputs,
+            outcomes,
+            lambda load_event_properties: run_taggers(load_event_properties, lambda: _jev_call_slot(tag_slot, run_end)),
+        )
 
 
 def _run_taggers(

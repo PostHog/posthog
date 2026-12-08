@@ -131,6 +131,7 @@ def team_interval(
     *,
     draws: int = BOOTSTRAP_DRAWS,
     seed: int = BOOTSTRAP_SEED,
+    percentiles: tuple[float, float] = INTERVAL_PERCENTILES,
 ) -> dict[str, Any]:
     """A percentile interval for the macro within-group delta, resampling teams with replacement.
 
@@ -158,5 +159,5 @@ def team_interval(
         return {"low": None, "high": None, "teams": teams, "draws": 0}
     weights = np.random.default_rng(seed).multinomial(teams, np.full(teams, 1 / teams), size=draws)
     macro = (weights @ per_team["sum"].to_numpy()) / (weights @ per_team["size"].to_numpy())
-    low, high = np.percentile(macro, INTERVAL_PERCENTILES)
+    low, high = np.percentile(macro, percentiles)
     return {"low": float(low), "high": float(high), "teams": teams, "draws": draws}

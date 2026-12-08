@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier, Event
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 import time_machine
@@ -18,7 +18,9 @@ from posthog.test.waiting import wait_until
 
 from products.error_tracking.backend.hogql_queries.issue_state_overlay import latest_issue_state_watermark
 from products.error_tracking.backend.logic import team_flags
-from products.error_tracking.backend.logic.issue_tags import registry, writer
+from products.error_tracking.backend.logic.issue_tags import writer
+from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG
+from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition
 from products.error_tracking.backend.logic.issue_tags.taggers.base import TagAnswer
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
@@ -28,6 +30,18 @@ from products.error_tracking.backend.models import (
     ErrorTrackingIssueTag,
     ErrorTrackingSpikeEvent,
     ErrorTrackingSymbolSet,
+)
+
+OLDER_RELEASE = datetime(2025, 1, 1, tzinfo=UTC)
+NEWER_RELEASE = datetime(2025, 2, 1, tzinfo=UTC)
+
+CAUSE_IN_TRACE = IssueTagDefinition(
+    key="cause_in_trace",
+    label="Cause in trace",
+    description="",
+    question_version=1,
+    enabled_flag=ISSUE_TAGS_FLAG,
+    taggers=(),
 )
 
 
@@ -118,13 +132,75 @@ class TestErrorTracking(ErrorTrackingIssueTestMixin, BaseTest):
         target = self.create_issue(["fingerprint_two"])
         ErrorTrackingIssue.objects.filter(id=source.id).update(status=source_status)
         target.status = target_status
-        target.save(update_fields=["status"])
+        target.resolved_at = datetime(2025, 1, 1, tzinfo=UTC)
+        target.save(update_fields=["status", "resolved_at"])
+        reopened = expected_status != target_status
 
         target.merge(issue_ids=[source.id])
 
-        assert target.status == expected_status
+        assert (target.status, target.resolved_at is None) == (expected_status, reopened)
         target.refresh_from_db()
-        assert target.status == expected_status
+        assert (target.status, target.resolved_at is None) == (expected_status, reopened)
+
+    @parameterized.expand(
+        [
+            ("source_from_an_older_release", "new_release", NEWER_RELEASE, "active", OLDER_RELEASE, "resolved"),
+            ("source_from_the_same_release", "new_release", NEWER_RELEASE, "active", NEWER_RELEASE, "resolved"),
+            ("source_from_a_newer_release", "new_release", OLDER_RELEASE, "active", NEWER_RELEASE, "active"),
+            ("source_without_release_history", "new_release", NEWER_RELEASE, "active", None, "active"),
+            ("target_without_release_history", "new_release", None, "active", OLDER_RELEASE, "active"),
+            ("resolved_until_next_occurrence", "next_occurrence", NEWER_RELEASE, "active", OLDER_RELEASE, "active"),
+            ("resolved_before_modes_were_recorded", None, NEWER_RELEASE, "active", OLDER_RELEASE, "active"),
+            (
+                "resolved_source_from_a_newer_release",
+                "new_release",
+                OLDER_RELEASE,
+                "resolved",
+                NEWER_RELEASE,
+                "resolved",
+            ),
+        ]
+    )
+    def test_merge_into_a_resolved_issue_follows_its_resolve_mode(
+        self,
+        _name: str,
+        resolved_until: str | None,
+        target_release: datetime | None,
+        source_status: str,
+        source_release: datetime | None,
+        expected_status: str,
+    ) -> None:
+        source = self.create_issue(["fingerprint_one"])
+        target = self.create_issue(["fingerprint_two"])
+        ErrorTrackingIssue.objects.filter(id=source.id).update(
+            status=source_status,
+            latest_release_id=uuid4() if source_release else None,
+            latest_release_created_at=source_release,
+        )
+        ErrorTrackingIssue.objects.filter(id=target.id).update(
+            status="resolved",
+            resolved_at=datetime(2025, 3, 1, tzinfo=UTC),
+            resolved_until=resolved_until,
+            latest_release_id=uuid4() if target_release else None,
+            latest_release_created_at=target_release,
+        )
+        target.refresh_from_db()
+
+        target.merge(issue_ids=[source.id])
+
+        target.refresh_from_db()
+        reopened = expected_status == "active"
+        assert (target.status, target.resolved_at is None, target.resolved_until is None) == (
+            expected_status,
+            reopened,
+            reopened or resolved_until is None,
+        )
+        expected_release = (
+            max((release for release in (target_release, source_release) if release is not None), default=None)
+            if reopened
+            else target_release
+        )
+        assert target.latest_release_created_at == expected_release
 
     def test_merging_multiple_issues_at_once(self):
         issue_one = self.create_issue(["fingerprint_one"])
@@ -535,9 +611,8 @@ class TestErrorTrackingTagWriteDuringMerge(ErrorTrackingIssueTestMixin, NonAtomi
                 writer_pids.append(cursor.fetchone()[0])
             assert merge_locked.wait(timeout=5)
             answer = TagAnswer(value=False, probability=None, model=None, question_version=1, set_by=self.user)
-            cause_in_trace = next(tag for tag in registry.ISSUE_TAG_DEFINITIONS if tag.key == "cause_in_trace")
             return writer.set_issue_tag(
-                self.team.id, issue_id, cause_in_trace, answer, ErrorTrackingIssueTag.Source.MANUAL
+                self.team.id, issue_id, CAUSE_IN_TRACE, answer, ErrorTrackingIssueTag.Source.MANUAL
             )
         finally:
             close_old_connections()
@@ -549,7 +624,7 @@ class TestErrorTrackingTagWriteDuringMerge(ErrorTrackingIssueTestMixin, NonAtomi
         ErrorTrackingIssueTag.objects.for_team(self.team.id).create(
             team=self.team,
             issue=source_issue,
-            key="cause_in_trace",
+            key=CAUSE_IN_TRACE.key,
             value=True,
             source=ErrorTrackingIssueTag.Source.JEV,
             question_version=1,
@@ -583,6 +658,6 @@ class TestErrorTrackingTagWriteDuringMerge(ErrorTrackingIssueTestMixin, NonAtomi
         # The person's removal waits for the merge, so it replaces the label the merge carried.
         assert list(
             ErrorTrackingIssueTag.objects.for_team(self.team.id)
-            .filter(issue=target_issue, key="cause_in_trace")
+            .filter(issue=target_issue, key=CAUSE_IN_TRACE.key)
             .values_list("source", "value")
         ) == [(ErrorTrackingIssueTag.Source.MANUAL, False)]

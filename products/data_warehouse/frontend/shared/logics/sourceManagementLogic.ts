@@ -361,6 +361,7 @@ export const sourceManagementLogic = kea<sourceManagementLogicType>([
             {
                 updateSchema: async (schema: ExternalDataSourceSchema) => {
                     // Optimistic UI updates before sending updates to the backend
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     const clonedSources = JSON.parse(
                         JSON.stringify(values.dataWarehouseSources?.results ?? [])
                     ) as ExternalDataSource[]
@@ -624,6 +625,7 @@ export const sourceManagementLogic = kea<sourceManagementLogicType>([
         },
         reloadSource: async ({ source }) => {
             // Optimistic UI updates before sending updates to the backend
+            // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
             const clonedSources = JSON.parse(
                 JSON.stringify(values.dataWarehouseSources?.results ?? [])
             ) as ExternalDataSource[]

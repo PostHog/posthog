@@ -9,6 +9,8 @@ from products.warehouse_sources.sources.coingecko._config import CoinGeckoSource
 from products.warehouse_sources.sources.coingecko.coingecko import (
     DEMO_BASE_URL,
     NO_COINS_ERROR,
+    NO_EXCHANGES_ERROR,
+    NO_SUPPLY_BREAKDOWN_ERROR,
     PLAN_DEMO,
     PLAN_PRO,
     PRO_BASE_URL,
@@ -18,7 +20,9 @@ from products.warehouse_sources.sources.coingecko.coingecko import (
 from products.warehouse_sources.sources.coingecko.settings import (
     CHART_WINDOW_DAYS,
     DEFAULT_HISTORY_DAYS,
+    EXCHANGE_VOLUME_CHART_WINDOW_DAYS,
     MAX_COINS,
+    MAX_EXCHANGES,
     TICKERS_PAGE_SIZE,
 )
 from products.warehouse_sources.sources.coingecko.source import CoinGeckoSource
@@ -30,13 +34,22 @@ def _driver(
     api_key: str = "key",
     coin_ids: str | None = None,
     start_date: str | None = None,
+    exchange_ids: str | None = None,
 ) -> SourceDriver:
     return SourceDriver(
         CoinGeckoSource(),
         CoinGeckoSourceConfig(
-            plan=cast(Literal["demo", "pro"], plan), api_key=api_key, coin_ids=coin_ids, start_date=start_date
+            plan=cast(Literal["demo", "pro"], plan),
+            api_key=api_key,
+            coin_ids=coin_ids,
+            exchange_ids=exchange_ids,
+            start_date=start_date,
         ),
     )
+
+
+def _midnight_epoch(day: date) -> int:
+    return int(datetime.combine(day, time.min, tzinfo=UTC).timestamp())
 
 
 def _today() -> date:
@@ -153,6 +166,7 @@ class TestSourceResponse:
             ("rwas_markets", ["id"]),
             ("rwas_list", ["id"]),
             ("rwas_issuers_list", ["id"]),
+            ("supported_vs_currencies", ["id"]),
         ]
     )
     def test_primary_keys_per_endpoint(self, endpoint: str, expected_keys: list[str]) -> None:
@@ -199,22 +213,144 @@ class TestCoinTickers:
             CoinGeckoResumeConfig(coin_index=2),
         ]
 
-    @parameterized.expand([("blank", ""), ("unset", None), ("separators only", " , ")])
-    def test_no_coins_fails_with_the_curated_error(self, _name: str, coin_ids: str | None) -> None:
-        result = _driver(coin_ids=coin_ids).run("coins_tickers", [])
+    @parameterized.expand(
+        [
+            (f"{endpoint}, {name}", endpoint, value, error)
+            for endpoint, error in [
+                ("coins_tickers", NO_COINS_ERROR),
+                ("exchanges_tickers", NO_EXCHANGES_ERROR),
+                ("exchanges_volume_chart", NO_EXCHANGES_ERROR),
+            ]
+            for name, value in [("blank", ""), ("unset", None), ("separators only", " , ")]
+        ]
+    )
+    def test_no_ids_fails_with_the_curated_error(
+        self, _name: str, endpoint: str, ids: str | None, expected_error: str
+    ) -> None:
+        # The coin list must not stand in for the exchange list, or the other way round.
+        result = _driver(plan=PLAN_PRO, coin_ids=ids, exchange_ids=ids).run(endpoint, [])
 
         assert isinstance(result.raised, ValueError)
-        assert NO_COINS_ERROR in str(result.raised)
+        assert expected_error in str(result.raised)
 
-    def test_coin_list_is_capped(self) -> None:
-        # A stored configuration can carry more coins than the cap, and each one costs a request.
-        coin_ids = ",".join(f"coin-{i}" for i in range(MAX_COINS + 5))
-        result = _driver(coin_ids=coin_ids).run(
-            "coins_tickers", [ScriptedResponse(json={"name": "c", "tickers": []}) for _ in range(MAX_COINS + 5)]
+    @parameterized.expand(
+        [("coins_tickers", "coin_ids", MAX_COINS), ("exchanges_tickers", "exchange_ids", MAX_EXCHANGES)]
+    )
+    def test_id_list_is_capped(self, endpoint: str, setting: str, cap: int) -> None:
+        # A stored configuration can carry more IDs than the cap, and each one costs a request.
+        ids = ",".join(f"item-{i}" for i in range(cap + 5))
+        result = _driver(**{setting: ids}).run(
+            endpoint, [ScriptedResponse(json={"name": "c", "tickers": []}) for _ in range(cap + 5)]
         )
 
         assert result.raised is None
-        assert len(result.requests) == MAX_COINS
+        assert len(result.requests) == cap
+
+
+class TestExchangeTickers:
+    def test_pins_the_exchange_and_walks_each_exchange_in_stable_order(self) -> None:
+        full_page = [
+            {"base": f"B{i}", "target": "USDT", "coin_id": f"coin-{i}", "market": {"identifier": "binance"}}
+            for i in range(TICKERS_PAGE_SIZE)
+        ]
+        result = _driver(exchange_ids="binance, Kraken").run(
+            "exchanges_tickers",
+            [
+                ScriptedResponse(json={"name": "Binance", "tickers": full_page}),
+                ScriptedResponse(json={"name": "Binance", "tickers": []}),
+                ScriptedResponse(
+                    json={"name": "Kraken", "tickers": [{"base": "XBT", "target": "EUR", "coin_id": "bitcoin"}]}
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/api/v3/exchanges/binance/tickers",
+            "/api/v3/exchanges/binance/tickers",
+            "/api/v3/exchanges/kraken/tickers",
+        ]
+        # The default volume order moves while a sync pages through it, which skips or repeats pairs.
+        assert result.params("order") == ["base_target"] * 3
+        assert result.params("page") == ["1", "2", "1"]
+        # The exchange id is a key column, so it must not depend on the ticker's nested market object.
+        assert result.rows[-1] == {"base": "XBT", "target": "EUR", "coin_id": "bitcoin", "exchange_id": "kraken"}
+        assert {row["exchange_id"] for row in result.rows[:-1]} == {"binance"}
+        assert result.saved_states[-1] == CoinGeckoResumeConfig(coin_index=2)
+
+    def test_resumes_at_the_saved_exchange_and_page(self) -> None:
+        result = _driver(exchange_ids="binance,kraken").run(
+            "exchanges_tickers",
+            [ScriptedResponse(json={"name": "Kraken", "tickers": []})],
+            resume_state=CoinGeckoResumeConfig(page=4, coin_index=1),
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v3/exchanges/kraken/tickers"]
+        assert result.params("page") == ["4"]
+
+
+class TestExchangeVolumeChart:
+    def test_requests_epoch_windows_the_api_accepts(self) -> None:
+        start = _today() - timedelta(days=EXCHANGE_VOLUME_CHART_WINDOW_DAYS + 5)
+        result = _driver(plan=PLAN_PRO, exchange_ids="binance,kraken", start_date=start.isoformat()).run(
+            "exchanges_volume_chart", [ScriptedResponse(json=[]) for _ in range(4)]
+        )
+
+        assert result.raised is None
+        assert result.paths[:2] == [
+            "/api/v3/exchanges/binance/volume_chart/range",
+            "/api/v3/exchanges/kraken/volume_chart/range",
+        ]
+        starts = [int(str(value)) for value in result.params("from")]
+        ends = [int(str(value)) for value in result.params("to")]
+        # The endpoint takes UNIX seconds and refuses a range longer than 31 days.
+        assert starts[0] == _midnight_epoch(start)
+        assert all(end - begin < EXCHANGE_VOLUME_CHART_WINDOW_DAYS * 86400 for begin, end in zip(starts, ends))
+        # The next window starts the second after the previous one ends, so no day is skipped.
+        assert starts[2] == ends[0] + 1
+
+    def test_incremental_re_reads_the_days_coingecko_revises(self) -> None:
+        last_synced_day = _today() - timedelta(days=5)
+        result = _driver(
+            plan=PLAN_PRO, exchange_ids="binance", start_date=(last_synced_day - timedelta(days=400)).isoformat()
+        ).run(
+            "exchanges_volume_chart",
+            [ScriptedResponse(json=[])],
+            incremental_field="timestamp",
+            db_incremental_field_last_value=datetime.combine(last_synced_day, time(9, 30), tzinfo=UTC),
+        )
+
+        # CoinGecko revises a day's volume for up to 2 days, so those days are read again.
+        assert result.raised is None
+        assert result.params("from") == [str(_midnight_epoch(last_synced_day - timedelta(days=2)))]
+
+    def test_shapes_points_into_rows_with_one_volume_type(self) -> None:
+        start = _today() - timedelta(days=5)
+        result = _driver(plan=PLAN_PRO, exchange_ids="binance", start_date=start.isoformat()).run(
+            "exchanges_volume_chart",
+            [
+                ScriptedResponse(
+                    json=[
+                        [1764547200000, "100719.0303690094832477"],
+                        [1764633600000, 132387.5],
+                        [1764720000000, "not-a-number"],
+                        ["not-a-timestamp", "1.0"],
+                        [1764806400000],
+                    ]
+                )
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [
+            {
+                "exchange_id": "binance",
+                "timestamp": datetime.fromtimestamp(1764547200, tz=UTC),
+                "volume_btc": 100719.0303690094832477,
+            },
+            {"exchange_id": "binance", "timestamp": datetime.fromtimestamp(1764633600, tz=UTC), "volume_btc": 132387.5},
+        ]
 
 
 class TestMarketChart:
@@ -330,6 +466,93 @@ class TestChartWindows:
         assert result.paths == ["/api/v3/coins/bitcoin/ohlc/range", "/api/v3/coins/ethereum/ohlc/range"]
 
 
+class TestSupplyBreakdown:
+    def test_lifts_the_supply_totals_and_skips_a_coin_without_a_breakdown(self) -> None:
+        wallets = [
+            {
+                "address": "0xabc",
+                "label": "Treasury",
+                "balance": 100.0,
+                "percentage_of_total_supply": 10.0,
+                "anomaly": False,
+                "last_updated": "2026-06-14T12:10:34.565Z",
+            }
+        ]
+        result = _driver(plan=PLAN_PRO, coin_ids="bitcoin,uniswap").run(
+            "coins_supply_breakdown",
+            [
+                ScriptedResponse(status=404, json={"error": "coin not found"}),
+                ScriptedResponse(
+                    json={
+                        "id": "uniswap",
+                        "symbol": "uni",
+                        "name": "Uniswap",
+                        "supply_data": {
+                            "total_supply": 1000.0,
+                            "circulating_supply": 900.0,
+                            "outstanding_supply": 0,
+                            "non_circulating_supply": 100.0,
+                            "last_updated": "2026-06-15T04:23:07.552Z",
+                        },
+                        "non_circulating_wallets": wallets,
+                    }
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v3/coins/bitcoin/supply_breakdown", "/api/v3/coins/uniswap/supply_breakdown"]
+        assert result.rows == [
+            {
+                "coin_id": "uniswap",
+                "id": "uniswap",
+                "symbol": "uni",
+                "name": "Uniswap",
+                "total_supply": 1000.0,
+                "circulating_supply": 900.0,
+                "outstanding_supply": 0,
+                "non_circulating_supply": 100.0,
+                "last_updated": "2026-06-15T04:23:07.552Z",
+                "non_circulating_wallets": wallets,
+            }
+        ]
+        assert result.saved_states == [CoinGeckoResumeConfig(coin_index=1), CoinGeckoResumeConfig(coin_index=2)]
+
+    def test_resumes_at_the_saved_coin(self) -> None:
+        result = _driver(plan=PLAN_PRO, coin_ids="bitcoin,ethereum").run(
+            "coins_supply_breakdown",
+            [ScriptedResponse(json={"id": "ethereum", "supply_data": {}, "non_circulating_wallets": []})],
+            resume_state=CoinGeckoResumeConfig(coin_index=1),
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/v3/coins/ethereum/supply_breakdown"]
+        assert [row["coin_id"] for row in result.rows] == ["ethereum"]
+
+    @parameterized.expand(
+        [
+            ("fresh run", None, True),
+            # Rows for the earlier coins already landed in an earlier attempt of the same run.
+            ("resumed run", CoinGeckoResumeConfig(coin_index=1), False),
+        ]
+    )
+    def test_no_breakdown_for_any_coin_fails_a_fresh_run(
+        self, _name: str, resume_state: CoinGeckoResumeConfig | None, should_fail: bool
+    ) -> None:
+        result = _driver(plan=PLAN_PRO, coin_ids="bitcoin,ethereum").run(
+            "coins_supply_breakdown",
+            [ScriptedResponse(status=404, json={"error": "coin not found"}) for _ in range(2)],
+            resume_state=resume_state,
+        )
+
+        assert result.rows == []
+        if should_fail:
+            assert isinstance(result.raised, ValueError)
+            assert NO_SUPPLY_BREAKDOWN_ERROR in str(result.raised)
+        else:
+            assert result.raised is None
+
+
 class TestExchangeRates:
     def test_flattens_the_rates_object_into_a_row_per_currency(self) -> None:
         # The body is keyed by currency code rather than being a row list, so without the flattening
@@ -354,6 +577,15 @@ class TestExchangeRates:
             {"id": "usd", "name": "US Dollar", "unit": "$", "value": 80443.4, "type": "fiat"},
         ]
         assert len(result.requests) == 1
+
+
+class TestSupportedVsCurrencies:
+    def test_maps_each_code_onto_a_row(self) -> None:
+        result = _driver().run("supported_vs_currencies", [ScriptedResponse(json=["btc", "usd", "eur"])])
+
+        assert result.raised is None
+        assert result.rows == [{"id": "btc"}, {"id": "usd"}, {"id": "eur"}]
+        assert result.paths == ["/api/v3/simple/supported_vs_currencies"]
 
 
 class TestGlobalMarketCapChart:
@@ -422,6 +654,28 @@ class TestReshapedEndpointsFailLoud:
                 "global market cap chart object",
             ),
             (
+                "supported currencies, object body",
+                "supported_vs_currencies",
+                {"usd": "US Dollar"},
+                "list response body",
+            ),
+            ("supported currencies, non-string code", "supported_vs_currencies", [{"id": "usd"}], "currency codes"),
+            ("exchange volume chart, object point", "exchanges_volume_chart", [{"volume": 1}], "volume chart array"),
+            ("supply breakdown, array body", "coins_supply_breakdown", [1, 2], "coins_supply_breakdown object"),
+            ("supply breakdown, empty body", "coins_supply_breakdown", [], "coins_supply_breakdown object"),
+            (
+                "supply breakdown, no supply_data",
+                "coins_supply_breakdown",
+                {"error": "unavailable"},
+                "supply_data and non_circulating_wallets",
+            ),
+            (
+                "supply breakdown, wallets not a list",
+                "coins_supply_breakdown",
+                {"supply_data": {}, "non_circulating_wallets": {}},
+                "supply_data and non_circulating_wallets",
+            ),
+            (
                 "fear and greed, wrong inner type",
                 "global_fear_and_greed_chart",
                 {"fear_and_greed": {"unexpected": "object"}},
@@ -432,7 +686,12 @@ class TestReshapedEndpointsFailLoud:
     def test_unexpected_shape_fails_loud(self, _name: str, endpoint: str, body: Any, expected_message: str) -> None:
         # These bodies are reshaped rather than yielded as rows, so a changed shape must fail rather
         # than silently syncing zero rows or one garbage row.
-        result = _driver(plan=PLAN_PRO).run(endpoint, [ScriptedResponse(json=body)])
+        result = _driver(
+            plan=PLAN_PRO,
+            coin_ids="bitcoin",
+            exchange_ids="binance",
+            start_date=(_today() - timedelta(days=5)).isoformat(),
+        ).run(endpoint, [ScriptedResponse(json=body)])
 
         assert isinstance(result.raised, ValueError)
         assert expected_message in str(result.raised)

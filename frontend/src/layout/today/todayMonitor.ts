@@ -16,6 +16,7 @@ function monitorAiProductSpecs(): TodayPaneProductSpec[] {
     return [
         { href: urls.aiObservabilityDashboard(), section: '/ai-observability' },
         { href: urls.aiObservabilityEvaluations(), section: '/ai-evals' },
+        { href: urls.mcpAnalytics() },
         { href: urls.aiObservabilityPrompts(), section: '/prompt-management' },
         { href: urls.aiObservabilityClusters() },
         { href: urls.aiObservabilityPlayground() },

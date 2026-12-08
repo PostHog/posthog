@@ -224,7 +224,7 @@ describe('EmailDomainScene', () => {
         seedSender()
         await open(`${urls.workflowsEmailDomain(SENDER_ID)}?domain_connect=email`)
         expectStep('Checking your settings…')
-        expectProgress('0 of 8 found')
+        expectProgress('0 of 7 found')
         expect(backend.senderConfig(SENDER_ID)?.verified).toBe(false)
 
         backend.publishRecords(DOMAIN)
@@ -346,7 +346,8 @@ describe('EmailDomainScene', () => {
 
         expect(screen.getByText('Your sender')).toBeInTheDocument()
         expect(screen.getByText(`Send email from ${DOMAIN}`)).toBeInTheDocument()
-        expect(screen.queryByText(/first/i)).toBeNull()
+        expect(screen.queryByText('Your first sender')).toBeNull()
+        expect(screen.queryByText(/Send your first email/)).toBeNull()
     })
 
     it('keeps the edited sender name on screen when the save fails, and saves it on the next try', async () => {

@@ -1,3 +1,4 @@
+import sys
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, Optional, cast
@@ -19,6 +20,7 @@ from posthog.hogql.constants import MAX_SELECT_TRACES_LIMIT_EXPORT, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.parser import parse_select
+from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.query_tagging import Product, tag_queries, tags_context
 from posthog.hogql_queries.ai.ai_column_rewriter import rewrite_expr_for_events_table, rewrite_query_for_events_table
@@ -30,7 +32,7 @@ from posthog.hogql_queries.ai.sentiment_evaluations import (
     get_sentiment_for_generation,
     load_generation_sentiment_evaluations_for_traces,
 )
-from posthog.hogql_queries.ai.utils import merge_heavy_properties, with_global_in_subqueries
+from posthog.hogql_queries.ai.utils import group_events_by_trace, merge_heavy_properties, with_global_in_subqueries
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
@@ -120,6 +122,7 @@ class SessionQueryRunner(AnalyticsQueryRunner[SessionQueryResponse]):
                 ),
             )
 
+        results = self.paginator.results
         if not query_result.results and not self.for_evaluation:
             fallback_filters = self._get_events_fallback_filters()
             if fallback_filters is None:
@@ -133,7 +136,7 @@ class SessionQueryRunner(AnalyticsQueryRunner[SessionQueryResponse]):
                 tag_queries(ai_query_source="shared_table_fallback")
                 events_schema = use_new_events_schema(self.team.pk, self.modifiers)
                 query_result = self.paginator.execute_hogql_query(
-                    query=rewrite_query_for_events_table(query),
+                    query=rewrite_query_for_events_table(self._build_totals_query()),
                     placeholders={
                         "session_filter_conditions": rewrite_expr_for_events_table(fallback_session_filter),
                         "trace_filter_conditions": rewrite_expr_for_events_table(fallback_trace_filter),
@@ -152,9 +155,22 @@ class SessionQueryRunner(AnalyticsQueryRunner[SessionQueryResponse]):
                         restricted_properties=set() if self._bypass_property_access_control else None,
                     ),
                 )
+                results = self._with_events(
+                    query_result.columns or [],
+                    self.paginator.results,
+                    fallback_trace_filter,
+                    HogQLContext(
+                        team_id=self.team.pk,
+                        user=self.user,
+                        use_new_events_schema=events_schema,
+                        database=database,
+                        restricted_properties=set() if self._bypass_property_access_control else None,
+                        # The rows query sets its own limit, and the limit context would cut the events of a page.
+                        limit_top_select=False,
+                    ),
+                )
 
         columns: list[str] = query_result.columns or []
-        results = self.paginator.results
         sentiment_lookup = EMPTY_SENTIMENT_EVALUATION_LOOKUP
         if self.query.includeSentiment and results and columns:
             sentiment_lookup = load_generation_sentiment_evaluations_for_traces(
@@ -298,6 +314,58 @@ class SessionQueryRunner(AnalyticsQueryRunner[SessionQueryResponse]):
             """,
         )
         return cast(ast.SelectQuery, with_global_in_subqueries(query))
+
+    def _build_totals_query(self) -> ast.SelectQuery:
+        query = self._build_query()
+        events = next(item for item in query.select if isinstance(item, ast.Alias) and item.alias == "events")
+        events.expr = ast.Array(exprs=[])
+        return query
+
+    def _build_events_query(self) -> ast.SelectQuery:
+        query = cast(
+            ast.SelectQuery,
+            parse_select(
+                """
+                SELECT trace_id, uuid, event, timestamp, properties,
+                       input, output, output_choices, input_state, output_state, tools
+                FROM posthog.ai_events AS ai_events
+                WHERE event IN ('$ai_span', '$ai_generation', '$ai_embedding', '$ai_metric', '$ai_feedback')
+                  AND {trace_filter_conditions}
+                  AND trace_id IN {trace_ids}
+                ORDER BY timestamp, uuid
+                """
+            ),
+        )
+        query.limit = ast.Constant(value=sys.maxsize)
+        return query
+
+    def _with_events(self, columns: list[str], rows: list, trace_filter: ast.Expr, context: HogQLContext) -> list:
+        """Fill the events column of a page that the events fallback read.
+
+        The JSON events table rejects an aggregate over the whole properties column, so the totals
+        query leaves the events column empty and the events come from a read of plain rows.
+        """
+        if not rows:
+            return []
+        id_index = columns.index("id")
+        events_index = columns.index("events")
+        events_result = execute_hogql_query(
+            query_type="SessionQueryEventsFallbackEvents",
+            query=rewrite_query_for_events_table(self._build_events_query()),
+            placeholders={
+                "trace_filter_conditions": rewrite_expr_for_events_table(trace_filter),
+                "trace_ids": ast.Tuple(exprs=[ast.Constant(value=row[id_index]) for row in rows]),
+            },
+            team=self.team,
+            user=self.user,
+            timings=self.timings,
+            modifiers=self.modifiers,
+            limit_context=self.limit_context,
+            workload=self.workload,
+            context=context,
+        )
+        events_by_trace = group_events_by_trace(events_result.results)
+        return [[*row[:events_index], events_by_trace.get(row[id_index], []), *row[events_index + 1 :]] for row in rows]
 
     def get_cache_payload(self) -> dict[str, Any]:
         payload = {**super().get_cache_payload(), "schema_version": 2}

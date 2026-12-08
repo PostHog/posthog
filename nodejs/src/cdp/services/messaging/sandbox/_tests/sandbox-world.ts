@@ -13,10 +13,11 @@ import { UUIDT } from '~/common/utils/utils'
 import { createOrganizationMembership, createTestTeamFixture, createUser } from '~/tests/helpers/sql'
 import { RedisPool, Team } from '~/types'
 
+import { SesBucket } from '../../../job-queue/job-queue-rate-limited-postgres-v2'
 import { RecipientsManagerService } from '../../../managers/recipients-manager.service'
 import { RateLimiterService } from '../../../rate-limiter/rate-limiter.service'
 import { EmailSuppressionService, emailSuppressionConfigFromEnv } from '../../email-suppression.service'
-import { createSandboxSesSender } from '../../ses-transport'
+import { SesTransport } from '../../ses-transport'
 import { readSandboxAuthorization } from '../sandbox-authorization'
 import { SandboxCaps, claimSandboxCaps } from '../sandbox-caps'
 import {
@@ -26,7 +27,6 @@ import {
     sandboxTeamWorkflowsConfig,
 } from '../sandbox-email.service'
 import { checkSandboxRecipient, sandboxRecipientReads } from '../sandbox-recipient-checks'
-import { SandboxSesBucket } from '../sandbox-ses-bucket'
 import { SandboxSesClient } from '../sandbox-ses-client'
 import { FakeSesEndpoint } from './fake-ses-endpoint'
 
@@ -100,6 +100,7 @@ export type SandboxWorld = {
     valkey: RedisV2
     ses: FakeSesEndpoint
     sesClient: SandboxSesClient
+    sesNeverReachedOnce: () => void
     team: Team
     organizationId: string
     organizationName: string
@@ -115,8 +116,8 @@ export type SandboxWorld = {
     lockTable: (table: string) => Promise<() => Promise<void>>
     unreachableLimiter: () => RateLimiterService
     limiter: (name: string) => RateLimiterService
-    sesBucket: (capacity: number) => SandboxSesBucket
-    takeSlotsLeft: (bucket: SandboxSesBucket) => Promise<number>
+    sesBucket: (capacity: number) => SesBucket
+    takeSlotsLeft: (bucket: SesBucket) => Promise<number>
     allowanceLeft: (caps: SandboxCaps, storedAddress: string) => Promise<boolean>
     service: (options?: { caps?: SandboxCaps; enabled?: boolean; faults?: SandboxFaults }) => SandboxEmailService
 }
@@ -127,6 +128,7 @@ export function useSandboxWorld(): SandboxWorld {
     let pubSubPool: RedisPool
     let pubSub: PubSub
     let dropCreatedTables: () => Promise<void>
+    let sesEndpoint: string
 
     const write = (sql: string, values: unknown[]) =>
         world.postgres.query(PostgresUse.COMMON_WRITE, sql, values, 'test:sandbox-world')
@@ -170,11 +172,8 @@ export function useSandboxWorld(): SandboxWorld {
 
     beforeEach(async () => {
         world.ses = new FakeSesEndpoint()
-        const endpoint = await world.ses.start()
-        world.sesClient = new SandboxSesClient(createSandboxSesSender({ region: 'us-east-1', endpoint }), {
-            configurationSet: 'sandbox-config-set',
-            tenantName: 'sandbox-tenant',
-        })
+        sesEndpoint = await world.ses.start()
+        world.sesClient = sandboxSesClient(new SesTransport({ region: 'us-east-1', endpoint: sesEndpoint }))
         const fixture = await createTestTeamFixture(world.postgres)
         world.team = fixture.team
         world.organizationId = fixture.organizationId
@@ -192,6 +191,20 @@ export function useSandboxWorld(): SandboxWorld {
         await deleteKeysWithPrefix(world.valkey, `@posthog/sandbox-email/{${world.organizationId}}/`)
         await deleteKeysWithPrefix(world.valkey, sesBucketKey())
     })
+
+    world.sesNeverReachedOnce = () => {
+        let failed = false
+        const credentials = () => {
+            if (failed) {
+                return Promise.resolve({ accessKeyId: 'fake-ses-access-key', secretAccessKey: 'fake-ses-secret-key' })
+            }
+            failed = true
+            return Promise.reject(new Error('the credential provider failed'))
+        }
+        world.sesClient = sandboxSesClient(
+            new SesTransport({ region: 'us-east-1', endpoint: sesEndpoint, credentials })
+        )
+    }
 
     const sesBucketKey = () => `@posthog/ses/test-${world.team.id}`
 
@@ -311,9 +324,13 @@ export function useSandboxWorld(): SandboxWorld {
             checkRecipient: (request) => checkSandboxRecipient(recipientReads, request),
             claimCaps: (claim) => claimSandboxCaps(limiter, caps, claim),
             teamWorkflowsConfig: sandboxTeamWorkflowsConfig(world.postgres, pubSub, faults.teamConfigReadTimeoutMs),
-            ses: world.sesClient,
+            ses: { send: (message, tags) => world.sesClient.send(message, tags) },
         })
     }
 
     return world
+}
+
+function sandboxSesClient(transport: SesTransport): SandboxSesClient {
+    return new SandboxSesClient(transport, { configurationSet: 'sandbox-config-set', tenantName: 'sandbox-tenant' })
 }

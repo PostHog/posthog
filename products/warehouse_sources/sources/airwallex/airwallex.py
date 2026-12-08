@@ -1,6 +1,6 @@
 import time
 import logging
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 
 from requests import PreparedRequest, Request, Response
@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     frozen,
     make_tracked_session,
+    resolve_incremental_start,
     rest_api_resource,
     rest_api_resources,
 )
@@ -37,6 +38,9 @@ DEFAULT_TOKEN_LIFETIME_SECONDS = 25 * 60
 # `page_num` is capped at 2000 by the API, so a page-number walk can reach at most
 # 2000 * page_size rows. Stopping at the cap and logging beats looping on rejected pages.
 MAX_PAGE_NUM = 2000
+# Where a full refresh of a created_at-windowed endpoint starts. Airwallex was founded in 2015, so
+# no account holds older rows.
+WINDOWED_FULL_REFRESH_START = datetime(2015, 1, 1, tzinfo=UTC)
 
 
 class AirwallexAuthError(Exception):
@@ -56,6 +60,8 @@ class AirwallexResumeConfig:
     # Framework fan-out snapshot ({"completed": [...], "current": ..., "child_state": ...}) for
     # per-parent child lists such as subscription items.
     fanout_state: Optional[dict[str, Any]] = None
+    # Start of the created_at window in progress, for windowed endpoints such as conversions.
+    window_start: Optional[str] = None
 
 
 def _to_iso8601(value: Any) -> Optional[str]:
@@ -224,6 +230,55 @@ class AirwallexPageNumberPaginator(BasePaginator):
         return f"AirwallexPageNumberPaginator(page_num={self.page_num})"
 
 
+class AirwallexCreatedAtWindowPaginator(AirwallexPageNumberPaginator):
+    """Page numbers inside consecutive `created_at` windows, from `start` up to `end`.
+
+    Conversions answer only for a bounded range: with no bounds the API returns the last 31 days,
+    and with one bound it assumes a 31-day range. So every request sends both bounds, and the walk
+    moves to the next window once a window has no more pages. Both bounds are inclusive and windows
+    share their edge: a gap between windows could drop a row, while a shared edge can at worst return
+    a row created on that exact instant twice.
+    """
+
+    def __init__(self, start: datetime, end: datetime, window: timedelta, endpoint: str = "") -> None:
+        super().__init__(endpoint=endpoint)
+        self.window_start = start
+        self.end = end
+        self.window = window
+        self._has_next_page = start < end
+
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        super().update_state(response, data)
+        if self._has_next_page:
+            return
+        self.window_start = self._window_end()
+        self.page_num = 0
+        self._has_next_page = self.window_start < self.end
+
+    def _window_end(self) -> datetime:
+        return min(self.window_start + self.window, self.end)
+
+    def _apply(self, request: Request) -> None:
+        super()._apply(request)
+        request.params["from_created_at"] = _to_iso8601(self.window_start)
+        request.params["to_created_at"] = _to_iso8601(self._window_end())
+
+    def get_resume_state(self) -> Optional[dict[str, Any]]:
+        if not self._has_next_page:
+            return None
+        return {"page_num": self.page_num, "window_start": _to_iso8601(self.window_start)}
+
+    def set_resume_state(self, state: dict[str, Any]) -> None:
+        super().set_resume_state(state)
+        window_start = state.get("window_start")
+        if window_start is not None:
+            self.window_start = datetime.fromisoformat(str(window_start).replace("Z", "+00:00"))
+            self._has_next_page = self.window_start < self.end
+
+    def __str__(self) -> str:
+        return f"AirwallexCreatedAtWindowPaginator(window_start={self.window_start}, page_num={self.page_num})"
+
+
 def _make_drop_map(drop_fields: tuple[str, ...]) -> Any:
     def _drop(item: dict[str, Any]) -> dict[str, Any]:
         return {key: value for key, value in item.items() if key not in drop_fields}
@@ -231,7 +286,11 @@ def _make_drop_map(drop_fields: tuple[str, ...]) -> Any:
     return _drop
 
 
-def _build_endpoint(config: AirwallexEndpointConfig, should_use_incremental_field: bool) -> Endpoint:
+def _build_endpoint(
+    config: AirwallexEndpointConfig,
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Optional[Any] = None,
+) -> Endpoint:
     endpoint: Endpoint = {
         "path": config.path,
         "params": {config.page_size_param: config.page_size},
@@ -241,6 +300,20 @@ def _build_endpoint(config: AirwallexEndpointConfig, should_use_incremental_fiel
         # An account with no rows for a resource answers with an empty envelope.
         "data_selector_empty_ok": True,
     }
+
+    if config.created_at_window_days is not None:
+        # The paginator sends the time bounds itself, so the framework's incremental param stays off.
+        now = datetime.now(UTC)
+        start = resolve_incremental_start(
+            should_use_incremental_field,
+            db_incremental_field_last_value,
+            default=WINDOWED_FULL_REFRESH_START,
+            now=now,
+        )
+        endpoint["paginator"] = AirwallexCreatedAtWindowPaginator(
+            start, now, timedelta(days=config.created_at_window_days), endpoint=config.name
+        )
+        return endpoint
 
     if config.pagination == "page_num":
         endpoint["paginator"] = AirwallexPageNumberPaginator(endpoint=config.name)
@@ -351,7 +424,7 @@ def airwallex_source(
         "resources": [
             {
                 "name": endpoint,
-                "endpoint": _build_endpoint(config, should_use_incremental_field),
+                "endpoint": _build_endpoint(config, should_use_incremental_field, db_incremental_field_last_value),
                 # Strip live credentials (e.g. PaymentIntents/Customers `client_secret`) before a
                 # row lands in the warehouse.
                 **({"data_map": _make_drop_map(config.drop_fields)} if config.drop_fields else {}),
@@ -363,7 +436,9 @@ def airwallex_source(
     if resumable_source_manager.can_resume():
         resume = resumable_source_manager.load_state()
         if resume is not None:
-            if config.pagination == "page_num" and resume.page_num is not None:
+            if config.created_at_window_days is not None and resume.window_start is not None:
+                initial_paginator_state = {"page_num": resume.page_num or 0, "window_start": resume.window_start}
+            elif config.pagination == "page_num" and resume.page_num is not None:
                 initial_paginator_state = {"page_num": resume.page_num}
             elif config.pagination == "cursor" and resume.cursor is not None:
                 initial_paginator_state = {"cursor": resume.cursor}
@@ -373,7 +448,11 @@ def airwallex_source(
         # primary key) instead of skipping it.
         if not state:
             return
-        if config.pagination == "page_num":
+        if config.created_at_window_days is not None:
+            resumable_source_manager.save_state(
+                AirwallexResumeConfig(page_num=int(state["page_num"]), window_start=str(state["window_start"]))
+            )
+        elif config.pagination == "page_num":
             if state.get("page_num") is not None:
                 resumable_source_manager.save_state(AirwallexResumeConfig(page_num=int(state["page_num"])))
         elif state.get("cursor"):

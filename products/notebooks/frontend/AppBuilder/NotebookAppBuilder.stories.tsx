@@ -14,7 +14,7 @@ import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariabl
 import { urls } from 'scenes/urls'
 
 import { mswDecorator } from '~/mocks/browser'
-import type { FileSystemEntry } from '~/queries/schema/schema-general'
+import { ActorsQuery, type FileSystemEntry, FunnelsQuery, NodeKind } from '~/queries/schema/schema-general'
 import { AccessControlLevel } from '~/types'
 
 import { expect, userEvent } from 'storybook/test'
@@ -61,8 +61,17 @@ let shortcuts: FileSystemEntry[] = []
 let failShortcutLoad = false
 let runNumber = 0
 let results = appBuilderDemoResults(appBuilderDemoVariables)
+type NotebookFixture = Omit<typeof notebook, 'app_draft' | 'app_published'> & {
+    app_draft: typeof layout | null
+    app_published: typeof layout | null
+}
 let saved = structuredClone(notebook)
+let launchNotebook: NotebookFixture | null = null
+function currentNotebook(): NotebookFixture {
+    return launchNotebook ?? saved
+}
 let failNextQuery = false
+let failNextDraftSave = false
 
 async function demoQueryPlans({ request }: { request: Request }): Promise<[number, unknown]> {
     const { variables } = (await request.json()) as { variables: NotebookVariable[] }
@@ -82,7 +91,9 @@ const meta: Meta = {
         shortcuts = []
         failShortcutLoad = false
         saved = structuredClone(notebook)
+        launchNotebook = null
         failNextQuery = false
+        failNextDraftSave = false
         runNumber = 0
         results = appBuilderDemoResults(appBuilderDemoVariables)
     },
@@ -112,7 +123,7 @@ const meta: Meta = {
                 '/api/projects/:team_id/health_issues/summary': { results: [] },
                 '/api/oauth/connected-apps': [],
                 '/api/organizations/:id/product_push_campaign/active': () => [204, null],
-                '/api/projects/:team_id/notebooks/app-builder-demo': () => [200, saved],
+                '/api/projects/:team_id/notebooks/app-builder-demo': () => [200, currentNotebook()],
                 '/api/projects/:team_id/notebooks/app-builder-demo/app_release': () => [
                     200,
                     {
@@ -120,7 +131,7 @@ const meta: Meta = {
                         published_at: '2026-10-18T12:00:00Z',
                         results_as_of: '2026-10-18T09:00:00Z',
                         title: notebook.title,
-                        layout,
+                        layout: saved.app_published,
                         markdown: getMarkdownNotebookMarkdown(buildContent(appBuilderDemoVariables, true)),
                         variables: appBuilderDemoVariables,
                         has_previous: false,
@@ -163,8 +174,13 @@ const meta: Meta = {
             patch: {
                 '/api/projects/:team_id/notebooks/app-builder-demo': async ({ request }) => {
                     const body = (await request.json()) as Partial<typeof notebook>
-                    saved = { ...saved, ...body, app_revision: saved.app_revision + 1 }
-                    return [200, saved]
+                    if (failNextDraftSave) {
+                        failNextDraftSave = false
+                        return [409, { detail: 'The notebook changed. Try saving the draft again.' }]
+                    }
+                    const fixture = currentNotebook()
+                    Object.assign(fixture, body, { app_revision: fixture.app_revision + 1 })
+                    return [200, fixture]
                 },
             },
             delete: {
@@ -214,7 +230,10 @@ const meta: Meta = {
                 },
                 '/api/projects/:team_id/notebooks/app-builder-demo/runs': async ({ request }) => {
                     const body = (await request.json()) as { variables: NotebookVariable[] }
-                    saved = { ...saved, variables: body.variables, content: buildContent(body.variables) }
+                    Object.assign(currentNotebook(), {
+                        variables: body.variables,
+                        content: buildContent(body.variables),
+                    })
                     results = appBuilderDemoResults(body.variables)
                     runNumber++
                     return [
@@ -225,12 +244,12 @@ const meta: Meta = {
                 '/api/projects/:team_id/file_system/home_folder': { id: 'home-folder', path: 'Home' },
                 '/api/projects/:team_id/notebooks/app-builder-demo/collab/markdown_save': async ({ request }) => {
                     const body = (await request.json()) as { content: typeof notebook.content }
-                    saved = {
-                        ...saved,
+                    const fixture = currentNotebook()
+                    Object.assign(fixture, {
                         content: body.content,
-                        version: saved.version + 1,
-                    }
-                    return [200, saved]
+                        version: fixture.version + 1,
+                    })
+                    return [200, fixture]
                 },
             },
         }),
@@ -268,6 +287,11 @@ export const PublicationReview: Story = {
         const review = await canvas.findByRole('button', { name: 'Review and publish' }, { timeout: 60000 })
         await userEvent.click(review)
         await waitFor(() => expect(canvas.getByText('Ready to publish')).toBeVisible())
+        await userEvent.click(canvas.getByLabelText('More app actions'))
+        const body = within(document.body)
+        await waitFor(() => expect(body.getByText('Open notebook')).toBeVisible())
+        expect(body.queryByText('Add from template…')).not.toBeInTheDocument()
+        await userEvent.keyboard('{Escape}')
         expect(canvas.getByText(/Oldest displayed result ran/)).toBeVisible()
         expect(canvas.getByRole('button', { name: 'Publish release' })).toBeEnabled()
         await userEvent.click(canvas.getByRole('button', { name: 'Restore previous release' }))
@@ -354,6 +378,71 @@ export const Published: Story = {
         )
     },
 }
+export const ResultSelection: Story = {
+    beforeEach: () => {
+        const report = structuredClone(layout)
+        const table = report.blocks.find((block) => block.node_id === 'growth-table')!
+        table.tab_id = 'overview'
+        table.selection = {
+            column: 'week',
+            variable: 'week',
+            tab_id: 'details',
+            condition: 'row.signups >= 110 and inputs.include_trials',
+            condition_bytecode: [
+                '_H',
+                1,
+                33,
+                110,
+                32,
+                'signups',
+                32,
+                'row',
+                1,
+                2,
+                14,
+                32,
+                'include_trials',
+                32,
+                'inputs',
+                1,
+                2,
+                3,
+                2,
+            ],
+        }
+        const chart = report.blocks.find((block) => block.node_id === 'weekly-signups')!
+        chart.selection = table.selection
+        saved = { ...saved, app_draft: report, app_published: report }
+    },
+    parameters: { pageUrl: `${urls.notebook(SHORT_ID)}?view=app` },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const chart = (await canvas.findByRole('img', { name: /chart with 2 data series/i }, { timeout: 60000 }))
+            .parentElement!
+        chart.scrollIntoView({ block: 'center' })
+        const point = (): { clientX: number; clientY: number } => {
+            const { left, top, width, height } = chart.getBoundingClientRect()
+            return { clientX: left + width * 0.8, clientY: top + height * 0.5 }
+        }
+        await waitFor(() => {
+            fireEvent.mouseMove(chart, point())
+            expect(within(document.body).getByText('Filter the app by this value')).toBeVisible()
+        })
+        fireEvent.click(chart, point())
+        await waitFor(() =>
+            expect(canvas.getByRole('tab', { name: 'Data and methodology' })).toHaveAttribute('aria-selected', 'true')
+        )
+        await userEvent.click(canvas.getByRole('tab', { name: 'Overview' }))
+        const row = await canvas.findByText('2026-10-12', {}, { timeout: 60000 })
+        await userEvent.click(row)
+        await waitFor(() =>
+            expect(canvas.getByRole('tab', { name: 'Data and methodology' })).toHaveAttribute('aria-selected', 'true')
+        )
+        await userEvent.click(canvas.getByRole('tab', { name: 'Overview' }))
+        await waitFor(() => expect(canvas.getByLabelText('Starting week')).toHaveTextContent('October 12, 2026'))
+    },
+}
+
 export const SharedView: Story = {
     beforeEach: () => {
         saved.user_access_level = AccessControlLevel.Viewer
@@ -416,20 +505,206 @@ export const SavedViews: Story = {
     },
 }
 
-export const Notebook: Story = {
-    parameters: { pageUrl: urls.notebook(SHORT_ID), testOptions: { waitForSelector: '.MarkdownNotebook' } },
+export const CascadingDropdown: Story = {
+    beforeEach: () => {
+        const report = structuredClone(layout)
+        const week = report.blocks.find((block) => block.variable === 'week')!
+        Object.assign(week, {
+            input_kind: 'query_select',
+            node_id: 'growth-table',
+            option_column: 'week',
+            title: 'Week from results',
+        })
+        report.blocks = report.blocks.filter((block) => block.kind !== 'cell' || block.node_id !== 'growth-table')
+        saved = { ...saved, app_draft: report, app_published: report }
+    },
+    parameters: { pageUrl: `${urls.notebook(SHORT_ID)}?view=app` },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
-        await waitFor(() => expect(canvas.getByLabelText('Notebook options')).toBeVisible(), { timeout: 60000 })
-        expect(canvas.queryByText('App builder')).not.toBeInTheDocument()
-        await userEvent.click(canvas.getByLabelText('Notebook options'))
+        await userEvent.click(await canvas.findByLabelText('Week from results', {}, { timeout: 60000 }))
+        await userEvent.click(await within(document.body).findByText('2026-10-05'))
+        await waitFor(() => expect(canvas.getByLabelText('Week from results')).toHaveTextContent('2026-10-05'))
+    },
+}
+
+export const DateRange: Story = {
+    beforeEach: () => {
+        const report = structuredClone(layout)
+        const range = report.blocks.find((block) => block.variable === 'week')!
+        Object.assign(range, {
+            title: 'Reporting period',
+            input_kind: 'date_range',
+            end_variable: 'end_week',
+            width: 6,
+        })
+        saved = { ...saved, app_draft: report, app_published: report }
+    },
+    parameters: { pageUrl: `${urls.notebook(SHORT_ID)}?view=app` },
+}
+
+export const Notebook: Story = {
+    parameters: { pageUrl: urls.notebook(SHORT_ID), testOptions: { waitForSelector: '.MarkdownNotebook' } },
+    beforeEach: () => {
+        saved.app_draft = { ...layout, tabs: [...layout.tabs, { id: 'notes', title: 'Review notes' }] }
+    },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await userEvent.click(await canvas.findByRole('button', { name: 'App builder' }, { timeout: 60000 }))
         const menu = within(document.body)
-        await userEvent.click(await menu.findByText('App builder'))
         await waitFor(() => expect(canvas.getByLabelText('App components')).toBeVisible(), { timeout: 60000 })
+        await userEvent.click(canvas.getByText('Review notes', { exact: true }))
+        expect(await canvas.findByText('Build your app')).toBeVisible()
+        expect(canvas.queryByRole('button', { name: 'Start from a template' })).not.toBeInTheDocument()
+        await userEvent.click(canvas.getByLabelText('More app actions'))
+        await userEvent.click(await menu.findByText('Add from template…'))
+        const dialog = within(await menu.findByRole('dialog'))
+        await waitFor(() => expect(dialog.getByRole('heading', { name: 'Choose a template' })).toBeVisible())
+        await userEvent.click(dialog.getByRole('button', { name: 'Feature launch review' }))
+        expect(dialog.getByText(/Add a Launch review tab and save the whole draft/)).toBeVisible()
+        await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+        expect(saved.app_revision).toBe(1)
         await userEvent.click(canvas.getByLabelText('More app actions'))
         await userEvent.click(await menu.findByText('Open notebook'))
         await waitFor(() => expect(canvasElement.querySelector('.MarkdownNotebook')).toBeVisible(), { timeout: 60000 })
         expect(canvas.queryByLabelText('App components')).not.toBeInTheDocument()
+    },
+}
+const demoFlag = {
+    id: 42,
+    key: 'compact-checkout',
+    name: 'Compact checkout',
+    active: true,
+    deleted: false,
+    filters: {
+        groups: [{ properties: [], rollout_percentage: 100 }],
+        multivariate: { variants: [{ key: 'compact', rollout_percentage: 100 }] },
+    },
+    tags: [],
+    experiment_set: [],
+    features: [],
+    surveys: [],
+}
+const launchEvents = ['checkout opened', 'order placed']
+export const LaunchReview: Story = {
+    parameters: { pageUrl: urls.notebook(SHORT_ID) },
+    beforeEach: () => {
+        launchNotebook = { ...structuredClone(notebook), app_draft: null, app_published: null }
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:team_id/feature_flags': { results: [demoFlag], count: 1 },
+                '/api/projects/:team_id/feature_flags/42': demoFlag,
+                '/api/projects/:team_id/feature_flags/42/status': {
+                    status: 'active',
+                    reason: 'The flag was called today.',
+                    rollout: {
+                        effectively_full_rollout: true,
+                        has_targeting_conditions: false,
+                        max_rollout_percentage: 100,
+                        is_multivariate: true,
+                    },
+                },
+                '/api/projects/:team_id/default_release_conditions': { enabled: false, default_groups: [] },
+                '/api/projects/:team_id/session_recordings/:session_id/viewed': { viewed: false, otherViewers: 0 },
+                '/api/projects/:team_id/event_definitions': {
+                    results: launchEvents.map((name, index) => ({
+                        id: index + 1,
+                        name,
+                        event_type: 'event',
+                        properties: [],
+                    })),
+                    count: 2,
+                },
+            },
+            post: {
+                '/api/projects/:team_id/query/:kind': async ({ request }) => {
+                    const { query } = (await request.json()) as { query: ActorsQuery | FunnelsQuery }
+                    const source = query.kind === NodeKind.ActorsQuery ? query.source : undefined
+                    if (source?.kind === NodeKind.FunnelsActorsQuery) {
+                        const matching =
+                            source.funnelStep === -2 &&
+                            source.includeRecordings &&
+                            source.source.series[0].properties?.some(
+                                (p) =>
+                                    'key' in p &&
+                                    p.key === '$feature/compact-checkout' &&
+                                    Array.isArray(p.value) &&
+                                    p.value[0] === 'compact'
+                            )
+                        return [
+                            200,
+                            {
+                                columns: ['actor', 'matched_recordings'],
+                                results: matching
+                                    ? [
+                                          [
+                                              {
+                                                  id: '019abbaa-0000-7000-a000-000000000001',
+                                                  distinct_ids: ['example-shopper'],
+                                                  is_identified: true,
+                                                  properties: { name: 'Example shopper' },
+                                              },
+                                              [{ session_id: '019abbaa-0000-7000-a000-000000000042', events: [] }],
+                                          ],
+                                      ]
+                                    : [],
+                                hasMore: false,
+                                limit: 100,
+                                offset: 0,
+                            },
+                        ]
+                    }
+                    return [
+                        200,
+                        {
+                            results: launchEvents.map((name, order) => ({
+                                name,
+                                order,
+                                type: 'events',
+                                count: order ? 60 : 100,
+                                people: [],
+                            })),
+                        },
+                    ]
+                },
+            },
+        }),
+    ],
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const body = within(document.body)
+        await userEvent.click(await canvas.findByRole('button', { name: 'Create app' }, { timeout: 60000 }))
+        const start = await canvas.findByRole('button', { name: 'Start from a template' }, { timeout: 60000 })
+        expect(canvas.queryByRole('button', { name: 'Feature launch review' })).not.toBeInTheDocument()
+        await userEvent.click(start)
+        const dialog = within(await body.findByRole('dialog'))
+        await waitFor(() => expect(dialog.getByRole('heading', { name: 'Choose a template' })).toBeVisible())
+        expect(dialog.queryByRole('button', { name: 'Feature flag' })).not.toBeInTheDocument()
+        await userEvent.click(dialog.getByRole('button', { name: 'Feature launch review' }))
+        for (const [field, value] of [
+            ['Feature flag', demoFlag.key],
+            ['Entry event', launchEvents[0]],
+            ['Adoption event', launchEvents[1]],
+        ]) {
+            await userEvent.click(dialog.getByRole('button', { name: field }))
+            const option = await body.findByRole('option', { name: (name) => name.includes(value) })
+            await userEvent.click(option)
+            await waitFor(() => expect(option).not.toBeInTheDocument())
+            expect(dialog.getByRole('button', { name: field })).toHaveTextContent(value)
+        }
+        expect(launchNotebook?.app_draft).toBeNull()
+        failNextDraftSave = true
+        await userEvent.click(dialog.getByRole('button', { name: 'Save to draft' }))
+        expect(await dialog.findByText('The notebook changed. Try saving the draft again.')).toBeVisible()
+        expect(dialog.getByRole('button', { name: 'Feature flag' })).toHaveTextContent(demoFlag.key)
+        expect(launchNotebook?.app_draft).toBeNull()
+        await userEvent.click(dialog.getByRole('button', { name: 'Save to draft' }))
+        await waitFor(() => expect(launchNotebook?.app_draft?.blocks).toHaveLength(3))
+        expect(launchNotebook?.app_published).toBeNull()
+        await waitFor(() => expect(canvas.getByRole('button', { name: 'View drop-off recordings' })).toBeVisible(), {
+            timeout: 60000,
+        })
     },
 }
 export const FlagDisabled: Story = {

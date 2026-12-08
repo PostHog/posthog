@@ -118,6 +118,7 @@ __all__ = [
     "BIGQUERY_API_VERSION_V2",
     "BIGQUERY_DATASET_NOT_FOUND_ERROR",
     "BIGQUERY_INVALID_IDENTIFIER_ERROR",
+    "BIGQUERY_PROJECT_NOT_FOUND_ERROR",
     "BIGQUERY_TOKEN_RESPONSE_ERROR",
     "BigQueryAuthInfo",
     "BigQueryCredentialsRejectedError",
@@ -175,6 +176,19 @@ BIGQUERY_DATASET_NOT_FOUND_ERROR = (
     "BigQuery couldn't find the configured dataset or table. It may have been deleted or renamed, or "
     "it may live in a different region — verify your dataset and table names, and set the dataset "
     "region in your source configuration if it isn't in the US."
+)
+
+# User-facing message for a missing or deleted GCP project, surfaced by google-api-core as "...
+# Project <id> is not found. Make sure it references valid GCP project that hasn't been deleted.".
+# Returned by `classify_bigquery_validation_error` below, and reused as the value
+# `BigQuerySource.get_non_retryable_errors` maps the same vendor substring to on the sync path.
+# Must stay free of volatile data (the project id), and must read correctly for both auth types
+# (a key file's project_id, or a Google Cloud service account connection's project).
+BIGQUERY_PROJECT_NOT_FOUND_ERROR = (
+    "BigQuery couldn't find the Google Cloud project this source references. It may have been "
+    "deleted, or the project ID from your service account key file or Google Cloud service "
+    "account connection (or the configured dataset project) may be incorrect. Verify the "
+    "project exists in Google Cloud and correct the project details in your source configuration."
 )
 
 # User-facing message for a syntactically invalid project/dataset ID (e.g. a value carrying
@@ -1021,6 +1035,12 @@ def classify_bigquery_validation_error(e: Exception) -> str:
         return BIGQUERY_INVALID_IDENTIFIER_ERROR
     if "was not found in location" in message or "Not found: Dataset" in message:
         return BIGQUERY_DATASET_NOT_FOUND_ERROR
+    if "Make sure it references valid GCP project" in message:
+        # `list_tables` (the connection check below) raises this `NotFound` when the project
+        # itself does not exist or was deleted, not only the dataset, e.g. "... Project <id>
+        # is not found. Make sure it references valid GCP project that hasn't been deleted.".
+        # Distinct from the dataset-not-found case above, which names an existing project.
+        return BIGQUERY_PROJECT_NOT_FOUND_ERROR
     if "VPC Service Controls" in message:
         return BIGQUERY_VPC_SERVICE_CONTROLS_ERROR
     if "Access Denied" in message or "PermissionDenied" in message or "permission denied" in message:
@@ -1265,6 +1285,19 @@ def _is_missing_table_or_dataset(error: Exception) -> bool:
     return "was not found in location" in message or "Not found: Table" in message or "Not found: Dataset" in message
 
 
+def _is_permission_denied(error: Exception) -> bool:
+    """True for a 403 the query job's own credentials can't clear.
+
+    BigQuery raises a `Forbidden` for every IAM/permission/quota condition on the credentials
+    running the job — denied table or dataset access, a missing Storage/Drive permission, a VPC
+    Service Controls perimeter, a custom quota — the same conditions `BigQuerySource.
+    get_non_retryable_errors` already enumerates at length for the main read path. The best-effort
+    row-count probe runs with those same credentials, so it hits the same wall and shouldn't
+    capture it as error-tracking noise too.
+    """
+    return isinstance(error, Forbidden)
+
+
 def _get_rows_to_sync(
     table: bigquery.Table,
     client: bigquery.Client,
@@ -1317,7 +1350,11 @@ def _get_rows_to_sync(
         return 0
     except Exception as e:
         logger.debug(f"_get_rows_to_sync: Error: {e}. Using 0 as rows to sync", exc_info=e)
-        if not _is_missing_table_or_dataset(e) and not isinstance(e, BigQueryJobTimeoutError):
+        if (
+            not _is_missing_table_or_dataset(e)
+            and not _is_permission_denied(e)
+            and not isinstance(e, BigQueryJobTimeoutError)
+        ):
             capture_exception(e)
 
         return 0

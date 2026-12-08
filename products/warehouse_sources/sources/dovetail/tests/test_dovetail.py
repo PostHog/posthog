@@ -2,6 +2,7 @@ from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Any, Optional, cast
 
+import requests_mock as requests_mock_lib
 from parameterized import parameterized
 
 from products.warehouse_sources.sources.dovetail.dovetail import (
@@ -350,3 +351,116 @@ class TestDovetailSourceFanout:
         # The manager holds one checkpoint and each pass paginates independently, so resuming
         # would restart in the wrong pass; the passes are cheap enough to redo instead.
         assert manager.saved == []
+
+    @parameterized.expand(
+        [
+            ("channel_themes", "ChannelThemes", "channels", "themes", "channel_id", "created_at:asc"),
+            ("channel_data", "ChannelData", "channels", "data", "channel_id", "source_timestamp:asc"),
+            ("folder_contents", "FolderContents", "folders", "contents", "folder_id", "created_at:asc"),
+        ]
+    )
+    def test_fanout_injects_parent_id_and_sends_child_sort(
+        self,
+        _name: str,
+        endpoint: str,
+        parent_segment: str,
+        child_segment: str,
+        parent_key: str,
+        child_sort: str,
+    ) -> None:
+        with requests_mock_lib.Mocker() as mocker:
+            self._run_fanout_case(mocker, endpoint, parent_segment, child_segment, parent_key, child_sort)
+
+    def _run_fanout_case(
+        self,
+        mocker: Any,
+        endpoint: str,
+        parent_segment: str,
+        child_segment: str,
+        parent_key: str,
+        child_sort: str,
+    ) -> None:
+        child_rows = {"p1": [{"id": "x1"}, {"id": "x2"}], "p2": [{"id": "x1"}]}
+        mocker.get(
+            f"{BASE_URL}/v1/{parent_segment}",
+            json={
+                "data": [{"id": "p1"}, {"id": "p2"}],
+                "page": {"total_count": 2, "has_more": False, "next_cursor": None},
+            },
+        )
+        for parent_id, rows in child_rows.items():
+            mocker.get(
+                f"{BASE_URL}/v1/{parent_segment}/{parent_id}/{child_segment}",
+                [
+                    {
+                        "json": {
+                            "data": rows[:1],
+                            "page": {
+                                "total_count": len(rows),
+                                "has_more": len(rows) > 1,
+                                "next_cursor": "NEXT" if len(rows) > 1 else None,
+                            },
+                        }
+                    },
+                    {
+                        "json": {
+                            "data": rows[1:],
+                            "page": {"total_count": len(rows), "has_more": False, "next_cursor": None},
+                        }
+                    },
+                ],
+            )
+
+        response = dovetail_source(
+            api_key="tok",
+            endpoint=endpoint,
+            team_id=1,
+            job_id="job-1",
+            resumable_source_manager=_FakeResumeManager(),
+        )
+        rows = _collect_rows(response)
+
+        # The same child id under two parents stays two rows, because the parent id is in the key.
+        assert rows == [
+            {"id": "x1", parent_key: "p1"},
+            {"id": "x2", parent_key: "p1"},
+            {"id": "x1", parent_key: "p2"},
+        ]
+        assert parent_key in (response.primary_keys or [])
+
+        parent_request = mocker.request_history[0]
+        assert parent_request.qs["sort"] == ["created_at:asc"]
+        child_requests = mocker.request_history[1:]
+        assert {r.qs["sort"][0] for r in child_requests} == {child_sort}
+        assert [r.qs.get("page[start_cursor]") for r in child_requests] == [None, ["next"], None]
+
+    @parameterized.expand([("channel_themes", "ChannelThemes", "themes"), ("channel_data", "ChannelData", "data")])
+    def test_channel_fanout_skips_a_deleted_channel(self, _name: str, endpoint: str, child_segment: str) -> None:
+        with requests_mock_lib.Mocker() as mocker:
+            self._run_deleted_channel_case(mocker, endpoint, child_segment)
+
+    def _run_deleted_channel_case(self, mocker: Any, endpoint: str, child_segment: str) -> None:
+        mocker.get(
+            f"{BASE_URL}/v1/channels",
+            json={
+                "data": [{"id": "gone", "deleted": True}, {"id": "ch1", "deleted": False}],
+                "page": {"total_count": 2, "has_more": False, "next_cursor": None},
+            },
+        )
+        mocker.get(
+            f"{BASE_URL}/v1/channels/gone/{child_segment}", status_code=404, json={"errors": [{"title": "Not found"}]}
+        )
+        mocker.get(
+            f"{BASE_URL}/v1/channels/ch1/{child_segment}",
+            json={"data": [{"id": "x1"}], "page": {"total_count": 1, "has_more": False, "next_cursor": None}},
+        )
+
+        response = dovetail_source(
+            api_key="tok",
+            endpoint=endpoint,
+            team_id=1,
+            job_id="job-1",
+            resumable_source_manager=_FakeResumeManager(),
+        )
+
+        assert _collect_rows(response) == [{"id": "x1", "channel_id": "ch1"}]

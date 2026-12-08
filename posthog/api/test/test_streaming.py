@@ -12,13 +12,16 @@ from django.http import StreamingHttpResponse
 from django.http.response import HttpResponseBase
 from django.test import override_settings
 
+from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 
 from posthog.api import streaming
 from posthog.api.streaming import (
+    ClosableAsyncStream,
     _instrument_stream,
     _try_reserve_stream_slot,
+    iterate_in_thread,
     sse_streaming_response,
     streaming_response,
 )
@@ -369,3 +372,69 @@ class TestSSEConcurrencyCap:
                 "posthog_sse_rejected_over_cap_total", {"endpoint": "test_cap_zero"}
             )
             assert rejected_count is not None and rejected_count >= 1.0
+
+
+class TestIterateInThread:
+    def test_yields_all_chunks_then_closes(self):
+        close = mock.MagicMock()
+
+        async def collect() -> list[bytes]:
+            return [chunk async for chunk in iterate_in_thread(iter([b"a", b"b"]), close=close)]
+
+        assert async_to_sync(collect)() == [b"a", b"b"]
+        close.assert_called_once()
+
+    def test_closes_on_early_exit(self):
+        close = mock.MagicMock()
+        stream = iterate_in_thread(iter([b"a", b"b"]), close=close)
+
+        async_to_sync(stream.__anext__)()
+        async_to_sync(stream.aclose)()
+
+        close.assert_called_once()
+
+    def test_cancelled_during_a_blocked_read_closes_once_off_the_event_loop(self):
+        read_started = threading.Event()
+        read_released = threading.Event()
+        close_threads: list[int] = []
+
+        def chunks() -> Iterator[bytes]:
+            read_started.set()
+            read_released.wait(timeout=5)
+            yield b"a"
+
+        def close() -> None:
+            close_threads.append(threading.get_ident())
+            read_released.set()
+
+        async def cancel_mid_read() -> int:
+            pending_chunk = asyncio.ensure_future(iterate_in_thread(chunks(), close=close).__anext__())
+            await asyncio.to_thread(read_started.wait, 5)
+            pending_chunk.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending_chunk
+            return threading.get_ident()
+
+        loop_thread = async_to_sync(cancel_mid_read)()
+
+        assert len(close_threads) == 1
+        assert close_threads[0] != loop_thread
+
+
+class TestClosableAsyncStream:
+    @parameterized.expand([("iterated", True, False), ("response_closed", False, True), ("both", True, True)])
+    def test_closes_underlying_resource_once(self, _name: str, iterate: bool, close_response: bool) -> None:
+        close = mock.MagicMock()
+        response = StreamingHttpResponse(ClosableAsyncStream(iter([b"a", b"b"]), close=close))
+
+        async def collect() -> list[bytes]:
+            content = response.streaming_content
+            assert isinstance(content, AsyncIterator)
+            return [chunk async for chunk in content]
+
+        if iterate:
+            assert async_to_sync(collect)() == [b"a", b"b"]
+        if close_response:
+            response.close()
+
+        close.assert_called_once()

@@ -8,7 +8,7 @@ import { pathToFileURL } from 'url'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { isPortFree } from '~/tests/helpers/service-process'
 
-import { Profile, ROLE_RESTART_BACKOFF_MS } from '../cards'
+import { Liveness, Profile, ROLE_RESTART_BACKOFF_MS } from '../cards'
 import { Aws, awsCli } from '../cloud/aws'
 import type { RunManifest } from '../cloud/lease'
 import type { CpuPoint } from '../judge/bars'
@@ -16,12 +16,14 @@ import type { DriveWindow } from '../judge/measurements'
 import type { WriterSample } from '../probe/writer-probe'
 import { FaultHold, FaultRule } from '../provider-edge'
 import { EdgeProcess, startEdgeProcess } from '../provider-edge/process'
+import type { Routing } from '../valves/valves'
 import { FailoverJournal, FailoverOptions, failOver, sqlIdentityOf } from './failover'
 import { nameOf } from './identity'
 import { ProbeProcess, startProbeProcess } from './probe-process'
 import { StackConflictError, holdRunLock, planCleanup, readProcs, strangerConflict, terminate } from './processes'
 import {
     ConsumerGroup,
+    READS_THROUGH_EDGE,
     Replicas,
     Role,
     RoleId,
@@ -47,6 +49,7 @@ import {
     groupMembers,
     missingTemplates,
     postgresServersOf,
+    readUrlOf,
     rolesNotReady,
     seekToEnd,
     serviceImagesOf,
@@ -71,11 +74,7 @@ export type { RoleExit } from './supervisor'
 
 export interface Environment {
     up(signal: AbortSignal): Promise<void>
-    reset(
-        settings: Profile['settings'],
-        replicas?: Replicas,
-        through?: { cyclotronThroughEdge?: boolean }
-    ): Promise<void>
+    reset(settings: Profile['settings'], replicas?: Replicas, options?: ResetOptions): Promise<void>
     edgeUrl(): string
     role(name: Role): RoleHandle
     roles(): RoleHandle[]
@@ -83,11 +82,15 @@ export interface Environment {
     dependencyHealth(): Promise<{ healthy: boolean; down: ProbeFailure[] }>
     runConfig(): Promise<RunConfig>
     exits(): RoleExit[]
+    readBytes?(): Promise<{ at: number; bytes: number } | undefined>
     groupLag(group: string): Promise<number>
     wiring(signal: AbortSignal): Promise<Wiring>
     writerCpu(manifest: RunManifest, window: DriveWindow, signal: AbortSignal): Promise<CpuPoint[]>
     down(): Promise<void>
 }
+
+// How the roles start: which of their databases they reach through the edge, and whether a probe kills them.
+export type ResetOptions = Partial<Routing> & { liveness?: Liveness }
 
 export type RunConfig = { configHash: string | null; services: string[] | null }
 
@@ -229,6 +232,7 @@ export function createEnvironment({
         restartBackoffMs: ROLE_RESTART_BACKOFF_MS,
     })
     let edge: EdgeProcess | undefined
+    let readsThroughEdge = false
     let probing: { edgeUrl: string | undefined; probes: ProbeProcess } | undefined
     let postgresServers = [postgresUrl]
     let cyclotronUrl = STACK.cyclotronNodeUrl
@@ -254,10 +258,10 @@ export function createEnvironment({
             }
         },
 
-        async reset(settings, replicas = {}, through = {}) {
+        async reset(settings, replicas = {}, options = {}) {
             const edge = startedEdge('reset')
             try {
-                await resetRoles(edge, settings, replicas, through.cyclotronThroughEdge === true)
+                await resetRoles(edge, settings, replicas, options)
             } catch (error) {
                 await stop()
                 throw error
@@ -326,6 +330,8 @@ export function createEnvironment({
 
         exits: (): RoleExit[] => supervisor.exits(),
 
+        readBytes: async () => (readsThroughEdge && edge ? await edge.pgReadBytes() : undefined),
+
         groupLag: (group) => groupLag(group, docker),
 
         async wiring(signal) {
@@ -355,20 +361,31 @@ export function createEnvironment({
         edge: EdgeProcess,
         settings: Profile['settings'],
         replicas: Replicas,
-        cyclotronThroughEdge: boolean
+        { cyclotronThroughEdge, readerThroughEdge, liveness }: ResetOptions
     ): Promise<void> {
         const exitsBefore = supervisor.exits().length
         const joined = await kafkaGroups(docker).then(scenarioGroupsOf, () => [])
         await supervisor.stop()
         const direct = roleSpecs(env, edge, secrets, stateDir, settings, sesRateLimiterValkey, replicas)
-        const specs = cyclotronThroughEdge
-            ? roleSpecs(env, edge, secrets, stateDir, settings, sesRateLimiterValkey, replicas, {
-                  urls: await proxiesOf(edge.pgProxyOf, direct),
-                  fallback: STACK.cyclotronNodeUrl,
-              })
-            : direct
+        const reader = direct.find(({ role }) => role === READS_THROUGH_EDGE)
+        const specs =
+            cyclotronThroughEdge || readerThroughEdge
+                ? roleSpecs(env, edge, secrets, stateDir, settings, sesRateLimiterValkey, replicas, {
+                      cyclotron: cyclotronThroughEdge
+                          ? { urls: await proxiesOf(edge.pgProxyOf, direct), fallback: STACK.cyclotronNodeUrl }
+                          : undefined,
+                      reader:
+                          readerThroughEdge && reader
+                              ? {
+                                    proxy: await edge.pgReaderOf(readUrlOf(reader)),
+                                    upstream: readUrlOf(reader),
+                                }
+                              : undefined,
+                  })
+                : direct
         running = specs
         launched = specs
+        readsThroughEdge = readerThroughEdge === true && reader !== undefined
         await createTopics(intakeTopicsOf(specs), docker)
         const groups = unionOf(consumerGroupsOf(specs), joined)
         await waitForExpect(
@@ -393,7 +410,7 @@ export function createEnvironment({
             await seekToEnd(group, docker)
         }
         await refuseHeldPorts(portsOf(specs))
-        await supervisor.start(specs)
+        await supervisor.start(specs, liveness)
         await untilHealthy(specs, exitsBefore)
     }
 

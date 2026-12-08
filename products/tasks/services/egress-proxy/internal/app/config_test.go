@@ -18,6 +18,8 @@ func TestConfigurationRejectsUnsafeLimitsAndListeners(t *testing.T) {
 		{"invalid port", `{"listen_address":"127.0.0.1:65536"}`},
 		{"hostname metrics", `{"metrics_address":"localhost:9092"}`},
 		{"invalid metrics port", `{"metrics_address":":65536"}`},
+		{"negative Git timeout", `{"git_read":{"request_timeout_seconds":-1}}`},
+		{"unbounded Git timeout", `{"git_read":{"request_timeout_seconds":3601}}`},
 		{"disabled request timeout", `{"request_timeout_seconds":0}`},
 		{"disabled shutdown timeout", `{"shutdown_timeout_seconds":0}`},
 		{"unbounded cache", `{"cache_entries":1000001}`},

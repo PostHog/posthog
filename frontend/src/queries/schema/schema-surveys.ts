@@ -105,6 +105,7 @@ export interface SurveyAppearanceSchema {
     surveyPopupDelaySeconds?: number
     allowGoBack?: boolean
     backButtonText?: string
+    skipButtonText?: string
     widgetType?: SurveyWidgetType
     widgetLabel?: string
     widgetSelector?: string

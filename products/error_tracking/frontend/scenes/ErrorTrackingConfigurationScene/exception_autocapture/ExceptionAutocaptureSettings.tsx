@@ -20,7 +20,7 @@ export function ExceptionAutocaptureToggle(): JSX.Element {
     const { currentTeam } = useValues(teamLogic)
     const { updateCurrentTeam, addProductIntent } = useActions(teamLogic)
     const { reportAutocaptureExceptionsToggled } = useActions(eventUsageLogic)
-    const { showSurvey, hideSurvey } = useActions(disableSurveyLogic)
+    const { showSurvey, hideSurvey } = useActions(disableSurveyLogic({ source: 'exception_autocapture' }))
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const handleChange = (checked: boolean): void => {
@@ -57,7 +57,7 @@ export function ExceptionAutocaptureToggle(): JSX.Element {
                         disabled={userLoading}
                     />
                 </AccessControlAction>
-                <DisableSurvey />
+                <DisableSurvey source="exception_autocapture" />
             </div>
         )
     }
@@ -78,7 +78,7 @@ export function ExceptionAutocaptureToggle(): JSX.Element {
                     bordered
                 />
             </AccessControlAction>
-            <DisableSurvey />
+            <DisableSurvey source="exception_autocapture" />
         </>
     )
 }

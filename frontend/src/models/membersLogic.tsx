@@ -9,7 +9,7 @@ import { membershipLevelToName } from 'lib/utils/permissioning'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { userLogic } from 'scenes/userLogic'
 
-import { OrganizationMemberScopedApiKeysResponse, OrganizationMemberType, UserType } from '~/types'
+import { OrganizationMemberType, UserType } from '~/types'
 import type { OrganizationType } from '~/types'
 
 const PAGINATION_LIMIT = 200
@@ -18,6 +18,7 @@ function meAsMember(user: UserType): OrganizationMemberType {
     return {
         id: '',
         user: {
+            type: user.type,
             uuid: user.uuid,
             distinct_id: user.distinct_id,
             first_name: user.first_name,
@@ -46,8 +47,6 @@ export interface membersLogicValues {
     members: OrganizationMemberType[] | null
     membersLoading: boolean
     otherMembers: OrganizationMemberType[]
-    scopedApiKeys: OrganizationMemberScopedApiKeysResponse | null
-    scopedApiKeysLoading: boolean
     search: string
     searchedMembers: OrganizationMemberType[] | null
     searchedMembersLoading: boolean
@@ -113,27 +112,6 @@ export interface membersLogicActions {
         members: OrganizationMemberType[] | null
         payload?: {
             value: true
-        }
-    }
-    loadMemberScopedApiKeys: (member: OrganizationMemberType) => {
-        member: OrganizationMemberType
-    }
-    loadMemberScopedApiKeysFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
-    }
-    loadMemberScopedApiKeysSuccess: (
-        scopedApiKeys: OrganizationMemberScopedApiKeysResponse | null,
-        payload?: {
-            member: OrganizationMemberType
-        }
-    ) => {
-        scopedApiKeys: OrganizationMemberScopedApiKeysResponse | null
-        payload?: {
-            member: OrganizationMemberType
         }
     }
     loadMemberUpdates: () => {
@@ -228,7 +206,6 @@ export const membersLogic = kea<membersLogicType>([
         loadAllMembers: true,
         loadMemberUpdates: true,
         loadSearchedMembers: true,
-        loadMemberScopedApiKeys: (member: OrganizationMemberType) => ({ member }),
         setSearch: (search) => ({ search }),
         changeMemberAccessLevel: (member: OrganizationMemberType, level: OrganizationMembershipLevel) => ({
             member,
@@ -296,17 +273,6 @@ export const membersLogic = kea<membersLogicType>([
                     updatedMembers[existingIndex] = updatedMember
                 }
                 return updatedMembers
-            },
-        },
-        scopedApiKeys: {
-            __default: null as OrganizationMemberScopedApiKeysResponse | null,
-            loadMemberScopedApiKeys: async ({ member }: { member: OrganizationMemberType }) => {
-                try {
-                    const res = await api.organizationMembers.scopedApiKeys.list(member.user.uuid)
-                    return res
-                } catch {
-                    return null
-                }
             },
         },
         // Server-side search results — separate from the canonical `members` store so

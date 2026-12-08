@@ -44,6 +44,7 @@ import { getBillingLimitConfig } from './billingLimitConfig'
 import type { BillingLimitConfig } from './billingLimitConfig'
 import { DATA_PIPELINES_CUTOFF_DATE } from './constants'
 import { legacyInboxPricingNotice } from './inboxPricing'
+import { getMcpEventsUsage } from './mcpEventsUsage'
 import { paymentEntryLogic } from './paymentEntryLogic'
 import { BillingGaugeItemKind, BillingGaugeItemType } from './types'
 
@@ -1040,10 +1041,21 @@ export const billingProductLogic = kea<billingProductLogicType>([
                 billing: BillingType | null,
                 billingLimitAsUsage: number
             ): BillingGaugeItemType[] => {
-                return createGaugeItems(product, {
+                const items = createGaugeItems(product, {
                     billing,
                     billingLimitAsUsage,
                 })
+                const mcpEventsUsage =
+                    product.type === ProductKey.PRODUCT_ANALYTICS ? getMcpEventsUsage(billing?.usage_summary) : null
+                if (mcpEventsUsage) {
+                    items.push({
+                        type: BillingGaugeItemKind.IncludedUsage,
+                        text: 'MCP analytics',
+                        value: Math.min(mcpEventsUsage.mcpEvents, product.current_usage || 0),
+                        tooltip: mcpEventsUsage.description,
+                    })
+                }
+                return items
             },
         ],
         isAddonProduct: [

@@ -20,6 +20,7 @@ import { audienceCohortIds, audienceCohortLaunchError, toAudienceCohort } from '
 import {
     EMAIL_SENDING_SUSPENDED_MESSAGE,
     NO_EMAIL_SENDER_MESSAGE,
+    TEST_SENDER_ONLY_BROADCAST_MESSAGE,
     TEST_SENDER_ONLY_WORKFLOW_MESSAGE,
     UNVERIFIED_SENDER_MESSAGE,
 } from '../Channels/emailSendingMessages'
@@ -73,7 +74,7 @@ export async function loadMessageAudienceWarnings(
     // A workflow sends per person as they qualify, so a cohort that is still calculating doesn't hold it up.
     const cohortIds = destination === 'broadcast' ? audienceCohortIds(audience.properties) : []
     const testSenderStatus =
-        offerTestSender && destination === 'workflow' && inProjectEnvironment
+        offerTestSender && inProjectEnvironment
             ? withinTimeout(workflowEmailSandboxStatus(projectId))
             : Promise.resolve(null)
     const [suspension, integrations, cohorts] = await Promise.all([
@@ -92,9 +93,14 @@ export async function loadMessageAudienceWarnings(
         canAdoptSandboxSender(await testSenderStatus)
     return [
         suspension?.email_sending_suspended ? EMAIL_SENDING_SUSPENDED_MESSAGE : null,
-        offerTest ? TEST_SENDER_ONLY_WORKFLOW_MESSAGE : senderWarning,
+        offerTest ? TEST_SENDER_ONLY_MESSAGES[destination] : senderWarning,
         ...cohorts.map((cohort) => (cohort ? audienceCohortLaunchError(cohort) : null)),
     ].filter((warning): warning is string => !!warning)
+}
+
+const TEST_SENDER_ONLY_MESSAGES: Record<MessageAudienceDestination, string> = {
+    workflow: TEST_SENDER_ONLY_WORKFLOW_MESSAGE,
+    broadcast: TEST_SENDER_ONLY_BROADCAST_MESSAGE,
 }
 
 const WARNING_KINDS = new Map([
@@ -102,6 +108,7 @@ const WARNING_KINDS = new Map([
     [NO_EMAIL_SENDER_MESSAGE, 'no_sender'],
     [UNVERIFIED_SENDER_MESSAGE, 'unverified_sender'],
     [TEST_SENDER_ONLY_WORKFLOW_MESSAGE, 'test_sender_only'],
+    [TEST_SENDER_ONLY_BROADCAST_MESSAGE, 'test_sender_only_broadcast'],
 ])
 
 let opening = false
@@ -159,6 +166,7 @@ export async function openMessageAudience(
                 NO_EMAIL_SENDER_MESSAGE,
                 UNVERIFIED_SENDER_MESSAGE,
                 TEST_SENDER_ONLY_WORKFLOW_MESSAGE,
+                TEST_SENDER_ONLY_BROADCAST_MESSAGE,
             ].some((message) => warnings.includes(message))
                 ? {
                       children: 'Set up email',

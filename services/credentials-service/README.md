@@ -147,11 +147,11 @@ openssl pkey -in posthog-web-django.key -pubout -out posthog-web-django.pub   # 
 ```
 
 - Any other claim fails the token.
-- A token has exactly one `owner`. A token with cross-team ops (`list_across_teams`, `*_by_external_id`, `reverse_sync`) has no owner and no team ops.
+- A token has exactly one `owner`. A token with cross-team ops (`list_across_teams`, `*_by_external_id`, `reverse_sync`, `reconcile`, `mirror_purge`) has no owner and no team ops.
 - `refs` is required for `delete`, `refresh`, `revoke` and `mint`. A route that acts on named refs (a get, a patch, a resolve) needs a token whose `refs` covers them.
 - Clocks may differ by 30s. Each `jti` is used once (see "Replay store" below).
 - A request needs its op in the token **and** in the policy for its deployment (`src/auth/policy.ts`). The kinds it may touch are the token's `kinds` narrowed by the policy's kinds. A deployment that the policy does not name gets nothing.
-- The owner comes only from the token. A route never reads it from the path, query or body.
+- The owner comes only from the token. A route never reads it from the path or body. `DELETE /v1/integrations?owner=` reads it from the query only to check it against the token's owner (403 `forbidden_op` when they differ).
 - A rejected token gets a bare 401. A valid token that does not allow the request gets a 403 with `forbidden_op`, `forbidden_kind` or `forbidden_ref`.
 
 **Replay store.** `src/auth/replay.ts` defines `ReplayStore`.
@@ -164,22 +164,22 @@ The names are the `apps/<name>` charts in `PostHog/charts`, the same names as th
 Each entry has an op list and a kinds allowlist. `*` (any kind) is kept for the deployments whose code touches kinds that no list could keep up with.
 A test pins the whole table, so a change to it is visible in review.
 
-| Deployment                                                                                     | Ops                                                                                      | Kinds                                                                                                                            |
-| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `posthog-web-django` (the web-two, frontdoor and streaming pools sign with its key)            | all except `reverse_sync`, `mirror` and `mirror_purge`                                   | any                                                                                                                              |
-| `posthog-integrations-reverse-sync` (dedicated Celery queue, Phase 7 removes it)               | `reverse_sync` only                                                                      | any                                                                                                                              |
-| `posthog-worker-django` (Celery)                                                               | `read`, `resolve`, `write`, `refresh`, `list_across_teams`, `mirror`, `mirror_purge`     | any                                                                                                                              |
-| `posthog-admin-django`, `temporal-worker-general-purpose`                                      | `read`, `resolve`, `write`, `refresh`, `list_across_teams`                               | any                                                                                                                              |
-| `posthog-query-django`                                                                         | `read`                                                                                   | any (HogQL `system.integrations`)                                                                                                |
-| `temporal-worker-data-warehouse`, `warehouse-sources-load`                                     | `read`, `resolve`, `write`, `refresh`, `list_across_teams`                               | the warehouse OAuth and destination kinds, plus warehouse source rows                                                            |
-| `temporal-worker-batch-exports`                                                                | `read`, `resolve`, `refresh`                                                             | `aws-redshift`, `aws-s3`, `azure-blob`, `databricks`, `google-cloud-service-account`, `postgresql`, `s3-compatible`, `snowflake` |
-| `temporal-worker-tasks-agent`                                                                  | `read`, `resolve`, `refresh`, `mint`, and `read_by_external_id` for the Slack kinds only | `github`, `slack`, `slack-posthog-code`                                                                                          |
-| `temporal-worker-max-ai`, `temporal-worker-wizard`                                             | `read`, `resolve`, `mint`                                                                | `github`                                                                                                                         |
-| `temporal-worker-video-export` (also runs signals, conversations and review workflows)         | `read`, `resolve`, `refresh`, `mint`                                                     | `github`, `gitlab`, `google-calendar`, `jira`, `linear`, `slack`                                                                 |
-| the listed `cdp-*` deployments and `ingestion-*` lanes (hog functions and hog transformations) | `resolve`                                                                                | any                                                                                                                              |
+| Deployment                                                                                     | Ops                                                                                               | Kinds                                                                                                                            |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `posthog-web-django` (the web-two, frontdoor and streaming pools sign with its key)            | all except `reverse_sync`, `mirror`, `mirror_purge` and `reconcile`                               | any                                                                                                                              |
+| `posthog-integrations-reverse-sync` (dedicated Celery queue, Phase 7 removes it)               | `reverse_sync` only                                                                               | any                                                                                                                              |
+| `posthog-worker-django` (Celery)                                                               | `read`, `resolve`, `write`, `refresh`, `list_across_teams`, `mirror`, `mirror_purge`, `reconcile` | any                                                                                                                              |
+| `posthog-admin-django`, `temporal-worker-general-purpose`                                      | `read`, `resolve`, `write`, `refresh`, `list_across_teams`                                        | any                                                                                                                              |
+| `posthog-query-django`                                                                         | `read`                                                                                            | any (HogQL `system.integrations`)                                                                                                |
+| `temporal-worker-data-warehouse`, `warehouse-sources-load`                                     | `read`, `resolve`, `write`, `refresh`, `list_across_teams`                                        | the warehouse OAuth and destination kinds, plus warehouse source rows                                                            |
+| `temporal-worker-batch-exports`                                                                | `read`, `resolve`, `refresh`                                                                      | `aws-redshift`, `aws-s3`, `azure-blob`, `databricks`, `google-cloud-service-account`, `postgresql`, `s3-compatible`, `snowflake` |
+| `temporal-worker-tasks-agent`                                                                  | `read`, `resolve`, `refresh`, `mint`, and `read_by_external_id` for the Slack kinds only          | `github`, `slack`, `slack-posthog-code`                                                                                          |
+| `temporal-worker-max-ai`, `temporal-worker-wizard`                                             | `read`, `resolve`, `mint`                                                                         | `github`                                                                                                                         |
+| `temporal-worker-video-export` (also runs signals, conversations and review workflows)         | `read`, `resolve`, `refresh`, `mint`                                                              | `github`, `gitlab`, `google-calendar`, `jira`, `linear`, `slack`                                                                 |
+| the listed `cdp-*` deployments and `ingestion-*` lanes (hog functions and hog transformations) | `resolve`                                                                                         | any                                                                                                                              |
 
 `temporal-worker-health-check`, `temporal-worker-stamphog` and every other name get nothing.
-Only `posthog-worker-django` holds `mirror` and `mirror_purge`. Only `posthog-web-django` holds `delete`, `revoke`, `oauth_exchange`, `write_by_external_id`, `delete_by_external_id` and `delete_owner`. `read_by_external_id` also goes to `temporal-worker-tasks-agent`, for the Slack kinds only.
+Only `posthog-worker-django` holds `mirror`, `mirror_purge` and `reconcile`. Only `posthog-web-django` holds `delete`, `revoke`, `oauth_exchange`, `write_by_external_id`, `delete_by_external_id` and `delete_owner`. `read_by_external_id` also goes to `temporal-worker-tasks-agent`, for the Slack kinds only.
 
 A warehouse source row holds the typed-in credentials of a warehouse source and is marked by `config.warehouse_source_type`.
 There are about a thousand such kinds, so the policy gives the warehouse deployments a `sourceRows` flag instead of a list.
@@ -309,6 +309,7 @@ carry it; anything else collapses to a constant, and the `caller` claim is not a
 | `credentials_service_audit_dropped_total{reason}`                        | read audit rows lost: `queue_full` or `write_failed`          |
 | `credentials_service_audit_written_total`                                | read audit rows written by the async queue                    |
 | `credentials_service_integration_mirror_rows_total{origin,outcome}`      | mirrored rows, by sender origin and per-row outcome           |
+| `credentials_service_integration_mirror_digest_rows_total{outcome}`      | digest rows: `digest`, `deleted` or `unreadable_secret`       |
 | `credentials_service_integration_mirror_purge_rows_total{outcome}`       | purged mirror rows: `purged`, or `dry_run` for a matched row  |
 | `credentials_service_audit_exported_total{outcome}`                      | audit rows sent to capture: `sent` or `failed` (retried)      |
 | `credentials_service_audit_export_lag_seconds`                           | age of the oldest audit row not exported yet, 0 when none     |
@@ -456,26 +457,30 @@ The service loads integration public keys before it mounts these routes. An inva
 Every route needs an integrations token (see "Integration tokens") that holds the route's op.
 Every query binds the owner from the token.
 
-| Route                                                       | Op                      | Does                                                                         |
-| ----------------------------------------------------------- | ----------------------- | ---------------------------------------------------------------------------- |
-| `GET /v1/integrations`                                      | `read`                  | Lists the owner's rows. Keyset pages                                         |
-| `GET /v1/integrations/:ref`                                 | `read`                  | One row, by UUID or legacy id. Sends `ETag: "<version>"`                     |
-| `POST /v1/integrations/batch-get`                           | `read`                  | `{refs}` (1 to 200) to `{records: {ref: record}, missing}`                   |
-| `POST /v1/integrations`                                     | `write`                 | Creates a row. Takes `Idempotency-Key`                                       |
-| `PUT /v1/integrations/upsert`                               | `write`                 | Creates the row, or replaces the config and secrets of the row with that key |
-| `PATCH /v1/integrations/:ref`                               | `write`                 | An `IntegrationPatch` body. Takes `If-Match: <version>`                      |
-| `DELETE /v1/integrations/:ref`                              | `delete`                | Soft-deletes the row and removes its secret. Takes `If-Match`                |
-| `POST /v1/integrations/resolve`                             | `resolve`               | `{refs}` (1 to 200) to `{records: {ref: {record, credentials, expires_at}}}` |
-| `POST /v1/integrations/list-across-teams`                   | `list_across_teams`     | Rows of every team that match a `CrossTeamFilter`-shaped body                |
-| `GET /v1/integrations/by-external-id/:kind/:external_id`    | `read_by_external_id`   | Rows of every team with this kind and external id. Web only                  |
-| `PATCH /v1/integrations/by-external-id/:kind/:external_id`  | `write_by_external_id`  | Applies an `IntegrationPatch` to those rows in one transaction. Web only     |
-| `DELETE /v1/integrations/by-external-id/:kind/:external_id` | `delete_by_external_id` | Soft-deletes those rows and their secrets in one transaction. Web only       |
-| `DELETE /v1/integrations?owner=<team id>`                   | `delete_owner`          | Soft-deletes every row and secret of the token's owner, in batches. Web only |
-| `GET /v1/integrations/changes`                              | `reverse_sync`          | Rows of every team changed after a cursor, with secrets. Reverse-sync only   |
-| `PUT /v1/integrations/mirror`                               | `mirror`                | Upserts or tombstones up to 100 Django rows by legacy id. Celery worker only |
-| `POST /v1/integrations/mirror/purge`                        | `mirror_purge`          | Hard-deletes one page of the mirrored rows of a kind. Celery worker only     |
+| Route                                                       | Op                      | Does                                                                                    |
+| ----------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------- |
+| `GET /v1/integrations`                                      | `read`                  | Lists the owner's rows. Keyset pages                                                    |
+| `GET /v1/integrations/:ref`                                 | `read`                  | One row, by UUID or legacy id. Sends `ETag: "<version>"`                                |
+| `POST /v1/integrations/batch-get`                           | `read`                  | `{refs}` (1 to 200) to `{records: {ref: record}, missing}`                              |
+| `POST /v1/integrations`                                     | `write`                 | Creates a row. Takes `Idempotency-Key`                                                  |
+| `PUT /v1/integrations/upsert`                               | `write`                 | Creates the row, or replaces the config and secrets of the row with that key            |
+| `PATCH /v1/integrations/:ref`                               | `write`                 | An `IntegrationPatch` body. Takes `If-Match: <version>`                                 |
+| `DELETE /v1/integrations/:ref`                              | `delete`                | Soft-deletes the row and removes its secret. Takes `If-Match`                           |
+| `POST /v1/integrations/resolve`                             | `resolve`               | `{refs}` (1 to 200) to `{records: {ref: {record, credentials, expires_at}}}`            |
+| `POST /v1/integrations/list-across-teams`                   | `list_across_teams`     | Rows of every team that match a `CrossTeamFilter`-shaped body                           |
+| `GET /v1/integrations/by-external-id/:kind/:external_id`    | `read_by_external_id`   | Rows of every team with this kind and external id. Web, and tasks agent for Slack kinds |
+| `PATCH /v1/integrations/by-external-id/:kind/:external_id`  | `write_by_external_id`  | Applies an `IntegrationPatch` to those rows in one transaction. Web only                |
+| `DELETE /v1/integrations/by-external-id/:kind/:external_id` | `delete_by_external_id` | Soft-deletes those rows and their secrets in one transaction. Web only                  |
+| `DELETE /v1/integrations?owner=<team id>`                   | `delete_owner`          | Soft-deletes every row and secret of the token's owner, in batches. Web only            |
+| `GET /v1/integrations/changes`                              | `reverse_sync`          | Rows of every team changed after a cursor, with secrets. Reverse-sync only              |
+| `PUT /v1/integrations/mirror`                               | `mirror`                | Upserts or tombstones up to 100 Django rows by legacy id. Celery worker only            |
+| `POST /v1/integrations/mirror/digests`                      | `reconcile`             | Salted content digests of mirrored rows of one kind. Celery worker only                 |
+| `POST /v1/integrations/mirror/purge`                        | `mirror_purge`          | Hard-deletes one page of the mirrored rows of a kind. Celery worker only                |
 
-- A record mirrors the Python `IntegrationRecord`, plus `reference`, `version`, `legacy_id` and `is_source_row`. No read returns a secret.
+- A record mirrors the Python `IntegrationRecord`, plus `reference`, `version`, `source_version`, `legacy_id` and `is_source_row`. No read returns a secret.
+- `source_version` is the Django `row_version` that the `mirror` route last wrote for the row. Every route that returns a record has it.
+  It is `null` for a row that the mirror did not write, such as a row that `POST /v1/integrations` created.
+  `version` is the service's own counter for `If-Match`. It is not the same number.
 - `resolve` returns the decrypted secret blob without `refresh_token`, and without `client_secret` for an `oauth` row. `expires_at` is `refreshed_at + expires_in` from the config, or null.
   A ref with no live row is in `missing`. A ref whose secret cannot be read (a legacy unreadable key, or a ciphertext that fails to decrypt) is in `errors` with `unreadable_secret`.
 - A write that changes secrets decrypts the blob, applies the change, and seals it again with a fresh data key, in the transaction of the row update.
@@ -488,6 +493,16 @@ Every query binds the owner from the token.
   A delete soft-deletes the row and removes its secret, whatever its `source_version`, because a deleted Django id never comes back. `tombstone: true` on an unknown id stores a deleted row, so a late upsert of that id answers `stale`.
   Each row answers `created`, `updated`, `deleted`, `unchanged`, `stale`, `absent`, `owner_mismatch`, `conflict` (with `conflicting_legacy_id`, or with `code: concurrent_write` when the row lost a race twice and can be sent again) or `rejected` (with `code`), and one bad row does not fail the others.
   [`tests/fixtures/mirror-request.json`](tests/fixtures/mirror-request.json) is a request the route must accept as-is.
+- `mirror/digests` lets the Django reconcile job compare its rows with the mirrored rows. It returns no plaintext.
+  The body is `{kind, salt, after_legacy_id, limit, legacy_ids}`. `salt` is base64 and must decode to exactly 32 bytes. `limit` is 1 to 1000 (default 1000).
+  It reads the rows of `kind` that the mirror wrote (`source_version` set), of every team, ordered by `legacy_id`, deleted rows included.
+  `next_after_legacy_id` is the `after_legacy_id` of the next page, or null on the last page.
+  `legacy_ids` (1 to 1000) selects those rows only, for a confirm pass. `after_legacy_id` must then be null, and `limit` does not apply.
+  Each result has `legacy_id`, `team_id`, `kind`, `deleted`, `source_version`, `created_by_id`, `digest` and `digest_error`.
+  `digest` is the hex HMAC-SHA256, keyed by the salt, of the canonical JSON of the row content ([`src/integrations/digest.ts`](src/integrations/digest.ts), the same as `posthog/integrations/mirror/canonical.py`).
+  It is null for a deleted row. A row whose secret does not decrypt has `digest_error: unreadable_secret`, and the other rows still get a digest. A KMS outage fails the page.
+  The token is cross-team (no owner) and must carry `kinds`, and the body's `kind` must be one of them.
+  Each page writes one audit row (`operation: reconcile`, no owner) with the kind, the row count and the first and last `legacy_id`, and the secret key names it read.
 - `mirror/purge` is the rollback of the mirror: turn the dual-write flag off, then purge each kind.
   It takes `kind` (required), `after_legacy_id`, `limit` (1 to 500, default 500), `team_ids` (up to 1000) and `dry_run`, and answers `{purged, legacy_ids, next_after_legacy_id}`.
   It touches only rows the mirror wrote (a `legacy_id` and a `source_version`), tombstones included, and never a row the service created itself.
@@ -497,9 +512,9 @@ Every query binds the owner from the token.
   `dry_run` returns the legacy ids of the page, deletes nothing, answers `purged: 0` and writes one audit row for the page.
   The op crosses teams, so the token has no owner, and it must carry a `kinds` claim that holds the kind of the request.
 
-Web-only routes (the web deployment is the only one whose policy holds these ops):
+Web-only routes (the web deployment is the only one whose policy holds these ops). The exception is `GET` by external id: `temporal-worker-tasks-agent` also holds `read_by_external_id`, for `slack` and `slack-posthog-code` only.
 
-- The three `by-external-id` routes cross teams, so the token needs no owner, and an owner in the token does not narrow them.
+- The three `by-external-id` routes cross teams, so the token needs no owner, and a token that holds one of their ops and has an `owner` claim fails with 401.
   They take `source_rows` (`exclude` by default, the same as the SDK). `GET` also takes `team_id` (repeats), `limit` and `after`.
   `PATCH` answers `{matched, updated}`. A row that the patch does not change is not written. `DELETE` answers `{deleted}`.
   Both write one audit row per matched row with that row's own owner. A second `DELETE` finds no live row and answers `{deleted: 0}`.
@@ -526,19 +541,21 @@ Web-only routes (the web deployment is the only one whose policy holds these ops
 
 Errors are `{error: {code, message, details}}`:
 
-| Code                    | Status | When                                                          |
-| ----------------------- | ------ | ------------------------------------------------------------- |
-| `validation`            | 400    | The body, query or a header is not valid                      |
-| `unauthorized`          | 401    | The token is missing or not valid                             |
-| `forbidden_op`          | 403    | The token or the deployment policy does not allow the op      |
-| `forbidden_kind`        | 403    | The token does not allow the kind of the row                  |
-| `forbidden_ref`         | 403    | The token does not allow the ref, or the route lists rows     |
-| `not_found`             | 404    | No live row of the owner has the ref                          |
-| `conflict`              | 409    | The external id is taken, or an `Idempotency-Key` is reused   |
-| `version_mismatch`      | 412    | `If-Match` is not the current version                         |
-| `unsupported_auth_type` | 422    | The auth type is not `oauth`, `token` or `credentials`        |
-| `unreadable_secret`     | 422    | A write needs a stored secret that the service cannot decrypt |
-| `kms_unavailable`       | 503    | The KMS did not answer. Retry later                           |
+| Code                    | Status | When                                                                                                                                                                                                                                      |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `validation`            | 400    | The body, query or a header is not valid                                                                                                                                                                                                  |
+| `unauthorized`          | 401    | The token is missing or not valid                                                                                                                                                                                                         |
+| `forbidden_op`          | 403    | The token or the deployment policy does not allow the op                                                                                                                                                                                  |
+| `forbidden_kind`        | 403    | The token does not allow the kind of the row                                                                                                                                                                                              |
+| `forbidden_ref`         | 403    | The token does not allow the ref, or the route lists rows                                                                                                                                                                                 |
+| `not_found`             | 404    | No live row of the owner has the ref                                                                                                                                                                                                      |
+| `conflict`              | 409    | The external id is taken, or an `Idempotency-Key` is reused                                                                                                                                                                               |
+| `validation` (body)     | 413    | The body is larger than 1 MiB                                                                                                                                                                                                             |
+| `version_mismatch`      | 412    | `If-Match` is not the current version                                                                                                                                                                                                     |
+| `unsupported_auth_type` | 422    | The auth type is not `oauth`, `token` or `credentials`                                                                                                                                                                                    |
+| `unreadable_secret`     | 422    | A write needs a stored secret that the service cannot decrypt                                                                                                                                                                             |
+| `kms_unavailable`       | 503    | The KMS did not answer. Retry later                                                                                                                                                                                                       |
+| `internal`              | 500    | An unexpected error. A write transaction that runs longer than 20 s rolls back and answers this. `DELETE /v1/integrations?owner=` commits each batch on its own, so batches that committed before the failure stay deleted. Call it again |
 
 Audit: one `audit_log` row for each record that a request returns or changes.
 A write stores its rows in its own transaction.

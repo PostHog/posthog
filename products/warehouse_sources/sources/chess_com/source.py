@@ -45,7 +45,7 @@ class ChessComSource(SimpleSource[ChessComSourceConfig]):
             label="Chess.com",
             releaseStatus=ReleaseStatus.GA,
             caption=(
-                "Sync the games, ratings, profiles, tournaments and team matches of a list of Chess.com players, "
+                "Sync the games, ratings, profiles, tournaments, team matches and club memberships of a list of Chess.com players, "
                 "and the Chess.com leaderboards.\n\n"
                 "Chess.com publishes this data without a key. "
                 "The tables identify each player, game, tournament, match and club by an opaque key. "

@@ -4,7 +4,7 @@ from typing import Any, Optional, cast
 from uuid import uuid4
 
 import time_machine
-from posthog.test.base import APIBaseTest
+from posthog.test.base import APIBaseTest, ClickhouseTestMixin, run_clickhouse_statement_in_parallel
 from unittest.mock import ANY, patch
 
 from django.core.cache import cache
@@ -17,14 +17,21 @@ import dateutil.parser
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.api.event_definition import create_event_definitions_count_sql, create_event_definitions_sql
+from posthog.api.event_definition import (
+    DEFINITION_USAGE_SECTION_FLAG,
+    create_event_definitions_count_sql,
+    create_event_definitions_sql,
+)
 from posthog.api.test.test_organization import create_organization
 from posthog.api.test.test_team import create_team
 from posthog.api.test.test_user import create_user
 from posthog.constants import EventDefinitionType
+from posthog.hogql_queries.utils.event_usage import EVENT_USAGE_APP_SOURCE
 from posthog.models import ActivityLog, Organization, Tag, Team
+from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.taxonomy import definition_search
+from posthog.test.fixtures import create_app_metric2
 
 from products.actions.backend.facade.testing import create_action
 from products.event_definitions.backend.models import EventDefinition
@@ -358,6 +365,12 @@ class TestEventDefinitionAPI(APIBaseTest):
                     "watched_movie",
                 ],
             ),
+            (
+                "only_stale_keeps_the_bounded_path",
+                "?only_stale=true",
+                2,
+                ["$pageview", "aardvark", "entered_free_trial", "installed_app", "purchase", "rated_app"],
+            ),
         ]
     )
     def test_large_project_default_order_and_capped_count(
@@ -373,6 +386,7 @@ class TestEventDefinitionAPI(APIBaseTest):
             patch.object(definition_search, "PROJECT_SCAN_MAX_DEFINITIONS", 2),
             patch.object(definition_search, "NAME_ORDER_MIN_DEFINITIONS", name_order_min),
             patch("posthog.api.event_definition.LARGE_PROJECT_COUNT_CAP", 3),
+            usage_section_flag(True),
         ):
             response = self.client.get(f"/api/projects/@current/event_definitions/{query_string}")
 
@@ -1125,6 +1139,92 @@ class TestEventDefinitionListStatementTimeout(APIBaseTest):
         assert response.json()["code"] == "event_definitions_timeout"
 
 
+class TestEventDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        cache.clear()
+        run_clickhouse_statement_in_parallel([TRUNCATE_APP_METRICS2_TABLE_SQL])
+
+    def test_include_query_usage_on_list_and_retrieve(self) -> None:
+        used = EventDefinition.objects.create(team=self.team, name="signed_up")
+        EventDefinition.objects.create(team=self.team, name="never_queried")
+        create_app_metric2(
+            team_id=self.team.pk,
+            app_source=EVENT_USAGE_APP_SOURCE,
+            instance_id="event:signed_up",
+            metric_name="viewed",
+            count=4,
+        )
+        url = f"/api/projects/{self.team.pk}/event_definitions/"
+
+        listed = {row["name"]: row["query_usage"] for row in self.client.get(url).json()["results"]}
+        assert listed == {"signed_up": None, "never_queried": None}
+
+        listed = {
+            row["name"]: row["query_usage"]
+            for row in self.client.get(url, {"include": "query_usage"}).json()["results"]
+        }
+        assert (listed["signed_up"]["total"], listed["never_queried"]["total"]) == (4, 0)
+        assert listed["signed_up"]["daily"][-1]["count"] == 4
+        assert listed["signed_up"]["previous_total"] is None
+
+        retrieved = self.client.get(f"{url}{used.id}/", {"include": "query_usage"}).json()["query_usage"]
+        assert retrieved["total"] == 4
+
+    @parameterized.expand(
+        [
+            ("most_queried", "-query_usage", True, ["b", "c", "a", "d"]),
+            ("least_queried", "query_usage", True, ["a", "d", "c", "b"]),
+            ("ignored_without_the_flag", "-query_usage", False, ["a", "b", "c", "d"]),
+        ]
+    )
+    def test_orders_by_query_usage_across_pages(
+        self, _name: str, ordering: str, flag_on: bool, expected: list[str]
+    ) -> None:
+        for name in ("a", "b", "c", "d"):
+            EventDefinition.objects.create(team=self.team, name=name)
+        for name, count in (("b", 5), ("c", 1)):
+            create_app_metric2(
+                team_id=self.team.pk,
+                app_source=EVENT_USAGE_APP_SOURCE,
+                instance_id=f"event:{name}",
+                metric_name="viewed",
+                count=count,
+            )
+        url = f"/api/projects/{self.team.pk}/event_definitions/"
+
+        with usage_section_flag(flag_on):
+            pages = [self.client.get(url, {"ordering": ordering, "limit": 2, "offset": offset}) for offset in (0, 2)]
+
+        assert [row["name"] for page in pages for row in page.json()["results"]] == expected
+
+    def test_least_queried_pages_reach_queried_events_when_the_count_is_capped(self) -> None:
+        for name in ("a", "b", "c", "d"):
+            EventDefinition.objects.create(team=self.team, name=name)
+        for name, count in (("b", 5), ("c", 1)):
+            create_app_metric2(
+                team_id=self.team.pk,
+                app_source=EVENT_USAGE_APP_SOURCE,
+                instance_id=f"event:{name}",
+                metric_name="viewed",
+                count=count,
+            )
+        url = f"/api/projects/{self.team.pk}/event_definitions/"
+
+        with (
+            patch.object(definition_search, "PROJECT_SCAN_MAX_DEFINITIONS", 2),
+            patch("posthog.api.event_definition.LARGE_PROJECT_COUNT_CAP", 3),
+            usage_section_flag(True),
+        ):
+            pages = [
+                self.client.get(url, {"ordering": "query_usage", "limit": 2, "offset": offset}).json()
+                for offset in (0, 2)
+            ]
+
+        assert pages[0]["count_is_capped"] is True
+        assert [row["name"] for page in pages for row in page["results"]] == ["a", "d", "c", "b"]
+
+
 class TestEventDefinitionExcludeStale(APIBaseTest):
     """Stale filter tests need real wall-clock times so the Postgres NOW() comparison
     in `exclude_stale` matches the fixture last_seen_at values. The other test class is
@@ -1173,6 +1273,13 @@ class EventFixture:
     distinct_id: str
     timestamp: datetime
     properties: dict[str, Any]
+
+
+def usage_section_flag(enabled: bool):
+    return patch(
+        "posthog.api.event_definition.posthoganalytics.feature_enabled",
+        side_effect=lambda key, *args, **kwargs: enabled and key == DEFINITION_USAGE_SECTION_FLAG,
+    )
 
 
 def capture_event(event: EventFixture):

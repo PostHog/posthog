@@ -26,7 +26,7 @@ import { Breadcrumb } from '~/types'
 import type { TeamPublicType } from '~/types'
 
 import { platformAlertsPartialUpdate, platformAlertsRetrieve, platformAlertsSnoozeGroupCreate } from './generated/api'
-import { PlatformAlertApi, PlatformAlertConfigurationApi, PlatformAlertOwnerEnumApi } from './generated/api.schemas'
+import { PlatformAlertApi, PlatformAlertConfigurationApi } from './generated/api.schemas'
 import {
     RuleMetadataForm,
     errorMessage,
@@ -34,9 +34,10 @@ import {
     ruleMetadataEntries,
     ruleMetadataEntriesError,
     ruleMetadataRecord,
+    canChangeFromList,
     canSnoozeGroups,
 } from './platformAlertFormat'
-import { PLATFORM_ALERTS_BREADCRUMB, reloadWhenSnoozeEnds } from './platformAlertsLogic'
+import { PLATFORM_ALERTS_BREADCRUMB, platformAlertsLogic, reloadWhenSnoozeEnds } from './platformAlertsLogic'
 
 const EMPTY_RULE_METADATA_FORM: RuleMetadataForm = { labels: [], annotations: [] }
 const RULE_METADATA_FIELD_BY_ATTR: Record<string, keyof RuleMetadataForm> = {
@@ -333,15 +334,19 @@ export const platformAlertLogic: LogicWrapper<platformAlertLogicType> = kea<plat
             (configuration: PlatformAlertConfigurationApi | null): boolean =>
                 configuration !== null && canSnoozeGroups(configuration),
         ],
-        // The API refuses an edit to a source-owned alert (409). Its source product edits it.
+        // The API refuses an edit to a source-owned or insight alert (409). Its source product edits it.
         canEditRuleMetadata: [
             (s) => [s.configuration],
             (configuration: PlatformAlertConfigurationApi | null): boolean =>
-                configuration?.owner === PlatformAlertOwnerEnumApi.Platform,
+                configuration !== null && canChangeFromList(configuration),
         ],
     }),
     listeners(({ actions, values, props, cache }) => ({
         loadCurrentTeamSuccess: () => {
+            actions.loadConfiguration()
+        },
+        // In the list's drawer, a change made from the list's menus shows here too.
+        [platformAlertsLogic.actionTypes.loadConfigurationsSuccess]: () => {
             actions.loadConfiguration()
         },
         loadConfigurationSuccess: ({ configuration }) => {
@@ -388,6 +393,7 @@ export const platformAlertLogic: LogicWrapper<platformAlertLogicType> = kea<plat
                 annotation_count: Object.keys(values.configuration?.annotations ?? {}).length,
             })
             lemonToast.success('Labels and annotations saved')
+            platformAlertsLogic.findMounted()?.actions.loadConfigurations()
         },
         snoozeGroupFor: ({ groupingKey, duration }) => {
             const { hours } = GROUP_SNOOZE_DURATIONS.find((option) => option.duration === duration)!
@@ -410,6 +416,7 @@ export const platformAlertLogic: LogicWrapper<platformAlertLogicType> = kea<plat
                     snooze_until: snoozeUntil,
                 })
                 actions.setGroupSnoozeSuccess(alert)
+                platformAlertsLogic.findMounted()?.actions.loadConfigurations()
                 // pinned: analytics event names and properties. Renaming them breaks dashboards.
                 posthog.capture(snoozeUntil ? 'platform alert group snoozed' : 'platform alert group unsnoozed', {
                     configuration_id: props.id,

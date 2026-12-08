@@ -5,7 +5,12 @@ import { LemonTabs, LemonTag } from '@posthog/lemon-ui'
 
 import { ActivityClientTag } from 'lib/components/ActivityLog/ActivityClientTag'
 import { AGENT_INTENT_TOOLTIP } from 'lib/components/ActivityLog/AgentAttribution'
-import { HumanizedActivityLogItem, humanizeActivity, humanizeScope } from 'lib/components/ActivityLog/humanizeActivity'
+import {
+    HumanizedActivityLogItem,
+    humanizeActivity,
+    humanizeScope,
+    serviceAccountActorUser,
+} from 'lib/components/ActivityLog/humanizeActivity'
 import { parseAgentAttribution } from 'lib/components/ActivityLog/parseAgentAttribution'
 import MonacoDiffEditor from 'lib/components/MonacoDiffEditor'
 import { TZLabel } from 'lib/components/TZLabel'
@@ -52,15 +57,23 @@ const baseColumns: LemonTableColumns<HumanizedActivityLogItem> = [
         key: 'user',
         render: (_, logItem) => (
             <div className="flex items-center gap-1.5">
-                <ProfilePicture
-                    showName={true}
-                    user={{
-                        first_name: logItem.isSystem ? 'PostHog' : logItem.name,
-                        email: logItem.email ?? undefined,
-                    }}
-                    type={logItem.isSystem ? 'system' : 'person'}
-                    size="md"
-                />
+                {logItem.isServiceAccount ? (
+                    <Tooltip title={<span className="ph-no-capture">{logItem.actorHint}</span>}>
+                        <span className="inline-flex">
+                            <ProfilePicture showName={true} user={serviceAccountActorUser(logItem)} size="md" />
+                        </span>
+                    </Tooltip>
+                ) : (
+                    <ProfilePicture
+                        showName={true}
+                        user={{
+                            first_name: logItem.isSystem ? 'PostHog' : logItem.name,
+                            email: logItem.email ?? undefined,
+                        }}
+                        type={logItem.isSystem ? 'system' : 'person'}
+                        size="md"
+                    />
+                )}
                 {logItem.unprocessed?.client && <ActivityClientTag client={logItem.unprocessed.client} />}
                 {sandboxChange(logItem)?.needsSandboxTag && (
                     <Tooltip title={SANDBOX_TAG_TOOLTIP}>

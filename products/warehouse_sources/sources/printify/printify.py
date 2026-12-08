@@ -1,6 +1,7 @@
 import dataclasses
-from collections.abc import Iterator
-from typing import Any, Optional
+from collections.abc import Callable, Iterator
+from functools import partial
+from typing import Any, Literal, Optional
 from urllib.parse import urlsplit
 
 import requests
@@ -26,9 +27,9 @@ REQUEST_TIMEOUT_SECONDS = 60
 # anyway, so `shops.read` access is effectively required for the source to work at all.
 DEFAULT_PROBE_PATH = "/shops.json"
 # Catalog endpoints share a separate 100 requests/minute limit per account. Catalog fan-out makes
-# hundreds of requests, so it paces itself rather than relying on 429 backoff. Each of the three
-# catalog fan-out tables takes a third of the limit, so they stay under it when they sync at once.
-CATALOG_REQUEST_INTERVAL_SECONDS = 1.8
+# hundreds of requests, so it paces itself rather than relying on 429 backoff. Each of the four
+# catalog fan-out tables takes a quarter of the limit, so they stay under it when they sync at once.
+CATALOG_REQUEST_INTERVAL_SECONDS = 2.5
 
 
 class PrintifyRetryableError(Exception):
@@ -46,8 +47,9 @@ class PrintifyResumeConfig:
     # Last catalog parent whose child rows were yielded, for catalog fan-out endpoints.
     blueprint_id: int | None = None
     print_provider_id: int | None = None
-    # Product fan-out walks each page in product id order; this is the last id on `page` it finished.
+    # Product and order fan-out walk each page in id order; this is the last id on `page` they finished.
     product_id: str | None = None
+    order_id: str | None = None
 
 
 @dataclasses.dataclass(frozen=True, order=True)
@@ -78,7 +80,7 @@ def _request(
     path: str,
     params: dict[str, Any],
     logger: FilteringBoundLogger,
-    allow_not_found: bool = False,
+    skip_statuses: frozenset[int] = frozenset(),
 ) -> Any:
     response = session.get(
         f"{PRINTIFY_BASE_URL}{path}",
@@ -90,7 +92,7 @@ def _request(
     if response.status_code == 429 or response.status_code >= 500:
         raise PrintifyRetryableError(f"Printify API error (retryable): status={response.status_code}, path={path}")
 
-    if allow_not_found and response.status_code == 404:
+    if response.status_code in skip_statuses:
         return None
 
     if not response.ok:
@@ -195,11 +197,15 @@ def _iter_endpoint_pages(
 
 @_retry
 def _fetch_child(
-    session: requests.Session, path: str, params: dict[str, str], logger: FilteringBoundLogger
+    session: requests.Session,
+    path: str,
+    params: dict[str, str],
+    logger: FilteringBoundLogger,
+    skip_statuses: frozenset[int],
 ) -> Any | None:
-    # A product can be deleted after the parent listing, and a product can keep a catalog
+    # A product or order can be deleted after the parent listing, and a product can keep a catalog
     # blueprint/provider pair that Printify has since retired. Both answer 404; skip that parent.
-    return _request(session, path, params, logger, allow_not_found=True)
+    return _request(session, path, params, logger, skip_statuses=skip_statuses)
 
 
 def _shipping_rate_rows(payload: Any, parent: dict[str, Any]) -> list[dict[str, Any]]:
@@ -235,6 +241,13 @@ def _shape_child_rows(endpoint: str, payload: Any, parent: dict[str, Any]) -> li
         return _shipping_rate_rows(payload, parent)
     if endpoint == "product_gpsr":
         return [{**parent, "sections": payload}] if isinstance(payload, list) and payload else []
+    if endpoint == "blueprint_size_guides":
+        if not isinstance(payload, dict) or not (payload.get("sizes") or payload.get("types")):
+            return []
+        return [{**parent, "sizes": payload.get("sizes") or [], "types": payload.get("types") or []}]
+    if endpoint == "order_support_requests":
+        support_requests = payload.get("data") if isinstance(payload, dict) else None
+        return [{**row, **parent} for row in support_requests or []]
     return [{**row, **parent} for row in payload] if isinstance(payload, list) else []
 
 
@@ -247,9 +260,9 @@ def _iter_child_rows(
     state: PrintifyResumeConfig,
 ) -> Iterator[list[dict[str, Any]]]:
     path = config.path.format(**parent)
-    payload = _fetch_child(session, path, config.query_params, logger)
+    payload = _fetch_child(session, path, config.query_params, logger, config.skip_statuses)
     if payload is None:
-        logger.debug(f"Printify: {path} returned 404, skipping")
+        logger.debug(f"Printify: {path} returned a skipped status, skipping")
     rows = _shape_child_rows(config.name, payload, parent) if payload is not None else []
 
     resumable_source_manager.save_state(state)
@@ -268,22 +281,23 @@ def _list_shops(session: requests.Session, logger: FilteringBoundLogger) -> list
     return shops
 
 
-def _iter_shop_product_pages(
+def _iter_shop_parent_pages(
     session: requests.Session,
+    parent_endpoint: str,
     shop_id: int,
     start_page: int,
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[PrintifyResumeConfig],
 ) -> Iterator[tuple[int, list[dict[str, Any]]]]:
-    products_config = PRINTIFY_ENDPOINTS["products"]
-    path = products_config.path.format(shop_id=shop_id)
+    parent_config = PRINTIFY_ENDPOINTS[parent_endpoint]
+    path = parent_config.path.format(shop_id=shop_id)
     page = start_page
     while True:
-        products, has_more = _fetch_page(session, path, page, products_config.page_size, logger)
-        # The product listing yields no rows itself; every child row of earlier products is yielded.
+        parents, has_more = _fetch_page(session, path, page, parent_config.page_size, logger)
+        # The parent listing yields no rows itself; every child row of earlier parents is yielded.
         resumable_source_manager.safe_point()
-        yield page, products
-        if not has_more or not products:
+        yield page, parents
+        if not has_more or not parents:
             return
         page += 1
 
@@ -319,7 +333,9 @@ def _list_product_catalog_pairs(
 ) -> list[CatalogPair]:
     pairs: set[CatalogPair] = set()
     for shop in _list_shops(session, logger):
-        for _, products in _iter_shop_product_pages(session, shop["id"], 1, logger, resumable_source_manager):
+        for _, products in _iter_shop_parent_pages(
+            session, "products", shop["id"], 1, logger, resumable_source_manager
+        ):
             for product in products:
                 blueprint_id = product.get("blueprint_id")
                 print_provider_id = product.get("print_provider_id")
@@ -353,17 +369,19 @@ def _iter_product_catalog_pair_fan_out(
         )
 
 
-def _iter_product_fan_out(
+def _iter_shop_child_fan_out(
     session: requests.Session,
     config: PrintifyEndpointConfig,
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[PrintifyResumeConfig],
     resume: PrintifyResumeConfig | None,
+    parent_endpoint: str,
+    parent_key: Literal["product_id", "order_id"],
 ) -> Iterator[list[dict[str, Any]]]:
     shops = _list_shops(session, logger)
     resume_shop_id = resume.shop_id if resume else None
     resume_page = resume.page if resume else 1
-    resume_product_id = resume.product_id if resume else None
+    resume_parent_id: str | None = getattr(resume, parent_key) if resume else None
     if resume_shop_id is not None and all(shop["id"] != resume_shop_id for shop in shops):
         logger.debug(f"Printify: saved shop {resume_shop_id} not found, restarting {config.name} from the first shop")
         resume_shop_id = None
@@ -371,38 +389,58 @@ def _iter_product_fan_out(
     skipping = resume_shop_id is not None
     for shop in shops:
         shop_id = shop["id"]
-        skip_through_product_id: str | None = None
+        skip_through_parent_id: str | None = None
         if skipping:
             if shop_id != resume_shop_id:
                 continue
             skipping = False
             start_page = resume_page
-            skip_through_product_id = resume_product_id
+            skip_through_parent_id = resume_parent_id
         else:
             start_page = 1
 
-        for page, products in _iter_shop_product_pages(session, shop_id, start_page, logger, resumable_source_manager):
-            # Id order, not position, so a resume skips finished products even when the checkpoint
-            # product was deleted in the meantime.
-            products = sorted(products, key=lambda product: str(product["id"]))
-            if skip_through_product_id is not None:
-                products = [product for product in products if str(product["id"]) > skip_through_product_id]
-                skip_through_product_id = None
-            for product in products:
+        for page, parents in _iter_shop_parent_pages(
+            session, parent_endpoint, shop_id, start_page, logger, resumable_source_manager
+        ):
+            # Id order, not position, so a resume skips finished parents even when the checkpoint
+            # parent was deleted in the meantime.
+            parents = sorted(parents, key=lambda parent: str(parent["id"]))
+            if skip_through_parent_id is not None:
+                parents = [parent for parent in parents if str(parent["id"]) > skip_through_parent_id]
+                skip_through_parent_id = None
+            for parent in parents:
+                parent_id = str(parent["id"])
                 yield from _iter_child_rows(
                     session,
                     config,
-                    {"shop_id": shop_id, "product_id": product["id"]},
+                    {"shop_id": shop_id, parent_key: parent["id"]},
                     logger,
                     resumable_source_manager,
-                    PrintifyResumeConfig(shop_id=shop_id, page=page, product_id=str(product["id"])),
+                    PrintifyResumeConfig(
+                        shop_id=shop_id,
+                        page=page,
+                        product_id=parent_id if parent_key == "product_id" else None,
+                        order_id=parent_id if parent_key == "order_id" else None,
+                    ),
                 )
 
 
-_FAN_OUT_ITERATORS = {
+_FanOutIterator = Callable[
+    [
+        requests.Session,
+        PrintifyEndpointConfig,
+        FilteringBoundLogger,
+        ResumableSourceManager[PrintifyResumeConfig],
+        PrintifyResumeConfig | None,
+    ],
+    Iterator[list[dict[str, Any]]],
+]
+
+_FAN_OUT_ITERATORS: dict[PrintifyFanOut, _FanOutIterator] = {
     PrintifyFanOut.BLUEPRINT: _iter_blueprint_fan_out,
     PrintifyFanOut.PRODUCT_CATALOG_PAIR: _iter_product_catalog_pair_fan_out,
-    PrintifyFanOut.PRODUCT: _iter_product_fan_out,
+    PrintifyFanOut.PRODUCT: partial(_iter_shop_child_fan_out, parent_endpoint="products", parent_key="product_id"),
+    PrintifyFanOut.ORDER: partial(_iter_shop_child_fan_out, parent_endpoint="orders", parent_key="order_id"),
 }
 
 

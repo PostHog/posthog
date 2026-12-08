@@ -125,12 +125,37 @@ impl ObjectStore for GaugedStore {
         self.inner.put_multipart_opts(location, opts).await
     }
 
+    /// A whole-file read (a bounded range from byte 0, how a reader of every column
+    /// fetches a file in one request) holds its bytes like a row group, so it is gauged too.
     async fn get_opts(
         &self,
         location: &Path,
         options: GetOptions,
     ) -> object_store::Result<GetResult> {
-        self.inner.get_opts(location, options).await
+        let whole =
+            matches!(&options.range, Some(object_store::GetRange::Bounded(r)) if r.start == 0);
+        let gauge = find_gauge(location)
+            .filter(|_| whole && !options.head && location.as_ref().ends_with(".parquet"));
+        let result = self.inner.get_opts(location, options).await?;
+        let Some(gauge) = gauge else {
+            return Ok(result);
+        };
+        let (meta, range, attributes) = (
+            result.meta.clone(),
+            result.range.clone(),
+            result.attributes.clone(),
+        );
+        let bytes = result.bytes().await?;
+        gauge.add(bytes.len());
+        let bytes = Bytes::from_owner(Tracked { bytes, gauge });
+        Ok(GetResult {
+            payload: object_store::GetResultPayload::Stream(Box::pin(futures::stream::once(
+                async move { Ok(bytes) },
+            ))),
+            meta,
+            range,
+            attributes,
+        })
     }
 
     async fn get_ranges(

@@ -5,3 +5,5 @@ rules:
       owners: team-devex
     - match: ['/experiments.py', '/test_experiments.py']
       owners: team-experiments
+    - match: ['/test_data_stores.py']
+      owners: clickhouse

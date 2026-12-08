@@ -82,6 +82,76 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "completionRate": "Share of starts that resulted in a completion.",
         },
     },
+    "form_analytics_visits": {
+        "description": (
+            "Visits to a form over its whole history, one row per form and time bucket. Recomputed on every sync."
+        ),
+        "docs_url": "https://developers.tally.so/api-reference/endpoint/forms/analytics/visits",
+        "columns": {
+            "form_id": "Identifier of the form the visits are for.",
+            "bucket": "Time bucket the counts cover, as Tally returns it.",
+            "interval": "Width of each time bucket that Tally chose for the form's history.",
+            "total_visits": "Number of visits to the form in the bucket.",
+        },
+    },
+    "form_analytics_submissions": {
+        "description": (
+            "Completed and partial submissions of a form over its whole history, one row per form and "
+            "time bucket. Recomputed on every sync."
+        ),
+        "docs_url": "https://developers.tally.so/api-reference/endpoint/forms/analytics/submissions",
+        "columns": {
+            "form_id": "Identifier of the form the submissions are for.",
+            "bucket": "Time bucket the counts cover, as Tally returns it.",
+            "interval": "Width of each time bucket that Tally chose for the form's history.",
+            "completed": "Number of completed submissions in the bucket.",
+            "partial": "Number of partial submissions in the bucket.",
+        },
+    },
+    "form_analytics_dimensions": {
+        "description": (
+            "Visitor breakdowns of a form over its whole history, one row per form, dimension and value. "
+            "Recomputed on every sync."
+        ),
+        "docs_url": "https://developers.tally.so/api-reference/endpoint/forms/analytics/dimensions",
+        "columns": {
+            "form_id": "Identifier of the form the breakdown is for.",
+            "dimension": "Breakdown the row belongs to: source, browser, os, device, country, city, or language.",
+            "value": (
+                "Value within the breakdown, such as a browser name or a country. For language, a form "
+                "language code such as `nl` or `pt-BR`."
+            ),
+            "visits": (
+                "Count Tally reports for this value. Tally calls the breakdowns visitor breakdowns, but "
+                "describes the language breakdown as visits, so this can differ from total_visits."
+            ),
+        },
+    },
+    "form_analytics_drop_off": {
+        "description": (
+            "Per-question drop-off statistics for a form, one row per question block. Tally keeps this data "
+            "only from data_available_since, so the counts can cover less than the form's whole history. "
+            "Recomputed on every sync."
+        ),
+        "docs_url": "https://developers.tally.so/api-reference/endpoint/forms/analytics/drop-off",
+        "columns": {
+            "form_id": "Identifier of the form the question belongs to.",
+            "block_group_uuid": "Identifier of the question block within the form.",
+            "title": "Title of the question.",
+            "type": "Type of the question block.",
+            "is_required": "Whether the question must be answered.",
+            "views": "Number of times the question was viewed.",
+            "started_views": "Number of views by respondents who had started the form.",
+            "answers": "Number of times the question was answered.",
+            "drops": "Number of respondents who left the form at this question.",
+            "answer_rate": "Share of views that resulted in an answer.",
+            "drop_rate": "Share of views where the respondent left the form.",
+            "data_available_since": "When Tally started keeping drop-off data for the form. The counts start here.",
+            "has_conditional_logic": (
+                "Whether the form has conditional logic, which can skip questions and so changes their drop rates."
+            ),
+        },
+    },
     "submissions": {
         "description": (
             "A single submission of a form, with every answer nested under `responses`. Answers are "
