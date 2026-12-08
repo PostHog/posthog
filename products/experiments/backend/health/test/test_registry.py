@@ -158,6 +158,59 @@ MULTIPLE_VARIANTS_CHECK = next(check for check in EXPOSURE_HEALTH_CHECKS if chec
 FAILING_CHECK = HealthCheck(key=Key.FLAG_STATE, name="Failing", description="Fails.", run=_raise)
 
 
+# A v1 check that ran on a rule would report "the experiment has no feature flag" and pass the API tests, so each check's
+# behavior on a rule is pinned here.
+RULE_BEHAVIOR = {
+    Key.FLAG_STATE: "not_checked",
+    Key.FLAG_SHARED: "not_checked",
+    Key.FLAG_HISTORY: "not_checked",
+    Key.SPLIT_CHANGED_MID_RUN: "not_checked",
+    Key.BUCKETING_CHANGED_MID_RUN: "not_checked",
+    Key.RELEASE_CONDITIONS_CHANGED_MID_RUN: "not_checked",
+    Key.RULE_CHANGED_SINCE_LAUNCH: "only_on_a_rule",
+    Key.FLAG_VARIANTS_MISMATCH: "not_checked",
+    Key.FORCED_VARIANT_RELEASE_CONDITION: "not_applicable",
+    Key.NEW_FLAG_NO_TRAFFIC: "not_checked",
+    Key.NO_METRIC: "runs",
+    Key.METRIC_EVENT_NOT_INGESTED: "runs",
+    Key.METRIC_USES_FEATURE_FLAG_CALLED: "runs",
+    Key.METRIC_CANNOT_COMPILE: "runs",
+    Key.METRIC_CALCULATION_FAILED: "runs",
+    Key.METRIC_ALL_ZERO: "runs",
+    Key.EXPOSURE_CRITERIA_CANNOT_MATCH: "not_checked",
+    Key.EXPOSURE_FILTERS: "not_checked",
+    Key.EARLY_SIGNIFICANCE: "runs",
+    Key.PRE_EXPOSURE_DIFFERENCE: "runs",
+    Key.METRICS_NOT_MATURED: "runs",
+    Key.RESULT_READY: "not_checked",
+    Key.SECONDARY_SIGNIFICANCE: "not_checked",
+    Key.STALE_EXPERIMENT: "runs",
+    Key.EVENTS_BILLING_LIMIT: "runs",
+    Key.FEATURE_FLAGS_BILLING_LIMIT: "runs",
+    Key.ZERO_EXPOSURES: "runs",
+    Key.TEST_ACCOUNT_FILTER_REMOVES_EXPOSURES: "runs",
+    Key.SRM: "not_checked",
+    Key.UNSERVED_VARIANT_EXPOSURES: "not_checked",
+    Key.BIAS_RISK_MULTIPLE_EXCLUDED: "not_checked",
+    Key.MULTIPLE_VARIANTS_SHARE: "runs",
+    Key.EXPOSURE_ROWS_LEFT_OUT: "runs",
+}
+
+
+class TestRuleBehavior(TestCase):
+    def test_every_check_has_a_deliberate_behavior_on_a_rule(self) -> None:
+        behavior = {
+            check.key: "only_on_a_rule"
+            if check.only_on_flag_rule
+            else "runs"
+            if check.skip_on_flag_rule is None
+            else check.skip_on_flag_rule.status.value
+            for check in (*EXPERIMENT_HEALTH_CHECKS, *EXPOSURE_HEALTH_CHECKS)
+        }
+
+        self.assertEqual(behavior, RULE_BEHAVIOR)
+
+
 class TestEvaluate(TestCase):
     @parameterized.expand(
         [

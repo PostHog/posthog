@@ -1170,8 +1170,11 @@ class TestExperimentRuleSnapshot:
         }
         assert snapshot["rule"] is not document["rules"][1]
 
-    def test_rule_config_reads_weights_as_the_split_and_the_rule_local_holdout(self) -> None:
-        assert experiment_rule_from_snapshot(_snapshot()) == ExperimentRuleConfig(
+    @parameterized.expand([("running", False), ("paused", True)])
+    def test_rule_config_reads_weights_as_the_split_the_rule_local_holdout_and_the_pause(
+        self, _name: str, paused: bool
+    ) -> None:
+        assert experiment_rule_from_snapshot(_snapshot(_v2_document(paused=paused))) == ExperimentRuleConfig(
             variants=[
                 {"key": "control", "rollout_percentage": 33.34},
                 {"key": "test", "rollout_percentage": 66.66},
@@ -1181,6 +1184,7 @@ class TestExperimentRuleSnapshot:
             holdout=HoldoutRef(id=None, exclusion_percentage=5),
             rule_id=EXPERIMENT_RULE_ID,
             flag_key="checkout",
+            paused=paused,
         )
 
     def test_rule_ids_lists_the_experiment_rules_only(self) -> None:
@@ -1225,6 +1229,8 @@ class TestExperimentRuleSnapshot:
             ("variant_without_key", {"variants": [{"weight": 50}, {"key": "b", "weight": 50}]}),
             ("no_rollout_percentage", {"rollout_percentage": None}),
             ("holdout_without_percentage", {"holdout": {"seed": "holdout-seed"}}),
+            ("no_paused_state", {"paused": None}),
+            ("paused_state_not_a_boolean", {"paused": "false"}),
         ]
     )
     def test_snapshot_refuses_a_rule_it_cannot_read_in_full(self, _name: str, overrides: dict[str, Any]) -> None:
