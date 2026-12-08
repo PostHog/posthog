@@ -14407,6 +14407,10 @@ export interface SpendOverviewApi {
     scouts: ScoutSpendApi[]
     /** Total scout run usage in the period. */
     scout_spend: SpendAmountApi
+    /** Total usage for implementation tasks started in the period, triggered by reviewers or scouts. */
+    implementation_spend: SpendAmountApi
+    /** Total usage for custom agent tasks started in the period. */
+    custom_agent_spend: SpendAmountApi
 }
 
 /**
