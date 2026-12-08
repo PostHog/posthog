@@ -395,6 +395,8 @@
         ["Cookie: theme=dark; access_token=&fake-opaque-7 sent", "Cookie: [REDACTED] sent"],
         ["{\"cookie\":\"sid=\",\"authorization\":\"Basic ZmFrZTpmYWtl\"}", "{\"cookie\":\"[REDACTED]\",\"authorization\":\"Basic [REDACTED]\"}"],
         ["cookie=fake-1; token=Bearer fake0bearer0value0123 sent", "cookie=[REDACTED]; token=[REDACTED] sent"],
+        ["Cookie: Authorization=Basic ZmFrZTpmYWtlLTI= sent", "Cookie: Authorization=Basic [REDACTED] sent"],
+        ["cookie=fake-1; password='fake-3' done", "cookie=[REDACTED]' done"],
         ["cookie=fake-1; authorization=Basic ZmFrZTpmYWtlLXB3 sent", "cookie=[REDACTED]; authorization=Basic [REDACTED] sent"],
         ["Cookie: theme=dark; password= \"fake-opaque-5\" sent", "Cookie: [REDACTED]; password= \"[REDACTED]\" sent"],
         [

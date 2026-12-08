@@ -164,26 +164,23 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
     return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
-const cookieEnd = (text: string, from: number): number => {
+const cookieEnd = (text: string, valueStart: number, from: number): number => {
     COOKIE_REST.lastIndex = from
     COOKIE_REST.test(text)
     const end = COOKIE_REST.lastIndex
-    return openPairStart(text, from, end) ?? end
+    return openPairStart(text, valueStart, end) ?? end
 }
 
-// A space cuts `authorization=Basic <credential>` short, so the assignment scan reads that pair again.
-const openPairStart = (text: string, from: number, end: number): number | null => {
+// A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan reads that pair again.
+const openPairStart = (text: string, valueStart: number, end: number): number | null => {
     if (!/\s/.test(text[end] ?? '')) {
         return null
     }
     let separator = end - 1
-    while (separator >= from && text[separator] !== ';') {
+    while (separator >= valueStart && text[separator] !== ';') {
         separator--
     }
-    if (separator < from) {
-        return null
-    }
-    let nameStart = separator + 1
+    let nameStart = separator < valueStart ? valueStart : separator + 1
     while (text[nameStart] === ' ' || text[nameStart] === '\t') {
         nameStart++
     }
@@ -193,11 +190,14 @@ const openPairStart = (text: string, from: number, end: number): number | null =
     }
     const value = text.slice(equals + 1, end)
     const name = decodeOnce(text.slice(nameStart, equals)).toLowerCase()
-    if (value && !SCHEME_WORD.test(value) && !SCHEMED_NAME.test(name)) {
+    if (value && !/^["'\\]/.test(value) && !SCHEME_WORD.test(value) && !SCHEMED_NAME.test(name)) {
         return null
     }
+    if (separator < valueStart) {
+        return valueStart
+    }
     let start = separator
-    while (start > from && '; \t'.includes(text[start - 1])) {
+    while (start > valueStart && '; \t'.includes(text[start - 1])) {
         start--
     }
     return start
@@ -238,8 +238,11 @@ const redactAssignments = (text: string): string => {
             isAuthorization && !scheme
                 ? secondWordEnd(text, end, VALUE.lastIndex)
                 : COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)
-                  ? cookieEnd(text, VALUE.lastIndex)
+                  ? cookieEnd(text, end, VALUE.lastIndex)
                   : VALUE.lastIndex
+        if (valueEnd === end) {
+            continue
+        }
         output += text.slice(last, keepsScheme ? end : end - scheme.length) + REDACTED
         last = NAME_RUN.lastIndex = valueEnd
     }

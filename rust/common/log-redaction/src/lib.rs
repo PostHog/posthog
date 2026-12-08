@@ -311,7 +311,10 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     } else if matches!(decoded.as_str(), "cookie" | "set-cookie")
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
-        end = cookie_end(text, end);
+        end = cookie_end(text, value_start, end);
+        if end == value_start {
+            return Err(name.end());
+        }
     }
     let kept = &text[name.start()..kept_end];
     Ok((end, format!("{lead}{kept}{REDACTED}")))
@@ -330,32 +333,36 @@ fn is_url_parameter(lead: &str, separator: &str, is_suffix: bool) -> bool {
 
 // A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
 // a space, punctuation or the end closes a quoted log string.
-fn cookie_end(text: &str, from: usize) -> usize {
+fn cookie_end(text: &str, value_start: usize, from: usize) -> usize {
     let end = cookie_pairs_end(text, from);
-    open_pair_start(text, from, end).unwrap_or(end)
+    open_pair_start(text, value_start, end).unwrap_or(end)
 }
 
-// A space cuts `authorization=Basic <credential>` short, so the assignment scan reads that pair again.
-fn open_pair_start(text: &str, from: usize, end: usize) -> Option<usize> {
+// A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan
+// reads that pair again.
+fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> {
     if !text[end..].starts_with(char::is_whitespace) {
         return None;
     }
-    let separator = from + text[from..end].rfind(';')?;
-    let (name, value) = text[separator + 1..end]
+    let separator = text[value_start..end].rfind(';').map(|at| value_start + at);
+    let pair_start = separator.map_or(value_start, |at| at + 1);
+    let (name, value) = text[pair_start..end]
         .trim_start_matches([' ', '\t'])
         .split_once('=')?;
     let name = percent_decode(name).to_ascii_lowercase();
     if !value.is_empty()
+        && !value.starts_with(['"', '\'', '\\'])
         && !AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
         && !matches!(name.as_str(), "authorization" | "proxy-authorization")
     {
         return None;
     }
-    Some(
-        from + text[from..separator]
-            .trim_end_matches([';', ' ', '\t'])
-            .len(),
-    )
+    Some(separator.map_or(value_start, |at| {
+        value_start
+            + text[value_start..at]
+                .trim_end_matches([';', ' ', '\t'])
+                .len()
+    }))
 }
 
 fn cookie_pairs_end(text: &str, from: usize) -> usize {
