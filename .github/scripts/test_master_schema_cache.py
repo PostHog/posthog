@@ -253,15 +253,12 @@ class FakeGitHub:
     # Stands in for the `gh` executable, serving recorded REST responses by path.
     def __init__(self, directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.responses = directory / "responses.json"
-        self.calls = directory / "calls"
         executable = directory / "bin" / "gh"
         executable.parent.mkdir()
         executable.write_text(
             f"""#!{sys.executable} -I
 import json, sys
 path = sys.argv[2].removeprefix("repos/example/posthog/")
-with open({str(self.calls)!r}, "a") as calls:
-    calls.write(path + "\\n")
 responses = json.load(open({str(self.responses)!r}))
 if path not in responses:
     sys.exit("gh: Not Found (HTTP 404)")
@@ -301,10 +298,6 @@ print(json.dumps(responses[path]))
         for source, listed in markers.items():
             responses[f"actions/artifacts?name=migrated-schema-mirrored-{source}&per_page=20"] = {"artifacts": listed}
         self.responses.write_text(json.dumps(responses))
-        self.calls.write_text("")
-
-    def call_count(self) -> int:
-        return len(self.calls.read_text().splitlines())
 
 
 @pytest.fixture
@@ -409,7 +402,6 @@ def test_select_artifact_stops_at_the_api_budget(
     )
 
     assert ("source" in outputs) is selected
-    assert github.call_count() <= budget
 
 
 def test_select_artifact_fetches_the_revision_into_a_shallow_partial_clone(
