@@ -14,7 +14,11 @@ describe('profileHedgehogConfig', () => {
             true,
         ],
         ['an accessory object without an id', { use_as_profile: true, accessories: [{ color: 'red' }] }, false],
-        ['an accessory with a colour that is not a string', { use_as_profile: true, accessories: [{ id: 'beret', color: 7 }] }, false],
+        [
+            'an accessory with a colour that is not a string',
+            { use_as_profile: true, accessories: [{ id: 'beret', color: 7 }] },
+            false,
+        ],
         ['a config not used as the picture', { use_as_profile: false, accessories: ['cap'] }, false],
         ['accessories that are not a list', { use_as_profile: true, accessories: 'cap' }, false],
         ['too many accessories', { use_as_profile: true, accessories: Array(33).fill('cap') }, false],

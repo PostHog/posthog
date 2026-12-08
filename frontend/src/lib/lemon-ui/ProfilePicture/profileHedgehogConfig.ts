@@ -38,9 +38,7 @@ export function profileHedgehogConfig(
         typeof options === 'object' &&
         (accessories === undefined ||
             accessories === null ||
-            (Array.isArray(accessories) &&
-                accessories.length <= MAX_ACCESSORIES &&
-                accessories.every(isAccessory))) &&
+            (Array.isArray(accessories) && accessories.length <= MAX_ACCESSORIES && accessories.every(isAccessory))) &&
         isOptionalString(options.skin) &&
         isOptionalString(options.color)
     return valid ? (config as HedgehogConfig | MinimalHedgehogConfig) : null

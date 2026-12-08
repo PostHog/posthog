@@ -187,8 +187,8 @@ importers:
         specifier: link:../../../../packages/agent/packages/git
         version: link:../../../../packages/agent/packages/git
       '@posthog/hedgehog-mode':
-        specifier: ^0.0.63
-        version: 0.0.63(prop-types@15.8.1)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
+        specifier: ^0.1.1
+        version: 0.1.1(prop-types@15.8.1)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       '@posthog/host-router':
         specifier: workspace:*
         version: link:../../packages/host-router
@@ -4750,8 +4750,8 @@ packages:
   '@posthog/core@1.71.5':
     resolution: {integrity: sha512-Pb4naVWUO6EwdlB1PkBp0sQxQVCTFPCYD1uHIktlIOWbsiwxz85KyHjrGMaj80evf6H4dC7IJXXMQMXi0jInSQ==}
 
-  '@posthog/hedgehog-mode@0.0.63':
-    resolution: {integrity: sha512-e323bc717Xk0IA8w2IFv5+q/xki7Z2rcNA0SAEAXp/uXBnYv8kq0s7f6JvTIvTDdoZRHzH5Z18Ao9WYT0ZE4Dg==}
+  '@posthog/hedgehog-mode@0.1.1':
+    resolution: {integrity: sha512-adpzoUoTTQCy0SjdhbdAJ1DpM9QxcZnaw+WCjfi1vCqxK6qz+QUJDEm+xy3KAv49G3vC2kemeiPghaMGEtQnKA==}
     engines: {node: '>=18'}
     peerDependencies:
       react: 19.2.6
@@ -16213,7 +16213,7 @@ snapshots:
     dependencies:
       '@posthog/types': 1.428.1
 
-  '@posthog/hedgehog-mode@0.0.63(prop-types@15.8.1)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)':
+  '@posthog/hedgehog-mode@0.1.1(prop-types@15.8.1)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)':
     dependencies:
       gsap: 3.14.2
       matter-js: 0.20.0
