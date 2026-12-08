@@ -220,6 +220,8 @@ export type CdpConfig = ClickhouseConfig & {
     EMAIL_STATUS_PRODUCER: CdpProducerName
     EMAIL_STATUS_ENABLED: boolean
     HOG_INVOCATION_RERUN_MAX_COUNT: number
+    // Stops test runs started from the app. Saved functions and workflows keep running.
+    CDP_API_TEST_INVOCATIONS_DISABLED: boolean
     // Comma-separated team ids, or "*", whose new rerun jobs page by run start. Enable it only once every
     // cdp-rerun-worker runs a release that reads the job's paging mode.
     CDP_RERUN_RUN_START_PAGING_TEAMS: string
@@ -560,6 +562,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         // Hard cap on rows a single rerun wrapper job will drain. Mirrors the
         // Django serializer's HOG_INVOCATION_RERUN_MAX_COUNT (same env var).
         HOG_INVOCATION_RERUN_MAX_COUNT: 10000,
+        CDP_API_TEST_INVOCATIONS_DISABLED: false,
         CDP_RERUN_RUN_START_PAGING_TEAMS: '',
         // Small by default — rerun jobs are heavy (a full ClickHouse query per
         // page), so a replica drains one wrapper job at a time unless tuned up.
