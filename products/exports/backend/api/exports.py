@@ -41,6 +41,7 @@ from products.access_control.backend.presentation.access_control import (
 from products.exports.backend.asset_access import (
     can_user_view_exported_asset,
     can_view_logs,
+    can_view_object,
     denied_source,
     is_logs_query,
 )
@@ -305,9 +306,21 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError(
                 {"export_context": ["Exports from API endpoints do not support this authentication method."]}
             )
+        self._assert_may_export_objects(validated_data)
         self._assert_may_export_sources(validated_data)
         self._assert_may_export_logs(validated_data)
         return self._create_asset(validated_data, user=request.user, reason=None)
+
+    def _assert_may_export_objects(self, validated_data: dict) -> None:
+        """Exporting a dashboard or insight must need viewer access to it, as downloading the export does."""
+        user_access_control = self.user_access_control
+        if user_access_control is None:
+            return
+        # The response names the asset after the dashboard or insight, so the check has to run before the row exists.
+        for field in ("dashboard", "insight"):
+            related = validated_data.get(field)
+            if related is not None and not can_view_object(user_access_control, related):
+                raise PermissionDenied(f"You do not have access to this {field}.")
 
     def _assert_may_export_logs(self, validated_data: dict) -> None:
         """Exporting a logs query must need the access that viewing logs needs."""

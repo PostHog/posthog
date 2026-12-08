@@ -48,6 +48,7 @@ from posthog.hogql_queries.query_runner import AnalyticsQueryRunner, ExecutionMo
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 
 from products.tracing.backend.facade.contracts import TRACING_QUERY_STATUS_LABEL
+from products.tracing.backend.span_identity import str_attr_field
 
 if TYPE_CHECKING:
     from posthog.models import Team, User
@@ -425,27 +426,18 @@ def session_scope_expr(team: "Team", session_id: str | None, session_keys: list[
         return None
     session_id = session_id.strip()
     if not session_id:
-        # property_to_expr treats an empty value as always-true, which would return every span.
+        # An empty id would otherwise match every span missing the attribute.
         return ast.Constant(value=False)
 
     if session_keys is None:
         session_keys = session_scope_keys(team, session_id, None) or []
 
+    # Compared as strings directly, since property_to_expr coerces ids like "true" and looks up property types.
     return ast.Or(
         exprs=[
-            property_to_expr(
-                with_suffix(
-                    SpanPropertyFilter(
-                        key=attribute_key, operator=PropertyOperator.EXACT, type=filter_type, value=[session_id]
-                    )
-                ),
-                team=team,
-            )
+            ast.CompareOperation(op=ast.CompareOperationOp.Eq, left=read, right=ast.Constant(value=session_id))
             for attribute_key in session_keys
-            for filter_type, with_suffix in (
-                (SpanPropertyFilterType.SPAN_ATTRIBUTE, with_span_attribute_type_suffix),
-                (SpanPropertyFilterType.SPAN_RESOURCE_ATTRIBUTE, lambda prop: prop),
-            )
+            for read in (str_attr_field(attribute_key), ast.Field(chain=["resource_attributes", attribute_key]))
         ]
     )
 
