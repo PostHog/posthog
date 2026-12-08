@@ -21,6 +21,7 @@ import {
 } from '../_tests/fixtures'
 import { DESTINATION_PLUGINS_BY_ID } from '../legacy-plugins'
 import { LegacyPluginExecutorService } from '../services/legacy-plugin-executor.service'
+import { OrganizationAdmission } from '../services/organization-admission'
 import { HogFunctionInvocationGlobals } from '../types'
 import { CdpLegacyEventsConsumer, LightweightPluginConfig } from './cdp-legacy-event.consumer'
 
@@ -701,6 +702,25 @@ describe('CdpLegacyEventsConsumer', () => {
                 ])
             }
         )
+
+        it('sends no webhook for a team of a deactivated organization', async () => {
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            consumer.organizationAdmission = admission
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await admission.refreshSnapshot()
+            const sendWebhooks = jest.spyOn(consumer['legacyWebhookService'], 'processEvents')
+            const handleBatch = (consumer['kafkaConsumer'].connect as jest.Mock).mock.calls[0][0]
+
+            const { backgroundTask } = await handleBatch([createKafkaMessage(createIncomingEvent(team.id, {}))])
+            await backgroundTask
+
+            expect(sendWebhooks).toHaveBeenCalledWith([])
+        })
 
         it.each([
             {
