@@ -9257,15 +9257,14 @@ class HogFlowViewSet(
     def batch_job_ab_test(self, request: Request, *args, **kwargs) -> Response:
         """The A/B test results of one broadcast send: each variant's rate, the verdict, and any decision."""
         hog_flow = self._workflow_ref()
-        user_id = cast(User, request.user).id
+        user = cast(User, request.user)
 
         def can_view_experiment(experiment_id: int) -> bool:
-            # Experiments live in the project, which a child environment shares with its parent.
-            return authorization.check(
-                resource=Resource(type=ResourceType.EXPERIMENT, id=str(experiment_id), project_id=self.team.project_id),
-                action=Action.VIEW,
-                subject=Subject(user_id=user_id),
-            )
+            # The experiments facade imports workflows while it loads.
+            from products.experiments.backend.facade.api import viewable_experiment_names  # noqa: PLC0415
+
+            # Checks the experiment's creator too, as the experiments API does.
+            return experiment_id in viewable_experiment_names(team=self.team, user=user, experiment_ids=[experiment_id])
 
         results = read_broadcast_ab_test(
             team_id=self.team_id,
@@ -9282,9 +9281,10 @@ class HogFlowViewSet(
     @action(detail=True, methods=["GET"], url_path="ab_test_estimate", filter_backends=[])
     def ab_test_estimate(self, request: Request, *args, **kwargs) -> Response:
         """How many outcomes a pilot send of this broadcast's saved A/B test can expect per variant."""
-        if not authorization.check(
+        # One hidden broadcast is enough to deny, since the history mixes every broadcast's sends.
+        if authorization.list_objects(
             resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.VIEW
-        ):
+        ).restricts:
             raise exceptions.PermissionDenied(
                 "The estimate reads every broadcast's history. Ask for access to all workflows."
             )

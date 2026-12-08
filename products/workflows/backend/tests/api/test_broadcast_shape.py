@@ -7,9 +7,11 @@ import requests
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.experiments.backend.facade.experiments import get_experiment
 from products.experiments.backend.models.experiment import Experiment
@@ -588,9 +590,17 @@ class TestBroadcastABTestReadsAPI(APIBaseTest):
             test_worse_on_a_guardrail=False,
         )
         frozen = {"samples": {"control": 2000, "test": 2000}, "rates": {"control": 0.02, "test": 0.03}}
+        flag = FeatureFlag.objects.create(team=self.team, key="f", created_by=self.user)
+        experiment = Experiment.objects.create(team=self.team, name="Launch", feature_flag=flag)
         with patch(f"{JUDGE}.read_ab_test", side_effect=[live if chance else ValueError("no metrics")]):
             response = self._results(
-                {"mode": mode, "metric": "clicks", "deadline_hours": 4, "experiment_id": 7, "flag_key": "f"},
+                {
+                    "mode": mode,
+                    "metric": "clicks",
+                    "deadline_hours": 4,
+                    "experiment_id": experiment.id,
+                    "flag_key": "f",
+                },
                 {**decision, **frozen} if decision else None,
                 job_status,
             )
@@ -615,7 +625,8 @@ class TestBroadcastABTestReadsAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("results_need_experiment_read", "results", ["hog_flow:read"]),
-            ("estimate_needs_person_and_query_read", "estimate", ["hog_flow:read", "experiment:read"]),
+            ("estimate_needs_person_read", "estimate", ["hog_flow:read", "query:read"]),
+            ("estimate_needs_query_read", "estimate", ["hog_flow:read", "person:read"]),
         ]
     )
     def test_a_workflow_only_key_cannot_read_the_test(self, _dispatch, _name, endpoint, scopes):
@@ -640,6 +651,8 @@ class TestBroadcastABTestReadsAPI(APIBaseTest):
         [
             ("staged_draft", status.HTTP_200_OK, 24),
             ("empty_goal", status.HTTP_400_BAD_REQUEST, None),
+            ("goal_without_a_target", status.HTTP_400_BAD_REQUEST, None),
+            ("a_broadcast_is_hidden", status.HTTP_403_FORBIDDEN, None),
             ("not_a_broadcast", status.HTTP_404_NOT_FOUND, None),
             ("clicks", status.HTTP_200_OK, 4),
         ]
@@ -654,9 +667,19 @@ class TestBroadcastABTestReadsAPI(APIBaseTest):
             HogFlow.objects.filter(id=self.broadcast.id).update(
                 draft={"actions": [TRIGGER, staged, EMAIL, SECOND_EMAIL, EXIT]}
             )
-        elif name == "empty_goal":
-            empty = {**AB_TEST, "config": {**AB_TEST["config"], "metric": "conversion", "goal": {"events": []}}}
+        elif name in ("empty_goal", "goal_without_a_target"):
+            goal = {"events": []} if name == "empty_goal" else {"events": [{"filters": {}}]}
+            empty = {**AB_TEST, "config": {**AB_TEST["config"], "metric": "conversion", "goal": goal}}
             HogFlow.objects.filter(id=self.broadcast.id).update(actions=[TRIGGER, empty, EMAIL, SECOND_EMAIL, EXIT])
+        elif name == "a_broadcast_is_hidden":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            hidden = HogFlow.objects.create(team=self.team, name="Hidden", origin_product="broadcasts")
+            create_access_control(
+                team_id=self.team.id, resource="hog_flow", resource_id=str(hidden.id), access_level="none"
+            )
         with patch("products.workflows.backend.services.ab_test_pilot_gate.pilot_expected_outcomes", return_value=80):
             response = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{self.broadcast.id}/ab_test_estimate/")
 

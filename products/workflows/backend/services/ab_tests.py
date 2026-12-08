@@ -512,9 +512,11 @@ def estimate_broadcast_pilot(
 
     config = step.get("config") or {}
     goal = config.get("goal") or {}
-    # An empty goal would count every event after the send as a conversion.
-    if config.get("metric") != HogFlowABTestMetric.CLICKS and not (goal.get("events") or goal.get("filters")):
-        raise serializers.ValidationError({"actions": "Add a goal to the A/B test, or judge it on link clicks."})
+    if config.get("metric") != HogFlowABTestMetric.CLICKS:
+        series = _goal_series(goal)
+        # A goal without a target would count every event after the send as a conversion.
+        if series["kind"] == "EventsNode" and series["event"] is None and not series["properties"]:
+            raise serializers.ValidationError({"actions": "Add a goal to the A/B test, or judge it on link clicks."})
     team = Team.objects.get(id=team_id)
     return BroadcastPilotEstimate(
         expected_outcomes_per_arm=broadcast_pilot_estimate(
