@@ -1,6 +1,8 @@
 import psycopg.errors
 from parameterized import parameterized
 
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, BinaryResultRefusedError
+
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import (
     MAX_FRIENDLY_MESSAGE_LENGTH,
     CDCErrorCategory,
@@ -84,6 +86,13 @@ class TestClassifyCDCError:
         wrapper.__cause__ = cause
         info = classify_cdc_error(wrapper, PostgresCDCAdapter())
         assert info.category is CDCErrorCategory.AUTH_FAILED
+
+    def test_a_refusal_outranks_the_cursor_cleanup_error_raised_after_it(self):
+        cleanup_error = psycopg.OperationalError("server closed the connection unexpectedly")
+        cleanup_error.__context__ = BinaryResultRefusedError(BINARY_RESULT_ERROR)
+        info = classify_cdc_error(cleanup_error, PostgresCDCAdapter())
+        assert info.category is CDCErrorCategory.WAL_DECODE_ERROR
+        assert info.retryable is False
 
     @parameterized.expand(
         [
