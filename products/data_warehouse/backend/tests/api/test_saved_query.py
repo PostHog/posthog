@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any, cast
@@ -363,13 +364,18 @@ class TestSavedQuery(APIBaseTest):
         self.assertFalse(Node.objects.filter(team=self.team).exists())
 
     def _save_view_on_connection(
-        self, source: ExternalDataSource, sql: str, name: str = "paid_orders", columns: tuple[str, ...] = ("id",)
+        self,
+        source: ExternalDataSource,
+        sql: str,
+        name: str = "paid_orders",
+        columns: tuple[str, ...] = ("id",),
+        connection_id: str | None = None,
     ) -> Any:
         return self.client.post(
             f"/api/environments/{self.team.id}/warehouse_saved_queries/",
             {
                 "name": name,
-                "query": {"kind": "HogQLQuery", "query": sql, "connectionId": str(source.pk)},
+                "query": {"kind": "HogQLQuery", "query": sql, "connectionId": connection_id or str(source.pk)},
                 "types": [[column, "Int64"] for column in columns],
             },
             format="json",
@@ -382,15 +388,27 @@ class TestSavedQuery(APIBaseTest):
             format="json",
         )
 
-    def test_a_hogql_view_on_a_direct_connection_saves_with_the_connection_models_flag(self) -> None:
+    @parameterized.expand(
+        [
+            ("canonical", str),
+            ("uppercase", lambda source_id: str(source_id).upper()),
+            ("unhyphenated", lambda source_id: source_id.hex),
+        ]
+    )
+    def test_a_hogql_view_on_a_direct_connection_saves_with_the_connection_models_flag(
+        self, _name: str, spell_connection_id: Callable[[uuid.UUID], str]
+    ) -> None:
         source = self._direct_postgres_source_with_orders()
 
         with patch(
             "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
         ):
-            saved = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
+            saved = self._save_view_on_connection(
+                source, "SELECT id FROM orders WHERE id > 1", connection_id=spell_connection_id(source.pk)
+            )
 
         self.assertEqual(saved.status_code, 201, saved.content)
+        self.assertEqual(saved.json()["query"]["connectionId"], str(source.pk))
         self.assertFalse(saved.json()["engine"]["capabilities"]["materialize"]["available"])
         self.assertTrue(Node.objects.filter(team=self.team, saved_query__name="paid_orders").exists())
 

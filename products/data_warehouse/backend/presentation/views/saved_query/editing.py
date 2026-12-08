@@ -1018,7 +1018,7 @@ class DataWarehouseSavedQuerySerializer(
                 )
             except (ExposedHogQLError, ResolutionError) as err:
                 raise exceptions.ValidationError(detail=f"Invalid query: {err}")
-            return query
+            return {**query, "connectionId": str(uuid.UUID(query["connectionId"]))}
 
         # Saved connection views stay as they are; this only blocks writing a connection query.
         if engine.target == ViewEngineTarget.CONNECTION:
