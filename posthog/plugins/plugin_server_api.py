@@ -23,6 +23,7 @@ from posthog.jwt import PosthogJwtAudience
 from posthog.models.utils import UUIDT
 from posthog.redis import get_client
 from posthog.scoped_service_jwt import ScopedServiceJwtPurpose
+from posthog.security.oob_domains import matched_oob_domain
 from posthog.security.outbound_proxy import internal_requests_session
 from posthog.settings import CDP_API_URL, INTERNAL_API_SECRET, PLUGINS_RELOAD_REDIS_URL
 
@@ -575,6 +576,8 @@ class TransactionalPushLookupsBusy(Exception):
 def _resolve_within(host: str, port: int, deadline: float) -> tuple[Any, ...]:
     """The address of `host`, or DeadlineExceeded at `deadline`. A DNS lookup ignores socket timeouts, so it runs on a
     thread of its own that a stalled resolver can keep instead of the request."""
+    if matched_oob_domain(host):
+        raise requests.ConnectionError("The push service's host is on a domain PostHog doesn't connect to")
     slots = _push_dns_lookups
     if not slots.acquire(blocking=False):
         raise TransactionalPushLookupsBusy("Earlier lookups of the push service's address are still running")

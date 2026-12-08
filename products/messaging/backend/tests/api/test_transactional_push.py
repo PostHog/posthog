@@ -1,5 +1,4 @@
 import json
-import time
 import threading
 from contextlib import ExitStack
 from datetime import timedelta
@@ -873,8 +872,11 @@ class TestTransactionalPushDeadline(SimpleTestCase):
         assert len(lookups) == 2
 
     def test_gives_up_on_a_dns_lookup_still_running_at_the_deadline(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
         def stalled_lookup(*args: Any, **kwargs: Any) -> Any:
-            time.sleep(2)
+            release.wait(5)
             raise OSError("stalled")
 
         with (
