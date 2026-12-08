@@ -881,6 +881,16 @@ describe('CdpCyclotronWorker', () => {
             expect(mockFetch).not.toHaveBeenCalled()
         })
 
+        it('hands its admission to the email and push senders', () => {
+            const worker = workerIn('enforce')
+            const { emailService, pushNotificationService } = worker['hogExecutorAsync']['deps']
+
+            expect([emailService['organizationAdmission'], pushNotificationService['organizationAdmission']]).toEqual([
+                worker.organizationAdmission,
+                worker.organizationAdmission,
+            ])
+        })
+
         it.each(['on', 'enforcing', ''])('refuses to start in mode "%s"', (mode) => {
             expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off, shadow or enforce')
         })

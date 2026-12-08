@@ -625,6 +625,11 @@ export function createCdpCoreServices(
             )
           : 'unconfigured'
     const attachmentStore = buildAttachmentStore(config)
+    const organizationAdmission = createOrganizationAdmission(
+        config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
+        deps.postgres,
+        parseLookupTimeoutMs(config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS)
+    )
     const emailService = new EmailService(
         {
             sesAccessKeyId: config.SES_ACCESS_KEY_ID,
@@ -656,15 +661,11 @@ export function createCdpCoreServices(
         teamEmailRateLimiter,
         attachmentStore,
         sesCopyBucket,
-        sesTestSendMetering
+        sesTestSendMetering,
+        organizationAdmission
     )
     const recipientTokensService = new RecipientTokensService(linkSigningKeys, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)
-    const organizationAdmission = createOrganizationAdmission(
-        config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
-        deps.postgres,
-        parseLookupTimeoutMs(config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS)
-    )
     const pushNotificationService = new PushNotificationService(
         deps.integrationManager,
         deps.encryptedFields,

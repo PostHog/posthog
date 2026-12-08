@@ -1538,6 +1538,23 @@ describe('PushNotificationService', () => {
                 }
             )
 
+            it('does not retry after a token refresh once the organization is deactivated', async () => {
+                service['organizationAdmission'] = {
+                    cancels: jest.fn().mockReturnValueOnce(false).mockReturnValue(true),
+                } as unknown as OrganizationAdmission
+                mockTrackedFetch
+                    .mockResolvedValueOnce(apnsResponse(403, 'InvalidProviderToken'))
+                    .mockResolvedValueOnce(apnsResponse(200))
+
+                const result = await send()
+
+                expect(mockTrackedFetch).toHaveBeenCalledTimes(1)
+                expect([result.finished, result.canceled, result.deliveredToRecipient]).toEqual([true, true, false])
+                expect(result.logs.map((log: any) => log.message)).toContain(
+                    'Run canceled: the organization is deactivated'
+                )
+            })
+
             it('signs at most one new token per refresh window for a key', async () => {
                 mockTrackedFetch.mockResolvedValue(apnsResponse(403, 'InvalidProviderToken'))
 

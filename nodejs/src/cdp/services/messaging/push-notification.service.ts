@@ -784,6 +784,9 @@ export class PushNotificationService {
                 if (refreshed) {
                     jwt = refreshed
                 }
+                if (this.canceledMidSend(result)) {
+                    break
+                }
                 addLog(
                     'warn',
                     refreshed
