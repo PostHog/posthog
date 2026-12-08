@@ -37,7 +37,7 @@ from products.experiments.backend.facade.testing import (
     patch_replay_precompute,
     set_team_experiments_config,
 )
-from products.feature_flags.backend.facade.testing import create_feature_flag
+from products.feature_flags.backend.facade import api as feature_flags_api
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.session_replay.backend.queries.recordings_query_runner import RecordingsQueryRunner
@@ -66,21 +66,23 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
         key: str = "recordings-linkage-flag",
         excluded_variants: list[str] | None = None,
     ) -> int:
-        flag_id = create_feature_flag(
-            team_id=self.team.id,
-            key=key,
-            created_by_id=self.user.id,
-            filters=flag_filters
-            or {
-                "groups": [{"properties": [], "rollout_percentage": 100}],
-                "multivariate": {
-                    "variants": [
-                        {"key": "control", "rollout_percentage": 50},
-                        {"key": "test", "rollout_percentage": 50},
-                    ]
+        flag_id = feature_flags_api.create_flag(
+            {
+                "key": key,
+                "filters": flag_filters
+                or {
+                    "groups": [{"properties": [], "rollout_percentage": 100}],
+                    "multivariate": {
+                        "variants": [
+                            {"key": "control", "rollout_percentage": 50},
+                            {"key": "test", "rollout_percentage": 50},
+                        ]
+                    },
                 },
             },
-        )
+            team=self.team,
+            user=self.user,
+        ).id
         return create_experiment(
             team_id=self.team.id,
             name=f"experiment for {key}",
