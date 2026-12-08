@@ -315,11 +315,6 @@ DATA_WAREHOUSE_DESTINATION_PAUSE_AFTER_CONFIGURATION_FAILURES = get_from_env(
 # then the customer's role with the external ID `posthog-<organization id>`. Empty turns role connections off.
 WAREHOUSE_SOURCES_AWS_ROLE_ARN: str = os.getenv("WAREHOUSE_SOURCES_AWS_ROLE_ARN", "")
 
-# Keys that sign the token Django sends with each connector gateway call. Comma-separated, newest first: the first
-# key signs, and the gateway verifies against every key, so a key rotates without a coordinated deploy. Empty
-# disables the gateway: minting a token raises.
-CONNECTOR_GATEWAY_JWT_SECRETS: list[str] = get_list(os.getenv("CONNECTOR_GATEWAY_JWT_SECRETS", ""))
-
 # Fleet-wide kill switch for the queue scheduler. Off means it never fires a schema, whatever the
 # per-schema flag says.
 WAREHOUSE_QUEUE_SCHEDULER_FIRING_ENABLED: bool = get_from_env(
