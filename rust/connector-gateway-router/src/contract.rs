@@ -32,6 +32,15 @@ impl ActionSpec {
     }
 }
 
+/// The longest hard cap of any action: the router's default largest budget.
+pub fn max_action_timeout() -> Duration {
+    ACTIONS
+        .iter()
+        .map(ActionSpec::max_timeout)
+        .max()
+        .unwrap_or_default()
+}
+
 /// Whether one call of `spec` may run twice. The contract decides, and
 /// `x-connector-idempotent: false` can lower it for one call. The header is
 /// not signed, so it can never raise it.
@@ -43,13 +52,17 @@ pub fn is_idempotent(spec: &ActionSpec, metadata: &MetadataMap) -> bool {
     spec.idempotent && !lowered
 }
 
-/// Why the router refuses a request body before routing it.
+/// Why the router refuses a request body before routing it. Both are the
+/// `bad_request` of the contract, which the router answers with
+/// `INVALID_ARGUMENT`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BodyError {
-    /// The body is not a JSON object with an integer `contract_version`.
+    /// The body is not a JSON object with an integer `contract_version`: the
+    /// contract's `MalformedPayload`.
     Malformed,
-    /// The version is outside [`MIN_CONTRACT_VERSION`, `CONTRACT_VERSION`].
-    UnsupportedVersion(i64),
+    /// The version is an integer outside [`MIN_CONTRACT_VERSION`,
+    /// `CONTRACT_VERSION`]: the contract's `UnsupportedContractVersion`.
+    UnsupportedVersion(String),
 }
 
 impl BodyError {
@@ -66,19 +79,26 @@ impl BodyError {
     }
 }
 
-/// Check the `contract_version` of a request body. The router reads only that
-/// field; the worker checks the rest of the body.
+/// Check the `contract_version` of a request body, as the contract's decoder
+/// does in strict mode: the field is required and must be a JSON integer, so
+/// the router never defaults it. A string, a float such as `1.0`, a boolean or
+/// `null` is malformed. The router reads only this field; the worker checks
+/// the rest of the body.
 pub fn check_version(body: &[u8]) -> Result<(), BodyError> {
     let value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| BodyError::Malformed)?;
-    let version = value
-        .get("contract_version")
-        .and_then(serde_json::Value::as_i64)
-        .ok_or(BodyError::Malformed)?;
-    if version < i64::from(MIN_CONTRACT_VERSION) || version > i64::from(CONTRACT_VERSION) {
-        return Err(BodyError::UnsupportedVersion(version));
+    let Some(serde_json::Value::Number(version)) = value.get("contract_version") else {
+        return Err(BodyError::Malformed);
+    };
+    let in_window =
+        |v: i64| (i64::from(MIN_CONTRACT_VERSION)..=i64::from(CONTRACT_VERSION)).contains(&v);
+    match (version.as_i64(), version.as_u64()) {
+        (Some(v), _) if in_window(v) => Ok(()),
+        (Some(_), _) | (None, Some(_)) => Err(BodyError::UnsupportedVersion(version.to_string())),
+        // A float. An integer above u64 also parses as one, and the contract
+        // calls it unsupported rather than malformed; both are `bad_request`.
+        (None, None) => Err(BodyError::Malformed),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -124,41 +144,41 @@ mod tests {
         }
     }
 
+    /// The same inputs as `codec._head` of the contract, with the error
+    /// it raises: `UnsupportedContractVersion` or `MalformedPayload`.
     #[test]
-    fn test_check_version() {
-        let body = |v: &str| format!(r#"{{"contract_version":{v},"action":"cdc.get_status"}}"#);
-        assert_eq!(
-            check_version(body(&CONTRACT_VERSION.to_string()).as_bytes()),
-            Ok(())
-        );
-        assert_eq!(
-            check_version(body(&MIN_CONTRACT_VERSION.to_string()).as_bytes()),
-            Ok(())
-        );
-        let too_new = i64::from(CONTRACT_VERSION) + 1;
-        let too_old = i64::from(MIN_CONTRACT_VERSION) - 1;
-        let cases: [(Vec<u8>, BodyError); 7] = [
+    fn test_check_version_matches_the_contract_decoder() {
+        let unsupported = |v: &str| Err(BodyError::UnsupportedVersion(v.to_string()));
+        let cases: [(&str, Result<(), BodyError>); 14] = [
+            (r#"{"contract_version":1}"#, Ok(())),
             (
-                body(&too_new.to_string()).into_bytes(),
-                BodyError::UnsupportedVersion(too_new),
+                r#"{"contract_version":1,"action":"cdc.get_status","x":[]}"#,
+                Ok(()),
             ),
+            (r#"{"contract_version":0}"#, unsupported("0")),
+            (r#"{"contract_version":2}"#, unsupported("2")),
+            (r#"{"contract_version":-1}"#, unsupported("-1")),
             (
-                body(&too_old.to_string()).into_bytes(),
-                BodyError::UnsupportedVersion(too_old),
+                r#"{"contract_version":18446744073709551615}"#,
+                unsupported("18446744073709551615"),
             ),
-            (body("\"1\"").into_bytes(), BodyError::Malformed),
-            (body("1.5").into_bytes(), BodyError::Malformed),
-            (b"{}".to_vec(), BodyError::Malformed),
-            (b"[1]".to_vec(), BodyError::Malformed),
-            (b"not json".to_vec(), BodyError::Malformed),
+            // A missing version is malformed: the contract never defaults it.
+            (r#"{"action":"cdc.get_status"}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":"1"}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":1.0}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":1.5}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":true}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":null}"#, Err(BodyError::Malformed)),
+            ("[1]", Err(BodyError::Malformed)),
+            ("not json", Err(BodyError::Malformed)),
         ];
+        assert_eq!(
+            (MIN_CONTRACT_VERSION, CONTRACT_VERSION),
+            (1, 1),
+            "update the cases"
+        );
         for (body, expected) in cases {
-            assert_eq!(
-                check_version(&body),
-                Err(expected),
-                "{}",
-                String::from_utf8_lossy(&body)
-            );
+            assert_eq!(check_version(body.as_bytes()), expected, "{body}");
         }
     }
 }

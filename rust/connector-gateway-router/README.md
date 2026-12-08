@@ -109,8 +109,11 @@ The router reads everything about the contract from it (`src/contract.rs`):
 - the size limits: `MAX_REQUEST_BYTES` and `MAX_RESPONSE_BYTES` must not be above the table's,
 - the header names.
 
-The action's hard cap can be above `MAX_DEADLINE_MS` (60 s by default), and then `MAX_DEADLINE_MS` wins.
-`MAX_DEADLINE_MS` is bound by the drain timeout and the graceful shutdown.
+The largest budget the router accepts is the longest hard cap in the table, so the two cannot drift.
+`MAX_DEADLINE_MS` can only lower it: a higher value is a startup error, and a lower one logs a warning at startup.
+`GRPC_GRACEFUL_SHUTDOWN_SECS` and `WORKER_DRAIN_TIMEOUT_MS` must be at least that budget.
+
+The router reads only the body's `contract_version`, with the rules of the contract's decoder: it must be a JSON integer, so a missing, string, float, boolean or `null` version is refused, never defaulted.
 
 ## Authentication
 
@@ -194,20 +197,20 @@ Without it, the probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROB
 | `WORKER_PASSIVE_MIN_SAMPLES`      | `5`                        | Outcomes needed before the error rate counts.                       |
 | `WORKER_DEGRADED_HOLD_MS`         | `2000`                     | Time in Degraded before Healthy.                                    |
 | `WORKER_MIN_STATE_DURATION_MS`    | `1000`                     | Minimum time between state changes.                                 |
-| `WORKER_DRAIN_TIMEOUT_MS`         | `65000`                    | Longest time a departed worker may finish its calls.                |
+| `WORKER_DRAIN_TIMEOUT_MS`         | `115000`                   | Longest time a departed worker may finish its calls.                |
 | `WORKER_CONNECT_TIMEOUT_MS`       | `1000`                     | Connect timeout to a worker.                                        |
 | `WORKER_KEEPALIVE_INTERVAL_SECS`  | `0`                        | HTTP/2 keepalive to workers, 0 to turn it off. Off because a gRPC C++ server answers frequent pings on a quiet call with `GOAWAY: too_many_pings`; TCP keepalive stays on. |
 | `WORKER_KEEPALIVE_TIMEOUT_SECS`   | `10`                       |                                                                     |
 | `DEFAULT_DEADLINE_MS`             | `30000`                    | Budget of a `ListActions` call without a deadline header. `DoAction` uses the action's default timeout. |
-| `MAX_DEADLINE_MS`                 | `60000`                    | Largest budget the router accepts. At most the drain timeout and the graceful shutdown. |
+| `MAX_DEADLINE_MS`                 | the table's longest hard cap (110 s) | Lowers the largest budget the router accepts; it cannot raise it. At most the drain timeout and the graceful shutdown. |
 | `DEADLINE_MARGIN_MS`              | `50`                       | Time kept back from the caller's budget.                            |
 | `MAX_REQUEST_BYTES`               | `1048576`                  | Request body limit. At most the contract table's.                   |
 | `MAX_RESPONSE_BYTES`              | `16777216`                 | Response limit, summed over the stream. At most the contract table's. |
 | `GRPC_MAX_CONNECTION_AGE_SECS`    | `300`                      | Close caller connections after this long, so callers rebalance.     |
 | `GRPC_KEEPALIVE_INTERVAL_SECS`    | `30`                       | HTTP/2 keepalive to callers, 0 to turn it off.                      |
 | `GRPC_KEEPALIVE_TIMEOUT_SECS`     | `10`                       |                                                                     |
-| `GRPC_GRACEFUL_SHUTDOWN_SECS`     | `65`                       | Time calls in flight get after shutdown starts.                     |
-| `GLOBAL_SHUTDOWN_TIMEOUT_SECS`    | `75`                       | Bound on the whole shutdown. Keep it below the pod's grace period.  |
+| `GRPC_GRACEFUL_SHUTDOWN_SECS`     | `115`                      | Time calls in flight get after shutdown starts.                     |
+| `GLOBAL_SHUTDOWN_TIMEOUT_SECS`    | `125`                      | Bound on the whole shutdown. Keep it below the pod's grace period.  |
 | `GRPC_TLS_CERT_PATH`              | empty                      | PEM certificate chain of the Flight server. With the key, the listener serves TLS. |
 | `GRPC_TLS_KEY_PATH`               | empty                      | PEM private key of the Flight server.                               |
 | `WORKER_TLS_CA_PATH`              | empty                      | PEM CA bundle that signs the worker certificates. With the server name, the router dials workers over TLS. |

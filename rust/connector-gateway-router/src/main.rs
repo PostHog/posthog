@@ -114,8 +114,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         router_replicas = config.router_replicas,
         team_cap_overrides = config.team_concurrency_overrides.0.len(),
         checks_callers = security.checks_callers,
+        max_deadline_ms = config.max_deadline().as_millis() as u64,
         "starting connector-gateway-router"
     );
+    if let Some(warning) = config.max_deadline_warning() {
+        tracing::warn!("{warning}");
+    }
 
     let mut manager = Manager::builder("connector-gateway-router")
         .with_global_shutdown_timeout(config.global_shutdown_timeout())
