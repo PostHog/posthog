@@ -1,4 +1,4 @@
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from parameterized import parameterized
 
@@ -24,3 +24,26 @@ def test_postgres_url_defaults_an_empty_host_and_port() -> None:
     assert postgres_url({"USER": "posthog", "PASSWORD": "", "HOST": "", "PORT": ""}, "test_x") == (
         "postgres://posthog@localhost:5432/test_x"
     )
+
+
+def test_postgres_url_keeps_the_tls_options() -> None:
+    database = {
+        "USER": "posthog",
+        "PASSWORD": "",
+        "HOST": "db",
+        "PORT": "5432",
+        "OPTIONS": {
+            "sslmode": "verify-full",
+            "sslrootcert": "/etc/ssl/ca root.pem",
+            "connect_timeout": 10,
+        },
+    }
+
+    url = urlsplit(postgres_url(database, "test_x"))
+
+    assert parse_qs(url.query) == {"sslmode": ["verify-full"], "sslrootcert": ["/etc/ssl/ca root.pem"]}
+    assert url.path == "/test_x"
+
+
+def test_postgres_url_has_no_query_without_tls_options() -> None:
+    assert "?" not in postgres_url({"USER": "posthog", "OPTIONS": {"connect_timeout": 10}}, "test_x")
