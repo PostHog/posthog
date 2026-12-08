@@ -37,10 +37,11 @@ from products.session_replay.backend.facade.contracts import (
     RecordingViewers,
     ReplayBlocksToken,
     ReplayMetadata,
+    ReplaySummarySeed,
     SavedFilterViews,
     SessionEventsPage,
 )
-from products.session_replay.backend.logic import external_references, playlists, recordings
+from products.session_replay.backend.logic import external_references, playlists, recordings, replay_summaries
 from products.session_replay.backend.recording_deletion_form import (
     RECENT_RUNS,
     describe_query,
@@ -759,3 +760,23 @@ def suggest_regex(*, team_id: int, distinct_id: str, description: str) -> JsonVa
     )
 
     return ai_regex.suggest_regex(team_id=team_id, distinct_id=distinct_id, description=description)
+
+
+def seed_replay_summary(*, team_id: int, summary: ReplaySummarySeed) -> None:
+    """Write a synthetic recording's summary row, so generated sample data shows up in recordings lists."""
+    replay_summaries.produce_replay_summary(
+        team_id,
+        summary.session_id,
+        summary.distinct_id,
+        summary.first_timestamp,
+        summary.last_timestamp,
+        summary.first_url,
+        click_count=summary.click_count,
+        keypress_count=summary.keypress_count,
+        mouse_activity_count=summary.mouse_activity_count,
+        active_milliseconds=summary.active_milliseconds,
+        console_log_count=summary.console_log_count,
+        console_warn_count=summary.console_warn_count,
+        console_error_count=summary.console_error_count,
+        retention_period_days=summary.retention_period_days,
+    )
