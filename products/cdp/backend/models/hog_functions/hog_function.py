@@ -176,6 +176,13 @@ class HogFunction(FileSystemSyncMixin, UUIDTModel):
     # ever touching the live values.
     draft_encrypted_inputs: EncryptedJSONStringField = EncryptedJSONStringField(null=True, blank=True)
 
+    # The hidden properties (property access rules set to "No access") this function may receive, as
+    # {"name", "type", "group_type_index"} entries. None means every hidden property: no stripping.
+    allowed_hidden_properties = models.JSONField(null=True, blank=True)
+    # Logs written before this were produced under a different allow list, so members who can't see
+    # every hidden property read only the logs after it.
+    hidden_properties_changed_at = models.DateTimeField(null=True, blank=True)
+
     # Not serialized. A recent value means a Terraform state still manages this function.
     last_terraform_read_at = models.DateTimeField(null=True, blank=True)
 
