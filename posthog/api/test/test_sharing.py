@@ -18,6 +18,7 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIClient
 
+from posthog.api.query_access_check import QUERY_GATE_METRIC
 from posthog.api.sharing import (
     SHARING_RESOURCE_ACCESS_CHECKS,
     _assert_every_shareable_resource_is_gated,
@@ -2584,12 +2585,17 @@ class TestSharingPublishGate(APIBaseTest):
             "source": {**source_kind, "query": "SELECT body FROM logs"},
         }
         self.insight.save()
+        metrics_client = MagicMock()
 
-        response = self._enable_sharing("insight")
+        with patch("posthog.api.query_access_check.posthoganalytics.default_client", metrics_client):
+            response = self._enable_sharing("insight")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "logs" in str(response.json())
         assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+        metrics_client.metrics.count.assert_any_call(
+            QUERY_GATE_METRIC, 1, attributes={"lookup": "validated", "outcome": "denied"}
+        )
 
     @parameterized.expand([("denied",), ("allowed",)])
     def test_runner_level_resource_access_gates_publishing(self, case: str):

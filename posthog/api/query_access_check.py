@@ -8,7 +8,9 @@ from typing import Any, Optional
 
 from django.db import DatabaseError
 
+import structlog
 import pydantic_core
+import posthoganalytics
 
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import TableAccessDeniedError
@@ -21,13 +23,27 @@ from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 
+logger = structlog.get_logger(__name__)
 
-def _query_runner(query: dict[str, Any], team: Team, user: User) -> Optional[QueryRunner]:
+QUERY_GATE_METRIC = "access_control.query_gate.queries"
+
+
+def _query_runner(query: dict[str, Any], team: Team, user: User) -> tuple[Optional[QueryRunner], str]:
     try:
-        return query_runner_for_dict(team, query, user=user)
+        return query_runner_for_dict(team, query, user=user), "validated"
     except pydantic_core.ValidationError:
         # Execution does not run a query that fails validation. The raw lookup still checks what it can resolve.
-        return get_query_runner_or_none(query, team, user=user)
+        return get_query_runner_or_none(query, team, user=user), "raw_fallback"
+
+
+def _record_gate_query(lookup: str, outcome: str) -> None:
+    client = posthoganalytics.default_client
+    if client is None:
+        return
+    try:
+        client.metrics.count(QUERY_GATE_METRIC, 1, attributes={"lookup": lookup, "outcome": outcome})
+    except Exception:
+        logger.warning("query_gate_metric_failed", exc_info=True)
 
 
 def denied_query_resources(
@@ -46,10 +62,12 @@ def denied_query_resources(
     contexts: dict[str, HogQLContext] = {}
     denied_resources: set[str] = set()
     for query in queries:
+        lookup, outcome = "unresolved", "allowed"
         try:
             # Find the runner the way execution does, so the gate checks every query a share link can run.
-            runner = _query_runner(query, team, user)
+            runner, lookup = _query_runner(query, team, user)
             if runner is None:
+                outcome = "no_runner"
                 continue
             # Resource-level check first for product runners (logs, metrics, customer analytics, ...)
             runner.validate_query_runner_access(user)
@@ -64,12 +82,18 @@ def denied_query_resources(
                 )
             prepare_ast_for_printing(runner.to_query(), context=context, dialect="clickhouse")
         except UserAccessControlError as e:
+            outcome = "denied"
             denied_resources.add(e.resource)
         except TableAccessDeniedError as e:
+            outcome = "denied"
             denied_resources.add(e.table_name)
         except DatabaseError:
+            outcome = "error"
             raise
         except Exception:
             # Only access denials gate publishing; anything else is the query's own problem.
+            outcome = "error"
             continue
+        finally:
+            _record_gate_query(lookup, outcome)
     return sorted(denied_resources)
