@@ -8,6 +8,7 @@ import {
     SpanKind,
     SpanStatusCode,
     trace,
+    TraceFlags,
 } from '@opentelemetry/api'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc'
 import { registerInstrumentations } from '@opentelemetry/instrumentation'
@@ -128,6 +129,13 @@ function redactingProcessor(delegate: SpanProcessor): SpanProcessor {
     }
 }
 
+// A request this service did not sample sends no `traceparent`, so the API keeps its own sampling
+// decision for it instead of following an unsampled parent.
+function activeSpanIsSampled(): boolean {
+    const traceFlags = trace.getActiveSpan()?.spanContext().traceFlags ?? TraceFlags.NONE
+    return (traceFlags & TraceFlags.SAMPLED) !== 0
+}
+
 export function startTracing(
     config: TracingConfig,
     spanProcessor: SpanProcessor = new BatchSpanProcessor(new OTLPTraceExporter({ url: config.endpoint }))
@@ -143,8 +151,7 @@ export function startTracing(
         tracerProvider: provider,
         instrumentations: [
             new UndiciInstrumentation({
-                requireParentforSpans: true,
-                ignoreRequestHook: (request) => !apiOrigins.has(request.origin),
+                ignoreRequestHook: (request) => !apiOrigins.has(request.origin) || !activeSpanIsSampled(),
             }),
         ],
     })

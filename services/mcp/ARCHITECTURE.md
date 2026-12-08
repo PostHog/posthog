@@ -167,7 +167,7 @@ Without that variable, or with `OTEL_SDK_DISABLED=true`, it creates no spans and
 - Spans carry no path, query string, user agent, exception event or error message, because these can hold tokens, customer-defined names or caller-supplied text. A redacting span processor exports only a fixed list of attributes: the method, route, status code, server address and port, and for a `CLIENT` span the origin of its URL.
 - The request span ends when the handler returns the response. A body that streams after that point is not covered.
 - `OTEL_TRACES_SAMPLER_ARG` sets the share of requests that are traced, from `0` to `1`. The default is `0`. The ratio decides for every request. A caller's sampled flag and trace id neither raise nor suppress that share, because any client can choose them.
-- The PostHog API follows the sampling decision it receives, so it exports a span for an MCP call only when the Hono runtime sampled that request. Before tracing was on here, the API sampled those calls at its own rate. A sample ratio below the API's rate therefore lowers the number of API spans for MCP traffic.
+- A request the Hono runtime samples sends `traceparent` to the PostHog API, and the API exports its span as a child. A request the runtime does not sample sends no `traceparent`, so the API keeps its own sampling decision for that call. The sample ratio here therefore never lowers the number of API spans for MCP traffic.
 - `OTEL_SERVICE_NAME` sets the service name on the spans. The default is `posthog-mcp`.
 
 The Cloudflare Worker emits no spans and passes request headers through, so a caller's `traceparent` reaches the Hono runtime unchanged.

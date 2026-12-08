@@ -310,6 +310,14 @@ describe('request tracing', () => {
         expect(exporter.getFinishedSpans().map((span) => span.kind)).toEqual([SpanKind.SERVER])
     })
 
+    it('sends no trace header for a request this service did not sample', async () => {
+        traceAt(0)
+
+        await app.request('/mcp', { headers: { traceparent: SAMPLED_TRACEPARENT } })
+
+        expect(downstreamHeaders.map((headers) => headers.traceparent)).toEqual([undefined])
+    })
+
     it('starts no trace for an outbound request made outside an inbound request', async () => {
         traceAt(1)
 

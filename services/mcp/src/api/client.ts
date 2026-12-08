@@ -382,7 +382,7 @@ export class ApiClient {
                 // spans for downstream API hops can correlate with the same MCP context
                 // the events carry. These attributes still correlate the unsampled
                 // requests, for which the Hono runtime exports no span. The runtime's
-                // undici instrumentation adds `traceparent` to the request itself.
+                // undici instrumentation adds `traceparent` to the requests it samples.
                 'x-posthog-mcp-session-id': this.config.mcpSessionId,
                 'x-posthog-mcp-conversation-id': this.config.mcpConversationId,
                 // Forward the sandbox task id so API writes are attributed to the agent's task.
