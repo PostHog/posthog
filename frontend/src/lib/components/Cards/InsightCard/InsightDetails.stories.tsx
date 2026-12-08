@@ -225,6 +225,23 @@ export const TilePropertyOverridesDashboard: Story = {
     },
 }
 
+export const TrendsLongSeriesFilterValue: Story = {
+    args: {
+        insight: (() => {
+            const insight = structuredClone(__trendsLine) as any
+            insight.query.source.series[0].properties = [
+                {
+                    type: PropertyFilterType.Element,
+                    key: 'selector',
+                    operator: PropertyOperator.Exact,
+                    value: '.signup-flow__primary-call-to-action-button--variant-long',
+                },
+            ]
+            return insight
+        })(),
+    },
+}
+
 const PROPERTY_FILTER_CONFLICT_CASES: {
     title: string
     insightProperties: AnyPropertyFilter[]

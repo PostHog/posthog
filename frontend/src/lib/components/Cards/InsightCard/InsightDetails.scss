@@ -47,6 +47,12 @@
     &:not(:last-child) {
         margin-bottom: 0.25rem;
     }
+
+    // Flex items default to min-width: auto, so a long one-line .SeriesDisplay__value would widen the
+    // text column past the container instead of truncating.
+    > div {
+        min-width: 0;
+    }
 }
 
 .SeriesDisplay__raw-name {
@@ -119,6 +125,10 @@
 .SeriesDisplay__condition {
     display: flex;
     line-height: 1.5rem;
+
+    > span {
+        min-width: 0;
+    }
 }
 
 .SeriesDisplay__arrow {
