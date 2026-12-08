@@ -39,7 +39,6 @@ PACKAGE_WEIGHTS: dict[str, int] = {
     "common-temporal": 12,
     "common-types": 16,
     "common-worker-routing": 5,
-    "connector-gateway-router": 40,
     "cymbal": 236,
     "cymbal-proto": 5,
     "deltalite-core": 5,
