@@ -138,13 +138,16 @@ export class OrganizationAdmission {
         return result
     }
 
-    public canceledStart(
+    public admit(
         invocation: CyclotronJobInvocationHogFunction,
         stage: AdmissionStage = 'hog_function_dispatch'
-    ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
-        return invocation.hogFunction.type === 'warehouse_source_webhook' && stage === 'hog_function_dispatch'
-            ? undefined
-            : this.canceledRun(invocation, stage)
+    ): { canceled?: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>; warehouseWritesOnly: boolean } {
+        const canceled = this.canceledRun(invocation, stage)
+        const warehouseWritesOnly =
+            !!canceled &&
+            invocation.hogFunction.type === 'warehouse_source_webhook' &&
+            stage === 'hog_function_dispatch'
+        return warehouseWritesOnly ? { warehouseWritesOnly } : { canceled, warehouseWritesOnly }
     }
 
     private skips(deactivated: boolean, stage: AdmissionStage): boolean {

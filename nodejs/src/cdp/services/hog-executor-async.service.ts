@@ -14,7 +14,7 @@ import type {
     MinimalLogEntry,
 } from '../types'
 import { isEmailQueue } from '../types'
-import { createAddLogFunction, destinationE2eLagMsSummary } from '../utils'
+import { createAddLogFunction, destinationE2eLagMsSummary, logEntry } from '../utils'
 import { resolveAwsSigV4Credentials, signAwsRequest } from '../utils/aws-sigv4'
 import {
     MAX_FETCH_RESPONSE_BYTES,
@@ -42,7 +42,7 @@ import {
 import { EmailService } from './messaging/email.service'
 import { PushNotificationService } from './messaging/push-notification.service'
 import { RecipientTokensService, preferencesTokenSourceForInvocation } from './messaging/recipient-tokens.service'
-import { OrganizationAdmission } from './organization-admission'
+import { AdmissionStage, DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from './organization-admission'
 import {
     SELF_LOOP_MAX_DEPTH,
     canCarrySelfLoopDepth,
@@ -80,6 +80,7 @@ export interface HogExecutorAsyncDependencies {
 export type HogExecutorExecuteAsyncOptions = HogExecutorExecuteOptions & {
     maxAsyncFunctions?: number
     maxFetchRetries?: number
+    admissionStage?: AdmissionStage
     // Set only by the editor's test panel ("Run test"), marking this invocation as a test send. Two
     // effects: emails run inline via EmailService instead of routing to the email queue (the test
     // endpoint executes in-process and never enqueues to cyclotron, so routing would leave the job
@@ -109,7 +110,7 @@ export class HogExecutorAsyncService {
         invocation: CyclotronJobInvocationHogFunction,
         options?: HogExecutorExecuteAsyncOptions
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
-        const canceled = this.organizationAdmission?.canceledRun(invocation)
+        const canceled = this.organizationAdmission?.admit(invocation, options?.admissionStage).canceled
         if (canceled) {
             return canceled
         }
@@ -249,17 +250,17 @@ export class HogExecutorAsyncService {
      */
     async execute(
         invocation: CyclotronJobInvocationHogFunction,
-        options: HogExecutorExecuteOptions = {},
+        options: HogExecutorExecuteAsyncOptions = {},
         previousResult: HogExecutorPreviousResult = {},
         // Callers outside executeWithAsyncFunctions' loop (e.g. the source-webhooks consumer)
         // run at most one async step per execute() call already, so a no-op budget is safe there.
         consumeInlineAsyncBudget: () => void = () => {}
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
-        const canceled = this.organizationAdmission?.canceledStart(invocation)
-        if (canceled) {
-            return canceled
+        const admission = this.organizationAdmission?.admit(invocation, options.admissionStage)
+        if (admission?.canceled) {
+            return admission.canceled
         }
-        return this.hogExecutor.execute(
+        const result = await this.hogExecutor.execute(
             invocation,
             {
                 ...options,
@@ -276,6 +277,11 @@ export class HogExecutorAsyncService {
                     ...options.functions,
                 },
                 onAsyncFunction: async ({ name, args, globals }, result) => {
+                    if (admission?.warehouseWritesOnly && name !== 'produceToWarehouseWebhooks') {
+                        Object.assign(result, { finished: true, canceled: true })
+                        result.logs.push(logEntry('info', DEACTIVATED_RUN_CANCELED))
+                        return
+                    }
                     const handler = getAsyncFunctionHandler(name)
                     if (!handler) {
                         throw new Error(`Unknown async function '${name}'`)
@@ -303,6 +309,10 @@ export class HogExecutorAsyncService {
             },
             previousResult
         )
+        if (admission?.warehouseWritesOnly) {
+            result.capturedPostHogEvents = []
+        }
+        return result
     }
 
     /**

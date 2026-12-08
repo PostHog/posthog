@@ -228,11 +228,14 @@ describe('SourceWebhooksConsumer', () => {
             const res = mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')
             return res.map((x) => x.value.message) as string[]
         }
-        const deactivateInEnforceMode = async (): Promise<jest.SpyInstance> => {
+        const enforceAdmission = (): OrganizationAdmission => {
             const consumer = api['cdpSourceWebhooksConsumer']
             const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
             consumer['organizationAdmission'] = admission
             consumer['hogExecutorAsync'].organizationAdmission = admission
+            return admission
+        }
+        const deactivate = async (admission: OrganizationAdmission): Promise<void> => {
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 'UPDATE posthog_organization SET is_active = false WHERE id = $1',
@@ -240,7 +243,13 @@ describe('SourceWebhooksConsumer', () => {
                 'setOrganizationActive'
             )
             await admission.refreshSnapshot()
-            return jest.spyOn(consumer['hogExecutorAsync'].hogExecutor, 'buildInputsWithGlobals')
+        }
+        const deactivateInEnforceMode = async (): Promise<jest.SpyInstance> => {
+            await deactivate(enforceAdmission())
+            return jest.spyOn(
+                api['cdpSourceWebhooksConsumer']['hogExecutorAsync'].hogExecutor,
+                'buildInputsWithGlobals'
+            )
         }
         const getMetrics = (): any[] => {
             const res = mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
@@ -634,18 +643,42 @@ describe('SourceWebhooksConsumer', () => {
                 expect(getLogs()).toEqual(['[Action:trigger] Run canceled: the organization is deactivated'])
             })
 
-            it('starts no run for a deactivated organization whose trigger uses a warehouse source template', async () => {
+            const insertWarehouseTemplateFlow = async (): Promise<HogFlow> => {
                 const template = await insertHogFunctionTemplate(hub.postgres, {
                     ...incomingWebhookTemplate,
                     id: `${incomingWebhookTemplateId}-warehouse`,
                     type: 'warehouse_source_webhook',
                 })
-                const warehouseHogFlow = await insertHogFlow(hub.postgres, {
+                return insertHogFlow(hub.postgres, {
                     ...hogFlow,
                     id: new UUIDT().toString(),
                     trigger: { ...hogFlow.trigger, template_id: template.template_id } as HogFlow['trigger'],
                 })
+            }
+
+            it('starts no run for a deactivated organization whose trigger uses a warehouse source template', async () => {
+                const warehouseHogFlow = await insertWarehouseTemplateFlow()
                 await deactivateInEnforceMode()
+
+                const res = await doPostRequest({
+                    webhookId: warehouseHogFlow.id,
+                    body: { event: 'my-event', distinct_id: 'test-distinct-id' },
+                })
+
+                expect([res.status, res.body]).toEqual([200, { status: 'skipped' }])
+                expect(producedRuns()).toEqual([])
+            })
+
+            it('starts no run when the organization of a warehouse template trigger is deactivated while its inputs build', async () => {
+                const warehouseHogFlow = await insertWarehouseTemplateFlow()
+                const admission = enforceAdmission()
+                await admission.refreshSnapshot()
+                const hogExecutor = api['cdpSourceWebhooksConsumer']['hogExecutorAsync'].hogExecutor
+                const buildInputs = hogExecutor.buildInputsWithGlobals.bind(hogExecutor)
+                jest.spyOn(hogExecutor, 'buildInputsWithGlobals').mockImplementationOnce(async (...args) => {
+                    await deactivate(admission)
+                    return buildInputs(...args)
+                })
 
                 const res = await doPostRequest({
                     webhookId: warehouseHogFlow.id,
