@@ -17,8 +17,6 @@ export const messageIdOf = (invocation: CyclotronJobInvocationHogFunction): stri
         : keyedRunId(invocation.teamId, MESSAGE_ID_SCOPE, workflowStep)
 }
 
-const trimmedStrings = (_: string, value: unknown): unknown => (typeof value === 'string' ? value.trim() : value)
-
 export const deliveryKeyOf = (
     invocation: CyclotronJobInvocationHogFunction,
     email: CyclotronInvocationQueueParametersEmailType
@@ -28,9 +26,5 @@ export const deliveryKeyOf = (
         actionId && actionStepCount !== undefined
             ? buildWorkflowStepDispatchKey(invocation.id, actionId, actionStepCount)
             : invocation.id
-    return keyedRunId(
-        invocation.teamId,
-        DELIVERY_KEY_SCOPE,
-        JSON.stringify([step, vmState?.asyncSteps ?? 0, email], trimmedStrings)
-    )
+    return keyedRunId(invocation.teamId, DELIVERY_KEY_SCOPE, JSON.stringify([step, vmState?.asyncSteps ?? 0, email]))
 }

@@ -2107,14 +2107,14 @@ describe('EmailService', () => {
                     2,
                 ],
                 [
-                    'no email again when a rerun reaches the same email with only spaces around its subject',
+                    'another email that a rerun reaches at the same async step with only an indented text body',
                     (sent) => {
                         sent.state.rerunAttempts = 1
                         const email = sent.queueParameters as CyclotronInvocationQueueParametersEmailType
-                        sent.queueParameters = { ...email, subject: `${email.subject} ` }
+                        sent.queueParameters = { ...email, text: `    ${email.text ?? ''}` }
                     },
                     null,
-                    1,
+                    2,
                 ],
             ])('sends %s', async (_, nextSend, firstFault, accepted) => {
                 invocation.state.globals.event.event = TRANSACTIONAL_EMAIL_EVENT
