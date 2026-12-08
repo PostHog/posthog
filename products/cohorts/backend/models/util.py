@@ -659,16 +659,20 @@ def _selects_distinct_id_only(select_query: ast.SelectQuery) -> bool:
     return "distinct_id" in columns and not any(name in columns for name in ("person_id", "actor_id", "id"))
 
 
-def print_cohort_hogql_query(cohort: Cohort, hogql_context: HogQLContext, *, team: Team) -> str:
+def _cohort_actor_query(
+    cohort_query: dict, *, team: Team, user: User | None
+) -> tuple[ast.SelectQuery | ast.SelectSetQuery, bool]:
+    """The cohort's source query rewritten to select one actor column, and whether that column is a distinct ID.
+
+    `to_query` can compile the query to pick its form, and that compile inlines the definitions of the cohorts it
+    reads. The runner gets the user so that it inlines only the cohorts the user may read.
+    """
     from posthog.hogql_queries.query_runner import get_query_runner
 
-    if not cohort.query:
-        raise ValueError("Cohort has no query")
-
     # The stored query (and any insight query nested in its source) may predate the current schema
-    query_dict = upgrade(_sanitize_query_for_cohort(cast(dict, cohort.query)))
+    query_dict = upgrade(_sanitize_query_for_cohort(cohort_query))
 
-    query = get_query_runner(query_dict, team=team, limit_context=LimitContext.COHORT_CALCULATION).to_query()
+    query = get_query_runner(query_dict, team=team, limit_context=LimitContext.COHORT_CALCULATION, user=user).to_query()
 
     uses_distinct_id = False
     uses_actor_id = False
@@ -735,6 +739,14 @@ def print_cohort_hogql_query(cohort: Cohort, hogql_context: HogQLContext, *, tea
             "UNION queries with mixed ID types are not currently supported. "
             "All SELECT queries in the UNION must use the same ID type (either person_id/actor_id or distinct_id)."
         )
+    return query, uses_distinct_id
+
+
+def print_cohort_hogql_query(cohort: Cohort, hogql_context: HogQLContext, *, team: Team) -> str:
+    if not cohort.query:
+        raise ValueError("Cohort has no query")
+    user = hogql_context.user if isinstance(hogql_context.user, User) else None
+    query, uses_distinct_id = _cohort_actor_query(cast(dict, cohort.query), team=team, user=user)
 
     hogql_context.enable_select_queries = True
     hogql_context.limit_top_select = False
@@ -1373,21 +1385,30 @@ def cohort_filters_have_values(filters_dict: dict | None) -> bool:
     return isinstance(values, list) and len(values) > 0
 
 
-class _HiddenTableReads(TraversingVisitor):
-    def __init__(self, context: HogQLContext) -> None:
+class _SystemTableReads(TraversingVisitor):
+    def __init__(self, database: Database) -> None:
         super().__init__()
-        self.context = context
-        self.hidden: set[str] = set()
+        system = database.tables.children.get("system")
+        children = system.children.items() if system is not None else ()
+        self.system_tables = {id(child.table): f"system.{name}" for name, child in children if child.table is not None}
+        self.read: set[str] = set()
 
     def visit_join_expr(self, node: ast.JoinExpr) -> None:
         from posthog.hogql.database.postgres_table import PostgresTable  # noqa: PLC0415
 
         table_type = node.type
-        while isinstance(table_type, ast.TableAliasType):
+        while isinstance(table_type, ast.TableAliasType | ast.ColumnAliasedTableType):
             table_type = table_type.table_type
+        table: object = None
         if isinstance(table_type, ast.TableType | ast.LazyTableType):
-            if isinstance(table_type.table, PostgresTable):
-                self.hidden.add(f"system.{table_type.table.name}")
+            table = table_type.table
+        elif isinstance(table_type, ast.SelectQueryAliasType):
+            # A lazy table becomes a subquery while the query compiles. The subquery's type keeps the table.
+            table = table_type.lazy_table
+        if id(table) in self.system_tables:
+            self.read.add(self.system_tables[id(table)])
+        elif isinstance(table, PostgresTable):
+            self.read.add(f"system.{table.name}")
         super().visit_join_expr(node)
 
 
@@ -1398,24 +1419,21 @@ def hidden_reads_in_cohort_query(query: dict, *, team: Team, user: User) -> set[
     that changed it: an access scope whose rows were filtered, and any system table. A system table can filter rows on
     rules that record nothing, so every read of one counts. Errors other than an access denial propagate, because a query that can't be compiled can't be checked.
     """
-    from posthog.hogql_queries.query_runner import get_query_runner  # noqa: PLC0415
-
     from products.access_control.backend.facade.user_access_control import UserAccessControlError  # noqa: PLC0415
 
     context = HogQLContext(team_id=team.pk, team=team, user=user, enable_select_queries=True)
     create_default_modifiers_for_team(team, context.modifiers)
-    query_node = get_query_runner(
-        upgrade(_sanitize_query_for_cohort(query)), team=team, limit_context=LimitContext.COHORT_CALCULATION
-    ).to_query()
     try:
+        query_node, _ = _cohort_actor_query(query, team=team, user=user)
         _, prepared = prepare_and_print_ast(query_node, context=context, dialect="clickhouse")
     except TableAccessDeniedError as e:
         return {e.table_name}
     except UserAccessControlError as e:
         return {e.resource}
-    visitor = _HiddenTableReads(context)
+    assert context.database is not None
+    visitor = _SystemTableReads(context.database)
     visitor.visit(prepared)
-    return set(context.access_control_restricted_resources) | visitor.hidden
+    return set(context.access_control_restricted_resources) | visitor.read
 
 
 def insert_actors_into_cohort_by_query(

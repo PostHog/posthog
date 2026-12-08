@@ -10740,7 +10740,20 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
                 False,
                 400,
             ),
+            (
+                "column_aliased_system_table_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT toString(x) FROM system.dashboards AS d (x))",
+                False,
+                400,
+            ),
+            (
+                "lazy_system_table_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT kind FROM system.integrations)",
+                False,
+                400,
+            ),
             ("uncompilable_by_editor", "SELECT id FROM no_such_table", False, 400),
+            ("no_actor_column_by_editor", "SELECT count() AS cnt FROM sessions", False, 400),
             ("unrestricted_by_editor", "SELECT id FROM persons", False, 200),
         ]
     )
@@ -10759,3 +10772,37 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
         )
 
         self.assertEqual(response.status_code, expected_status, response.content)
+
+    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_query.delay")
+    def test_query_save_refuses_inlined_hidden_cohort(self, _mock_delay: MagicMock) -> None:
+        self.team.modifiers = {"inCohortVia": "leftjoin_conjoined", "inlineCohortCalculation": "always"}
+        self.team.save()
+        hidden_dynamic = Cohort.objects.create(
+            team=self.team,
+            name="Hidden dynamic",
+            created_by=self.owner,
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"type": "person", "key": "email", "operator": "is_set", "value": "is_set"}],
+                }
+            },
+        )
+        self._restrict("cohort", hidden_dynamic.pk, "none")
+        target = Cohort.objects.create(team=self.team, name="Target", is_static=True, created_by=self.owner)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{target.pk}",
+            data={
+                "query": {
+                    "kind": "ActorsQuery",
+                    "source": {
+                        "kind": "HogQLQuery",
+                        "query": f"SELECT id AS actor_id FROM persons WHERE id IN COHORT {hidden_dynamic.pk}",
+                    },
+                }
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400, response.content)
