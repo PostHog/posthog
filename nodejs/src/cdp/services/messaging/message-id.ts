@@ -1,5 +1,4 @@
 import { keyedRunId } from '../../intake/run-intake'
-import { CyclotronInvocationQueueParametersEmailType } from '../../schema/cyclotron'
 import { CyclotronJobInvocationHogFunction } from '../../types'
 import { buildWorkflowStepDispatchKey } from '../../utils/workflow-step-dispatch-key'
 import { isTransactionalEmailSend } from './email-status.service'
@@ -17,14 +16,11 @@ export const messageIdOf = (invocation: CyclotronJobInvocationHogFunction): stri
         : keyedRunId(invocation.teamId, MESSAGE_ID_SCOPE, workflowStep)
 }
 
-export const deliveryKeyOf = (
-    invocation: CyclotronJobInvocationHogFunction,
-    email: CyclotronInvocationQueueParametersEmailType
-): string => {
+export const deliveryKeyOf = (invocation: CyclotronJobInvocationHogFunction): string => {
     const { actionId, actionStepCount, vmState } = invocation.state
     const step =
         actionId && actionStepCount !== undefined
             ? buildWorkflowStepDispatchKey(invocation.id, actionId, actionStepCount)
             : invocation.id
-    return keyedRunId(invocation.teamId, DELIVERY_KEY_SCOPE, JSON.stringify([step, vmState?.asyncSteps ?? 0, email]))
+    return keyedRunId(invocation.teamId, DELIVERY_KEY_SCOPE, `${step}#${vmState?.asyncSteps ?? 0}`)
 }
