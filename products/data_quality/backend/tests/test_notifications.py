@@ -28,7 +28,7 @@ from products.data_quality.backend.facade.enums import (
     SuiteRunTrigger,
 )
 from products.data_quality.backend.logic.notifications import (
-    _blocking_referenced_names,
+    _blocking_references,
     _WarehouseSubjectResolver,
     notify_check_started_failing,
     notify_materialization_blocked,
@@ -631,26 +631,26 @@ class TestDataQualityNotifications(BaseTest):
 
         assert referenced_subject_names(self.team.id, check.check_type, check.config) == ["orders"]
 
-    def test_members_denied_a_referenced_subject_do_not_get_the_blocked_materialization_count(self) -> None:
+    @parameterized.expand(
+        [
+            ("untouched", {}),
+            ("re_pointed_to_its_subject_only_after_the_run", {"check_type": CheckType.NOT_NULL, "config": {}}),
+        ]
+    )
+    def test_members_denied_a_referenced_subject_do_not_get_the_blocked_materialization_count(
+        self, _name, edit_after_the_run: dict
+    ) -> None:
         # The blocked-materialization body counts the checks that failed, and one of them reads a
         # second view, so the count is an oracle over that view too. A member allowed the view being
         # materialized but denied the referenced one must be dropped.
-        customers = DataWarehouseSavedQuery.objects.create(
-            team=self.team, name="customers", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
-        )
+        customers, job_id, check = self._blocking_relationships_check()
         blocked = User.objects.create_and_join(self.organization, "blocked-blocked@test.com", "password")
         self._deny_view_for_member(self.view, blocked)
-        self._check(
-            saved_query_id=customers.id,
-            subject_name="customers",
-            check_type=CheckType.RELATIONSHIPS,
-            config={"to_subject_type": SubjectType.VIEW, "to_subject_uuid": str(self.view.id), "to_column": "id"},
-            severity=CheckSeverity.ERROR,
-            last_status=CheckRunStatus.FAILED,
-        )
+        if edit_after_the_run:
+            DataQualityCheck.objects.for_team(self.team.id).filter(pk=check.pk).update(**edit_after_the_run)
 
         with patch(CREATE_NOTIFICATION) as create_notification:
-            notify_materialization_blocked(self.team.id, str(customers.id), "customers", 1, str(uuid4()))
+            notify_materialization_blocked(self.team.id, str(customers.id), "customers", 1, job_id)
 
         resolver = create_notification.call_args.args[0].resolver
         resolved = resolver.resolve(TargetType.TEAM, str(self.team.id), self.team.id)
@@ -658,7 +658,7 @@ class TestDataQualityNotifications(BaseTest):
         assert blocked.id not in resolved
 
     def _blocking_relationships_check(
-        self, run_status: CheckRunStatus = CheckRunStatus.FAILED
+        self, run_status: CheckRunStatus = CheckRunStatus.FAILED, run_severity: CheckSeverity = CheckSeverity.ERROR
     ) -> tuple[DataWarehouseSavedQuery, str, DataQualityCheck]:
         # A materialization of "customers" blocked by a relationships check reading "orders", with the
         # suite run and check run the block left behind -- the state the notification reads.
@@ -687,10 +687,15 @@ class TestDataQualityNotifications(BaseTest):
             subject_name="customers",
             check_type=CheckType.RELATIONSHIPS,
             check_fingerprint=check.fingerprint,
+            check_severity=run_severity,
             status=run_status,
             failed_row_count=2,
+            referenced_subjects=[self._orders_reference()],
         )
         return customers, job_id, check
+
+    def _orders_reference(self) -> dict[str, str]:
+        return {"subject_type": SubjectType.VIEW, "subject_uuid": str(self.view.id)}
 
     @parameterized.expand(
         [
@@ -710,12 +715,21 @@ class TestDataQualityNotifications(BaseTest):
         if edit:
             DataQualityCheck.objects.for_team(self.team.id).filter(pk=check.pk).update(**edit)
 
-        assert _blocking_referenced_names(self.team.id, str(customers.id), job_id) == ["orders"]
+        assert _blocking_references(self.team.id, job_id) == [self._orders_reference()]
 
-    def test_an_errored_blocker_gates_the_recipients_like_a_failed_one(self) -> None:
-        customers, job_id, _check = self._blocking_relationships_check(run_status=CheckRunStatus.ERRORED)
+    @parameterized.expand(
+        [
+            ("errored_at_error_severity", CheckRunStatus.ERRORED, CheckSeverity.ERROR, True),
+            ("errored_at_warning_severity", CheckRunStatus.ERRORED, CheckSeverity.WARN, False),
+            ("failed_at_warning_severity", CheckRunStatus.FAILED, CheckSeverity.WARN, False),
+        ]
+    )
+    def test_only_runs_that_could_block_gate_the_recipients(
+        self, _name, run_status: CheckRunStatus, run_severity: CheckSeverity, gates: bool
+    ) -> None:
+        _customers, job_id, _check = self._blocking_relationships_check(run_status, run_severity)
 
-        assert _blocking_referenced_names(self.team.id, str(customers.id), job_id) == ["orders"]
+        assert _blocking_references(self.team.id, job_id) == ([self._orders_reference()] if gates else [])
 
     def test_a_failure_from_another_job_does_not_gate_this_blocks_recipients(self) -> None:
         # The counterpart: binding to the blocking suite must also stay narrow. A check that failed
@@ -727,26 +741,17 @@ class TestDataQualityNotifications(BaseTest):
             team=self.team, trigger=SuiteRunTrigger.MATERIALIZATION, data_modeling_job_id=later_job_id
         )
 
-        assert _blocking_referenced_names(self.team.id, str(customers.id), later_job_id) == []
+        assert _blocking_references(self.team.id, later_job_id) == []
 
-    def test_a_block_with_no_resolvable_suite_falls_back_to_every_referencing_check(self) -> None:
-        # Retention sweeps suite runs, and a definition can be hard-deleted or re-pointed. With
-        # nothing left to bind the count to, the filter widens to every referencing check on the
-        # subject rather than sending unfiltered.
-        customers = DataWarehouseSavedQuery.objects.create(
-            team=self.team, name="customers", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
-        )
-        self._check(
-            saved_query_id=customers.id,
-            subject_name="customers",
-            check_type=CheckType.RELATIONSHIPS,
-            column_name="",
-            config={"to_subject_type": SubjectType.VIEW, "to_subject_uuid": str(self.view.id), "to_column": "id"},
-            enabled=False,
-            deleted=True,
-        )
+    @parameterized.expand([("no_suite_left", False), ("run_predating_pinned_references", True)])
+    def test_a_block_whose_references_were_not_recorded_treats_them_as_unknown(self, _name, suite_left: bool) -> None:
+        _customers, job_id, _check = self._blocking_relationships_check()
+        if suite_left:
+            DataQualityCheckRun.objects.for_team(self.team.id).update(referenced_subjects=None)
+        else:
+            job_id = str(uuid4())
 
-        assert _blocking_referenced_names(self.team.id, str(customers.id), str(uuid4())) == ["orders"]
+        assert _blocking_references(self.team.id, job_id) is None
 
     def test_a_blocked_run_carries_a_dedupe_key_stable_per_job(self) -> None:
         # The block activity runs twice when a slow attempt hits its start-to-close timeout; both

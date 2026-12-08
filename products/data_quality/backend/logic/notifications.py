@@ -29,11 +29,10 @@ from products.notifications.backend.facade.api import (
 )
 from products.warehouse_sources.backend.facade import api as warehouse_facade
 
-from ..facade.enums import CheckRunStatus, SubjectType
+from ..facade.enums import CheckRunStatus, CheckSeverity, SubjectType
 from ..models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from . import posthog_tables
 from .access import can_access
-from .checks import checks_for_subject
 from .subject_access import (
     NoticeReferences,
     ReferenceGate,
@@ -240,6 +239,7 @@ def notify_materialization_blocked(
     """Tell the team a refresh was not published because its checks failed. Best-effort."""
     try:
         team = Team.objects.get(id=team_id)
+        references = _blocking_references(team_id, job_id)
         checks = "check" if blocking_failures == 1 else "checks"
         create_notification(
             NotificationData(
@@ -261,7 +261,8 @@ def notify_materialization_blocked(
                     team,
                     SubjectType.VIEW,
                     saved_query_id,
-                    referenced_names=_blocking_referenced_names(team_id, saved_query_id, job_id),
+                    executed_references=references or (),
+                    references_unknown=references is None,
                 ),
             )
         )
@@ -269,7 +270,7 @@ def notify_materialization_blocked(
         LOGGER.exception("Could not send a materialization-blocked notification", saved_query_id=saved_query_id)
 
 
-def _blocking_referenced_names(team_id: int, saved_query_id: str, job_id: str) -> list[str]:
+def _blocking_references(team_id: int, job_id: str) -> list[dict[str, str]] | None:
     """Every further subject the checks behind a blocked materialization read.
 
     The body's failure count aggregates those checks, so it is an oracle over everything they read,
@@ -281,38 +282,31 @@ def _blocking_referenced_names(team_id: int, saved_query_id: str, job_id: str) -
     declared subject. Selecting on them would let that member edit their own denial out of this
     filter in the window between the suite finishing and this notice being written, while the count
     still counts their check. A run row is immutable, so it cannot be edited out of the set it
-    belongs to. The suite is the one the blocked job triggered, so the names and the count come from
-    the same batch, across every subject the batch covered.
+    belongs to. The suite is the one the blocked job triggered, so the references and the count come
+    from the same batch, across every subject the batch covered.
+
+    None means the references are unknown: no suite is left, or a run did not record them.
     """
-    names: set[str] = set()
-    runs = (
+    if not DataQualitySuiteRun.objects.for_team(team_id).filter(data_modeling_job_id=job_id).exists():
+        return None
+    pinned_per_run = (
         DataQualityCheckRun.objects.for_team(team_id)
         .filter(
             suite_run__data_modeling_job_id=job_id,
+            check_severity=CheckSeverity.ERROR,
             status__in=[CheckRunStatus.FAILED, CheckRunStatus.ERRORED],
-            # No severity on the run row, so this takes warn-severity failures too. They did not
-            # block, so the set is wider than the count -- which over-filters rather than leaks.
+            # An errored run is taken whether or not it blocked, so the set can be wider than the
+            # count -- which over-filters rather than leaks.
             check_type__in=referencing_check_types(),
         )
-        .select_related("quality_check")
+        .values_list("referenced_subjects", flat=True)
     )
-    # A run records which check ran, never the config it ran with. A definition that has since been
-    # hard-deleted or re-pointed at other tables leaves nothing to enumerate, and so does a suite
-    # retention already swept. Widen to every referencing check on the subject: wider than this
-    # block, but it can only drop more recipients, never admit one the count would leak to.
-    unbindable = not DataQualitySuiteRun.objects.for_team(team_id).filter(data_modeling_job_id=job_id).exists()
-    for run in runs:
-        check = run.quality_check
-        if check is None or check.fingerprint != run.check_fingerprint:
-            unbindable = True
-            continue
-        names.update(referenced_subject_names(team_id, check.check_type, check.config))
-    if unbindable:
-        for check in checks_for_subject(team_id, SubjectType.VIEW, saved_query_id, include_deleted=True).filter(
-            check_type__in=referencing_check_types()
-        ):
-            names.update(referenced_subject_names(team_id, check.check_type, check.config))
-    return sorted(names)
+    references: list[dict[str, str]] = []
+    for pinned in pinned_per_run:
+        if pinned is None:
+            return None
+        references.extend(pinned)
+    return references
 
 
 def _body(check: DataQualityCheck, failed_row_count: int | None) -> str:
