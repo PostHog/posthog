@@ -5,7 +5,6 @@ export const SEALED_PROTOTYPES: readonly object[] = [
     String.prototype,
     Number.prototype,
     Boolean.prototype,
-    RegExp.prototype,
     Promise.prototype,
     Map.prototype,
     Set.prototype,
@@ -55,6 +54,12 @@ export const LOCKED_PROTOTYPE_METHODS: readonly (readonly [object, readonly Prop
             'unshift',
         ],
     ],
+    [Map.prototype, ['clear', 'delete', 'entries', 'forEach', 'get', 'has', 'keys', 'set', 'values']],
+    [Set.prototype, ['add', 'clear', 'delete', 'entries', 'forEach', 'has', 'keys', 'values']],
+    [Promise.prototype, ['catch', 'finally']],
+]
+
+export const READONLY_DATA_PROTOTYPE_METHODS: readonly (readonly [object, readonly PropertyKey[]])[] = [
     [
         String.prototype,
         [
@@ -85,10 +90,6 @@ export const LOCKED_PROTOTYPE_METHODS: readonly (readonly [object, readonly Prop
             'trimStart',
         ],
     ],
-    [RegExp.prototype, ['test']],
-    [Map.prototype, ['clear', 'delete', 'entries', 'forEach', 'get', 'has', 'keys', 'set', 'values']],
-    [Set.prototype, ['add', 'clear', 'delete', 'entries', 'forEach', 'has', 'keys', 'values']],
-    [Promise.prototype, ['catch', 'finally']],
 ]
 
 const HOSTED_CLOUD_DEPLOYMENTS = new Set(['EU', 'US', 'DEV'])
@@ -107,16 +108,27 @@ function createOwnDataDescriptor(value: unknown): PropertyDescriptor {
     return descriptor
 }
 
+function createReadonlyDataDescriptor(value: unknown, enumerable: boolean): PropertyDescriptor {
+    const descriptor = create(null) as PropertyDescriptor
+    descriptor.value = value
+    descriptor.writable = false
+    descriptor.enumerable = enumerable
+    descriptor.configurable = false
+    return descriptor
+}
+
 function createOverrideSafeDescriptor(
     prototype: object,
     key: PropertyKey,
     original: unknown,
     enumerable: boolean
 ): PropertyDescriptor {
-    const descriptor = create(null) as PropertyDescriptor
-    descriptor.get = function (): unknown {
+    const getter = function (): unknown {
         return original
     }
+    defineProperty(getter, 'originalValue', createReadonlyDataDescriptor(original, false))
+    const descriptor = create(null) as PropertyDescriptor
+    descriptor.get = getter
     descriptor.set = function (this: unknown, value: unknown): void {
         if (this === prototype || !isObjectOrFunction(this)) {
             throw new TypeError(`Cannot assign to read only property '${String(key)}'`)
@@ -149,6 +161,18 @@ function lockPrototypeMethods(): void {
                     prototype,
                     key,
                     createOverrideSafeDescriptor(prototype, key, descriptor.value, Boolean(descriptor.enumerable))
+                )
+            }
+        }
+    }
+    for (const [prototype, keys] of READONLY_DATA_PROTOTYPE_METHODS) {
+        for (const key of keys) {
+            const descriptor = getOwnPropertyDescriptor(prototype, key)
+            if (descriptor && 'value' in descriptor && descriptor.writable) {
+                defineProperty(
+                    prototype,
+                    key,
+                    createReadonlyDataDescriptor(descriptor.value, Boolean(descriptor.enumerable))
                 )
             }
         }

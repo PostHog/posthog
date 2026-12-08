@@ -43,7 +43,6 @@ describe('seal-intrinsics', () => {
                 String: String.prototype,
                 Number: Number.prototype,
                 Boolean: Boolean.prototype,
-                RegExp: RegExp.prototype,
                 Promise: Promise.prototype,
                 Map: Map.prototype,
                 Set: Set.prototype,
@@ -69,7 +68,6 @@ describe('seal-intrinsics', () => {
                 ['Function', Function.prototype, ['call', 'apply']],
                 ['Array', Array.prototype, ['concat', 'filter', 'forEach', 'includes', 'join', 'map', 'pop', 'push', 'reduce', 'slice', 'splice']],
                 ['String', String.prototype, ['includes', 'indexOf', 'match', 'replace', 'replaceAll', 'slice', 'split', 'startsWith', 'toLowerCase', 'trim']],
-                ['RegExp', RegExp.prototype, ['test']],
                 ['Map', Map.prototype, ['clear', 'delete', 'entries', 'forEach', 'get', 'has', 'keys', 'set', 'values']],
                 ['Set', Set.prototype, ['add', 'clear', 'delete', 'entries', 'forEach', 'has', 'keys', 'values']],
                 ['Promise', Promise.prototype, ['catch', 'finally']],
@@ -148,12 +146,24 @@ describe('seal-intrinsics', () => {
                     }
                 }
             }
+            const { createRequire } = await import('module');
+            const req = createRequire(${JSON.stringify(modulePath)});
+            const storageModule = req('@google-cloud/storage');
+            const entModule = req(req.resolve('ent', { paths: [req.resolve('@google-cloud/storage')] }));
+            const intrinsicCompat = {
+                regExpUnsealed: !Object.isSealed(RegExp.prototype),
+                stringIsDataDescriptor: 'value' in Object.getOwnPropertyDescriptor(String.prototype, 'replace'),
+                getterHasOriginalValue: Object.getOwnPropertyDescriptor(Array.prototype, 'map').get.originalValue === Array.prototype.map,
+                gcsLoaded: typeof storageModule.Storage === 'function',
+                entDecoded: entModule.decode('a&amp;b') === 'a&b',
+            };
             process.stdout.write(JSON.stringify({
                 unsealed,
                 allowedAdditions,
                 unlocked,
                 compat: [String(plain), String(err), String(list), subMatch, requestFn.bind()],
                 instanceOverrides,
+                intrinsicCompat,
                 blockedIndirect,
             }));
         `
@@ -173,6 +183,13 @@ describe('seal-intrinsics', () => {
                 set: true,
                 regex: true,
                 promise: true,
+            },
+            intrinsicCompat: {
+                regExpUnsealed: true,
+                stringIsDataDescriptor: true,
+                getterHasOriginalValue: true,
+                gcsLoaded: true,
+                entDecoded: true,
             },
             blockedIndirect: [],
         })
