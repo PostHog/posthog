@@ -3,19 +3,14 @@ on:
     schedule:
         - cron: '30 7 * * 1-5'
     workflow_dispatch:
-        inputs:
-            dry_run:
-                description: 'List the branches this run would delete, and delete nothing'
-                type: boolean
-                default: true
 
 permissions:
     contents: read
 
 # A manual dispatch can land while the cron run is still sweeping. Two runs would
-# then label and close the same PRs, spend the actions/stale operations budget twice,
-# and push the same branch deletions, so a second run queues instead. Never cancel
-# in progress, because a half-finished sweep has already posted comments and deleted refs.
+# then label and close the same PRs and spend the operations budget twice, so a
+# second run queues instead. Never cancel in progress: a half-finished sweep has
+# already posted comments.
 concurrency:
     group: ${{ github.workflow }}
     cancel-in-progress: false
@@ -78,36 +73,3 @@ jobs:
                   exempt-pr-labels: 'waiting'
                   enable-statistics: true
                   operations-per-run: 5000
-
-    stale-branches:
-        needs: holiday
-        # The holiday pause is for the cron. A manual run has a person watching it.
-        if: github.event_name == 'workflow_dispatch' || needs.holiday.outputs.skip != 'true'
-        runs-on: ubuntu-24.04
-        # Its own job so a long branch sweep cannot time out the PR pass above,
-        # which has already made its API calls by then.
-        timeout-minutes: 60
-        steps:
-            - name: Get app token
-              id: app-token
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.4.0
-              with:
-                  client-id: ${{ vars.GH_APP_POSTHOG_SCHEDULED_ACTIONS_APP_ID }}
-                  private-key: ${{ secrets.GH_APP_POSTHOG_SCHEDULED_ACTIONS_PRIVATE_KEY }}
-                  permission-contents: write
-                  permission-pull-requests: read
-
-            # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.1.0
-              with:
-                  sparse-checkout: .github/scripts/prune_dead_branches.py
-                  sparse-checkout-cone-mode: false
-                  persist-credentials: false
-
-            # The script's docstring states which branches it deletes and why.
-            - name: Delete branches whose commits stay reachable
-              env:
-                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
-                  DRY_RUN: ${{ inputs.dry_run || 'false' }}
-              run: python3 .github/scripts/prune_dead_branches.py

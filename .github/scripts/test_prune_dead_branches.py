@@ -24,6 +24,8 @@ def closed_pr(**overrides):
         "head_ref": BRANCH,
         "head_oid": SHA,
         "is_cross_repository": False,
+        "author_association": "MEMBER",
+        "author_is_app": False,
     }
     return prune.PullRequest(**{**fields, **overrides})
 
@@ -38,6 +40,15 @@ def closed_pr(**overrides):
         (BRANCH, SHA, closed_pr(head_oid=OTHER_SHA), set(), False),
         (BRANCH, SHA, closed_pr(head_ref="another/branch"), set(), False),
         (BRANCH, SHA, closed_pr(is_cross_repository=True), set(), False),
+        (BRANCH, SHA, closed_pr(author_association="NONE"), set(), False),
+        (BRANCH, SHA, closed_pr(author_association="CONTRIBUTOR"), set(), False),
+        (
+            "app branch",
+            SHA,
+            closed_pr(head_ref="app branch", author_association="NONE", author_is_app=True),
+            set(),
+            True,
+        ),
         (BRANCH, SHA, closed_pr(state="OPEN", closed_at=None), set(), False),
         (BRANCH, SHA, closed_pr(), {BRANCH}, False),
         ("trunk-merge/pr-7/abc", SHA, closed_pr(head_ref="trunk-merge/pr-7/abc", state="MERGED"), set(), False),

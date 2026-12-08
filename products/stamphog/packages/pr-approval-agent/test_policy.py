@@ -102,6 +102,7 @@ OLD_DENY_PATTERN_DEFS = {
         "paths": [
             "\\.github/workflows",
             "\\.depot/workflows",
+            "^\\.github/scripts/prune_dead_branches\\.py$",
         ]
     },
     "dev_stack": {"paths": ["docker-compose\\.(dev-full|playwright|sandbox)\\.yml$"]},

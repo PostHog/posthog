@@ -250,7 +250,6 @@ workflows:
     '.github/workflows/shellcheck.yml':
         - 'actions/checkout@v6.1.0'
     '.github/workflows/stale.yaml':
-        - 'actions/checkout@v6.1.0'
         - 'actions/create-github-app-token@v3.4.0'
         - 'actions/stale@v10.4.0'
     '.github/workflows/terragrunt-posthog.yaml':

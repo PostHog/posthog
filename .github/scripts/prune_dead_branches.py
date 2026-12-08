@@ -4,8 +4,10 @@
 
 The script deletes a branch in two cases only, and keeps every other branch whatever its age:
 
-1. A pull request from it, opened in this repository, is merged or has been closed for at least MIN_CLOSED_DAYS,
+1. A pull request from it, opened in this repository by a member, a collaborator or an installed app,
+   is merged or has been closed for at least MIN_CLOSED_DAYS,
    and refs/pull/<n>/head points at the branch's exact commit.
+   Anyone can open a pull request from a branch here, so a pull request from anyone else keeps the branch.
    GitHub keeps that ref after the branch is gone, and "Restore branch" on the pull request brings the branch back.
 2. No pull request was ever opened from it, master contains every commit on it,
    and nothing happened on it for MIN_IDLE_DAYS.
@@ -46,8 +48,9 @@ EXEMPT_BRANCHES = re.compile(r"^(main|master)$|^trunk-|^release|^graphite-base/|
 # A selection over this limit points to a bug in the rules, so the run deletes nothing.
 MAX_DELETIONS_PER_RUN = 1000
 PUSH_BATCH_SIZE = 50
-# Sized so that MAX_DELETIONS_PER_RUN / PUSH_BATCH_SIZE pushes at this timeout fit inside the job's timeout-minutes.
-PUSH_TIMEOUT_SECONDS = 120
+GIT_TIMEOUT_SECONDS = 120
+GIT_ATTEMPTS = 3
+TRUSTED_AUTHOR_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 PRS_PER_QUERY = 100
 # Each alias compares a branch with master, which costs GitHub more than a plain lookup.
 BRANCHES_PER_QUERY = 50
@@ -62,6 +65,9 @@ class PullRequest:
     head_ref: str
     head_oid: str
     is_cross_repository: bool
+    author_association: str
+    # Only an app installed in the organization can open a pull request here as a bot.
+    author_is_app: bool
 
 
 @dataclass(frozen=True)
@@ -98,10 +104,16 @@ def select_dead_branches(
             continue
         for number in sorted(prs_by_sha.get(sha, [])):
             pr = prs.get(number)
-            if pr and pr.head_ref == name and pr.head_oid == sha and not pr.is_cross_repository and _is_done(pr, now):
+            if pr and pr.head_ref == name and pr.head_oid == sha and _is_trusted(pr) and _is_done(pr, now):
                 dead.append(DeadBranch(name, sha, number))
                 break
     return dead
+
+
+def _is_trusted(pr: PullRequest) -> bool:
+    if pr.is_cross_repository:
+        return False
+    return pr.author_is_app or pr.author_association in TRUSTED_AUTHOR_ASSOCIATIONS
 
 
 def _is_done(pr: PullRequest, now: datetime) -> bool:
@@ -125,17 +137,39 @@ def select_merged_branches_without_pr(
     ]
 
 
+def run_git(args: list[str], env: Mapping[str, str] | None = None) -> tuple[int, str, str]:
+    # git hands the transfer to helper processes that can outlive it and hold the pipes open,
+    # so a timeout kills the whole process group, not only git.
+    process = subprocess.Popen(
+        ["git", *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+    )
+    try:
+        out, err = process.communicate(timeout=GIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        out, err = process.communicate()
+        err += f"\ngit {args[0]} timed out after {GIT_TIMEOUT_SECONDS}s"
+    return process.returncode, out, err
+
+
 def ls_remote(*patterns: str) -> dict[str, str]:
-    out = subprocess.run(["git", "ls-remote", URL, *patterns], capture_output=True, text=True, check=True).stdout
-    return {ref: sha for sha, ref in (line.split("\t") for line in out.splitlines())}
+    for attempt in range(1, GIT_ATTEMPTS + 1):
+        code, out, err = run_git(["ls-remote", URL, *patterns])
+        if code == 0:
+            return {ref: sha for sha, ref in (line.split("\t") for line in out.splitlines())}
+        print(f"ls-remote failed ({code}), attempt {attempt}:\n{err[-2000:]}", file=sys.stderr)
+        time.sleep(10 * attempt)
+    raise RuntimeError("git ls-remote kept failing")
 
 
 def github_api(token: str, path: str, body: Mapping[str, str] | None = None) -> Any:
     request = urllib.request.Request(
         f"https://api.github.com/{path}",
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": f"bearer {token}", "Content-Type": "application/json"},
+        headers={"Content-Type": "application/json"},
     )
+    # urllib copies ordinary headers onto a redirect to any host, so the token goes only to this one.
+    request.add_unredirected_header("Authorization", f"bearer {token}")
     for attempt in range(1, HTTP_ATTEMPTS + 1):
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
@@ -183,7 +217,8 @@ def fetch_prs(token: str, numbers: Iterable[int]) -> dict[int, PullRequest]:
     prs = {}
     for i in range(0, len(ordered), PRS_PER_QUERY):
         body = " ".join(
-            f"p{n}: pullRequest(number: {n}) {{ number state closedAt headRefName headRefOid isCrossRepository }}"
+            f"p{n}: pullRequest(number: {n}) {{ number state closedAt headRefName headRefOid isCrossRepository "
+            "authorAssociation author { __typename } }"
             for n in ordered[i : i + PRS_PER_QUERY]
         )
         for node in graphql(token, body).values():
@@ -195,6 +230,8 @@ def fetch_prs(token: str, numbers: Iterable[int]) -> dict[int, PullRequest]:
                     head_ref=node["headRefName"],
                     head_oid=node["headRefOid"],
                     is_cross_repository=node["isCrossRepository"],
+                    author_association=node["authorAssociation"],
+                    author_is_app=(node["author"] or {}).get("__typename") == "Bot",
                 )
     return prs
 
@@ -221,14 +258,15 @@ def fetch_branch_histories(token: str, branches: Mapping[str, str]) -> list[Bran
         # compare(headRef: master) on the branch counts in behindBy the commits that the branch has and master lacks.
         body = " ".join(
             f"r{j}: ref(qualifiedName: {json.dumps('refs/heads/' + h.name)}) "
-            '{ target { ... on Commit { committedDate } } compare(headRef: "master") { behindBy } }'
+            '{ target { oid ... on Commit { committedDate } } compare(headRef: "master") { behindBy } }'
             for j, h in enumerate(batch)
         )
         repo = graphql(token, body)
         for j, h in enumerate(batch):
             ref = repo.get(f"r{j}")
             # No ref means the branch is gone. No comparison means it shares no history with master.
-            if ref and ref["compare"]:
+            # A different oid means the branch moved, so the comparison says nothing about the commit the lease names.
+            if ref and ref["compare"] and ref["target"]["oid"] == h.sha:
                 compared[h.name] = (ref["compare"]["behindBy"], datetime.fromisoformat(ref["target"]["committedDate"]))
 
     for i, h in enumerate(histories):
@@ -257,24 +295,9 @@ def push_deletions(token: str, scratch: str, batch: list[DeadBranch]) -> None:
         "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
         "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode(),
     }
-    # git hands the transfer to helper processes that can outlive it and hold the pipes open,
-    # so a timeout has to kill the whole process group, not only git.
-    process = subprocess.Popen(
-        ["git", "-C", scratch, "push", "--porcelain", URL, *leases, *deletes],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    try:
-        out, err = process.communicate(timeout=PUSH_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        out, err = process.communicate()
-        err += f"\npush timed out after {PUSH_TIMEOUT_SECONDS}s"
-    if process.returncode != 0:
-        print(f"push failed ({process.returncode}):\n{out[-2000:]}\n{err[-2000:]}", file=sys.stderr)
+    code, out, err = run_git(["-C", scratch, "push", "--porcelain", URL, *leases, *deletes], env)
+    if code != 0:
+        print(f"push failed ({code}):\n{out[-2000:]}\n{err[-2000:]}", file=sys.stderr)
 
 
 @dataclass
@@ -284,19 +307,35 @@ class Outcome:
     problems: list[str] = field(default_factory=list)
 
 
+def recheck(token: str, candidates: list[DeadBranch], outcome: Outcome) -> list[DeadBranch]:
+    """Apply the selection rules again just before the push, because a pull request can reopen or move mid-run."""
+    open_branches = fetch_open_pr_branches(token)
+    with_pr = [b for b in candidates if b.pr is not None]
+    still_dead: set[str] = set()
+    if with_pr:
+        refs = ls_remote(*[f"refs/pull/{b.pr}/head" for b in with_pr])
+        pull_heads = {int(ref.split("/")[2]): sha for ref, sha in refs.items()}
+        prs = fetch_prs(token, (b.pr for b in with_pr if b.pr is not None))
+        branches = {b.name: b.sha for b in with_pr}
+        still_dead = {d.name for d in select_dead_branches(branches, pull_heads, prs, open_branches, datetime.now(UTC))}
+
+    batch = []
+    for b in candidates:
+        if b.name in open_branches:
+            outcome.kept.append(f"{b.name}: a pull request opened during the run")
+        elif b.pr is not None and b.name not in still_dead:
+            outcome.kept.append(f"{b.name}: #{b.pr} no longer qualifies")
+        else:
+            batch.append(b)
+    return batch
+
+
 def delete(token: str, dead: list[DeadBranch], outcome: Outcome) -> None:
     """Push the deletions, then read the refs back, because GitHub can apply a push whose response never arrives."""
     with tempfile.TemporaryDirectory() as scratch:
         subprocess.run(["git", "init", "--quiet", scratch], check=True)
         for i in range(0, len(dead), PUSH_BATCH_SIZE):
-            # A pull request reopened since the selection must keep its branch, so check again just before the push.
-            open_branches = fetch_open_pr_branches(token)
-            batch = []
-            for b in dead[i : i + PUSH_BATCH_SIZE]:
-                if b.name in open_branches:
-                    outcome.kept.append(f"{b.name}: a pull request opened during the run")
-                else:
-                    batch.append(b)
+            batch = recheck(token, dead[i : i + PUSH_BATCH_SIZE], outcome)
             if not batch:
                 continue
             push_deletions(token, scratch, batch)

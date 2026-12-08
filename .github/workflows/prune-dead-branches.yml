@@ -1,0 +1,49 @@
+name: 'Prune dead branches'
+on:
+    schedule:
+        - cron: '30 7 * * 1-5'
+    workflow_dispatch:
+        inputs:
+            dry_run:
+                description: 'List the branches this run would delete, and delete nothing'
+                type: boolean
+                default: true
+
+permissions:
+    contents: read
+
+# A second run queues behind the first, so two runs never push the same deletions.
+# Never cancel in progress, because a half-finished run has already deleted refs.
+concurrency:
+    group: ${{ github.workflow }}
+    cancel-in-progress: false
+
+jobs:
+    prune:
+        # The job hands a write token to the script it checks out, so it runs only the reviewed copy on master.
+        if: github.repository == 'PostHog/posthog' && github.ref == 'refs/heads/master'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        steps:
+            - name: Get app token
+              id: app-token
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              with:
+                  client-id: ${{ vars.GH_APP_POSTHOG_SCHEDULED_ACTIONS_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_SCHEDULED_ACTIONS_PRIVATE_KEY }}
+                  # A dry run only reads, so only a live run gets write access.
+                  permission-contents: ${{ inputs.dry_run && 'read' || 'write' }}
+                  permission-pull-requests: read
+
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  sparse-checkout: .github/scripts/prune_dead_branches.py
+                  sparse-checkout-cone-mode: false
+                  persist-credentials: false
+
+            # The script's docstring states which branches it deletes and why.
+            - name: Delete branches whose commits stay reachable
+              env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  DRY_RUN: ${{ inputs.dry_run || 'false' }}
+              run: python3 .github/scripts/prune_dead_branches.py
