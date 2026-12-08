@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import timedelta
 from typing import cast
 from uuid import uuid4
@@ -56,10 +57,15 @@ class TestAgentEgressGitHubPublisher(TestCase):
             config={"installation_id": 123, "account": {"name": "example", "type": "Organization"}},
         )
         self.task = Task.objects.create(team=self.team, created_by=self.actor)
+        self.repositories = {1: "example/repo", 2: "example/second"}
         self.access = {
             "repositories": [
-                {"repository": "example/repo", "operations": ["pull_request_get", "pull_request_list"]},
-                {"repository": "example/second", "operations": ["pull_request_files"]},
+                {
+                    "repository": "example/repo",
+                    "repository_id": 1,
+                    "operations": ["pull_request_get", "pull_request_list"],
+                },
+                {"repository": "example/second", "repository_id": 2, "operations": ["pull_request_files"]},
             ]
         }
         self.execution_id = uuid4()
@@ -97,12 +103,16 @@ class TestAgentEgressGitHubPublisher(TestCase):
     def response(self, *args: object, **kwargs: object) -> MagicMock:
         body = cast(dict[str, object], kwargs["json_body"])
         self.assertEqual(body["permissions"], {"pull_requests": "read", "metadata": "read"})
-        names = cast(list[str], body["repositories"])
-        self.assertEqual(len(names), 1)
+        repository_ids = cast(list[int], body["repository_ids"])
+        self.assertNotIn("repositories", body)
+        self.assertEqual(len(repository_ids), 1)
+        repository = self.repositories[repository_ids[0]]
         response = MagicMock(status_code=201)
         response.json.return_value = {
-            "token": f"synthetic-api-{names[0]}-token",
+            "token": f"synthetic-api-{repository.split('/')[1]}-token",
             "expires_at": (timezone.now() + timedelta(minutes=45)).isoformat(),
+            "repositories": [{"id": repository_ids[0], "full_name": repository.upper()}],
+            "permissions": {"pull_requests": "read", "metadata": "read"},
         }
         return response
 
@@ -142,13 +152,16 @@ class TestAgentEgressGitHubPublisher(TestCase):
             self.publish()
         self.mint.assert_not_called()
         self.registration.refresh_from_db()
-        self.assertIsNone(self.registration.github_api_read_grant)
+        self.assertEqual(self.registration.github_api_read_grant["initial_access"], self.access)
+        self.assertEqual(self.registration.github_api_read_grant["credentials"], [])
 
     @override_settings(GITHUB_AGENT_MINT_PER_MINUTE=30, GITHUB_AGENT_MINT_PER_HOUR=300)
     def test_batch_reservation_preserves_capacity_for_complete_grants(self) -> None:
+        self.repositories = {index + 10: f"example/repo-{index}" for index in range(10)}
         access = {
             "repositories": [
-                {"repository": f"example/repo-{index}", "operations": ["pull_request_get"]} for index in range(10)
+                {"repository": f"example/repo-{index}", "repository_id": index + 10, "operations": ["pull_request_get"]}
+                for index in range(10)
             ]
         }
         TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access=access)
@@ -201,7 +214,9 @@ class TestAgentEgressGitHubPublisher(TestCase):
         self.assertEqual(first[0].github_api_read_grant_version, second[0].github_api_read_grant_version)
         self.assertIsNone(self.lookup("example/foreign"))
         self.assertIsNone(self.lookup(operation="pull_request_reviews"))
-        self.assertFalse(self.publish())
+        self.assertTrue(self.publish())
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.github_api_read_grant_version, first[0].github_api_read_grant_version)
         self.assertTrue(self.publish(initialize=False))
         current = self.lookup()
         assert current is not None
@@ -263,17 +278,215 @@ class TestAgentEgressGitHubPublisher(TestCase):
         self.assertTrue(self.publish(initialize=False))
         self.assertIsNotNone(self.lookup())
 
-    @parameterized.expand([("posthog/hedgebox",), ("posthog/.github",)])
-    def test_api_access_includes_public_clone_repositories(self, repository: str) -> None:
+    @parameterized.expand(
+        [(change, empty) for change in ("repository_id", "repository", "operations") for empty in (False, True)]
+    )
+    def test_refresh_preserves_initial_scope_when_tokens_are_unavailable(self, change: str, empty: bool) -> None:
+        if empty:
+            rejected = MagicMock(status_code=422)
+            rejected.json.return_value = {"message": "Synthetic repository unavailable"}
+            self.mint.side_effect = None
+            self.mint.return_value = rejected
+        self.assertTrue(self.publish())
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.github_api_read_grant["initial_access"], self.access)
+        scope = self.access["repositories"][0]
+        changes: dict[str, dict[str, object]] = {
+            "repository_id": {"repository_id": 3},
+            "repository": {"repository": "example/replacement"},
+            "operations": {"operations": ["pull_request_get", "pull_request_reviews"]},
+        }
+        TaskRun.objects.filter(id=self.task_run.id).update(
+            github_api_read_access={"repositories": [{**scope, **changes[change]}]}
+        )
+        self.mint.reset_mock()
+        self.mint.side_effect = self.response
+        self.assertFalse(self.publish(initialize=False))
+        self.mint.assert_not_called()
+        self.assertIsNone(self.lookup())
+
+    def test_withdrawn_repository_keeps_its_initial_identity_on_refresh(self) -> None:
+        self.assertTrue(self.publish())
+        TaskRun.objects.filter(id=self.task_run.id).update(
+            github_api_read_access={"repositories": [self.access["repositories"][1]]}
+        )
+        self.assertTrue(self.publish(initialize=False))
+        self.assertIsNone(self.lookup())
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.github_api_read_grant["initial_access"], self.access)
+        TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access=self.access)
+        self.assertTrue(self.publish(initialize=False))
+        self.assertIsNotNone(self.lookup())
+
+    @parameterized.expand(
+        [
+            ("repositories", None),
+            ("repositories", []),
+            ("repositories", [{"id": 9, "full_name": "example/repo"}]),
+            ("repositories", [{"id": 1, "full_name": "invalid-name"}]),
+            ("repositories", [{"id": 1, "full_name": "example/.."}]),
+            ("repositories", [{"id": 1, "full_name": "../repo"}]),
+            ("repositories", [{"id": True, "full_name": "example/repo"}]),
+            ("repositories", [{"id": 1, "full_name": "example/repo"}, {"id": 2, "full_name": "example/second"}]),
+            ("permissions", None),
+            ("permissions", {}),
+            ("permissions", []),
+            ("permissions", {"pull_requests": "write", "metadata": "read"}),
+            ("permissions", {"pull_requests": "read", "metadata": "write"}),
+            ("permissions", {"pull_requests": "read", "metadata": "read", "contents": "read"}),
+        ]
+    )
+    def test_minted_scope_must_match_the_grant(self, field: str, returned: object) -> None:
+        def changed(*args: object, **kwargs: object) -> MagicMock:
+            response = self.response(*args, **kwargs)
+            response.json.return_value[field] = returned
+            return response
+
+        self.mint.side_effect = changed
+        with self.assertRaises(GitHubGrantUnavailable):
+            self.publish()
+        self.assertIsNone(self.lookup())
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.github_api_read_grant["initial_access"], self.access)
+        self.assertEqual(self.registration.github_api_read_grant["credentials"], [])
+
+    @parameterized.expand([("initialization", True), ("refresh", False)])
+    def test_renamed_repository_does_not_prevent_other_credentials(self, _name: str, initialize: bool) -> None:
+        if not initialize:
+            self.assertTrue(self.publish())
+
+        def renamed(*args: object, **kwargs: object) -> MagicMock:
+            response = self.response(*args, **kwargs)
+            if cast(dict[str, object], kwargs["json_body"])["repository_ids"] == [1]:
+                response.json.return_value["repositories"] = [{"id": 1, "full_name": "example/renamed"}]
+            return response
+
+        self.mint.side_effect = renamed
+        self.assertTrue(self.publish(initialize=initialize))
+        self.assertIsNone(self.lookup())
+        self.assertIsNotNone(self.lookup("example/second", "pull_request_files"))
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.github_api_read_grant["initial_access"], self.access)
+        self.assertNotIn("synthetic-api-repo-token", repr(self.registration.github_api_read_grant))
+
+    def test_refresh_requires_an_initialized_ceiling(self) -> None:
+        self.assertFalse(self.publish(initialize=False))
+        self.assertIsNone(self.lookup())
+        self.registration.refresh_from_db()
+        self.assertIsNone(self.registration.github_api_read_grant_version)
+        self.mint.assert_not_called()
+
+    @parameterized.expand(
+        [
+            (change, initialize)
+            for change in ("unchanged", "repository_id", "operation", "installation")
+            for initialize in (False, True)
+        ]
+    )
+    def test_failed_first_mint_preserves_initial_authority(self, change: str, initialize: bool) -> None:
+        self.mint.side_effect = TimeoutError("synthetic mint unavailable")
+        with self.assertRaises(GitHubGrantUnavailable):
+            self.publish()
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.github_api_read_grant["initial_access"], self.access)
+        self.assertEqual(self.registration.github_api_read_grant["credentials"], [])
+        if change != "unchanged":
+            self.change_authority(change)
+        self.mint.side_effect = self.response
+        self.assertEqual(self.publish(initialize=initialize), change == "unchanged")
+        self.assertEqual(self.lookup() is not None, change == "unchanged")
+
+    def test_failed_first_mint_records_withdrawal_before_scope_is_restored(self) -> None:
+        def withdrawn(*args: object, **kwargs: object) -> MagicMock:
+            self.change_authority("repository")
+            raise TimeoutError("synthetic mint unavailable")
+
+        self.mint.side_effect = withdrawn
+        with self.assertRaises(GitHubGrantUnavailable):
+            self.publish()
+        self.registration.refresh_from_db()
+        self.assertIsNone(self.registration.github_api_read_grant)
+        self.assertIsNotNone(self.registration.github_api_read_grant_version)
+        TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access=self.access)
+        self.mint.side_effect = self.response
+        self.assertFalse(self.publish(initialize=False))
+        self.assertIsNone(self.lookup())
+
+    def test_initial_publication_refusal_retries_without_ordinary_refresh_enrolling(self) -> None:
+        self.change_authority("integration_access")
+        with self.assertRaises(GitHubGrantUnavailable):
+            publish_agent_egress_github_grant(
+                team_id=self.team.id,
+                run_id=str(self.task_run.id),
+                execution_id=str(self.execution_id),
+                sandbox_id="sb-api-worker",
+                initialize=True,
+            )
+        self.registration.refresh_from_db()
+        self.assertIsNone(self.registration.github_api_read_grant_version)
+        AccessControl.objects.filter(team=self.team, resource="integration").delete()
+        self.assertFalse(self.publish(initialize=False))
+        for _ in range(2):
+            publish_agent_egress_github_grant(
+                team_id=self.team.id,
+                run_id=str(self.task_run.id),
+                execution_id=str(self.execution_id),
+                sandbox_id="sb-api-worker",
+                initialize=True,
+            )
+        self.assertIsNotNone(self.lookup())
+
+    @parameterized.expand(
+        [("expired",), ("narrow",), ("integration_access",), ("expanded_repository",), ("expanded_operation",)]
+    )
+    def test_initialization_retry_rechecks_existing_credentials(self, change: str) -> None:
+        self.assertTrue(self.publish())
+        self.registration.refresh_from_db()
+        version = self.registration.github_api_read_grant_version
+        if change == "expired":
+            payload = self.registration.github_api_read_grant
+            for credential in payload["credentials"]:
+                credential["expires_at"] = timezone.now().isoformat()
+            AgentEgressRegistration.objects.for_team(self.team.id).filter(pk=self.registration.pk).update(
+                github_api_read_grant=payload
+            )
+        else:
+            self.change_authority(change)
+        withdrawn = change in {"integration_access", "expanded_repository", "expanded_operation"}
+        with self.assertRaises(GitHubGrantUnavailable) if withdrawn else nullcontext():
+            publish_agent_egress_github_grant(
+                team_id=self.team.id,
+                run_id=str(self.task_run.id),
+                execution_id=str(self.execution_id),
+                sandbox_id="sb-api-worker",
+                initialize=True,
+            )
+        self.registration.refresh_from_db()
+        self.assertNotEqual(self.registration.github_api_read_grant_version, version)
+        self.assertEqual(self.lookup() is not None, not withdrawn)
+        self.assertEqual(self.lookup(operation="pull_request_list") is not None, change == "expired")
+        if withdrawn:
+            self.assertIsNone(self.registration.github_api_read_grant)
+            TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access=self.access)
+            self.assertFalse(self.publish())
+            self.assertIsNone(self.lookup())
+
+    @parameterized.expand([("posthog/hedgebox",), ("posthog/.github",), ("example/release..archive",)])
+    def test_api_access_uses_declared_repository_names(self, repository: str) -> None:
+        owner = repository.split("/")[0]
         IntegrationManager.github.oauth.update(
             self.team.id,
             self.integration.id,
-            config_patch={"account": {"name": "posthog", "type": "Organization"}},
+            config_patch={"account": {"name": owner, "type": "Organization"}},
         )
-        repositories = ["posthog/other", repository]
+        repositories = [f"{owner}/other", repository]
+        self.repositories = dict(enumerate(repositories, 1))
         TaskRun.objects.filter(id=self.task_run.id).update(
             github_api_read_access={
-                "repositories": [{"repository": name, "operations": ["pull_request_get"]} for name in repositories]
+                "repositories": [
+                    {"repository": name, "repository_id": index, "operations": ["pull_request_get"]}
+                    for index, name in enumerate(repositories, 1)
+                ]
             }
         )
         self.assertTrue(self.publish())
@@ -286,7 +499,7 @@ class TestAgentEgressGitHubPublisher(TestCase):
 
         def mint(*args: object, **kwargs: object) -> MagicMock:
             body = cast(dict[str, object], kwargs["json_body"])
-            if unavailable == "all" or body["repositories"] == ["second"]:
+            if unavailable == "all" or body["repository_ids"] == [2]:
                 response = MagicMock(status_code=422)
                 response.json.return_value = {"message": "Synthetic repository unavailable"}
                 return response
@@ -319,6 +532,8 @@ class TestAgentEgressGitHubPublisher(TestCase):
             ("missing",),
             ("empty",),
             ("duplicate",),
+            ("duplicate_id",),
+            ("missing_id",),
             ("unknown_operation",),
             ("extra_field",),
             ("read_disabled",),
@@ -344,6 +559,10 @@ class TestAgentEgressGitHubPublisher(TestCase):
             access = {
                 "empty": {"repositories": []},
                 "duplicate": {"repositories": [scope, {**scope, "repository": "EXAMPLE/REPO"}]},
+                "duplicate_id": {"repositories": [scope, {**scope, "repository": "example/another"}]},
+                "missing_id": {
+                    "repositories": [{key: value for key, value in scope.items() if key != "repository_id"}]
+                },
                 "unknown_operation": {"repositories": [{**scope, "operations": ["push"]}]},
                 "extra_field": {"repositories": [scope], "all_repositories": True},
             }[invalid]
@@ -353,7 +572,15 @@ class TestAgentEgressGitHubPublisher(TestCase):
         self.assertIsNone(self.lookup())
 
     @parameterized.expand(
-        [("repository",), ("operation",), ("disconnect",), ("cancel",), ("actor",), ("integration_access",)]
+        [
+            ("repository",),
+            ("repository_id",),
+            ("operation",),
+            ("disconnect",),
+            ("cancel",),
+            ("actor",),
+            ("integration_access",),
+        ]
     )
     def test_access_loss_denies_reads_before_refresh(self, change: str) -> None:
         self.assertTrue(self.publish())
@@ -363,10 +590,35 @@ class TestAgentEgressGitHubPublisher(TestCase):
     def change_authority(self, change: str) -> None:
         if change == "repository":
             TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access={"repositories": []})
+        elif change == "narrow":
+            TaskRun.objects.filter(id=self.task_run.id).update(
+                github_api_read_access={
+                    "repositories": [{**self.access["repositories"][0], "operations": ["pull_request_get"]}]
+                }
+            )
+        elif change in {"expanded_repository", "expanded_operation"}:
+            repositories = [dict(scope) for scope in self.access["repositories"]]
+            if change == "expanded_repository":
+                repositories.append(
+                    {"repository": "example/third", "repository_id": 3, "operations": ["pull_request_get"]}
+                )
+            else:
+                repositories[0]["operations"] = [
+                    *cast(list[str], repositories[0]["operations"]),
+                    "pull_request_files",
+                ]
+            TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access={"repositories": repositories})
+        elif change == "repository_id":
+            scope = self.access["repositories"][0]
+            TaskRun.objects.filter(id=self.task_run.id).update(
+                github_api_read_access={"repositories": [{**scope, "repository_id": 3}]}
+            )
         elif change == "operation":
             TaskRun.objects.filter(id=self.task_run.id).update(
                 github_api_read_access={
-                    "repositories": [{"repository": "example/repo", "operations": ["pull_request_files"]}]
+                    "repositories": [
+                        {"repository": "example/repo", "repository_id": 1, "operations": ["pull_request_files"]}
+                    ]
                 }
             )
         elif change == "disconnect":
@@ -382,14 +634,20 @@ class TestAgentEgressGitHubPublisher(TestCase):
                 team=self.team, resource="integration", resource_id=str(self.integration.id), access_level="none"
             )
         elif change == "withdraw":
+            self.registration.refresh_from_db()
             self.grants.clear(
-                team_id=self.team.id, run_id=self.task_run.id, execution_id=self.execution_id, version=None
+                team_id=self.team.id,
+                run_id=self.task_run.id,
+                execution_id=self.execution_id,
+                version=self.registration.github_api_read_grant_version,
             )
 
     @parameterized.expand(
         [
             ("repository",),
+            ("repository_id",),
             ("operation",),
+            ("narrow",),
             ("disconnect",),
             ("installation",),
             ("cancel",),
@@ -404,22 +662,49 @@ class TestAgentEgressGitHubPublisher(TestCase):
             return self.response(*args, **kwargs)
 
         self.mint.side_effect = changed
-        if change in ("cancel", "withdraw"):
+        if change == "narrow":
+            with self.assertRaises(GitHubGrantUnavailable):
+                self.publish()
+        elif change in ("cancel", "withdraw"):
             with self.assertRaises((ValueError, GitHubGrantConflict)):
                 self.publish()
         else:
             self.assertFalse(self.publish())
         self.assertIsNone(self.lookup())
         self.registration.refresh_from_db()
-        self.assertIsNone(self.registration.github_api_read_grant)
+        if change in ("cancel", "narrow"):
+            self.assertEqual(self.registration.github_api_read_grant["credentials"], [])
+            self.assertEqual(self.registration.github_api_read_grant["initial_access"], self.access)
+        else:
+            self.assertIsNone(self.registration.github_api_read_grant)
+        self.mint.side_effect = self.response
+        self.assertEqual(self.publish(initialize=False), change == "narrow")
+        self.assertEqual(self.lookup() is not None, change == "narrow")
+        self.assertIsNone(self.lookup("example/second", "pull_request_files"))
 
-    @parameterized.expand([("unchanged",), ("withdrawn",)])
-    def test_mint_outage_preserves_only_still_authorized_credentials(self, scope: str) -> None:
+    @parameterized.expand(
+        [
+            (scope, failure)
+            for scope in ("unchanged", "narrow", "expanded_repository", "expanded_operation")
+            for failure in ("mint", "write_key")
+        ]
+    )
+    def test_mint_outage_preserves_only_still_authorized_credentials(self, scope: str, failure: str) -> None:
         self.assertTrue(self.publish())
-        if scope == "withdrawn":
-            self.change_authority("operation")
-        self.mint.side_effect = RuntimeError("synthetic-private-upstream-response")
-        with capture_logs() as logs:
+
+        def failed_mint(*args: object, **kwargs: object) -> MagicMock:
+            self.change_authority(scope)
+            raise RuntimeError("synthetic-private-upstream-response")
+
+        if failure == "write_key":
+            self.change_authority(scope)
+        self.mint.side_effect = failed_mint
+        key_settings = (
+            override_settings(ENCRYPTION_SALT_KEYS=[settings.DEFAULT_ENCRYPTION_SALT_KEY, "x" * 32])
+            if failure == "write_key"
+            else nullcontext()
+        )
+        with key_settings, capture_logs() as logs:
             publish_agent_egress_github_grant(
                 team_id=self.team.id,
                 run_id=str(self.task_run.id),
@@ -440,6 +725,57 @@ class TestAgentEgressGitHubPublisher(TestCase):
         self.assertEqual(self.lookup() is not None, scope == "unchanged")
         self.registration.refresh_from_db()
         self.assertEqual(self.registration.github_api_read_grant is not None, scope == "unchanged")
+        if scope != "unchanged":
+            TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access=self.access)
+            self.mint.side_effect = self.response
+            self.assertFalse(self.publish(initialize=False))
+            self.assertIsNone(self.lookup())
+
+    @parameterized.expand([("mint_succeeded",), ("mint_failed",), ("execution_replaced",)])
+    def test_withdrawal_after_concurrent_publication_targets_only_the_original_execution(self, case: str) -> None:
+        self.assertTrue(self.publish())
+        original = self.registration
+
+        def concurrent_publication(*args: object, **kwargs: object) -> MagicMock:
+            self.mint.side_effect = self.response
+            if case == "execution_replaced":
+                self.change_authority("expanded_repository")
+                self.repositories[3] = "example/third"
+                previous_execution_id = self.execution_id
+                self.execution_id = uuid4()
+                self.registration = self.registry.register(
+                    team_id=self.team.id,
+                    run_id=self.task_run.id,
+                    execution_id=self.execution_id,
+                    actor_id=self.actor.id,
+                    authority="run-b.egress.example.com",
+                    relay_key_sha256="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    sandbox_id="sb-api-worker",
+                    previous_execution_id=previous_execution_id,
+                )
+                self.assertTrue(self.publish())
+            else:
+                self.assertTrue(self.publish(initialize=False))
+                self.change_authority("repository")
+            if case == "mint_failed":
+                raise TimeoutError("synthetic mint unavailable")
+            return self.response(*args, **kwargs)
+
+        self.mint.side_effect = concurrent_publication
+        if case == "mint_failed":
+            with self.assertRaises(GitHubGrantUnavailable):
+                self.publish(initialize=False)
+        else:
+            self.assertFalse(self.publish(initialize=False))
+        original.refresh_from_db()
+        self.assertIsNone(original.github_api_read_grant)
+        if case == "execution_replaced":
+            self.assertIsNotNone(self.lookup("example/third"))
+            self.assertTrue(self.publish(initialize=False))
+        else:
+            TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access=self.access)
+            self.assertFalse(self.publish(initialize=False))
+            self.assertIsNone(self.lookup())
 
     @parameterized.expand([("foreign_sandbox",), ("suspended",), ("foreign_owner",)])
     def test_ineligible_installations_and_sandboxes_cannot_mint(self, mismatch: str) -> None:
@@ -455,7 +791,9 @@ class TestAgentEgressGitHubPublisher(TestCase):
         else:
             TaskRun.objects.filter(id=self.task_run.id).update(
                 github_api_read_access={
-                    "repositories": [{"repository": "foreign/repo", "operations": ["pull_request_get"]}]
+                    "repositories": [
+                        {"repository": "foreign/repo", "repository_id": 4, "operations": ["pull_request_get"]}
+                    ]
                 }
             )
             response = MagicMock(status_code=200)

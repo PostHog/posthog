@@ -11,6 +11,7 @@ from posthog.test.base import APIBaseTest, _create_event, flush_persons_and_even
 from unittest.mock import ANY, AsyncMock, patch
 
 from django.http import HttpResponse
+from django.test import SimpleTestCase
 from django.utils.timezone import now
 
 import redis.exceptions
@@ -44,10 +45,14 @@ from posthog.test.insight_queries import browser_filtered_pageview_query
 from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
-from products.exports.backend.api.exports import BLOCKING_EXPORTS_PER_TEAM, _blocking_exports_limiter
+from products.exports.backend.api.exports import (
+    BLOCKING_EXPORTS_PER_TEAM,
+    ExportViewportSerializer,
+    _blocking_exports_limiter,
+)
 from products.exports.backend.facade import exporters as export_handlers
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
-from products.exports.backend.facade.exporters import get_asset_renderer
+from products.exports.backend.facade.exporters import AssetRenderer, get_asset_renderer
 from products.exports.backend.models.exported_asset import DATASET_EXPORT_KIND, ExportedAsset
 from products.exports.backend.source_authentication import required_scopes_for_export_target
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_SYSTEM, FAILURE_TYPE_USER
@@ -603,20 +608,21 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("too_wide", {"width": 4001}),
-            ("too_tall", {"height": 5001}),
-            ("negative", {"width": -1}),
-            ("fraction", {"height": 200.5}),
-            ("not_a_size", "1200x630"),
+            ("too_wide", {"image_size": {"width": 4001}}, "image_size"),
+            ("too_tall", {"image_size": {"height": 5001}}, "image_size"),
+            ("negative", {"image_size": {"width": -1}}, "image_size"),
+            ("fraction", {"image_size": {"height": 200.5}}, "image_size"),
+            ("not_a_size", {"image_size": "1200x630"}, "image_size"),
+            ("viewport_too_tall", {"height": 10_000_000}, "export_context__height"),
         ]
     )
-    def test_rejects_invalid_image_size(self, _name, size) -> None:
+    def test_rejects_invalid_export_size(self, _name, export_context, attr) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/exports",
-            {"export_format": "image/png", "dashboard": self.dashboard.id, "export_context": {"image_size": size}},
+            {"export_format": "image/png", "dashboard": self.dashboard.id, "export_context": export_context},
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "image_size" in response.json()["attr"]
+        assert attr in response.json()["attr"]
 
     def test_errors_if_missing_related_instance(self) -> None:
         response = self.client.post(f"/api/projects/{self.team.id}/exports", {"export_format": "image/png"})
@@ -1244,6 +1250,9 @@ class TestExports(APIBaseTest):
             ("backslash", "abc\\def"),
             ("percent_encoded", "%2e%2e%2f2"),
             ("not_a_string", 12345),
+            ("empty_list", []),
+            ("empty_object", {}),
+            ("zero", 0),
             ("dot_segment", ".."),
             ("trailing_newline", "abc\n"),
         ]
@@ -1353,6 +1362,32 @@ class TestExports(APIBaseTest):
         response = self.client.post(f"/api/projects/{self.team.id}/exports", payload, format="json")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         mock_exporter_task.assert_not_called()
+
+    @parameterized.expand([("insight",), ("dashboard",)])
+    @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
+    def test_cannot_create_export_of_object_without_viewer_access(self, resource: str, _mock_workflow) -> None:
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+
+        target = getattr(self, resource)
+        AccessControl.objects.create(
+            resource=resource,
+            resource_id=str(target.id),
+            team=self.team,
+            access_level="none",
+        )
+
+        member = User.objects.create_and_join(self.organization, f"rbac-object-{resource}@posthog.com", "password")
+        self.client.force_login(member)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/exports",
+            {"export_format": "image/png", resource: target.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertNotIn("filename", response.json())
+        self.assertFalse(ExportedAsset.objects.filter(created_by=member).exists())
 
     @parameterized.expand(
         [
@@ -1711,23 +1746,27 @@ class TestExports(APIBaseTest):
         self.assertEqual(data["expires_after"], expected_expiry)
 
     @parameterized.expand(["video/mp4", "video/webm", "image/gif"])
-    @patch("products.session_replay.backend.facade.temporal_client.async_connect", new_callable=AsyncMock)
-    def test_video_export_is_fire_and_forget(self, export_format, mock_async_connect) -> None:
-        mock_client = AsyncMock()
-        mock_async_connect.return_value = mock_client
+    def test_video_export_is_fire_and_forget(self, export_format) -> None:
+        start = AsyncMock()
+        renderer = AssetRenderer(start=start, timeout=timedelta(minutes=5))
 
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/exports",
-            {
-                "export_format": export_format,
-                "export_context": {"session_recording_id": "session_abc"},
-            },
-        )
+        with patch("products.exports.backend.api.exports.get_asset_renderer", return_value=renderer):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/exports",
+                {
+                    "export_format": export_format,
+                    "export_context": {"session_recording_id": "session_abc"},
+                },
+            )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertFalse(response.json()["has_content"])
-        mock_client.start_workflow.assert_awaited_once()
-        mock_client.execute_workflow.assert_not_awaited()
+        assert start.await_args is not None
+        request = start.await_args.args[0]
+        self.assertEqual(
+            (request.asset_id, request.workflow_id),
+            (response.json()["id"], f"export-video-{response.json()['id']}"),
+        )
 
     @patch("products.exports.backend.api.exports.get_asset_renderer", return_value=None)
     def test_video_export_without_a_renderer_is_rejected_before_the_asset_exists(self, _renderer) -> None:
@@ -2009,9 +2048,10 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            # (name, is_system, should_succeed)
-            ("system_assets_dont_count", True, True),
-            ("user_assets_count", False, False),
+            # (name, is_system, has_recording_id, should_succeed)
+            ("system_assets_dont_count", True, True, True),
+            ("user_assets_count", False, True, False),
+            ("assets_without_a_recording_id_dont_count", False, False, True),
         ]
     )
     @patch("products.exports.backend.api.exports.async_to_sync")
@@ -2020,6 +2060,7 @@ class TestExports(APIBaseTest):
         self,
         _name: str,
         is_system: bool,
+        has_recording_id: bool,
         should_succeed: bool,
         mock_async_connect,
         mock_async_to_sync,
@@ -2028,7 +2069,7 @@ class TestExports(APIBaseTest):
             ExportedAsset.objects.create(
                 team=self.team,
                 export_format="video/webm",
-                export_context={"session_recording_id": f"session_{i}"},
+                export_context={"session_recording_id": f"session_{i}" if has_recording_id else ""},
                 created_by=self.user,
                 is_system=is_system,
             )
@@ -2163,6 +2204,24 @@ class TestExports(APIBaseTest):
             [status.HTTP_201_CREATED, status.HTTP_201_CREATED, status.HTTP_429_TOO_MANY_REQUESTS],
         )
         self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+
+
+class TestExportViewportValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("none_given", {}, True),
+            ("typical_recording", {"width": 1440, "height": 900}, True),
+            ("fractional_heatmap_width", {"width": 1023.5}, True),
+            ("tallest_heatmap", {"width": 1024, "height": 8000}, True),
+            ("null_uses_default", {"width": None, "height": None}, True),
+            ("too_wide", {"width": 8001}, False),
+            ("too_tall", {"height": 10_000_000}, False),
+            ("zero", {"width": 0}, False),
+            ("not_a_number", {"height": "tall"}, False),
+        ]
+    )
+    def test_viewport_bounds(self, _name: str, viewport: dict, valid: bool) -> None:
+        assert ExportViewportSerializer(data=viewport).is_valid() is valid
 
 
 class TestExportHeatmapSSRFValidation(APIBaseTest):
