@@ -30,6 +30,7 @@ export function ConfirmPurchaseModal({
         proratedAmount,
         appliedCreditBalance,
         amountDueToday,
+        creditsAppliedOnInvoice,
         billingProductLoading,
     } = useValues(billingProductLogic({ product }))
     const { hideConfirmPurchaseModal, confirmProductPurchase } = useActions(billingProductLogic({ product }))
@@ -53,19 +54,6 @@ export function ConfirmPurchaseModal({
         },
     ]
 
-    if (appliedCreditBalance > 0) {
-        rows.push({
-            description: 'Applied balance',
-            amount: `-$${appliedCreditBalance.toFixed(2)}`,
-        })
-    }
-
-    rows.push({
-        description: 'Amount due today',
-        amount: `$${amountDueToday.toFixed(2)}`,
-        isBold: true,
-    })
-
     return (
         <ConfirmAddonChargeModal
             isOpen={confirmPurchaseModalOpen}
@@ -73,7 +61,9 @@ export function ConfirmPurchaseModal({
             productName={product.name}
             isLoading={billingProductLoading === product.type}
             rows={rows}
+            appliedCreditBalance={appliedCreditBalance}
             amountDue={amountDueToday}
+            creditsAppliedOnInvoice={creditsAppliedOnInvoice}
             periodEndLabel={periodEnd.format('MMM D')}
             onCancel={hideConfirmPurchaseModal}
             onConfirm={() => {

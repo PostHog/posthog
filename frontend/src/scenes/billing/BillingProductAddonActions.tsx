@@ -72,6 +72,7 @@ export const BillingProductAddonActions = ({
         isLowerTierThanCurrentAddon,
         amountDueToday,
         appliedCreditBalance,
+        creditsAppliedOnInvoice,
         isProrated,
         surveyID,
     } = useValues(billingProductLogic({ product: addon, productRef }))
@@ -86,13 +87,15 @@ export const BillingProductAddonActions = ({
     const isTrialEligible = !!addon.trial
     // amountDueToday is what will actually hit the card right now — prorated and net of any credit
     // balance (the same number the confirmation modal itemizes). The qualifier says which of the
-    // two mechanisms produced it, so "$0.00 today" is never left unexplained.
-    const todayPriceQualifier =
-        appliedCreditBalance > 0
-            ? amountDueToday === 0
-                ? 'covered by credits'
-                : 'prorated, credits applied'
-            : 'prorated'
+    // two mechanisms produced it, so "$0.00 today" is never left unexplained. When credits are
+    // applied on the invoice, the amount is the price before credits and says so.
+    const todayPriceQualifier = creditsAppliedOnInvoice
+        ? 'prorated, before credits'
+        : appliedCreditBalance > 0
+          ? amountDueToday === 0
+              ? 'covered by credits'
+              : 'prorated, credits applied'
+          : 'prorated'
     const renderSubscribedActions = (): JSX.Element | null => {
         if (addon.contact_support) {
             return null

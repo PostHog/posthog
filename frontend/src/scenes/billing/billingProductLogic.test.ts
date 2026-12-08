@@ -18,7 +18,14 @@ import { billingJson } from '~/mocks/fixtures/_billing'
 import { defaultPlatformAddons } from '~/mocks/fixtures/_billing_platform_addons'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import { BillingPlan, BillingProductV2AddonType, BillingProductV2Type, BillingType, SurveyEventName } from '~/types'
+import {
+    BillingPlan,
+    BillingProductV2AddonType,
+    BillingProductV2Type,
+    BillingType,
+    LedgerCreditBalance,
+    SurveyEventName,
+} from '~/types'
 
 import { BillingGaugeItemKind, BillingGaugeItemType } from './types'
 
@@ -579,12 +586,16 @@ describe('billingProductLogic — confirm purchase modal', () => {
 
     describe('credit-aware amount selectors', () => {
         // Halfway through a billing period, so the $750 Scale plan prorates to ~$375.
-        const seedBillingMidPeriod = async (discountAmountUsd?: string): Promise<void> => {
+        const seedBillingMidPeriod = async (
+            discountAmountUsd?: string,
+            ledgerCreditBalance?: LedgerCreditBalance
+        ): Promise<void> => {
             await seedBilling({
                 customer_id: 'cus_test',
                 subscription_level: 'paid',
                 products: [],
                 discount_amount_usd: discountAmountUsd,
+                ledger_credit_balance: ledgerCreditBalance,
                 // Dayjs values serialize to ISO strings in the mocked JSON response, which
                 // billingLogic's parseBillingResponse turns back into Dayjs — same as the real API.
                 billing_period: {
@@ -623,6 +634,16 @@ describe('billingProductLogic — confirm purchase modal', () => {
 
             expect(logic.values.appliedCreditBalance).toBe(0)
             expect(logic.values.amountDueToday).toBe(logic.values.amountDueBeforeCredits)
+        })
+
+        it('leaves ledger credit to the invoice, because product restrictions decide what it can pay for', async () => {
+            await seedBillingMidPeriod('1000', { available: '1000', pending: '0', pools: [] })
+            logic = billingProductLogic({ product: scaleAddon })
+            logic.mount()
+
+            expect(logic.values.creditsAppliedOnInvoice).toBe(true)
+            expect(logic.values.appliedCreditBalance).toBe(0)
+            expect(logic.values.amountDueToday).toBeCloseTo(375, 1)
         })
     })
 

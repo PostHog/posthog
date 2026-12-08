@@ -153,6 +153,7 @@ export interface billingProductLogicValues {
     confirmDowngradeModalOpen: boolean
     confirmPurchaseModalOpen: boolean
     confirmUpgradeModalOpen: boolean
+    creditsAppliedOnInvoice: boolean
     currentAmountTotalActual: string
     currentAndUpgradePlans: {
         currentPlan: BillingPlanType | null
@@ -452,12 +453,17 @@ export interface billingProductLogicMeta {
             product: BillingProductV2AddonType | BillingProductV2Type
         ) => boolean
         availableCreditBalance: (billing: BillingType | null) => number
+        creditsAppliedOnInvoice: (billing: BillingType | null) => boolean
         amountDueBeforeCredits: (
             proratedAmount: number,
             unusedPlatformAddonAmount: number,
             isSubscribedToAnotherAddon: boolean
         ) => number
-        appliedCreditBalance: (amountDueBeforeCredits: number, availableCreditBalance: number) => number
+        appliedCreditBalance: (
+            amountDueBeforeCredits: number,
+            availableCreditBalance: number,
+            creditsAppliedOnInvoice: boolean
+        ) => number
         amountDueToday: (amountDueBeforeCredits: number, appliedCreditBalance: number) => number
         customLimitUsd: (
             billing: BillingType | null,
@@ -922,6 +928,12 @@ export const billingProductLogic = kea<billingProductLogicType>([
             (billing: BillingType | null): number =>
                 billing?.discount_amount_usd ? parseFloat(billing.discount_amount_usd) : 0,
         ],
+        // With ledger credit, product restrictions decide which credit pays for the add-on. The modals
+        // show the price before credits, and the invoice applies whatever credit is eligible.
+        creditsAppliedOnInvoice: [
+            (s) => [s.billing],
+            (billing: BillingType | null): boolean => !!billing?.ledger_credit_balance,
+        ],
         amountDueBeforeCredits: [
             (s) => [s.proratedAmount, s.unusedPlatformAddonAmount, s.isSubscribedToAnotherAddon],
             (proratedAmount: number, unusedPlatformAddonAmount: number, isSubscribedToAnotherAddon: boolean): number =>
@@ -930,9 +942,12 @@ export const billingProductLogic = kea<billingProductLogicType>([
                 Math.max(0, proratedAmount - (isSubscribedToAnotherAddon ? unusedPlatformAddonAmount : 0)),
         ],
         appliedCreditBalance: [
-            (s) => [s.amountDueBeforeCredits, s.availableCreditBalance],
-            (amountDueBeforeCredits: number, availableCreditBalance: number): number =>
-                Math.min(amountDueBeforeCredits, availableCreditBalance),
+            (s) => [s.amountDueBeforeCredits, s.availableCreditBalance, s.creditsAppliedOnInvoice],
+            (
+                amountDueBeforeCredits: number,
+                availableCreditBalance: number,
+                creditsAppliedOnInvoice: boolean
+            ): number => (creditsAppliedOnInvoice ? 0 : Math.min(amountDueBeforeCredits, availableCreditBalance)),
         ],
         amountDueToday: [
             (s) => [s.amountDueBeforeCredits, s.appliedCreditBalance],

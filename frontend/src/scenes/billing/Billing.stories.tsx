@@ -12,9 +12,10 @@ import billingJsonWith100PercentDiscount from '~/mocks/fixtures/_billing_with_10
 import billingJsonWithCredits from '~/mocks/fixtures/_billing_with_credits.json'
 import billingJsonWithDiscount from '~/mocks/fixtures/_billing_with_discount.json'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
-import { AvailableFeature, BillingProvider, BillingType, StartupProgramLabel } from '~/types'
+import { AvailableFeature, BillingProvider, BillingType, LedgerCreditBalance, StartupProgramLabel } from '~/types'
 
 import { Billing } from './Billing'
+import { BillingLedgerCredits } from './BillingLedgerCredits'
 import { PurchaseCreditsModal } from './PurchaseCreditsModal'
 import { UnsubscribeSurveyModal } from './UnsubscribeSurveyModal'
 
@@ -253,6 +254,95 @@ export const BillingWithCredits: Story = {
 
         return <Billing />
     },
+}
+
+const aiCreditProducts = [
+    { key: 'posthog_code', name: 'PostHog Desktop' },
+    { key: 'posthog_code_usage', name: 'PostHog Desktop (usage-based)' },
+    { key: 'posthog_ai', name: 'PostHog AI' },
+    { key: 'inbox', name: 'Inbox' },
+    { key: 'inbox_usage', name: 'Self-driving inbox (usage-based)' },
+    { key: 'replay_vision', name: 'Replay vision' },
+]
+
+const ledgerCreditBalance: LedgerCreditBalance = {
+    available: '1450.5',
+    pending: '320',
+    pools: [
+        {
+            id: 'pool-startup',
+            category: 'startup credit',
+            available: '1000.5',
+            pending: '200',
+            expires_on: '2027-03-31',
+            expiry_rule: 'startup_period',
+            eligibility_label: 'Data products',
+            restriction: { kind: 'exclude', products: aiCreditProducts },
+        },
+        {
+            id: 'pool-promo-ai',
+            category: 'promotional credit',
+            available: '200',
+            pending: '0',
+            expires_on: '2027-06-30',
+            expiry_rule: 'utc_day',
+            eligibility_label: 'AI products',
+            restriction: { kind: 'include', products: aiCreditProducts },
+        },
+        {
+            id: 'pool-promo',
+            category: 'promotional credit',
+            available: '250',
+            pending: '0',
+            expires_on: '2027-12-31',
+            expiry_rule: 'utc_day',
+            eligibility_label: '2 products',
+            restriction: {
+                kind: 'include',
+                products: [
+                    { key: 'session_replay', name: 'Session replay' },
+                    { key: 'mobile_replay', name: 'Mobile session replay' },
+                ],
+            },
+        },
+        {
+            id: 'pool-prepaid',
+            category: 'prepaid credit',
+            available: '0',
+            pending: '120',
+            expires_on: null,
+            expiry_rule: 'utc_day',
+            eligibility_label: 'All products',
+            restriction: null,
+        },
+    ],
+}
+
+export const BillingWithLedgerCredits: Story = {
+    render: () => {
+        useStorybookMocks({
+            get: {
+                '/api/organizations/:organization_id/billing/': {
+                    ...billingJson,
+                    billing_period: {
+                        current_period_start: dayjs('2027-03-07T22:54:32Z'),
+                        current_period_end: dayjs('2027-04-08T22:54:32Z'),
+                        interval: 'month',
+                    },
+                    ledger_credit_balance: ledgerCreditBalance,
+                },
+                '/api/organizations/:organization_id/billing/coupons/overview/': { claimed_coupons: [] },
+            },
+        })
+
+        return <Billing />
+    },
+    parameters: { mockDate: '2027-03-10', testOptions: { snapshotBrowsers: [] } },
+}
+
+export const LedgerCreditsSection: Story = {
+    render: () => <BillingLedgerCredits credits={ledgerCreditBalance} />,
+    parameters: { testOptions: { snapshotBrowsers: [] } },
 }
 
 export const BillingWithCreditCTA: Story = {

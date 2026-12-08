@@ -2497,6 +2497,32 @@ export interface BillingType {
         name?: string
     }
     billing_managed_by_partner?: { partner_name: string } | null
+    /** Sent only in ledger credit mode. When absent, the discount fields describe credit. */
+    ledger_credit_balance?: LedgerCreditBalance
+}
+
+export interface LedgerCreditPool {
+    id: string
+    category: string
+    available: string
+    pending: string
+    /** The last UTC day the credit can be used, as YYYY-MM-DD */
+    expires_on: string | null
+    /** `startup_period` credit stays usable until the first billing period that starts after `expires_on` */
+    expiry_rule: 'utc_day' | 'startup_period'
+    /** Short display label supplied by billing alongside the exact restriction. */
+    eligibility_label?: string
+    restriction: {
+        kind: 'include' | 'exclude'
+        products: { key: string; name: string }[]
+    } | null
+}
+
+export interface LedgerCreditBalance {
+    available: string
+    /** Credit set aside for invoices that are still being settled */
+    pending: string
+    pools: LedgerCreditPool[]
 }
 
 export interface BillingPeriod {

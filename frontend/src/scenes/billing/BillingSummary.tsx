@@ -62,7 +62,7 @@ export const BillingSummary = (): JSX.Element => {
                                             </div>
                                         </div>
                                     )}
-                                {billing.discount_amount_usd && (
+                                {!billing.ledger_credit_balance && billing.discount_amount_usd && (
                                     <div>
                                         <LemonLabel
                                             info={`The total credits remaining in your account.${

@@ -15,8 +15,14 @@ import { ConfirmAddonChargeModal } from './ConfirmAddonChargeModal'
  */
 export function ConfirmUpgradeModal({ product }: { product: BillingProductV2AddonType }): JSX.Element | null {
     const { currentPlatformAddon, unusedPlatformAddonAmount, switchPlanLoading, billing } = useValues(billingLogic)
-    const { currentAndUpgradePlans, confirmUpgradeModalOpen, proratedAmount, appliedCreditBalance, amountDueToday } =
-        useValues(billingProductLogic({ product }))
+    const {
+        currentAndUpgradePlans,
+        confirmUpgradeModalOpen,
+        proratedAmount,
+        appliedCreditBalance,
+        amountDueToday,
+        creditsAppliedOnInvoice,
+    } = useValues(billingProductLogic({ product }))
     const { hideConfirmUpgradeModal, confirmProductUpgrade } = useActions(billingProductLogic({ product }))
 
     const targetPlan = currentAndUpgradePlans?.upgradePlan
@@ -43,19 +49,6 @@ export function ConfirmUpgradeModal({ product }: { product: BillingProductV2Addo
         },
     ]
 
-    if (appliedCreditBalance > 0) {
-        rows.push({
-            description: 'Applied balance',
-            amount: `-$${appliedCreditBalance.toFixed(2)}`,
-        })
-    }
-
-    rows.push({
-        description: 'Amount due today',
-        amount: `$${amountDueToday.toFixed(2)}`,
-        isBold: true,
-    })
-
     return (
         <ConfirmAddonChargeModal
             isOpen={confirmUpgradeModalOpen}
@@ -63,7 +56,9 @@ export function ConfirmUpgradeModal({ product }: { product: BillingProductV2Addo
             productName={product.name}
             isLoading={switchPlanLoading === product.type}
             rows={rows}
+            appliedCreditBalance={appliedCreditBalance}
             amountDue={amountDueToday}
+            creditsAppliedOnInvoice={creditsAppliedOnInvoice}
             periodEndLabel={periodEnd?.format('MMM D')}
             onCancel={hideConfirmUpgradeModal}
             onConfirm={confirmProductUpgrade}
