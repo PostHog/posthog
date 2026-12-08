@@ -21,6 +21,7 @@ from parameterized import parameterized
 
 from posthog.api.authentication import password_reset_token_generator
 from posthog.constants import AvailableFeature
+from posthog.helpers.email_utils import sanitize_email_string
 from posthog.invite_analytics import invite_analytics_id, invite_distinct_id
 from posthog.models import Comment, Organization, PersonalAPIKey, Team, User
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
@@ -2432,6 +2433,22 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         assert message.properties["exposure_text"] == kwargs.get("exposure_text", "was publicly exposed.")
         # Workflows renders the template it holds and ignores the text, so only the default text may go that way.
         assert (message.template_name, message.use_http) == (expected_template_name, expected_use_http)
+
+    @parameterized.expand([("default_text", {}), ("custom_text", {"exposure_text": "was used by someone else."})])
+    def test_personal_api_key_exposed_email_does_not_link_a_url_shaped_label(
+        self, MockEmailMessage: MagicMock, _name: str, kwargs: dict[str, str]
+    ) -> None:
+        mocked_email_messages = mock_email_messages(MockEmailMessage)
+        label = "Visit evil.example.com"
+        key = PersonalAPIKey.objects.create(user=self.user, label=label, secure_value="sha256$abc")
+
+        send_personal_api_key_exposed(self.user.id, key.id, None, "", **kwargs)
+
+        message = mocked_email_messages[0]
+        body_text = html.unescape(re.sub(r"<[^>]+>", " ", message.html_body))
+        assert "evil.example.com" not in body_text
+        assert "evil.\u200bexample.\u200bcom" in body_text
+        assert message.properties["label"] == sanitize_email_string(label)
 
     def test_send_project_secret_api_key_exposed(self, MockEmailMessage: MagicMock) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)

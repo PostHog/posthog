@@ -2242,7 +2242,7 @@ def send_personal_api_key_exposed(
         template_name="personal_api_key_rolled" if custom_wording else "personal_api_key_exposed",
         template_context={
             "preheader": "Personal API key has been deactivated",
-            "label": personal_api_key.label,
+            "label": _without_links(personal_api_key.label),
             "exposure_text": exposure_text,
             "more_info": more_info,
             "mask_value": old_mask_value,
