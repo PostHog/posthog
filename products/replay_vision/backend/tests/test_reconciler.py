@@ -16,7 +16,7 @@ from parameterized import parameterized
 from prometheus_client import CollectorRegistry
 from temporalio.client import ScheduleOverlapPolicy, WorkflowExecutionStatus
 from temporalio.common import SearchAttributePair, TypedSearchAttributes
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
@@ -45,6 +45,8 @@ from products.replay_vision.backend.temporal.activities.reconciler_activities im
     delete_scanner_schedule_activity,
     list_enabled_scanners_activity,
     list_scanner_schedules_activity,
+    plan_scanner_schedule_ops,
+    plan_scanner_schedule_ops_activity,
     upsert_scanner_schedule_activity,
 )
 from products.replay_vision.backend.temporal.activities.start_launched_scanners import start_launched_scanners_activity
@@ -257,12 +259,14 @@ class _ReconcileMocks:
         upsert_errors_for_ids: set[uuid.UUID] | None = None,
         delete_errors_for_ids: set[uuid.UUID] | None = None,
         reap_error: Exception | None = None,
+        plan_error: Exception | None = None,
     ) -> None:
         self.enabled = enabled
         self.existing = existing
         self.upsert_errors = upsert_errors_for_ids or set()
         self.delete_errors = delete_errors_for_ids or set()
         self.reap_error = reap_error
+        self.plan_error = plan_error
         self.reap_calls = 0
         self.upserted: list[uuid.UUID] = []
         self.deleted: list[uuid.UUID] = []
@@ -282,6 +286,10 @@ class _ReconcileMocks:
             if self.reap_error:
                 raise self.reap_error
             return 0
+        if activity_fn is plan_scanner_schedule_ops_activity:
+            if self.plan_error:
+                raise self.plan_error
+            return plan_scanner_schedule_ops(self.enabled, self.existing)
         if activity_fn is list_enabled_scanners_activity:
             return self.enabled
         if activity_fn is list_scanner_schedules_activity:
@@ -440,7 +448,9 @@ async def test_reconcile_workflow_orders_sync_before_reapers() -> None:
     fp = compute_schedule_fingerprint({"sample_rate": 0.5})
     mocks = _ReconcileMocks(enabled=_enabled((sid, 1, fp)), existing=_existing())
     result = await _run_reconcile(mocks)
-    assert mocks.calls.index(list_enabled_scanners_activity) < mocks.calls.index(reap_orphaned_observations_activity)
+    assert mocks.calls.index(plan_scanner_schedule_ops_activity) < mocks.calls.index(
+        reap_orphaned_observations_activity
+    )
     assert result.upserted == [sid]
 
 
@@ -458,6 +468,43 @@ async def test_reconcile_workflow_survives_reap_failure() -> None:
     assert mocks.reap_calls == 1
     assert result.upserted == [sid]
     assert result.failed_upsert == []
+
+
+@pytest.mark.asyncio
+async def test_reconcile_workflow_still_reaps_when_planning_fails() -> None:
+    mocks = _ReconcileMocks(
+        enabled=[],
+        existing=[],
+        plan_error=ActivityError(
+            "payload too large",
+            scheduled_event_id=1,
+            started_event_id=2,
+            identity="worker",
+            activity_type="plan_scanner_schedule_ops_activity",
+            activity_id="1",
+            retry_state=None,
+        ),
+    )
+    with pytest.raises(ApplicationError, match="planning failed"):
+        await _run_reconcile(mocks)
+    assert mocks.reap_calls == 1
+
+
+def test_plan_scanner_schedule_ops_caps_each_list_and_puts_missing_before_drifted() -> None:
+    fp = compute_schedule_fingerprint({})
+    missing = sorted(uuid.uuid4() for _ in range(2))
+    drifted = uuid.uuid4()
+    orphans = sorted(uuid.uuid4() for _ in range(3))
+    with patch(
+        "products.replay_vision.backend.temporal.activities.reconciler_activities.RECONCILE_MAX_SCHEDULE_OPS_PER_TICK",
+        2,
+    ):
+        plan = plan_scanner_schedule_ops(
+            _enabled(*((sid, 1, fp) for sid in [*missing, drifted])),
+            _existing((drifted, "stale"), *((sid, fp) for sid in orphans)),
+        )
+    assert [op.scanner_id for op in plan.upserts] == missing
+    assert plan.deletes == orphans[:2]
 
 
 def test_reconcile_parse_inputs() -> None:
