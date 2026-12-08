@@ -301,54 +301,67 @@ function writtenExpression(expression: string): string {
 }
 
 const RAW_TEXT_ELEMENTS = /^(?:style|script|title|textarea)$/i
+const CONDITIONAL_COMMENT = /<!--\[if\b[^<>]*\]>/iy
+const COMMENT_END = /--!?>/g
+const FOREIGN_CONTENT = /<(?:svg|math)[\s/>]/i
+const UNESCAPED_VARIABLE = /(?<!\\)\{[^{}]*\}/g
+
+function withoutVariables(text: string): string {
+    let previous: string
+    do {
+        previous = text
+        text = text.replace(UNESCAPED_VARIABLE, '')
+    } while (text !== previous)
+    return text
+}
 
 /** Reads one start tag from `<` and rewrites the attributes that hold a variable, keeping everything else as written. */
-function checkedTag(html: string, from: number): { text: string; end: number; tagName: string } {
+function checkedTag(html: string, from: number, limit: number): { text: string; end: number; tagName: string } {
     let text = ''
     let i = from + 1
-    while (i < html.length && !/[\s/>]/.test(html[i])) {
+    while (i < limit && !/[\s/>]/.test(html[i])) {
         i++
     }
     // A variable in a tag or attribute name would write the tag itself, so it's left out.
     const tagName = html.slice(from + 1, i).replace(VARIABLE, '')
     text += `<${tagName}`
     const tagKey = tagName.toLowerCase()
-    while (i < html.length) {
+    while (i < limit) {
         const spaceStart = i
-        while (i < html.length && /[\s/]/.test(html[i])) {
+        while (i < limit && /[\s/]/.test(html[i])) {
             i++
         }
         text += html.slice(spaceStart, i)
-        if (i >= html.length || html[i] === '>') {
+        if (i >= limit || html[i] === '>') {
             break
         }
         const attributeStart = i
-        while (i < html.length && !/[\s/>=]/.test(html[i])) {
+        while (i < limit && !/[\s/>=]/.test(html[i])) {
             i++
         }
         const name = html.slice(attributeStart, i)
         const nameHasVariable = name.includes('{')
         let j = i
-        while (j < html.length && /\s/.test(html[j])) {
+        while (j < limit && /\s/.test(html[j])) {
             j++
         }
-        if (html[j] !== '=') {
+        if (j >= limit || html[j] !== '=') {
             text += nameHasVariable ? '' : name
             continue
         }
         j++
-        while (j < html.length && /\s/.test(html[j])) {
+        while (j < limit && /\s/.test(html[j])) {
             j++
         }
         let value: string
-        if (html[j] === '"' || html[j] === "'") {
+        if (j < limit && (html[j] === '"' || html[j] === "'")) {
             const close = html.indexOf(html[j], j + 1)
-            const valueEnd = close === -1 ? html.length : close
+            const valueEnd = close === -1 || close >= limit ? limit : close
             value = html.slice(j + 1, valueEnd)
-            j = Math.min(html.length, valueEnd + 1)
+            j = Math.min(limit, valueEnd + 1)
         } else {
             const valueStart = j
-            while (j < html.length && !/[\s>]/.test(html[j])) {
+            while (j < limit && !/[\s>]/.test(html[j])) {
                 j++
             }
             value = html.slice(valueStart, j)
@@ -363,65 +376,102 @@ function checkedTag(html: string, from: number): { text: string; end: number; ta
         }
         i = j
     }
-    if (html[i] === '>') {
+    if (i < limit && html[i] === '>') {
         text += '>'
         i++
     }
     return { text, end: i, tagName }
 }
 
-/** Where a comment that starts at `from` ends. Browsers also end one at `--!>`. */
-function commentEnd(html: string, from: number): { close: number; end: number } {
-    const match = /--!?>/g
-    match.lastIndex = from
-    const found = match.exec(html)
-    return found ? { close: found.index, end: found.index + found[0].length } : { close: html.length, end: html.length }
-}
-
 /**
  * A variable's value is written into the email as it is, so an attribute that holds one could end early or, for a url,
  * point anywhere. The send checks each such value once it's filled in, and leaves the attribute empty when it isn't
- * safe. Text between tags is left alone.
+ * safe. Text between tags is left alone, and a comment keeps no variable, since a value could end the comment.
  */
 export function withCheckedHogUrls(html: string): string {
+    // In svg or math a style or title element holds markup, not text, so where it ends depends on where the svg ends.
+    const foreign = FOREIGN_CONTENT.test(html)
+    // Where each conditional comment or text-only element being read ends.
+    const limits = [html.length]
+    let textEnds: number[] = []
+    // The searches below only move forward, so each one's last answer is kept and reused while it is still ahead.
+    let commentEnd = { from: Infinity, close: -1, end: -1 }
+    const endTags = new Map<string, { from: number; at: number }>()
     let out = ''
     let i = 0
     while (i < html.length) {
+        const limit = limits[limits.length - 1]
+        if (i >= limit) {
+            limits.pop()
+            continue
+        }
         const open = html.indexOf('<', i)
-        if (open === -1) {
-            out += html.slice(i)
-            break
+        if (open === -1 || open >= limit) {
+            out += html.slice(i, limit)
+            i = limit
+            continue
         }
         out += html.slice(i, open)
-        const conditional = /^<!--\[if\b[^<>]*\]>/i.exec(html.slice(open, open + 200))
-        if (conditional) {
+        const before = out.length
+        const findCommentEnd = (from: number): { close: number; end: number } => {
+            if (!(commentEnd.from <= from && commentEnd.close >= from)) {
+                COMMENT_END.lastIndex = from
+                const found = COMMENT_END.exec(html)
+                commentEnd = found
+                    ? { from, close: found.index, end: found.index + found[0].length }
+                    : { from, close: html.length, end: html.length }
+            }
+            return commentEnd.end > limit ? { close: limit, end: limit } : commentEnd
+        }
+        CONDITIONAL_COMMENT.lastIndex = open
+        const conditional = CONDITIONAL_COMMENT.exec(html)
+        let end: number
+        if (conditional && open + conditional[0].length <= limit) {
             // Email apps read the markup inside a conditional comment, so its variables need the same checks. Other apps
-            // end the comment at its first `-->`, so the markup inside is checked on its own, and a quote or tag left
-            // open inside can't hide what comes after.
-            const start = open + conditional[0].length
-            const { close } = commentEnd(html, start)
-            out += conditional[0] + withCheckedHogUrls(html.slice(start, close))
-            i = close
+            // end the comment at its first `-->`, so the markup inside is read up to there and no further.
+            end = open + conditional[0].length
+            out += withoutVariables(conditional[0])
+            limits.push(findCommentEnd(end).close)
         } else if (html.startsWith('<!--', open)) {
-            const { end } = commentEnd(html, open + 2)
-            out += html.slice(open, end)
-            i = end
-        } else if (/[a-z]/i.test(html[open + 1] ?? '')) {
-            const tag = checkedTag(html, open)
+            end = findCommentEnd(open + 2).end
+            out += withoutVariables(html.slice(open, end))
+        } else if (open + 1 < limit && /[a-z]/i.test(html[open + 1])) {
+            const tag = checkedTag(html, open, limit)
             out += tag.text
-            i = tag.end
+            end = tag.end
             if (RAW_TEXT_ELEMENTS.test(tag.tagName)) {
-                // Browsers read up to the end tag as text, so a `<` in a style or script can't start a tag whose quote
-                // runs past it. Its contents are still checked, in case an email app reads them as markup.
-                const endTag = new RegExp(`</${tag.tagName}(?=[\\s/>])`, 'i').exec(html.slice(i))
-                const bodyEnd = endTag ? i + endTag.index : html.length
-                out += withCheckedHogUrls(html.slice(i, bodyEnd))
-                i = bodyEnd
+                const key = tag.tagName.toLowerCase()
+                let endTag = endTags.get(key)
+                if (!endTag || endTag.from > end || endTag.at < end) {
+                    const pattern = new RegExp(`</${key}(?=[\\s/>])`, 'gi')
+                    pattern.lastIndex = end
+                    endTag = { from: end, at: pattern.exec(html)?.index ?? html.length }
+                    endTags.set(key, endTag)
+                }
+                const textEnd = Math.min(endTag.at, limit)
+                // Its contents are still read as markup, in case an email app reads them that way, but a tag in them
+                // can't run past the end tag, where a browser ends the text.
+                if (foreign) {
+                    if (textEnds[textEnds.length - 1] !== textEnd) {
+                        textEnds.push(textEnd)
+                    }
+                } else {
+                    limits.push(textEnd)
+                }
             }
         } else {
             out += '<'
-            i = open + 1
+            end = open + 1
         }
+        if (textEnds.length && textEnds[0] <= open) {
+            textEnds = textEnds.filter((textEnd) => textEnd > open)
+        }
+        // Read as markup, this piece runs past where it would end as text, so the two readings disagree on everything
+        // after it. Nothing from here on keeps a variable.
+        if (textEnds.some((textEnd) => textEnd > open && textEnd < end)) {
+            return out.slice(0, before) + withoutVariables(html.slice(open))
+        }
+        i = end
     }
     return out
 }
