@@ -10,7 +10,8 @@
 #   worker  Flight   8816   the router talks to this port
 #   worker  probes   8094   /_liveness, /_readiness, /metrics (the worker default, 8001, is Django's metrics port)
 
-# The key is public and for local use only. The router, the worker and web must hold the same value.
+# The key is public and for local use only, and 32 bytes or longer so PyJWT accepts it. The router, the worker and web must hold the same value.
+# Local runs use plaintext gRPC and keep the token check on, so nothing here sets CONNECTOR_GATEWAY_INSECURE_DEV or a TLS path.
 export CONNECTOR_GATEWAY_JWT_SECRETS="${CONNECTOR_GATEWAY_JWT_SECRETS:-local-dev-connector-gateway-jwt-secret}"
 export CONNECTOR_GATEWAY_URL="${CONNECTOR_GATEWAY_URL:-grpc://127.0.0.1:8815}"
 
