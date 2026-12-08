@@ -322,6 +322,8 @@ class RESTClient:
         self._request_timeout = request_timeout
         # Follow redirects one hop at a time, and only to a target that passes the allowed host
         # check. The client follows them itself, so the session never follows one unchecked.
+        if follow_redirects_within_allowed_hosts and allowed_hosts is None:
+            raise ValueError("follow_redirects_within_allowed_hosts requires allowed_hosts")
         self._follow_redirects_within_allowed_hosts = follow_redirects_within_allowed_hosts
         self._allow_redirects = allow_redirects and not follow_redirects_within_allowed_hosts
         self._presigned_redirect_host = (

@@ -351,6 +351,11 @@ class TestValidateManifestUrls(SimpleTestCase):
         assert not ok
         assert "https://" in (err or "")
 
+    def test_rejects_scheme_relative_base_url(self):
+        ok, err = validate_manifest_urls(_minimal_manifest(base_url="//api.example.com"), team_id=999)
+        assert not ok
+        assert "http://" in (err or "")
+
     def test_rejects_base_url_with_http_method_prefix(self):
         # A user who pastes "POST https://..." from API docs used to get an unhelpful
         # "missing a hostname" — the message must instead tell them to drop the method.
@@ -1257,6 +1262,17 @@ class TestCustomSourceValidateCredentials(SimpleTestCase):
         assert not ok
         assert "sk_secret_value" not in (err or "")
         assert "***" in (err or "")
+
+    def test_auth_rejection_omits_path_bound_credential(self):
+        manifest = _minimal_manifest()
+        manifest["resources"][0]["endpoint"]["path"] = "/users/{api_key}"
+        manifest["resources"][0]["endpoint"]["params"] = {"api_key": "inline-secret-123"}
+        source = CustomSource()
+        config = CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="abc")
+        with scripted_network([ScriptedResponse(status=403, body=b"forbidden: /users/inline-secret-123")]):
+            ok, err = source.validate_credentials(config, team_id=999)
+        assert not ok
+        assert "inline-secret-123" not in (err or "")
 
     @parameterized.expand(
         [

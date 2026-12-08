@@ -681,6 +681,9 @@ def validate_manifest_urls(manifest: dict[str, Any], team_id: int) -> tuple[bool
     ok, err = _check_url(base_url, team_id)
     if not ok:
         return False, f"Invalid base_url: {err}"
+    # The engine pins the scheme and port of base_url's host, so base_url must name a scheme.
+    if (parse_url(base_url.lstrip()).scheme or "").lower() not in ("http", "https"):
+        return False, "Invalid base_url: Enter a full URL that starts with http:// or https://."
 
     # The OAuth2 token endpoint is a second customer-controlled host that receives the
     # client_secret. Vet it like base_url: https-on-Cloud + internal-host rejection.
@@ -1451,13 +1454,16 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             path = endpoint.get("path", "")
             # Bind and resolve the path as the sync will, so the probe hits the same URL.
             url = _endpoint_request_url(base_url, endpoint, default_params) or resolve_request_url(base_url, path)
-            display_url = _url_without_query(url)
+            # The unbound template, so a value bound into the path isn't echoed in an error.
+            display_url = _url_without_query(resolve_request_url(base_url, path))
             # Replay the configured query params and request body so the probe
             # matches what the sync sends — an endpoint that needs them shouldn't
             # answer differently at probe vs sync time. Params bound into the path aren't query params.
+            endpoint_params = endpoint.get("params") if isinstance(endpoint.get("params"), dict) else {}
+            static_params = _static_probe_params({**default_params, **endpoint_params})
             probe_params = {
                 key: value
-                for key, value in _static_probe_params(endpoint.get("params")).items()
+                for key, value in _static_probe_params(endpoint_params).items()
                 if "{" + key + "}" not in path
             }
             probe_json = endpoint.get("json")
@@ -1514,7 +1520,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                     # its 401/403 error, and the snippet would otherwise leak it into a user message.
                     snippet = _redact_secrets(
                         _read_capped_text(response),
-                        (*auth_secret_values(probe_auth), *_url_embedded_secrets(url, probe_params)),
+                        (*auth_secret_values(probe_auth), *_url_embedded_secrets(url, static_params)),
                     )
                     if snippet:
                         message += f" The upstream responded: {snippet}"

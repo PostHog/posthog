@@ -247,3 +247,7 @@ class TestSSRFHostPinning:
 
         assert "X-Amz-Signature" not in str(exc_info.value)
         assert exc_info.value.__cause__ is None
+
+    def test_redirect_following_requires_allowed_hosts(self) -> None:
+        with pytest.raises(ValueError, match="requires allowed_hosts"):
+            RESTClient(base_url="https://api.example.com", follow_redirects_within_allowed_hosts=True)
