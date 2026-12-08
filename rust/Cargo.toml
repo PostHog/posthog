@@ -16,6 +16,7 @@ members = [
   "common/assignment-coordination",
   "common/cohort-team-access",
   "common/k8s-awareness",
+  "connector-gateway-router",
   "common/keyed-stash",
   "common/cache",
   "common/cookieless",

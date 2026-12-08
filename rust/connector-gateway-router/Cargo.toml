@@ -1,0 +1,103 @@
+[package]
+name = "connector-gateway-router"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "connector-gateway-router"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+axum = { workspace = true }
+common-alloc = { path = "../common/alloc" }
+common-grpc = { path = "../common/grpc" }
+common-worker-routing = { path = "../ingestion/worker-routing" }
+dashmap = { workspace = true }
+envconfig = { workspace = true }
+futures = { workspace = true }
+# Only to read the reason of an HTTP/2 error under a tonic transport error.
+h2 = "0.4"
+http = { workspace = true }
+jsonwebtoken = "8.3"
+kube = { version = "0.98", features = ["client", "runtime"] }
+lifecycle = { path = "../common/lifecycle" }
+metrics = { workspace = true }
+metrics-exporter-prometheus = { workspace = true }
+metrics-util = { workspace = true }
+prost = { workspace = true }
+prost-types = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Direct dependency only to install a process-wide rustls CryptoProvider at
+# startup: kube's HTTPS client uses rustls 0.23, which cannot pick one itself.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+# The TLS acceptor of the Flight listener, so a handshake has a timeout.
+tokio-stream = { version = "0.1", features = ["net"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
+# TLS for the Flight server and the worker channels. The feature is additive:
+# workspace builds already compile tokio-rustls and rustls-pemfile, and a
+# per-image build of another binary does not take it.
+tokio-util = { workspace = true }
+tonic = { workspace = true, features = ["tls"] }
+tower = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[build-dependencies]
+tonic-build = { workspace = true }
+
+[dev-dependencies]
+# Test certificates are generated at run time, so no key is committed.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+
+# This crate is a placeholder: it declares the router's final dependency list so
+# the workspace lockfile is complete, but its code lands later. Until then no
+# dependency is used.
+[package.metadata.cargo-shear]
+ignored = [
+  "async-trait",
+  "axum",
+  "common-alloc",
+  "common-grpc",
+  "common-worker-routing",
+  "dashmap",
+  "envconfig",
+  "futures",
+  "h2",
+  "http",
+  "jsonwebtoken",
+  "kube",
+  "lifecycle",
+  "metrics",
+  "metrics-exporter-prometheus",
+  "metrics-util",
+  "prost",
+  "prost-types",
+  "rcgen",
+  "reqwest",
+  "rustls",
+  "serde_json",
+  "sha2",
+  "tempfile",
+  "tokio",
+  "tokio-rustls",
+  "tokio-stream",
+  "tokio-util",
+  "tonic",
+  "tonic-build",
+  "tower",
+  "tracing",
+  "tracing-subscriber",
+]
+
+[lints]
+workspace = true

@@ -33,6 +33,8 @@ ORGANIZATION_ACCESS_CACHE_ENABLED: bool = get_from_env(
 # Process-wide once applied in ready(), so keep it disable-able via env without a code revert.
 JSONFIELD_ORJSON_DECODE: bool = get_from_env("JSONFIELD_ORJSON_DECODE", True, type_cast=str_to_bool)
 STATIC_COLLECTION = get_from_env("STATIC_COLLECTION", False, type_cast=str_to_bool)
+# Only posthog.settings.connector_gateway turns this on. The worker has no database, Redis or GeoIP database.
+CONNECTOR_GATEWAY_WORKER = False
 DEMO: bool = get_from_env("DEMO", False, type_cast=str_to_bool)  # Whether this is a managed demo environment
 CLOUD_DEPLOYMENT: str | None = get_from_env(
     "CLOUD_DEPLOYMENT",

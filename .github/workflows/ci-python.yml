@@ -80,6 +80,7 @@ jobs:
             schema_python: ${{ steps.filter.outputs.schema_python || 'true' }}
             warehouse_sources: ${{ steps.filter.outputs.warehouse_sources || 'true' }}
             credentials_digest: ${{ steps.filter.outputs.credentials_digest || 'true' }}
+            connector_gateway: ${{ steps.filter.outputs.connector_gateway || 'true' }}
         steps:
             # For pull requests it's not necessary to checkout the code, but we
             # also want this to run on master so we need to checkout
@@ -311,6 +312,8 @@ jobs:
                         - .github/actions/setup-uv/**
                         - tools/warehouse_sources_vendor_selection.py
                         - tools/test_warehouse_sources_vendor_selection.py
+                        # Generated from the connector gateway contract. The job below checks it is current.
+                        - rust/connector-gateway-router/src/contract_table.rs
                       # The Python content digest must match the TypeScript reference, and both
                       # suites read one shared vector file. Backend CI's import-graph selection
                       # runs test_canonical.py for Python edits, but it cannot see the TypeScript
@@ -321,6 +324,22 @@ jobs:
                         - 'services/credentials-service/src/crypto/canonical.ts'
                         - 'services/credentials-service/src/integrations/digest.ts'
                         - 'services/credentials-service/tests/fixtures/content-digest-vectors.json'
+                        - 'pyproject.toml'
+                        - 'uv.lock'
+                        - 'pytest.ini'
+                        - 'conftest.py'
+                        - .github/workflows/ci-python.yml
+                      # The connector gateway worker and the code its forkserver loads. One test
+                      # loads every source and fails when an import starts a thread, as a
+                      # module-level `import duckdb` does. warehouse_sources and managed_warehouse
+                      # hold the imports that this has caught, and the settings select what loads.
+                      connector_gateway:
+                        - 'services/connector-gateway/**'
+                        - 'products/warehouse_sources/**'
+                        - 'products/managed_warehouse/**'
+                        - 'products/__init__.py'
+                        - 'posthog/settings/**'
+                        - 'posthog/apps.py'
                         - 'pyproject.toml'
                         - 'uv.lock'
                         - 'pytest.ini'
@@ -355,6 +374,7 @@ jobs:
             RUN_STAMPHOG: ${{ needs.changes.outputs.stamphog }}
             RUN_BIN_SCRIPTS: ${{ needs.changes.outputs.bin_scripts }}
             RUN_CREDENTIALS_DIGEST: ${{ needs.changes.outputs.credentials_digest }}
+            RUN_CONNECTOR_GATEWAY: ${{ needs.changes.outputs.connector_gateway }}
             # From this day, an untyped function in a new file fails the job. Before it, the check only warns.
             TOUCHED_TYPING_BLOCKING_FROM: '2026-12-07'
 
@@ -623,6 +643,15 @@ jobs:
                         [ "$RUN_CREDENTIALS_DIGEST" = "true" ] || { echo "content digest inputs unchanged — skipping"; exit 0; }
                         pytest posthog/integrations/mirror/test/test_canonical.py -v --junitxml=junit-content-digest.xml
 
+                  # The worker lives under services/, which neither the product shards nor the
+                  # Django suite collect, so its tests run here.
+                  - name: Run connector gateway worker tests
+                    shell: bash
+                    run: |
+                        [ "$RUN_CONNECTOR_GATEWAY" = "true" ] || { echo "connector gateway unchanged — skipping"; exit 0; }
+                        [ -d services/connector-gateway/worker/tests ] || { echo "connector gateway worker not on this branch yet — skipping"; exit 0; }
+                        pytest services/connector-gateway/worker/tests -v --junitxml=junit-connector-gateway.xml
+
             - name: Upload test results
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               if: always()
@@ -637,6 +666,7 @@ jobs:
                       junit-query-performance-ai.xml
                       junit-pr-approval-agent-*.xml
                       junit-content-digest.xml
+                      junit-connector-gateway.xml
 
             - name: Upload test results for dependency detection
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -967,6 +997,16 @@ jobs:
               run: |
                   credential_tests=products/warehouse_sources/backend/temporal/data_imports/sources/common/test
                   pytest -p no:cacheprovider "$credential_tests/test_credential_kind.py" "$credential_tests/test_credential_auth_type.py" --tb=short
+
+            # The router's Rust copy of the connector gateway contract is generated from the Python
+            # contract. Backend CI selects tests from Python imports, so it misses an edit to the Rust
+            # file alone. The warehouse_sources filter covers that file, and this step checks it.
+            - name: Check the connector gateway contract table
+              if: steps.select.outputs.mode == 'full'
+              run: |
+                  contract_test=products/warehouse_sources/backend/connector_gateway/tests/test_contract_table.py
+                  [ -f "$contract_test" ] || { echo "connector gateway contract not on this branch yet — skipping"; exit 0; }
+                  pytest -p no:cacheprovider "$contract_test" --tb=short
 
             - name: Run vendor tests
               if: steps.select.outputs.mode == 'full' || steps.select.outputs.vendors != ''
