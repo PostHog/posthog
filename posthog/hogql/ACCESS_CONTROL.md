@@ -115,7 +115,7 @@ So the save-time gates (`denied_query_resources`) deny `cohort` when a query rea
 A query reads them when it names a hidden cohort by id, names it by a name that any hidden cohort has, references a cohort that inlining may expand and whose definition reads a hidden cohort, or names `raw_cohort_people`, `static_cohort_people` or `cohort_people` while some cohort is hidden from the publisher.
 Inlining may expand a cohort whenever the query's `inlineCohortCalculation` mode and the `inline-cohort-calculation` flag allow it, whatever the cohort's calculation speed, because a reader who compiles the query later can find the cohort fast enough.
 This counts even when the publisher's own compile reads the cohort's stored rows.
-A HogQL filter in such a definition, including an event filter of a behavioral filter, counts as a read of every cohort when it contains `IN COHORT`, `NOT IN COHORT` or a subquery, or doesn't parse, because the scan can't follow what it reads (`HogQLContext.inlined_hogql_may_read_cohort_membership`).
+A HogQL filter in such a definition, including an event filter of a behavioral filter, counts as a read of every cohort when it contains `IN COHORT`, `NOT IN COHORT`, a `matchesAction` call or a subquery, or doesn't parse, because the scan can't follow what it reads (`HogQLContext.inlined_hogql_may_read_cohort_membership`).
 A behavioral filter on an action compiles the action's step filters into the definition, so the cohort filters and HogQL filters of those steps count the same way.
 `find_cohort` and `inline_cohort_query` record the hidden cohorts in `HogQLContext.hidden_cohort_ids`, and the resolver records a membership table that the query text or the body of a view that isn't materialized names.
 Code that reads membership for a cohort reference sets `JoinExpr.cohort_reference_read` with `mark_cohort_reference_reads`, and the resolver doesn't record a marked join.
@@ -124,9 +124,11 @@ A dashboard's filters and tile overrides apply to every tile, so the dashboard s
 These gates read the filters through `DashboardFilter`, as the render does, so a cohort id that it coerces, such as `123.0`, counts as that cohort.
 So a test account filter on a cohort that a member can't read stops that member from sharing an insight or dashboard that filters out test accounts.
 A shared or subscribed dashboard renders each tile with the insight's variables keyed by the team's current variable ids, then the dashboard filters merged with the tile's overrides, then the dashboard's saved variable values (`dashboard_tile_renders` in `posthog/api/sharing_publish_gate.py`).
-The share, add-insight, insight query and restore gates compile each tile that way, and saving new filters, tile overrides or variable values on such a dashboard compiles every tile with them, because a filter can name a variable.
+The share, add-insight, insight query and restore gates compile each tile that way, and saving new filters or variable values on such a dashboard compiles every tile with them, because a filter can name a variable.
+Those saves compile the deleted tiles too, because a restore brings them back with the saved values. A save that changes only tile overrides compiles only those tiles.
+`denied_query_resources` also compiles each insight query with its saved variables keyed by the team's current variable ids, as the insight serializer renders it, so a saved variable under a stale id can't hide the cohort it names.
 A subscription that delivers only some tiles, or is paused, counts for the filters, tile overrides and variable values saves and for the dashboard renders in the insight query gate, because its delivery applies the variables to each tile it renders.
-The share, add-insight and restore gates count only an active subscription that delivers the whole dashboard.
+The add-insight and restore gates run when the dashboard is publicly shared or an active subscription delivers the whole dashboard. A paused subscription, or one that delivers only some tiles, doesn't trigger them.
 A materialization run compiles a view's query with no user, so its table holds the members of every cohort the query reads.
 So `assert_user_can_read_sql` (`posthog/rbac/query_access.py`), which every materialize, run and cadence request calls, refuses a query that reads a hidden cohort by the rules above.
 The check compiles with the team's query modifiers, as the run does, so a team that forces cohort inlining is checked as inlining.

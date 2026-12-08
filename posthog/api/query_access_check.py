@@ -4,6 +4,7 @@ The compile core behind every save-time access gate: publishing a public link, e
 artifact, and saving a subscription all ask this one question about the acting person.
 """
 
+import copy
 from typing import Any
 
 from django.db import DatabaseError
@@ -16,8 +17,53 @@ from posthog.hogql.printer import prepare_ast_for_printing
 
 from posthog.hogql_queries.query_runner import get_query_runner_or_none
 from posthog.models import Team, User
+from posthog.schema_migrations.upgrade import upgrade
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.product_analytics.backend.facade.api import insight_variables_for_team, map_stale_to_latest
+from products.product_analytics.backend.facade.contracts import InsightVariableDefinition
+
+
+def with_current_variable_ids(query: dict[str, Any], team_variables: list[InsightVariableDefinition]) -> dict[str, Any]:
+    """The insight's saved variables keyed by the team's current variable ids, as the insight serializer maps them
+    before it renders."""
+    source = query.get("source")
+    if (
+        query.get("kind") in ("DataVisualizationNode", "BIVisualizationNode")
+        and isinstance(source, dict)
+        and isinstance(source.get("variables"), dict)
+        and source["variables"]
+    ):
+        return {**query, "source": {**source, "variables": map_stale_to_latest(source["variables"], team_variables)}}
+    return query
+
+
+def _with_rendered_variable_ids(team: Team, queries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The queries, plus each one whose saved variable ids the render remaps. A stale id fails to compile here, but
+    the render maps it to the current id by code name and then reads what the value names."""
+    team_variables: list[InsightVariableDefinition] | None = None
+    expanded: list[dict[str, Any]] = []
+    for query in queries:
+        if query not in expanded:
+            expanded.append(query)
+        source = query.get("source") if isinstance(query, dict) else None
+        if not (isinstance(source, dict) and isinstance(source.get("variables"), dict) and source["variables"]):
+            continue
+        if team_variables is None:
+            team_variables = insight_variables_for_team(team.pk)
+        try:
+            mapped = with_current_variable_ids(upgrade(copy.deepcopy(query)), team_variables)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            # The insight serializer fails on the same variables, so the render can't read what they name.
+            continue
+        mapped_source = mapped.get("source")
+        if (
+            isinstance(mapped_source, dict)
+            and mapped_source.get("variables") != source["variables"]
+            and mapped not in expanded
+        ):
+            expanded.append(mapped)
+    return expanded
 
 
 def denied_query_resources(
@@ -32,6 +78,7 @@ def denied_query_resources(
     guard only drops those rows for the user, and a shared link reads every cohort."""
     if not queries:
         return []
+    queries = _with_rendered_variable_ids(team, queries)
 
     # One context per distinct modifier set: the schema is built on first prepare and reused. The
     # query's own modifiers must shape it, because a warehouse events mapping can put an expression

@@ -2659,7 +2659,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         dashboard delivered either way. The check reads the whole request once, before any write,
         so a rejected request changes nothing.
 
-        Returns True when the check compiled every live tile with the request's filters, tile overrides and
+        Returns True when the check compiled every tile with the request's filters, tile overrides and
         variable values."""
         request_filters = request_data.get("filters")
         tiles = request_data.get("tiles")
@@ -2688,6 +2688,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
             )
         request_variables = request_data.get("variables")
+        # With the stored filters and variables, only the tiles whose overrides change render differently.
+        only_overridden_tiles = request_filters is None and request_variables is None
         check_can_save_dashboard_filters(
             user,
             dashboard,
@@ -2702,8 +2704,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 if isinstance(tile.get("id"), int) and "filters_overrides" in tile
             },
             request_variables if isinstance(request_variables, dict) else dashboard.variables,
+            only_overridden_tiles=only_overridden_tiles,
         )
-        return True
+        return not only_overridden_tiles
 
     @staticmethod
     def _extract_display_defaults(tile_data: dict, existing_layouts: dict | None = None) -> dict:

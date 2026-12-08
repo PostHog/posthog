@@ -16,7 +16,6 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.dashboards.backend.facade import api as dashboards_api
-from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.models.subscription import Subscription
 
 _RECIPIENT_FIELDS = ("target_type", "target_value", "integration_id")
@@ -59,15 +58,20 @@ def should_check_table_access(*, team_id: int, subscription_id: int | None, attr
     )
 
 
-def delivered_queries(team_id: int, instance: Subscription | None, attrs: dict[str, Any]) -> list[dict[str, Any]]:
-    """The saved queries of the insights a delivery exports once this write is applied.
+def delivered_queries(team: Team, instance: Subscription | None, attrs: dict[str, Any]) -> list[dict[str, Any]]:
+    """The queries of the insights a delivery exports once this write is applied, as the delivery renders them.
 
     The selection follows `_resolve_exportable_insights` in the delivery activities: the selected
     insights of the dashboard, every live tile when there is no selection, or the single insight
     of an insight subscription. A selected insight counts even while its tile is soft-deleted: a
     tile restore brings it back into the delivery without a subscription write, so the check
-    covers it now rather than never.
+    covers it now rather than never. A dashboard delivery renders each insight with the dashboard's filters, its
+    tile's overrides and the dashboard's variable values.
     """
+    # Deferred: the publish gate imports the subscriptions facade, which imports this module.
+    from posthog.api.sharing_publish_gate import dashboard_tile_renders, live_and_deleted_tile_queries  # noqa: PLC0415
+
+    team_id = team.id
     dashboard_id = attrs["dashboard_id"] if "dashboard_id" in attrs else (instance.dashboard_id if instance else None)
     if dashboard_id is not None:
         dashboard = dashboards_api.get_dashboard(team_id=team_id, dashboard_id=dashboard_id, include_deleted=True)
@@ -84,8 +88,9 @@ def delivered_queries(team_id: int, instance: Subscription | None, attrs: dict[s
             insight_ids = [placement.insight_id for placement in placements]
         else:
             insight_ids = dashboards_api.live_tile_insight_ids(dashboard_id)
-        queries = Insight.objects.filter(team_id=team_id, id__in=insight_ids).values_list("query", flat=True)
-        return [query for query in queries if isinstance(query, dict)]
+        delivered = set(insight_ids)
+        tiles = [tile for tile in live_and_deleted_tile_queries(dashboard_id) if tile.insight_id in delivered]
+        return dashboard_tile_renders(team, tiles, filters=dashboard.filters, variables=dashboard.variables)
 
     insight = attrs["insight"] if "insight" in attrs else (instance.insight if instance else None)
     if insight is not None and not insight.deleted and isinstance(insight.query, dict):
@@ -112,6 +117,4 @@ def denied_resources_in_subscription(
         return []
     if user_access_control.is_organization_admin:
         return []
-    return denied_query_resources(
-        user, team, delivered_queries(team.id, _subscription(team.id, subscription_id), attrs)
-    )
+    return denied_query_resources(user, team, delivered_queries(team, _subscription(team.id, subscription_id), attrs))
