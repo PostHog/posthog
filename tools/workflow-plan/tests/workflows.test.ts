@@ -1045,8 +1045,6 @@ const LABEL_REMOVAL_EXPECTATIONS: StepExpectation[] = [
 ]
 
 const STEP_EXPECTATIONS: StepExpectation[] = [
-    // On a schema cache miss the master schema artifact steps run, and the prime step reads only a
-    // restore that reported success, never a dump some other step left in the workspace.
     ...[
         { name: 'schema cache hit', matched: 'posthog-schema-mig-v2-hit', artifact: '', listing: false, prime: true },
         { name: 'schema cache miss, no usable artifact', matched: '', artifact: '', listing: true, prime: false },
