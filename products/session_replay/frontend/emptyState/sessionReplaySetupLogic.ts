@@ -1,5 +1,4 @@
 import { createSetupDetectionLogic } from 'lib/components/ProductEmptyState/setupDetectionLogic'
-import { projectLogic } from 'scenes/projectLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { ProductKey } from '~/queries/schema/schema-general'
@@ -29,8 +28,8 @@ export const sessionReplaySetupLogic = createSetupDetectionLogic({
     revalidateCachedHasData: true,
     detect: async () => {
         const currentTeam = teamLogic.findMounted()?.values.currentTeam
-        const projectId = String(projectLogic.findMounted()?.values.currentProjectId)
-        const response = await sessionRecordingsList(projectId, {
+        // The recordings API is scoped to the environment, so use the team id, not the project id.
+        const response = await sessionRecordingsList(String(currentTeam?.id), {
             limit: 1,
             date_from: probeDateFrom(currentTeam?.session_recording_retention_period),
         })

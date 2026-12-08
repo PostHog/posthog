@@ -34,6 +34,7 @@ describe('sessionReplaySetupLogic', () => {
         expect(productSetupStatusLogic({ productKey: ProductKey.SESSION_REPLAY }).values.status).toBe(expected)
     })
 
+    // A child environment has its own team id; the list must probe that environment, not its parent project.
     // Without an explicit range the list falls back to the last 3 days, so a project whose newest
     // recording is older than that reads as "nothing captured" and loses the scene to the gate.
     it.each([
@@ -42,12 +43,17 @@ describe('sessionReplaySetupLogic', () => {
         ['legacy', '-90d'],
         [null, '-90d'],
     ])('retention %s probes back to %s', async (period, expected) => {
-        initKeaTests(true, { ...MOCK_DEFAULT_TEAM, session_recording_retention_period: period } as TeamType)
+        initKeaTests(true, {
+            ...MOCK_DEFAULT_TEAM,
+            id: 8,
+            project_id: 7,
+            session_recording_retention_period: period,
+        } as TeamType)
         const list = jest
             .spyOn(generatedApi, 'sessionRecordingsList')
             .mockResolvedValue({ results: [], has_next: false, version: 1 })
         sessionReplaySetupLogic.mount()
         await expectLogic(sessionReplaySetupLogic).toFinishAllListeners()
-        expect(list).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ date_from: expected }))
+        expect(list).toHaveBeenCalledWith('8', expect.objectContaining({ date_from: expected }))
     })
 })
