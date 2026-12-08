@@ -72,6 +72,7 @@ def preload() -> set[str]:
 
     # The Kafka TLS client removes its key files at interpreter exit. Forked workers use os._exit().
     if settings.KAFKA_BASE64_KEYS:
+        log("KAFKA_BASE64_KEYS is set, so both workers start in fresh interpreters without shared memory")
         return set()
 
     preloaded = set()
@@ -155,8 +156,7 @@ def run_temporal_worker(preloaded: bool, dirs: TemporalRuntimeDirs) -> int:
 
     try:
         with tags_context(product=Product.INTERNAL, feature=Feature.MANAGEMENT_COMMAND):
-            # call_command() skips the system checks that manage.py runs, such as the warning for an
-            # incomplete Temporal TLS pair.
+            # call_command() skips the system checks that manage.py runs.
             call_command("start_temporal_worker", metrics_port=metrics_port, skip_checks=False)
     finally:
         # The fork wrapper uses os._exit(), which skips the capture client's atexit flush.

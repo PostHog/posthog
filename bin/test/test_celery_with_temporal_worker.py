@@ -172,7 +172,3 @@ class TestCeleryWithTemporalWorker(unittest.TestCase):
             self.assertEqual(process.returncode, 0, output)
             self.assertEqual(self.sigterms(out_dir, "celery"), 1, output)
             self.assertEqual(self.sigterms(out_dir, "temporal"), 2, output)
-
-
-if __name__ == "__main__":
-    unittest.main()
