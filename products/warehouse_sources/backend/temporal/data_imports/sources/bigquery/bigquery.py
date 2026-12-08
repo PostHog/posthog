@@ -98,15 +98,13 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.identifiers import (
     BacktickIdentifierQuoter,
+    BigQueryIdentifierQuoter,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.implementation import (
     SQLSourceImplementation,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.incremental import (
     IncrementalFieldFilter,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
-    format_projected_select_clause,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.bigquery import (
@@ -201,6 +199,10 @@ BIGQUERY_PROJECT_NOT_FOUND_ERROR = (
 BIGQUERY_INVALID_IDENTIFIER_ERROR = (
     "Your BigQuery Project ID or Dataset ID contains characters BigQuery doesn't allow. "
     "Please check the Project ID and Dataset ID in your source configuration."
+)
+
+BIGQUERY_UNSUPPORTED_CURSOR_ERROR = (
+    "BigQuery can only sync incrementally on a date, timestamp or number column. Choose a different incremental field."
 )
 
 # Google's token endpoint rejected the service account grant (rotated/revoked private key or a
@@ -1361,6 +1363,7 @@ def _get_rows_to_sync(
 
 
 _BQ_QUOTER = BacktickIdentifierQuoter()
+_CURSOR_QUOTER = BigQueryIdentifierQuoter()
 
 
 def _bq_select_clause(
@@ -1368,9 +1371,17 @@ def _bq_select_clause(
     primary_keys: list[str] | None,
     incremental_field: str | None,
 ) -> str:
-    """BigQuery SELECT-list with backtick quoting and identifier allowlist."""
+    """BigQuery SELECT-list with backtick quoting and identifier allowlist.
+
+    The cursor uses the same quoter as the WHERE and ORDER BY, so a flexible cursor name works.
+    """
     projected = compute_projected_columns(enabled_columns, primary_keys, incremental_field)
-    return format_projected_select_clause(projected, _BQ_QUOTER)
+    if projected is None:
+        return "*"
+    return ", ".join(
+        _CURSOR_QUOTER.quote(column) if column == incremental_field else _BQ_QUOTER.quote(column)
+        for column in projected
+    )
 
 
 # Map a column type category onto a BigQuery scalar-parameter type, used as a fallback
@@ -1505,14 +1516,14 @@ def _get_query(
             last_value = _format_incremental_cursor_literal(
                 last_value, incremental_field, incremental_field_type, bq_table
             )
+        elif isinstance(last_value, bool) or not isinstance(last_value, int | float | Decimal):
+            # The cursor goes into the SQL as a bare literal, so anything but a number could be SQL.
+            raise ValueError(BIGQUERY_UNSUPPORTED_CURSOR_ERROR)
 
         operator = incremental_type_to_operator(incremental_field_type)
-        conditions = [f"`{incremental_field}` {operator} {last_value}", *filter_conditions]
-        query = (
-            f"SELECT {select_clause} FROM {table_ref} "
-            f"WHERE {' AND '.join(conditions)} "
-            f"ORDER BY `{incremental_field}` ASC"
-        )
+        quoted_field = _CURSOR_QUOTER.quote(incremental_field)
+        conditions = [f"{quoted_field} {operator} {last_value}", *filter_conditions]
+        query = f"SELECT {select_clause} FROM {table_ref} WHERE {' AND '.join(conditions)} ORDER BY {quoted_field} ASC"
         return query, query_parameters
 
     if filter_conditions:

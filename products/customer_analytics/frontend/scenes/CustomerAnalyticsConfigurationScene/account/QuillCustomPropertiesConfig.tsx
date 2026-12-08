@@ -47,6 +47,7 @@ import type {
 } from 'products/customer_analytics/frontend/generated/api.schemas'
 
 import type { CustomPropertyTargetTypeFilter } from './customPropertyDefinitionsLogic'
+import { CustomPropertyDescription } from './CustomPropertyDescription'
 import { CustomPropertyModal } from './CustomPropertyModal'
 import { labelForDisplayType, type SourceSyncStatusLevel, sourceSyncStatus } from './customPropertyTypes'
 
@@ -340,7 +341,7 @@ export function QuillCustomPropertiesConfig({
                                             </TableCell>
                                             <TableCell>
                                                 {definition.description ? (
-                                                    definition.description
+                                                    <CustomPropertyDescription description={definition.description} />
                                                 ) : (
                                                     <MutedText>-</MutedText>
                                                 )}
