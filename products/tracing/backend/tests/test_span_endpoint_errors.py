@@ -102,6 +102,30 @@ class TestSpanCountErrorHandling(APIBaseTest):
         )
         self.assertEqual(response.status_code, 400, response.content)
 
+    def test_attribute_breakdown_returns_400_for_an_invalid_regex_filter(self):
+        # RE2 has no lookahead, so HogQL rejects the pattern with a QueryError while compiling.
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/tracing/spans/attribute-breakdown/",
+            {
+                "query": {
+                    "breakdownKey": "http.status_code",
+                    "breakdownType": "span_attribute",
+                    "filterGroup": [
+                        {
+                            "key": "http.status_code",
+                            "type": "span_attribute",
+                            "operator": "regex",
+                            "value": "^4(?!01|29)[0-9][0-9]",
+                        }
+                    ],
+                }
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()["code"], "hogql_query_error")
+        self.assertIn("Invalid regular expression", response.json()["detail"])
+
     @parameterized.expand(
         [
             ("query_string_limit", "post", "query/", {"query": {"limit": "abc"}}),
