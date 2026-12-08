@@ -509,6 +509,11 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
             "AmazonSellingPartner",
             "400 Client Error:  for url: https://sellingpartnerapi-na.amazon.com/reports/2021-06-30/reports",
         ),
+        # The same blank reason phrase shows up on a 403 refusing FBA inventory access (observed in production).
+        (
+            "AmazonSellingPartner",
+            "403 Client Error:  for url: https://sellingpartnerapi-na.amazon.com/fba/inventory/v1/summaries",
+        ),
         (
             "Squarespace",
             "402 Client Error: Payment Required for url: https://api.squarespace.com/v2/commerce/products",
