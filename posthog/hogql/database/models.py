@@ -103,7 +103,7 @@ class DecimalDatabaseField(DatabaseField):
 
 
 _CLICKHOUSE_DECIMAL_TYPE = re.compile(
-    r"(?:Nullable\()?Decimal(?P<bits>32|64|128|256)?\(\s*(?P<first>\d+)\s*(?:,\s*(?P<second>\d+)\s*)?\)\)?",
+    r"(?:Nullable\()?Decimal(?P<bits>32|64|128|256)?\(\s*(?P<first>\d{1,2})\s*(?:,\s*(?P<second>\d{1,2})\s*)?\)\)?",
     re.IGNORECASE,
 )
 

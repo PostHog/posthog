@@ -902,10 +902,16 @@ class TestGetHogqlFieldForColumn(SimpleTestCase):
             ("sized_decimal", {"clickhouse": "Decimal64(4)", "hogql": "DecimalDatabaseField"}, "Decimal64(4)", 4),
             ("precision_only", {"clickhouse": "Decimal(10)", "hogql": "DecimalDatabaseField"}, "Decimal(10)", 0),
             ("old_style", "Decimal(18, 3)", "Decimal(18, 3)", 3),
+            (
+                "scale_longer_than_clickhouse_allows",
+                {"clickhouse": f"Decimal(1, {'9' * 5000})", "hogql": "DecimalDatabaseField"},
+                f"Decimal(1, {'9' * 5000})",
+                None,
+            ),
         ]
     )
     def test_decimal_column_keeps_its_scale(
-        self, _name: str, column_definition: dict[str, Any] | str, clickhouse_type: str, scale: int
+        self, _name: str, column_definition: dict[str, Any] | str, clickhouse_type: str, scale: int | None
     ) -> None:
         field = get_hogql_field_for_column("amount", column_definition, clickhouse_type, is_nullable=False)
 
