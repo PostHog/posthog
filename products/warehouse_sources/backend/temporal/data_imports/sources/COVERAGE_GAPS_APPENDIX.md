@@ -370,7 +370,7 @@ Re-audited 2026-11-19 against <https://docs.airbrake.io/docs/devops-tools/api/>:
 
 ## Aircall — gaps
 
-Today (19): `call_custom_summary_results`, `call_evaluations`, `call_predicted_csats`, `call_sentiments`, `call_summaries`, `call_topics`, `call_transcriptions`, `calls`, `campaign_call_outcomes`, `campaign_outcomes`, `campaign_stats`, `campaigns`, `contacts`, `numbers`, `tags`, `teams`, `trackers`, `user_availabilities`, `users`
+Today (20): `call_action_items`, `call_custom_summary_results`, `call_evaluations`, `call_predicted_csats`, `call_sentiments`, `call_summaries`, `call_topics`, `call_transcriptions`, `calls`, `campaign_call_outcomes`, `campaign_outcomes`, `campaign_stats`, `campaigns`, `contacts`, `numbers`, `tags`, `teams`, `trackers`, `user_availabilities`, `users`
 
 Diffed against: <https://developer.aircall.io/api-references/>
 
@@ -380,10 +380,10 @@ Diffed against: <https://developer.aircall.io/api-references/>
 - [x] `call evaluations (GET /v1/calls/{call_id}/evaluations)` — QA scorecards per call - the main agent-quality metric (high)
 - [x] `call summary and custom summary result` — generated call summaries joinable to the calls table (medium)
 - [x] `predicted CSAT (GET /v1/calls/{call_id}/predicted_csat)` — per-call satisfaction prediction, a core support KPI (medium)
-- [ ] `call action items` — extracted follow-ups per call for outcome tracking (medium)
+- [x] `call action items` — extracted follow-ups per call for outcome tracking (medium)
 - [x] `user availabilities (GET /v1/users/availabilities)` — agent availability state, needed for staffing and utilization analysis (medium)
-- [ ] `analytics report export (POST/GET /v1/analytics/report/export)` — Aircall's own aggregated analytics reports (volumes, service level) as a ready-made fact table (medium)
-- [ ] `company (GET /v1/company)` — account-level lookup row giving the tenant these calls belong to (low)
+- [ ] `analytics report export (POST/GET /v1/analytics/report/export)` — Aircall's own aggregated analytics reports (volumes, service level) as a ready-made fact table (medium) — Skipped: an async export job (POST, poll, then a CSV from a presigned URL) behind the Analytics+ entitlement, not a list endpoint; its rows come from the calls and users data we already sync.
+- [ ] `company (GET /v1/company)` — account-level lookup row giving the tenant these calls belong to (low) — Skipped: one row with no id (name, users_count, numbers_count); the counts derive from the users and numbers tables.
 - [x] `campaigns (GET /v1/campaigns)` — outbound Campaigns, the dimension every Campaign call outcome hangs off (medium)
 - [x] `campaign stats (GET /v1/campaigns/{id}/stats)` — per-Campaign progress snapshot (contacts done, connected, average duration) (medium)
 - [x] `campaign call outcomes (GET /v1/campaigns/{id}/call_outcomes)` — disposition log per Campaign, joinable to calls (medium)
