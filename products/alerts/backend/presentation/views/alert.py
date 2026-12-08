@@ -1892,7 +1892,26 @@ class AlertDestinationResponseSerializer(serializers.Serializer):
     )
 
 
-class AlertCreatedDestinationResponseSerializer(serializers.Serializer):
+class AlertDestinationSettingsSerializer(serializers.Serializer):
+    type = serializers.ChoiceField(choices=DestinationType.choices, help_text="Notification destination type.")
+    slack_workspace_id = serializers.IntegerField(required=False, help_text="Slack workspace integration ID.")
+    slack_channel_id = serializers.CharField(required=False, help_text="Slack channel ID.")
+    slack_channel_name = serializers.CharField(required=False, help_text="Slack channel name, when it was saved.")
+    webhook_url = serializers.CharField(
+        required=False, help_text="Webhook URL reduced to scheme and host. The path and query carry the secret."
+    )
+    pagerduty_routing_key = serializers.CharField(
+        required=False, help_text="PagerDuty integration key reduced to its last four characters."
+    )
+    pagerduty_severity = serializers.ChoiceField(
+        choices=PagerDutySeverityChoices.choices, required=False, help_text="Severity of the incidents it opens."
+    )
+    pagerduty_region = serializers.ChoiceField(
+        choices=PagerDutyRegionChoices.choices, required=False, help_text="Region of the PagerDuty account."
+    )
+
+
+class AlertCreatedDestinationResponseSerializer(AlertDestinationSettingsSerializer):
     id = serializers.UUIDField(
         allow_null=True,
         help_text=(
@@ -1994,7 +2013,7 @@ class AlertCreateUrlDestinationSerializer(serializers.Serializer):
         return attrs
 
 
-class AlertDestinationListItemSerializer(serializers.Serializer):
+class AlertDestinationListItemSerializer(AlertDestinationSettingsSerializer):
     id = serializers.UUIDField(
         allow_null=True,
         help_text=(
@@ -2006,28 +2025,12 @@ class AlertDestinationListItemSerializer(serializers.Serializer):
         child=serializers.UUIDField(),
         help_text="The HogFunctions that send for the destination. Empty once they are gone.",
     )
-    type = serializers.ChoiceField(choices=DestinationType.choices, help_text="Notification destination type.")
     enabled = serializers.BooleanField(help_text="Whether the destination sends.")
     hears_firing = serializers.BooleanField(
         help_text="Whether a test delivery reaches the destination, through its HogFunctions or natively."
     )
     message_customized = serializers.BooleanField(
         help_text="Whether someone edited the destination's message, so it no longer sends the standard one."
-    )
-    slack_workspace_id = serializers.IntegerField(required=False, help_text="Slack workspace integration ID.")
-    slack_channel_id = serializers.CharField(required=False, help_text="Slack channel ID.")
-    slack_channel_name = serializers.CharField(required=False, help_text="Slack channel name, when it was saved.")
-    webhook_url = serializers.CharField(
-        required=False, help_text="Webhook URL reduced to scheme and host. The path and query carry the secret."
-    )
-    pagerduty_routing_key = serializers.CharField(
-        required=False, help_text="PagerDuty integration key reduced to its last four characters."
-    )
-    pagerduty_severity = serializers.ChoiceField(
-        choices=PagerDutySeverityChoices.choices, required=False, help_text="Severity of the incidents it opens."
-    )
-    pagerduty_region = serializers.ChoiceField(
-        choices=PagerDutyRegionChoices.choices, required=False, help_text="Region of the PagerDuty account."
     )
 
 
@@ -3102,8 +3105,14 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 "type": _analytics_destination_type(data["type"]),
             },
         )
+        # The settings as stored, defaults included, so a client can record them without listing the destinations.
+        settings = stored.data if stored is not None else data
         response = AlertCreatedDestinationResponseSerializer(
-            {"id": stored.id if stored is not None else None, "hog_function_ids": list(hog_function_ids)}
+            {
+                **redact_platform_destination_data(redact_destination_data(settings)),
+                "id": stored.id if stored is not None else None,
+                "hog_function_ids": list(hog_function_ids),
+            }
         )
         return Response(response.data, status=status.HTTP_201_CREATED)
 

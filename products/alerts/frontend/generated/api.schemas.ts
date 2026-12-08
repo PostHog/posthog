@@ -977,13 +977,6 @@ export const PagerDutyRegionEnumApi = {
 } as const
 
 export interface AlertDestinationListItemApi {
-    /**
-     * The destination's ID on the alerts platform. Null for a destination added before the platform kept one, which `hog_function_ids` identifies instead.
-     * @nullable
-     */
-    id: string | null
-    /** The HogFunctions that send for the destination. Empty once they are gone. */
-    hog_function_ids: string[]
     /** Notification destination type.
      *
      * * `slack` - Slack
@@ -995,12 +988,6 @@ export interface AlertDestinationListItemApi {
      * * `email` - Email
      * * `in_app` - In-app notification */
     type: DestinationTypeEnumApi
-    /** Whether the destination sends. */
-    enabled: boolean
-    /** Whether a test delivery reaches the destination, through its HogFunctions or natively. */
-    hears_firing: boolean
-    /** Whether someone edited the destination's message, so it no longer sends the standard one. */
-    message_customized: boolean
     /** Slack workspace integration ID. */
     slack_workspace_id?: number
     /** Slack channel ID. */
@@ -1023,6 +1010,19 @@ export interface AlertDestinationListItemApi {
      * * `us` - us
      * * `eu` - eu */
     pagerduty_region?: PagerDutyRegionEnumApi
+    /**
+     * The destination's ID on the alerts platform. Null for a destination added before the platform kept one, which `hog_function_ids` identifies instead.
+     * @nullable
+     */
+    id: string | null
+    /** The HogFunctions that send for the destination. Empty once they are gone. */
+    hog_function_ids: string[]
+    /** Whether the destination sends. */
+    enabled: boolean
+    /** Whether a test delivery reaches the destination, through its HogFunctions or natively. */
+    hears_firing: boolean
+    /** Whether someone edited the destination's message, so it no longer sends the standard one. */
+    message_customized: boolean
 }
 
 /**
@@ -1048,6 +1048,39 @@ export interface AlertCreateDestinationApi {
 }
 
 export interface AlertCreatedDestinationResponseApi {
+    /** Notification destination type.
+     *
+     * * `slack` - Slack
+     * * `discord` - Discord
+     * * `webhook` - Webhook
+     * * `teams` - Microsoft Teams
+     * * `pagerduty` - PagerDuty
+     * * `incident_io` - incident.io
+     * * `email` - Email
+     * * `in_app` - In-app notification */
+    type: DestinationTypeEnumApi
+    /** Slack workspace integration ID. */
+    slack_workspace_id?: number
+    /** Slack channel ID. */
+    slack_channel_id?: string
+    /** Slack channel name, when it was saved. */
+    slack_channel_name?: string
+    /** Webhook URL reduced to scheme and host. The path and query carry the secret. */
+    webhook_url?: string
+    /** PagerDuty integration key reduced to its last four characters. */
+    pagerduty_routing_key?: string
+    /** Severity of the incidents it opens.
+     *
+     * * `critical` - critical
+     * * `error` - error
+     * * `warning` - warning
+     * * `info` - info */
+    pagerduty_severity?: PagerDutySeverityEnumApi
+    /** Region of the PagerDuty account.
+     *
+     * * `us` - us
+     * * `eu` - eu */
+    pagerduty_region?: PagerDutyRegionEnumApi
     /**
      * The new destination's ID, the `id` that listing the alert's destinations shows. Delete the destination by passing it in `destination_ids`. Null when the alert is not on the alerts platform, in which case `hog_function_ids` identifies the destination.
      * @nullable
