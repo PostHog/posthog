@@ -15,7 +15,10 @@ class SecretOriginBinding(TeamScopedRootMixin, UUIDModel):
         ]
 
     # db_constraint=False: a real FK constraint to posthog_team takes a parent-table lock on creation.
-    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    # db_index=False: the unique (team, fingerprint) index already leads with team_id.
+    team = models.ForeignKey(
+        "posthog.Team", on_delete=models.CASCADE, db_constraint=False, db_index=False, related_name="+"
+    )
     fingerprint = models.CharField(
         max_length=64, help_text="Hex HMAC-SHA256 of '<team_id>:<value>' under CDP_SECRET_FINGERPRINT_KEYS."
     )
