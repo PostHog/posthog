@@ -225,6 +225,26 @@ def test_api_key_previews_run_one_query_with_a_longer_budget(
 
 
 @pytest.mark.django_db
+def test_api_key_preview_budget_respects_an_active_kill_switch() -> None:
+    scanner = make_scanner()
+    with (
+        tags_context(access_method=AccessMethod.PERSONAL_API_KEY),
+        patch(
+            "products.replay_vision.backend.queries.scanner_volume_estimate.kill_switch_overrides",
+            return_value={"max_execution_time": 15},
+        ),
+        patch(
+            "products.replay_vision.backend.queries.execution.execute_hogql_query",
+            side_effect=[MagicMock(results=[[5, None]])],
+        ) as mock_execute,
+    ):
+        estimate_scanner_session_volume(
+            team=scanner.team, query=_EVENT_FILTERED_AND_QUERY, budget=PREVIEW_ESTIMATE_BUDGET
+        )
+    assert [call.kwargs["settings"].max_execution_time for call in mock_execute.call_args_list] == [15]
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     "exact_error, batch_query_type, batch_matched",
     [

@@ -11,6 +11,7 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 
 from posthog.clickhouse.client.connection import ClickHouseUser
+from posthog.clickhouse.client.execute import kill_switch_overrides
 from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags, is_api_key_access_method, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.errors import CHQueryErrorTooManyBytes
@@ -55,7 +56,7 @@ class EstimateBudget:
     # Skips the exact attempt so the caller blocks for at most one query.
     sampled_only: bool = False
     # One sampled query of this length for API-key callers such as MCP agents, whose queries run on the slower offline cluster.
-    api_key_max_execution_seconds: int | None = None
+    key_auth_max_execution_seconds: int | None = None
     # Reuses a result for the same team, user, and filter for this long. A user tweaking a draft re-sends
     # the same estimate many times a minute, and each one re-reads a week of events.
     result_cache_seconds: int = 0
@@ -77,7 +78,7 @@ SAVE_ESTIMATE_BUDGET = EstimateBudget(
 # sampling is unavailable they take an order-of-magnitude answer from a shorter window.
 PREVIEW_ESTIMATE_BUDGET = EstimateBudget(
     max_execution_seconds=10,
-    api_key_max_execution_seconds=20,
+    key_auth_max_execution_seconds=20,
     workload=Workload.DEFAULT,
     scan_window_days=7,
     unsampled_scan_window_days=2,
@@ -283,13 +284,15 @@ def _estimate_scanner_session_volume(
     )
 
     api_key_seconds = (
-        budget.api_key_max_execution_seconds
+        budget.key_auth_max_execution_seconds
         if sampled_plan.sampled and is_api_key_access_method(get_query_tags().access_method)
         else None
     )
     extended = api_key_seconds is not None
     if api_key_seconds is not None:
-        budget = dataclasses.replace(budget, max_execution_seconds=api_key_seconds, sampled_only=True)
+        # The query renders its timeout into SETTINGS, which would override an active kill switch's ceiling.
+        ceiling = kill_switch_overrides(team.id, ch_user).get("max_execution_time", api_key_seconds)
+        budget = dataclasses.replace(budget, max_execution_seconds=min(api_key_seconds, ceiling), sampled_only=True)
     if (
         not sampled_plan.sampled
         or budget.sampled_only
