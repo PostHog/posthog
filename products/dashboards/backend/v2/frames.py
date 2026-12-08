@@ -44,8 +44,9 @@ TIME_SERIES_DISPLAYS = {
     ChartDisplayType.ACTIONS_STACKED_BAR,
     ChartDisplayType.ACTIONS_UNSTACKED_BAR,
 }
-# Trends displays that show one number per series. Metric, heatmaps, box plots and slope graphs carry other shapes and
-# keep their raw result.
+# A slope graph is a two-bucket time series. Only v2 charts draw one, so the v1 frames API leaves it out.
+_V2_TIME_SERIES_DISPLAYS = TIME_SERIES_DISPLAYS | {ChartDisplayType.SLOPE_GRAPH}
+# Trends displays that show one number per series. Heatmaps and box plots carry other shapes and keep their raw result.
 _AGGREGATED_DISPLAYS = {
     ChartDisplayType.BOLD_NUMBER,
     ChartDisplayType.ACTIONS_PIE,
@@ -234,7 +235,7 @@ def trends_frames(query: TrendsQuery, result: Mapping[str, Any]) -> Optional[lis
         return trends_aggregated_frames(query, result)
     if display == ChartDisplayType.CALENDAR_HEATMAP:
         return trends_calendar_frames(query, result)
-    if display not in TIME_SERIES_DISPLAYS:
+    if display not in _V2_TIME_SERIES_DISPLAYS:
         return None
     timezone = ZoneInfo(result.get("timezone") or "UTC")
     interval = query.interval.value if query.interval else "day"

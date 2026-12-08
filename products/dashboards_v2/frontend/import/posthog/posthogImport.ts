@@ -47,12 +47,13 @@ const VIZ_BY_KIND: Record<string, ChartConfig['viz']> = {
     FunnelsQuery: { type: 'funnel' },
     PathsQuery: { type: 'sankey' },
     LifecycleQuery: { type: 'bar', options: { stack: true } },
+    RetentionQuery: { type: 'retention-grid' },
     DataTableNode: { type: 'table' },
 }
 
 const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
     ActionsLineGraph: { type: 'line' },
-    ActionsLineGraphCumulative: { type: 'line' },
+    ActionsLineGraphCumulative: { type: 'line', options: { cumulative: true } },
     ActionsAreaGraph: { type: 'area' },
     // v1 draws `ActionsBar` stacked too.
     ActionsBar: { type: 'bar', options: { stack: true } },
@@ -76,7 +77,6 @@ const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
 const UNFRAMED_TRENDS_DISPLAYS: Record<string, string> = {
     TwoDimensionalHeatmap: 'heatmaps of trends',
     BoxPlot: 'box plots of trends',
-    SlopeGraph: 'slope graphs of trends',
     ScatterPlot: 'scatter plots of trends',
 }
 
