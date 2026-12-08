@@ -2915,7 +2915,14 @@ def _check_keyset_page_plan(cursor: psycopg.Cursor, query: sql.Composed, logger:
     try:
         with client_side_deadline(cursor.connection, EXPLAIN_CLIENT_DEADLINE_SECONDS):
             cursor.execute(sql.SQL("EXPLAIN {}").format(query))
-        plan = "\n".join(str(column) for row in cursor.fetchall() for column in row)
+        # A `Merge Append` over a partitioned parent's key indexes prints a `Sort Key:` line but sorts
+        # nothing, so the key lines are dropped and only plan nodes are matched.
+        plan = "\n".join(
+            str(column)
+            for row in cursor.fetchall()
+            for column in row
+            if not str(column).lstrip().startswith(("Sort Key:", "Presorted Key:"))
+        )
     except Exception as e:
         # Best-effort, exactly like `_explain_query`: a failed EXPLAIN must never fail the page.
         logger.debug(f"Keyset EXPLAIN raised an exception: {e}")
@@ -2940,6 +2947,25 @@ def _check_keyset_page_plan(cursor: psycopg.Cursor, query: sql.Composed, logger:
         f"Keyset page not served by an index scan in key order: reason=bad_keyset_plan "
         f"found={problems} estimated_rows={estimated_rows}"
     )
+
+
+def _declares_primary_key(cursor: psycopg.Cursor, schema: str, table_name: str) -> bool:
+    """Whether the relation itself declares a primary key, not only its child partitions."""
+    cursor.execute(
+        sql.SQL("""
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_index i
+                JOIN pg_class c ON c.oid = i.indrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE i.indisprimary
+                  AND n.nspname = {schema}
+                  AND c.relname = {table}
+            )
+        """).format(schema=sql.Literal(schema), table=sql.Literal(table_name))
+    )
+    row = cursor.fetchone()
+    return row is not None and row[0] is True
 
 
 def _get_primary_keys(
@@ -3131,6 +3157,7 @@ def resolve_postgres_keyset(
     used_id_pk_fallback: bool,
     has_duplicate_primary_keys: bool,
     is_partitioned: bool,
+    parent_declares_primary_key: bool,
     should_use_incremental_field: bool,
     is_xmin: bool,
     is_duckdb: bool,
@@ -3149,8 +3176,10 @@ def resolve_postgres_keyset(
         return PostgresKeyset(reason="duckdb")
     if not primary_keys:
         return PostgresKeyset(reason="no_primary_key")
-    if is_partitioned:
-        # A parent's key is unique only within each child, so a seek across children can skip rows.
+    if is_partitioned and not parent_declares_primary_key:
+        # A key found only on the children is unique only within each child, so a seek across children
+        # can skip rows. A key declared on the parent must hold every partition key column, so Postgres
+        # keeps it unique across all children and the parent seeks like any other table.
         return PostgresKeyset(reason="partitioned_parent")
     if used_id_pk_fallback and not (
         not has_duplicate_primary_keys and all(_column_is_not_null(full_table, key) for key in primary_keys)
@@ -4117,11 +4146,13 @@ def postgres_source(
 
                             logger.debug("Checking if table is partitioned...")
                             is_partitioned = False
+                            parent_declares_primary_key = False
                             child_partitions: list = []
                             try:
                                 is_partitioned = _is_partitioned_table(cursor, schema, table_name)
                                 if is_partitioned:
                                     child_partitions = list_child_partitions(cursor, schema, table_name)
+                                    parent_declares_primary_key = _declares_primary_key(cursor, schema, table_name)
                             except Exception as e:
                                 logger.debug(f"Partition detection failed: {e}")
 
@@ -4308,6 +4339,7 @@ def postgres_source(
         used_id_pk_fallback=used_id_pk_fallback,
         has_duplicate_primary_keys=has_duplicate_primary_keys,
         is_partitioned=is_partitioned,
+        parent_declares_primary_key=parent_declares_primary_key,
         should_use_incremental_field=should_use_incremental_field,
         is_xmin=xmin_bounds is not None,
         is_duckdb=is_duckdb,

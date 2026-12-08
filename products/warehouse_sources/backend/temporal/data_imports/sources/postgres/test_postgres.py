@@ -125,6 +125,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.p
     _check_keyset_page_plan,
     _connect_to_postgres,
     _connect_with_dropped_retry,
+    _declares_primary_key,
     _fetch_rows_for,
     _full_table_timeout_error,
     _get_estimated_row_count_for_partitioned_table,
@@ -5427,6 +5428,15 @@ class TestCheckKeysetPagePlan:
                 True,
                 2500000,
             ),
+            # A partitioned parent seeks through a merge of each child's key index, already in key order.
+            (
+                "Limit  (cost=0.57..72.17 rows=300)\n  ->  Merge Append  (cost=0.57..242.84 rows=2500000)\n"
+                "        Sort Key: sb.id, sb.created_at\n"
+                "        ->  Index Only Scan using sb_1_pkey on sb_1  (cost=0.28..128.15 rows=1250000)\n"
+                "        ->  Index Only Scan using sb_2_pkey on sb_2  (cost=0.28..104.53 rows=1250000)",
+                False,
+                None,
+            ),
         ],
         ids=[
             "index_scan",
@@ -5438,6 +5448,7 @@ class TestCheckKeysetPagePlan:
             "just_below_threshold",
             "at_threshold",
             "large_table_sort",
+            "partitioned_parent_merge_append",
         ],
     )
     def test_warns_only_when_the_page_is_not_an_index_scan_in_key_order(self, plan, warns, estimated_rows):
@@ -9159,6 +9170,7 @@ class TestGetPrimaryKeys:
             result = _get_primary_keys(cast(Any, dj_cursor), "public", "test_partitioned_parent_pk", logger)
             assert result is not None
             assert result == ["id", "created_at"]
+            assert _declares_primary_key(cast(Any, dj_cursor), "public", "test_partitioned_parent_pk") is True
 
     @pytest.mark.django_db
     def test_returns_primary_keys_for_partitioned_parent_when_only_children_have_pk(self):
@@ -9195,6 +9207,7 @@ class TestGetPrimaryKeys:
             result = _get_primary_keys(cast(Any, dj_cursor), "public", "test_partitioned_parent_no_pk", logger)
             assert result is not None
             assert result == ["order_id"]
+            assert _declares_primary_key(cast(Any, dj_cursor), "public", "test_partitioned_parent_no_pk") is False
 
     @pytest.mark.django_db
     def test_returns_none_for_partitioned_parent_with_inconsistent_child_pks(self):

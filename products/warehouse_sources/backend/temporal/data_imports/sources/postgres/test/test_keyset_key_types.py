@@ -18,7 +18,13 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.p
 )
 
 
-def _resolve(columns: list[tuple[str, str]], primary_keys: list[str]) -> Any:
+def _resolve(
+    columns: list[tuple[str, str]],
+    primary_keys: list[str],
+    *,
+    is_partitioned: bool = False,
+    parent_declares_primary_key: bool = False,
+) -> Any:
     table = Table(
         name="orders",
         parents=("public",),
@@ -29,7 +35,8 @@ def _resolve(columns: list[tuple[str, str]], primary_keys: list[str]) -> Any:
         arrow_schema=table.to_arrow_schema(),
         used_id_pk_fallback=False,
         has_duplicate_primary_keys=False,
-        is_partitioned=False,
+        is_partitioned=is_partitioned,
+        parent_declares_primary_key=parent_declares_primary_key,
         should_use_incremental_field=False,
         is_xmin=False,
         is_duckdb=False,
@@ -52,6 +59,26 @@ def _resolve(columns: list[tuple[str, str]], primary_keys: list[str]) -> Any:
 def test_uuid_key_can_checkpoint_and_text_key_cannot(columns, primary_keys, checkpointable, reason):
     keyset = _resolve(columns, primary_keys)
     assert (keyset.columns, keyset.checkpointable, keyset.reason) == (primary_keys, checkpointable, reason)
+
+
+@pytest.mark.parametrize(
+    "is_partitioned,parent_declares_primary_key,columns,reason",
+    [
+        (True, True, ["id", "created_at"], None),
+        (True, False, None, "partitioned_parent"),
+        (False, False, ["id", "created_at"], None),
+    ],
+)
+def test_partitioned_parent_seeks_only_on_a_key_it_declares(
+    is_partitioned, parent_declares_primary_key, columns, reason
+):
+    keyset = _resolve(
+        [("id", "uuid"), ("created_at", "timestamp with time zone")],
+        ["id", "created_at"],
+        is_partitioned=is_partitioned,
+        parent_declares_primary_key=parent_declares_primary_key,
+    )
+    assert (keyset.columns, keyset.reason) == (columns, reason)
 
 
 def test_uuid_key_returns_from_the_checkpoint_as_text():
