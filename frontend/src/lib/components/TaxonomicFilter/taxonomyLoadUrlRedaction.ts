@@ -43,11 +43,12 @@ export const limitTaxonomyLoadProperties: BeforeSendFn = (event) => {
         properties.$groups = Object.fromEntries(Object.entries(groups).filter(([type]) => KEPT_GROUPS.has(type)))
     }
     // Only the event itself goes out, so the SDK's `$set` and `$set_once` profile updates stay off it.
-    // Ingestion takes the IP from the request, so the event also turns off the location lookup.
+    // Ingestion stores the request IP as `$ip` only when the event sends none, so a loopback placeholder keeps the
+    // real IP off the event. Capture uses the same placeholder for internal events.
     return {
         event: event.event,
         uuid: event.uuid,
         timestamp: event.timestamp,
-        properties: { ...properties, $geoip_disable: true },
+        properties: { ...properties, $ip: '127.0.0.1', $geoip_disable: true },
     }
 }
