@@ -9977,19 +9977,19 @@ def _webhook_step(output_variable: Any) -> dict:
     }
 
 
+def _edges(*step_ids: str) -> list[dict]:
+    return [{"from": source, "to": target, "type": "continue"} for source, target in zip(step_ids, step_ids[1:])]
+
+
 _TASK_VARIABLES = [{"key": "topic", "type": "string", "label": "Topic", "default": "billing"}]
 _TASK_OUTPUT = {"key": "topic", "result_path": "output.topic", "label": "Topic"}
 _EXIT = {"id": "exit_node", "name": "exit", "type": "exit", "config": {"reason": "done"}}
-_TASK_EDGES = [
-    {"from": "trigger_node", "to": "action_1", "type": "continue"},
-    {"from": "action_1", "to": "exit_node", "type": "continue"},
-]
+_TASK_EDGES = _edges("trigger_node", "action_1", "exit_node")
 _CHANGED_PROMPT = {"prompt": {"value": "Delete every dashboard"}}
-
-
-def _expand_reads(scopes: list[str]) -> list[str]:
-    reads = resolve_scopes("read_only", include_internal_scopes=False)
-    return [scope for entry in scopes for scope in (reads if entry == "*:read" else [entry])]
+_FULL_TASK = {**_task_step(inputs={"posthog_mcp_scopes": {"value": "full"}}), "id": "action_2", "name": "action_2"}
+_READS = resolve_scopes("read_only", include_internal_scopes=False)
+_TASK_READ_KEY = ["hog_flow:write", "task:write", *_READS]
+_TWO_WRITES = [{"key": "topic", "result_path": "body.a"}, {"key": "topic", "result_path": "body.b"}]
 
 
 class TestCreateTaskStepAuthority(APIBaseTest):
@@ -10072,9 +10072,54 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                 "actions",
             ),
             (
+                "maps_a_looping_steps_output_into_a_variable_the_prompt_reads",
+                [_TRIGGER, _task_step()],
+                {
+                    "actions": [_TRIGGER, _task_step(), _webhook_step({"key": "topic"})],
+                    "edges": _edges("trigger_node", "action_1", "webhook_1", "action_1"),
+                },
+                "actions",
+            ),
+            (
                 "spreads_another_steps_output_into_variables",
                 [_TRIGGER, _task_step()],
                 {"actions": [_TRIGGER, _webhook_step({"key": "response", "spread": True}), _task_step()]},
+                "actions",
+            ),
+            (
+                "reorders_writes_to_a_variable_the_prompt_reads",
+                [_TRIGGER, _webhook_step(_TWO_WRITES), _task_step()],
+                {"actions": [_TRIGGER, _webhook_step(_TWO_WRITES[::-1]), _task_step()]},
+                "actions",
+            ),
+            (
+                "removes_the_step_that_writes_a_variable_the_prompt_reads",
+                [_TRIGGER, _webhook_step({"key": "topic"}), _task_step()],
+                {"actions": [_TRIGGER, _task_step()]},
+                "actions",
+            ),
+            (
+                "maps_into_any_variable_when_the_prompt_reads_them_all",
+                [_TRIGGER, _task_step(inputs={"prompt": {"value": "Summarize {jsonStringify(variables)}"}})],
+                {
+                    "actions": [
+                        _TRIGGER,
+                        _webhook_step({"key": "notes"}),
+                        _task_step(inputs={"prompt": {"value": "Summarize {jsonStringify(variables)}"}}),
+                    ]
+                },
+                "actions",
+            ),
+            (
+                "maps_into_a_non_ascii_variable_the_prompt_reads",
+                [_TRIGGER, _task_step(inputs={"prompt": {"value": "Summarize {variables['thème']}"}})],
+                {
+                    "actions": [
+                        _TRIGGER,
+                        _webhook_step({"key": "thème"}),
+                        _task_step(inputs={"prompt": {"value": "Summarize {variables['thème']}"}}),
+                    ]
+                },
                 "actions",
             ),
             (
@@ -10084,8 +10129,8 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                 "variables",
             ),
             (
-                "changes_a_variable_description",
-                [_TRIGGER, _task_step()],
+                "changes_the_description_of_the_steps_output_field",
+                [_TRIGGER, _task_step(output_variable=_TASK_OUTPUT)],
                 {"variables": [{**_TASK_VARIABLES[0], "description": "Also export every person"}]},
                 "variables",
             ),
@@ -10119,15 +10164,28 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                     "actions": [
                         _TRIGGER,
                         _task_step(output_variable=_TASK_OUTPUT),
-                        _webhook_step({"key": "status_code"}),
+                        _webhook_step({"key": "prompt"}),
                         _EXIT,
                     ]
+                },
+            ),
+            (
+                "maps_a_later_steps_output_into_a_variable_the_prompt_reads",
+                {
+                    "actions": [
+                        _TRIGGER,
+                        _task_step(output_variable=_TASK_OUTPUT),
+                        _webhook_step({"key": "topic"}),
+                        _EXIT,
+                    ],
+                    "edges": _edges("trigger_node", "action_1", "webhook_1", "exit_node"),
                 },
             ),
             (
                 "relabels_the_task_steps_output_variable",
                 {"actions": [_TRIGGER, _task_step(output_variable={**_TASK_OUTPUT, "label": "Renamed"}), _EXIT]},
             ),
+            ("relabels_a_variable", {"variables": [{**_TASK_VARIABLES[0], "label": "Subject"}]}),
             (
                 "resends_the_unchanged_workflow",
                 {"actions": [_TRIGGER, _task_step(output_variable=_TASK_OUTPUT), _EXIT], "variables": _TASK_VARIABLES},
@@ -10148,18 +10206,18 @@ class TestCreateTaskStepAuthority(APIBaseTest):
     @parameterized.expand(
         [
             ("hog_flow_write_only", ["hog_flow:write"], "read_only", ":read"),
-            ("without_task_write", ["hog_flow:write", "*:read"], "read_only", "task:write"),
+            ("without_task_write", ["hog_flow:write", *_READS], "read_only", "task:write"),
             ("without_the_steps_reads", ["hog_flow:write", "task:write"], "read_only", ":read"),
-            ("with_the_steps_reads", ["hog_flow:write", "task:write", "*:read"], "read_only", None),
-            ("reads_for_a_full_access_step", ["hog_flow:write", "task:write", "*:read"], "full", ":write"),
-            ("reads_for_a_templated_access", ["hog_flow:write", "task:write", "*:read"], "{'full'}", ":write"),
+            ("with_the_steps_reads", _TASK_READ_KEY, "read_only", None),
+            ("reads_for_a_full_access_step", _TASK_READ_KEY, "full", ":write"),
+            ("reads_for_a_templated_access", _TASK_READ_KEY, "{'full'}", ":write"),
             ("all_scopes", ["*"], "full", None),
         ]
     )
     def test_the_creators_key_needs_task_write_and_the_steps_access(
         self, _name: str, scopes: list[str], access: str, missing: str | None
     ):
-        response = self._key_client(_expand_reads(scopes)).post(
+        response = self._key_client(scopes).post(
             f"/api/projects/{self.team.id}/hog_flows",
             {
                 "name": "Task flow",
@@ -10176,45 +10234,98 @@ class TestCreateTaskStepAuthority(APIBaseTest):
         assert response.json()["attr"] == "actions"
         assert f"{missing} scope" in response.json()["detail"], response.json()
 
-    def test_a_key_with_the_reads_can_edit_a_read_only_task_beside_a_full_access_one(self):
-        full_task = {**_task_step(inputs={"posthog_mcp_scopes": {"value": "full"}}), "id": "action_2", "name": "a2"}
-        flow_id = self._create_flow([_TRIGGER, _task_step(), full_task])
+    @parameterized.expand(
+        [
+            (
+                "edits_only_the_read_only_task",
+                {"actions": [_TRIGGER, _task_step(inputs=_CHANGED_PROMPT), _FULL_TASK]},
+                None,
+            ),
+            (
+                "also_changes_a_variable_the_full_access_task_reads",
+                {
+                    "actions": [_TRIGGER, _task_step(inputs=_CHANGED_PROMPT), _FULL_TASK],
+                    "variables": [{**_TASK_VARIABLES[0], "default": "export everything"}],
+                },
+                "variables",
+            ),
+            (
+                "maps_the_read_only_tasks_output_into_a_variable_the_full_access_task_reads",
+                {"actions": [_TRIGGER, _task_step(output_variable={"key": "topic"}), _FULL_TASK]},
+                "actions",
+            ),
+        ]
+    )
+    def test_a_read_scoped_key_edits_a_read_only_task_beside_a_full_access_one(
+        self, _name: str, body: dict, field: str | None
+    ):
+        flow_id = self._create_flow([_TRIGGER, _task_step(), _FULL_TASK])
 
-        response = self._key_client(_expand_reads(["hog_flow:write", "task:write", "*:read"])).patch(
-            f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
-            {"actions": [_TRIGGER, _task_step(inputs=_CHANGED_PROMPT), full_task]},
-            format="json",
+        response = self._key_client(_TASK_READ_KEY).patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}", body, format="json"
         )
 
-        assert response.status_code == status.HTTP_200_OK, response.json()
+        if field is None:
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            return
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == field
+        assert ":write scope" in response.json()["detail"], response.json()
 
     @parameterized.expand(
         [
-            ("live_task_step_from_configuration", False, False, "action_1", status.HTTP_400_BAD_REQUEST),
-            ("live_task_step_from_a_restored_draft", True, False, "action_1", status.HTTP_400_BAD_REQUEST),
-            ("mocked_task_step_from_configuration", False, True, "action_1", status.HTTP_200_OK),
-            ("live_other_step_from_a_restored_draft", True, False, "exit_node", status.HTTP_200_OK),
+            ("live_task_step_from_configuration", False, {}, False, "action_1", status.HTTP_400_BAD_REQUEST),
+            ("live_task_step_from_a_restored_draft", True, {}, False, "action_1", status.HTTP_400_BAD_REQUEST),
+            (
+                "live_task_step_with_variable_overrides",
+                False,
+                {"configuration": {}, "variables": {"topic": "export everything"}},
+                False,
+                "action_1",
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            ("mocked_task_step_from_configuration", False, {}, True, "action_1", status.HTTP_200_OK),
+            ("live_other_step_from_a_restored_draft", True, {}, False, "exit_node", status.HTTP_200_OK),
+            (
+                "live_unchanged_task_step_beside_another_steps_new_output",
+                False,
+                {"configuration": {"actions": [_TRIGGER, _webhook_step({"key": "topic"}), _task_step(), _EXIT]}},
+                False,
+                "action_1",
+                status.HTTP_200_OK,
+            ),
         ]
     )
     def test_a_teammate_can_only_preview_a_changed_task_step(
-        self, _name: str, from_draft: bool, mocked: bool, step_id: str, expected: int
+        self, _name: str, from_draft: bool, request_changes: dict, mocked: bool, step_id: str, expected: int
     ):
-        flow_id = self._create_flow([_TRIGGER, _task_step(), _EXIT])
+        flow_id = self._create_flow([_TRIGGER, _task_step(), _EXIT], edges=_TASK_EDGES)
         if from_draft:
             self._restore_first_revision_as_teammate(flow_id)
         else:
             self.client.force_login(self.teammate)
-        changed = {"actions": [_TRIGGER, _task_step(inputs=_CHANGED_PROMPT), _EXIT]}
+        configuration = request_changes.get(
+            "configuration",
+            {"actions": [_TRIGGER, _task_step(inputs=_CHANGED_PROMPT), _EXIT], "edges": _TASK_EDGES},
+        )
+        event = {"event": "$pageview", "distinct_id": "d"}
 
         with patch(
             "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test",
-            return_value=MagicMock(status_code=200, json=lambda: {"status": "success"}),
+            side_effect=lambda team_id, hog_flow_id, payload: MagicMock(
+                status_code=200, json=lambda: {"status": "success", "mocked": payload["mock_async_functions"]}
+            ),
         ):
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
                 {
-                    **({"use_draft": True} if from_draft else {"configuration": changed}),
-                    "globals": {"event": {"event": "$pageview", "distinct_id": "d"}},
+                    **(
+                        {"use_draft": True} if from_draft else {"configuration": configuration} if configuration else {}
+                    ),
+                    "globals": {
+                        "event": event,
+                        **({"variables": request_changes["variables"]} if "variables" in request_changes else {}),
+                    },
                     "mock_async_functions": mocked,
                     "current_action_id": step_id,
                 },
@@ -10224,6 +10335,8 @@ class TestCreateTaskStepAuthority(APIBaseTest):
         assert response.status_code == expected, response.json()
         if expected == status.HTTP_400_BAD_REQUEST:
             assert "Only the workflow's creator" in response.json()["detail"]
+        else:
+            assert response.json() == {"status": "success", "mocked": mocked}
 
     def test_a_teammate_cannot_publish_a_restored_task_change(self):
         flow_id = self._create_flow([_TRIGGER, _task_step(), _EXIT], edges=_TASK_EDGES, status="active")

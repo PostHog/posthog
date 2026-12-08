@@ -17,7 +17,7 @@ from products.workflows.backend.services.hog_flow_writes import (
     trigger_has_audience,
     update_workflow,
 )
-from products.workflows.backend.services.publish_impact import build_publish_impact
+from products.workflows.backend.services.publish_impact import build_publish_impact, find_input_variable_references
 
 __all__ = [
     "DRAFT_CONTENT_FIELDS",
@@ -29,6 +29,7 @@ __all__ = [
     "discard_draft",
     "destroy_workflow",
     "edit_workflow_content",
+    "find_input_variable_references",
     "publish_confirm_value",
     "publish_moves_to_sandbox_sender",
     "publish_draft",

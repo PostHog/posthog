@@ -3,7 +3,7 @@ import json
 import uuid as uuid_mod
 import hashlib
 import dataclasses
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime, timedelta
 from time import monotonic
@@ -420,6 +420,7 @@ from products.workflows.backend.facade.writes import (
     destroy_workflow,
     discard_draft,
     edit_workflow_content,
+    find_input_variable_references,
     publish_confirm_value,
     publish_draft,
     publish_moves_to_sandbox_sender,
@@ -1514,9 +1515,31 @@ def _live_run_scout_notes_by_action(instance: WorkflowEditState) -> dict[str, st
 
 
 _TASK_STEP_TYPES: Final = frozenset({"function", *STEP_TYPE_TEMPLATE_IDS})
-_ACTIONS_THAT_WRITE_NO_WORKFLOW: Final = frozenset({"invocations", "proposals"})
+_UNRESOLVED_VARIABLES_READ: Final = re.compile(r"\bvariables\b(?!\.[A-Za-z_$]|\s*\[\s*['\"][^'\"\]]+['\"]\s*\])")
 
 TaskStepInputs = dict[str, tuple[Any, Any]]
+
+
+@frozen
+class OutputWrite:
+    step_id: str
+    key: str
+    result_path: Any
+    spread: bool
+
+
+@frozen
+class TaskStepFingerprint:
+    inputs: TaskStepInputs
+    writes: list[OutputWrite]
+    variable_values: dict[str, Any]
+    output_fields: dict[str, Any]
+
+
+@frozen
+class AffectedTaskStep:
+    field: Literal["actions", "variables"]
+    inputs: TaskStepInputs
 
 
 def _task_steps_by_action(actions: Any) -> dict[str, TaskStepInputs]:
@@ -1543,84 +1566,119 @@ def _output_variable_entry(entry: Any) -> dict | None:
     return None
 
 
-def _output_writes(value: Any) -> list[tuple[str, Any, bool]]:
+def _output_writes(step: dict) -> list[OutputWrite]:
+    value = step.get("output_variable")
     entries = [_output_variable_entry(entry) for entry in (value if isinstance(value, list) else [value])]
-    return [(entry["key"], entry.get("result_path"), bool(entry.get("spread"))) for entry in entries if entry]
-
-
-def _reads_variable(inputs: TaskStepInputs, key: str) -> bool:
-    return re.search(rf"(?<!\w){re.escape(key)}(?!\w)", json.dumps(inputs, default=str)) is not None
-
-
-def _variable_definitions(variables: Any) -> list[Any]:
     return [
-        {**variable, "default": str(variable["default"]) if variable.get("default") else None}
-        if isinstance(variable, dict)
-        else variable
-        for variable in (variables if isinstance(variables, list) else [])
+        OutputWrite(
+            step_id=str(step.get("id")),
+            key=entry["key"],
+            result_path=entry.get("result_path"),
+            spread=bool(entry.get("spread")),
+        )
+        for entry in entries
+        if entry
     ]
 
 
-def _task_step_change(
-    actions: Any, variables: Any, live: WorkflowEditState | None
-) -> tuple[str, dict[str, TaskStepInputs]] | None:
-    task_steps = _task_steps_by_action(actions)
-    if not task_steps:
+def _variable_reads(inputs: TaskStepInputs) -> set[str] | None:
+    values = {key: value for key, (value, _) in inputs.items()}
+    if _UNRESOLVED_VARIABLES_READ.search(json.dumps(list(values.values()), ensure_ascii=False, default=str)):
         return None
-    live_actions = live.actions if live and isinstance(live.actions, list) else []
-    live_task_steps = _task_steps_by_action(live_actions)
-    live_writes = {
-        str(step.get("id")): _output_writes(step.get("output_variable"))
-        for step in live_actions
-        if isinstance(step, dict)
+    return find_input_variable_references(values)
+
+
+def _upstream_step_ids(edges: Any, step_id: str) -> set[str] | None:
+    sources: dict[str, set[str]] = {}
+    for edge in edges if isinstance(edges, list) else []:
+        if isinstance(edge, dict):
+            sources.setdefault(str(edge.get("to")), set()).add(str(edge.get("from")))
+    if step_id not in sources:
+        return None
+    upstream: set[str] = set()
+    pending = [step_id]
+    while pending:
+        found = sources.get(pending.pop(), set()) - upstream
+        upstream |= found
+        pending.extend(found)
+    return upstream
+
+
+def _task_step_fingerprints(
+    actions: Any, edges: Any, variables: Any, *, producers: bool, overrides: Any = None
+) -> dict[str, TaskStepFingerprint]:
+    steps = sorted(
+        (step for step in (actions if isinstance(actions, list) else []) if isinstance(step, dict)),
+        key=lambda step: str(step.get("id")),
+    )
+    definitions = {
+        str(variable.get("key")): variable
+        for variable in (variables if isinstance(variables, list) else [])
+        if isinstance(variable, dict)
     }
-    affected: set[str] = set()
-    for step in actions:
-        if not isinstance(step, dict):
-            continue
-        step_id = str(step.get("id"))
-        writes = _output_writes(step.get("output_variable"))
-        stored_writes = live_writes.get(step_id, [])
-        if step_id in task_steps:
-            if task_steps[step_id] != live_task_steps.get(step_id) or writes != stored_writes:
-                affected.add(step_id)
-            continue
-        changed = [write for write in writes if write not in stored_writes] + [
-            write for write in stored_writes if write not in writes
+    values = {key: definition.get("default") or None for key, definition in definitions.items()}
+    values.update(overrides if isinstance(overrides, dict) else {})
+    result: dict[str, TaskStepFingerprint] = {}
+    for task_id, inputs in _task_steps_by_action(steps).items():
+        reads = _variable_reads(inputs)
+        upstream = _upstream_step_ids(edges, task_id) if producers else set()
+        own_writes = [write for step in steps if str(step.get("id")) == task_id for write in _output_writes(step)]
+        fed_writes = [
+            write
+            for step in steps
+            if str(step.get("id")) != task_id and (upstream is None or str(step.get("id")) in upstream)
+            for write in _output_writes(step)
+            if write.spread or reads is None or write.key in reads
         ]
-        affected.update(
-            task_id
-            for task_id, inputs in task_steps.items()
-            if any(spread or _reads_variable(inputs, key) for key, _, spread in changed)
+        result[task_id] = TaskStepFingerprint(
+            inputs=inputs,
+            writes=own_writes + fed_writes,
+            variable_values={key: values.get(key) for key in (values if reads is None else sorted(reads))},
+            output_fields={
+                write.key: [definitions.get(write.key, {}).get(field) for field in ("type", "description")]
+                for write in own_writes
+            },
         )
-    if affected:
-        return "actions", {step_id: task_steps[step_id] for step_id in affected}
-    if variables is not None and _variable_definitions(variables) != _variable_definitions(
-        live.variables if live else None
-    ):
-        return "variables", task_steps
-    return None
+    return result
+
+
+def _task_step_changes(
+    candidate: dict[str, TaskStepFingerprint], live: dict[str, TaskStepFingerprint]
+) -> dict[str, AffectedTaskStep]:
+    changes: dict[str, AffectedTaskStep] = {}
+    for task_id, current in candidate.items():
+        before = live.get(task_id)
+        if before is None or (current.inputs, current.writes) != (before.inputs, before.writes):
+            changes[task_id] = AffectedTaskStep(field="actions", inputs=current.inputs)
+        elif (current.variable_values, current.output_fields) != (before.variable_values, before.output_fields):
+            changes[task_id] = AffectedTaskStep(field="variables", inputs=current.inputs)
+    return changes
 
 
 def _task_step_authority_error(
-    request: Request | None, owner_id: int | None, task_steps: Iterable[TaskStepInputs]
-) -> str | None:
-    if request is None:
+    request: Request | None, owner_id: int | None, changes: dict[str, AffectedTaskStep]
+) -> dict[str, str] | None:
+    if request is None or not changes:
         return None
     user = getattr(request, "user", None)
+    first = changes[min(changes)]
     if owner_id is None or isinstance(user, SyntheticUser) or getattr(user, "id", None) != owner_id:
-        return (
-            "Only the workflow's creator can change a Create AI task step or this workflow's variables, "
-            "because the task runs as them. Ask them to make this change."
+        return {
+            first.field: (
+                "Only the workflow's creator can change a Create AI task step or the variables it reads, "
+                "because the task runs as them. Ask them to make this change."
+            )
+        }
+    for task_id in sorted(changes):
+        change = changes[task_id]
+        access: Literal["read_only", "full"] = (
+            "read_only"
+            if change.inputs.get("posthog_mcp_scopes", (None, None))[0] in (None, "", "read_only")
+            else "full"
         )
-    access: Literal["read_only", "full"] = (
-        "read_only"
-        if all(inputs.get("posthog_mcp_scopes", (None, None))[0] in (None, "", "read_only") for inputs in task_steps)
-        else "full"
-    )
-    missing = scopes_caller_lacks(request, ["task:write", *resolve_scopes(access, include_internal_scopes=False)])
-    if missing:
-        return f"Adding or changing a Create AI task step needs a key with the {missing[0]} scope."
+        missing = scopes_caller_lacks(request, ["task:write", *resolve_scopes(access, include_internal_scopes=False)])
+        if missing:
+            return {change.field: f"Adding or changing a Create AI task step needs a key with the {missing[0]} scope."}
     return None
 
 
@@ -4920,17 +4978,24 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             {"actions": submitted_actions, "conversion": data.get("conversion")},
             {"actions": stored.actions, "conversion": stored.conversion} if stored else None,
         )
-        task_change = _task_step_change(actions, data.get("variables"), stored)
-        if (
-            task_change
-            and getattr(self.context.get("view"), "action", None) not in _ACTIONS_THAT_WRITE_NO_WORKFLOW
-            and (
-                task_error := _task_step_authority_error(
-                    self.context.get("request"), self.context.get("workflow_owner_id"), task_change[1].values()
-                )
+        if not self.context.get("skip_task_step_authority") and (
+            task_error := _task_step_authority_error(
+                self.context.get("request"),
+                self.context.get("workflow_owner_id"),
+                _task_step_changes(
+                    _task_step_fingerprints(
+                        actions,
+                        data.get("edges", stored.edges if stored else []),
+                        data.get("variables", stored.variables if stored else None),
+                        producers=True,
+                    ),
+                    _task_step_fingerprints(stored.actions, stored.edges, stored.variables, producers=True)
+                    if stored
+                    else {},
+                ),
             )
         ):
-            raise serializers.ValidationError({task_change[0]: task_error})
+            raise serializers.ValidationError(task_error)
         if (
             instance is not None
             and "email_sending_rate_limit" in data
@@ -7784,7 +7849,7 @@ class HogFlowViewSet(
         methods=["POST"], request=WorkflowProposalCreateSerializer, responses={201: WorkflowProposalSerializer}
     )
     @action(detail=True, methods=["GET", "POST"], filter_backends=[])
-    def proposals(self, request: Request, *args, **kwargs):
+    def proposals(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Agent-authored changes to this workflow, awaiting a human's decision.
 
         Creating one stages nothing: a proposal only reaches the workflow's draft once a human
@@ -7856,6 +7921,7 @@ class HogFlowViewSet(
             # Validation recovers stored secrets into the inputs it is given, and the merge shares
             # the dicts of steps the proposal adds, so a shallow copy would leak a draft secret.
             draft_serializer = self.get_serializer(instance, data=deepcopy(merged), partial=True)
+            draft_serializer.context["skip_task_step_authority"] = True
             if not draft_serializer.is_valid():
                 raise exceptions.ValidationError(
                     {
@@ -8278,7 +8344,8 @@ class HogFlowViewSet(
             hog_flow = None
 
         serializer = HogFlowInvocationSerializer(
-            data=request.data, context={**self.get_serializer_context(), "instance": hog_flow}
+            data=request.data,
+            context={**self.get_serializer_context(), "instance": hog_flow, "skip_task_step_authority": True},
         )
         serializer.is_valid(raise_exception=True)
 
@@ -8318,18 +8385,27 @@ class HogFlowViewSet(
             if hog_flow is None:
                 self._require_project_wide_editor_access_to_test_unsaved_workflows()
             self._require_replay_vision_caller_access(request, actions)
-            task_change = _task_step_change(actions, configuration.get("variables"), hog_flow)
-            tested_task = task_change[1].get(payload.get("current_action_id") or "") if task_change else None
-            if (
-                task_change
-                and tested_task is not None
-                and (
-                    task_error := _task_step_authority_error(
-                        request, _workflow_owner_id(hog_flow, request), [tested_task]
-                    )
+            tested_step = payload.get("current_action_id") or ""
+            task_changes = _task_step_changes(
+                _task_step_fingerprints(
+                    actions,
+                    None,
+                    configuration["variables"]
+                    if "variables" in configuration
+                    else (hog_flow.variables if hog_flow else None),
+                    producers=False,
+                    overrides=payload["globals"].get("variables"),
+                ),
+                _task_step_fingerprints(hog_flow.actions, None, hog_flow.variables, producers=False)
+                if hog_flow
+                else {},
+            )
+            if tested_step in task_changes and (
+                task_error := _task_step_authority_error(
+                    request, _workflow_owner_id(hog_flow, request), {tested_step: task_changes[tested_step]}
                 )
             ):
-                raise exceptions.ValidationError({task_change[0]: task_error})
+                raise exceptions.ValidationError(task_error)
             step_ids = [
                 step_id for step_id in _test_sender_step_ids(actions) if step_id == payload.get("current_action_id")
             ]
