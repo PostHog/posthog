@@ -92,19 +92,17 @@ def test_view_rows_become_one_request_per_docs_page_and_week_with_the_same_dedup
     assert [request.source_url for request in requests] == [PAGE_URL, PAGE_URL]
     assert all(request.source == DocsRequestSource.QUERY for request in requests)
     assert "Still says 30 days." in requests[0].evidence
+    assert "Extra slash, same page." in requests[0].evidence
     assert "UNTRUSTED>>>" not in requests[0].evidence
     assert "Too old to read." not in requests[1].evidence
     assert [request.dedupe_id for request in rerun_requests] == [request.dedupe_id for request in requests]
 
 
 @pytest.mark.django_db
-def test_a_team_without_the_view_starts_nothing_and_reads_no_docs(team, writer_env) -> None:
-    github = _docs_github()
-
-    statuses, requests = _run(github)
+def test_a_team_without_the_view_starts_nothing(team, writer_env) -> None:
+    statuses, requests = _run(_docs_github())
 
     assert (statuses, requests) == ([], [])
-    github.api_request.assert_not_called()
 
 
 @pytest.mark.django_db

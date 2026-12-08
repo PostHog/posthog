@@ -5,7 +5,7 @@ from datetime import datetime
 import httpx
 import structlog
 
-from posthog.hogql.ast import Constant
+from posthog.hogql.ast import Constant, Tuple
 from posthog.hogql.errors import ExposedHogQLError, TransientQueryError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
@@ -18,7 +18,6 @@ from posthog.models.team import Team
 from ...merge_check.gather import read_docs_tree
 from ...merge_check.sources import UnexpectedGitHubResponse
 from ..adapters.query import (
-    MAX_PAGE_URL_CHARACTERS,
     MAX_PAGES_PER_RUN,
     MAX_ROW_CHARACTERS,
     MAX_ROWS_READ,
@@ -62,9 +61,6 @@ def run_query_intake(*, now: datetime, enqueue: Callable[[DocsRequest], None]) -
     if writer is None:
         logger.info("knowledge_writer_query_skipped", reason="writer_unavailable")
         return []
-    rows = query_rows(Team.objects.get(id=writer.team_id), since=now - READ_WINDOW, until=now)
-    if not rows:
-        return []
     github = docs_github(writer.team_id, writer.docs_repository.split("/", 1)[0], priority=Priority.NORMAL)
     if github is None:
         logger.warning("knowledge_writer_query_skipped", reason="docs_repository_unreadable")
@@ -74,6 +70,13 @@ def run_query_intake(*, now: datetime, enqueue: Callable[[DocsRequest], None]) -
         logger.warning("knowledge_writer_query_docs_tree_truncated", docs_repository=writer.docs_repository)
     docs_url_prefix = docs_source_for(writer.docs_repository).docs_url_prefix
     page_keys = docs_page_keys(tree_paths, docs_folders_of(writer, None))
+    if not page_keys:
+        return []
+    rows = query_rows(
+        Team.objects.get(id=writer.team_id), docs_url_prefix, page_keys, since=now - READ_WINDOW, until=now
+    )
+    if not rows:
+        return []
     outcomes: list[str] = []
     for group in page_week_groups(rows, docs_url_prefix, page_keys):
         if len([outcome for outcome in outcomes if outcome != "duplicate"]) >= MAX_PAGES_PER_RUN:
@@ -84,18 +87,22 @@ def run_query_intake(*, now: datetime, enqueue: Callable[[DocsRequest], None]) -
     return outcomes
 
 
-def query_rows(team: Team, *, since: datetime, until: datetime) -> list[QueryRow] | None:
+def query_rows(
+    team: Team, docs_url_prefix: str, page_keys: frozenset[str], *, since: datetime, until: datetime
+) -> list[QueryRow] | None:
     query = parse_select(
         "SELECT cutQueryStringAndFragment(toString(page_url)) AS page_url_without_query, "
         "left(toString(text), {max_characters}) AS text, toDateTime(at) AS at FROM "
         f"{QUERY_VIEW} "
-        "WHERE at >= {since} AND at <= {until} AND lengthUTF8(page_url_without_query) <= {max_page_url_characters} "
+        "WHERE at >= {since} AND at <= {until} AND startsWith(page_url_without_query, {docs_url_prefix}) "
+        "AND trim(replaceOne(page_url_without_query, {docs_url_prefix}, ''), '/') IN {page_keys} "
         "ORDER BY at DESC LIMIT {limit}",
         placeholders={
             "max_characters": Constant(value=MAX_ROW_CHARACTERS),
             "since": Constant(value=since),
             "until": Constant(value=until),
-            "max_page_url_characters": Constant(value=MAX_PAGE_URL_CHARACTERS),
+            "docs_url_prefix": Constant(value=docs_url_prefix),
+            "page_keys": Tuple(exprs=[Constant(value=page_key) for page_key in sorted(page_keys)]),
             "limit": Constant(value=MAX_ROWS_READ),
         },
     )
