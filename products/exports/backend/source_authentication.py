@@ -9,6 +9,7 @@ from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentic
 from posthog.models.oauth import OAuthAccessToken
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.user_permissions import UserPermissions
+from posthog.utils import override_carries_hogql
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 
@@ -48,6 +49,10 @@ def required_scopes_for_export_target(
     source = context.get("source")
     if source is not None:
         scopes.extend(required_scopes_for_query_payload(source) or ["query:read"])
+    if override_carries_hogql(context.get("filters_override")) or override_carries_hogql(
+        context.get("variables_override")
+    ):
+        scopes.append("query:read")
     return list(dict.fromkeys(scopes))
 
 
