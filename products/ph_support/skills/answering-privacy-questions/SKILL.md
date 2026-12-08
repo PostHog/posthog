@@ -21,6 +21,12 @@ Send only a specific question the docs don't answer, a deletion only PostHog sta
   Don't use PostHog's company handbook: it describes how PostHog works internally, and not everything in it applies to customers.
 - Find pages with `docs-search`, and skip any result under `posthog.com/handbook/`.
   Quote only from a page you fetched; if you can't fetch pages, summarize the `docs-search` result and link the page.
+  If `docs-search` is unavailable or returns no page that answers the question, search posthog.com on the web for the topic.
+  Of the pages that search finds, use only those under `posthog.com/docs/`, `posthog.com/tutorials/` and `posthog.com/learn/<product>/pocket-guide/`.
+  Skip community questions under `posthog.com/questions/` and the blog under `posthog.com/blog/`.
+  This limit applies only to search results: still use the pages this skill links.
+  Fetch a search result before you use it, and don't answer from its snippet.
+  If you can't search the web or fetch its results, answer from the pages this skill links and say you couldn't search the docs for the rest, rather than saying the docs don't cover it.
   Add `.md` to a posthog.com docs URL for clean text.
   If a URL ending in `.md` returns a 404, try it again without the `.md`.
 - Cite the page for every fact.
