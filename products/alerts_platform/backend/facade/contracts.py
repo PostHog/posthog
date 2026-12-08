@@ -1448,7 +1448,7 @@ class SourceConfigTeamCheck(Protocol):
 
 
 class SourceEditorAccess(Protocol):
-    """Raises `InvalidPlatformAlertEdit` when the person saving an alert may not watch what its `source_config` names."""
+    """Raises `InvalidPlatformAlertEdit` when the person creating or taking over an alert may not watch what it watches."""
 
     def __call__(self, *, team_id: int, user_id: int, edit: PlatformAlertConfigurationEdit) -> None: ...
 
@@ -1522,6 +1522,23 @@ class ViewableSourceObjects(Protocol):
     def __call__(
         self, *, team_id: int, object_ids: Collection[int | str], reader: PlatformAlertReader
     ) -> Collection[int | str]: ...
+
+
+@frozen
+class ReadableConfiguration:
+    """A configuration a read may return, with the grouping keys of its groups."""
+
+    id: UUID
+    source_config: Mapping[str, Any]
+    grouping_keys: tuple[str, ...]
+
+
+class SourceReaderAccess(Protocol):
+    """The ids of the `configurations` the reader may read, after the kind's read gate has passed."""
+
+    def __call__(
+        self, *, team_id: int, reader: PlatformAlertReader, configurations: Sequence[ReadableConfiguration]
+    ) -> Collection[UUID]: ...
 
 
 @frozen
@@ -1633,6 +1650,7 @@ class SourceConfigSpec:
     # run, so the hook must check object access and token scopes itself. None when the kind's read gate
     # is enough.
     object_access: SourceObjectAccess | None = None
+    reader_access: SourceReaderAccess | None = None
     # The platform API only reads the kind: it refuses creates (400) and every write (409), and a read
     # shows only the alerts the platform holds (a copy its source owns is a shadow).
     read_only: bool = False

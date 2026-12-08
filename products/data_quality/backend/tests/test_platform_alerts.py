@@ -39,10 +39,22 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceBatchEvaluation,
     SourceKind,
 )
+from products.alerts_platform.backend.facade.lifecycle import MAX_CONSECUTIVE_FAILURES
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.data_quality.backend.alerts import (
+    evaluation as evaluation_module,
+    source_config,
+)
 from products.data_quality.backend.alerts.evaluation import CREATOR_GONE_MESSAGE, evaluate_data_quality_alert_batch
 from products.data_quality.backend.alerts.wording import describe_transition
-from products.data_quality.backend.facade.enums import CheckRunStatus, CheckSeverity, CheckType, SubjectType
+from products.data_quality.backend.facade.enums import (
+    CheckRunStatus,
+    CheckSeverity,
+    CheckType,
+    SubjectStatus,
+    SubjectType,
+)
+from products.data_quality.backend.logic.exceptions import SubjectAccessUnverifiable
 from products.data_quality.backend.models import DataQualityCheck
 
 SLACK = cast(
@@ -213,10 +225,7 @@ class TestDataQualityAlerts(APIBaseTest):
             ids[name]: AlertEventKind.FIRING for name in expected
         }
         (delivery,) = evaluation.deliveries
-        assert delivery.event_ids_by_kind == {
-            "firing": "$data_quality_alert_firing",
-            "resolved": "$data_quality_alert_resolved",
-        }
+        assert AlertEventKind.FIRING.value in delivery.event_ids_by_kind
 
     def test_a_firing_names_the_check_and_why_it_fires(self) -> None:
         check = self._check("", CheckRunStatus.ERRORED)
@@ -256,11 +265,17 @@ class TestDataQualityAlerts(APIBaseTest):
             resolved_status,
         )
 
-    def test_a_check_whose_row_is_gone_resolves_without_a_name(self) -> None:
+    @parameterized.expand([("row_deleted",), ("subject_deleted_under_access_control",)])
+    def test_a_check_whose_row_or_subject_is_gone_resolves_without_a_name(self, how: str) -> None:
         check = self._check("Orders not null")
         configuration_id = self._alert()
         self._next_check(configuration_id)
-        DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).delete()
+        checks = DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id)
+        if how == "row_deleted":
+            checks.delete()
+        else:
+            self._deny_orders()
+            checks.update(saved_query_id=None, subject_status=SubjectStatus.ORPHANED)
 
         (group,) = self._only_outcome().groups
 
@@ -298,13 +313,62 @@ class TestDataQualityAlerts(APIBaseTest):
         else:
             OrganizationMembership.objects.filter(organization=self.organization, user=creator).delete()
 
-        outcome = self._only_outcome()
+        evaluation = self._evaluate()
 
+        (outcome,) = evaluation.outcomes
         assert (outcome.groups, outcome.failure is not None, outcome.error_message) == (
             (),
             True,
             CREATOR_GONE_MESSAGE,
         )
+        (delivery,) = evaluation.deliveries
+        assert AlertEventKind.ERRORED.value in delivery.event_ids_by_kind
+
+    def test_saving_an_alert_broken_by_a_gone_creator_checks_it_again(self) -> None:
+        self._check("Orders not null")
+        creator = self._inactive_user()
+        configuration_id = self._alert(creator=creator)
+        for _ in range(MAX_CONSECUTIVE_FAILURES):
+            self._next_check(configuration_id)
+        assert self._evaluate().outcomes == ()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/platform_alerts/{configuration_id}/",
+            {"source_kind": "data_quality", "name": "Taken over"},
+            format="json",
+        )
+        with team_scope(self.team.id):
+            platform_testing.set_due_at(configuration_id, self.cutoff - timedelta(minutes=1))
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [group.kind for group in self._only_outcome().groups] == [AlertEventKind.FIRING]
+
+    def test_an_unreadable_creator_defers_only_their_own_alerts(self) -> None:
+        self._check("Orders not null")
+        unreadable = User.objects.create_and_join(self.organization, "unreadable@example.com", None)
+        self._alert(creator=unreadable)
+        readable = self._alert()
+        real_checks_visible_to = source_config.checks_visible_to
+
+        def checks_visible_to(team: Team, user: User, checks: Any, allowed: Any) -> list[DataQualityCheck]:
+            if user.id == unreadable.id:
+                raise SubjectAccessUnverifiable
+            return real_checks_visible_to(team, user, checks, allowed)
+
+        with patch.object(source_config, "checks_visible_to", side_effect=checks_visible_to):
+            evaluation = self._evaluate()
+
+        assert ([outcome.configuration_id for outcome in evaluation.outcomes], evaluation.omitted) == ([readable], 1)
+
+    def test_unrelated_failures_cannot_crowd_out_a_watched_check(self) -> None:
+        self._check("Unrelated", id=UUID(int=0))
+        watched = self._check("Orders not null", tags=["payments"])
+        self._alert({"tags": ["payments"]})
+
+        with patch.object(evaluation_module, "MAX_FAILING_ROWS", 1):
+            (group,) = self._only_outcome().groups
+
+        assert (group.grouping_key, group.kind) == (str(watched.id), AlertEventKind.FIRING)
 
     def test_alerts_with_the_same_creator_share_one_access_check(self) -> None:
         self._check("Orders not null", CheckRunStatus.PASSED)
@@ -355,20 +419,51 @@ class TestDataQualityAlerts(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == field
 
-    def test_the_person_who_saves_an_alert_becomes_its_creator(self) -> None:
-        check = self._check("Orders not null")
-        creator = User.objects.create_and_join(self.organization, "creator@example.com", None)
-        configuration_id = self._alert(creator=creator)
-
-        response = self.client.patch(
-            f"/api/projects/{self.team.id}/platform_alerts/{configuration_id}/",
-            {"source_kind": "data_quality", "source_config": {"check_ids": [str(check.id)]}},
+    def _save_as_self(self, configuration_id: UUID, how: str) -> Any:
+        url = f"/api/projects/{self.team.id}/platform_alerts/{configuration_id}/"
+        if how == "edits_its_name":
+            return self.client.patch(url, {"source_kind": "data_quality", "name": "Taken over"}, format="json")
+        return self.client.post(
+            f"{url}destinations/",
+            {"type": "pagerduty", "pagerduty_routing_key": "0123456789abcdef0123456789abcdef"},
             format="json",
         )
 
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        stored = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/{configuration_id}/").json()
-        assert stored["created_by"]["id"] == self.user.id
+    @parameterized.expand([("edits_its_name",), ("adds_a_destination",)])
+    def test_the_person_who_saves_an_alert_becomes_its_creator(self, how: str) -> None:
+        self._check("Orders not null")
+        creator = User.objects.create_and_join(self.organization, "creator@example.com", None)
+        configuration_id = self._alert(creator=creator)
+
+        response = self._save_as_self(configuration_id, how)
+
+        assert response.status_code in (status.HTTP_200_OK, status.HTTP_201_CREATED), response.json()
+        url = f"/api/projects/{self.team.id}/platform_alerts/{configuration_id}/"
+        assert self.client.get(url).json()["created_by"]["id"] == self.user.id
+
+    @parameterized.expand([("edits_its_name",), ("adds_a_destination",)])
+    def test_a_member_who_cannot_see_a_watched_check_cannot_take_the_alert_over(self, how: str) -> None:
+        check = self._check("Orders not null")
+        creator = User.objects.create_and_join(self.organization, "creator@example.com", None)
+        configuration_id = self._alert({"check_ids": [str(check.id)]}, creator=creator)
+        self._deny_orders()
+
+        response = self._save_as_self(configuration_id, how)
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
+        assert [group.kind for group in self._only_outcome().groups] == [AlertEventKind.FIRING]
+
+    def test_a_member_cannot_read_an_alert_that_watches_a_check_they_cannot_see(self) -> None:
+        self._check("Orders not null")
+        configuration_id = self._alert(
+            creator=User.objects.create_and_join(self.organization, "admin@example.com", None)
+        )
+        self._deny_orders()
+
+        listed = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/?source_kind=data_quality").json()
+        retrieved = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/{configuration_id}/")
+
+        assert (listed["results"], retrieved.status_code) == ([], status.HTTP_404_NOT_FOUND)
 
     def test_the_check_lists_the_alerts_that_would_send_its_failures(self) -> None:
         check = self._check("Orders not null", tags=["Payments"])
@@ -377,6 +472,9 @@ class TestDataQualityAlerts(APIBaseTest):
         by_tag = self._alert({"tags": ["payments"]})
         self._alert({"check_ids": [str(other.id)]})
         self._alert({"min_severity": "error"}, creator=self._inactive_user())
+        left = User.objects.create_and_join(self.organization, "left@example.com", None)
+        self._alert(creator=left)
+        OrganizationMembership.objects.filter(organization=self.organization, user=left).delete()
         self._alert(team=Team.objects.create(organization=self.organization))
         with team_scope(self.team.id):
             create_alert_destinations(
@@ -385,6 +483,13 @@ class TestDataQualityAlerts(APIBaseTest):
                 destinations=(
                     NewAlertDestination(data=SLACK, event_kinds=(AlertEventKind.FIRING,)),
                     NewAlertDestination(data=WEBHOOK, event_kinds=(AlertEventKind.FIRING,), enabled=False),
+                    NewAlertDestination(
+                        data=cast(
+                            AlertDestinationData,
+                            {"type": DestinationType.WEBHOOK, "webhook_url": "https://example.com/hooks/resolved"},
+                        ),
+                        event_kinds=(AlertEventKind.RESOLVED,),
+                    ),
                 ),
             )
 

@@ -748,7 +748,6 @@ def update_configuration(
     rescheduled: bool = False,
     source_checked: bool = False,
     check_interval_minutes: int | None = None,
-    editor_id: int | None = None,
 ) -> PlatformAlertConfigurationView | None:
     """Applies an edit to a configuration the platform owns, or None when the caller cannot read it.
     With `snooze_changed`, `snooze_until` becomes the whole alert's mute, and None clears it.
@@ -772,7 +771,6 @@ def update_configuration(
         rescheduled=rescheduled,
         source_checked=source_checked,
         check_interval_minutes=check_interval_minutes,
-        editor_id=editor_id,
     )
 
 
@@ -862,6 +860,13 @@ def assign_native_creator(
     one whose source keeps no row, or a copy the platform owns. False when there is no such configuration."""
     return platform_writes.assign_native_creator(
         team_id=team_id, source_kinds=source_kinds, configuration_id=configuration_id, created_by_id=created_by_id
+    )
+
+
+def take_over(*, team_id: int, source_kinds: Sequence[str], configuration_id: UUID, user_id: int, at: datetime) -> bool:
+    """Hands a held configuration to `user_id` once `editor_access` admits them, and clears a broken status."""
+    return platform_writes.take_over(
+        team_id=team_id, source_kinds=source_kinds, configuration_id=configuration_id, user_id=user_id, at=at
     )
 
 

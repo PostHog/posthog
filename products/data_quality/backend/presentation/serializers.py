@@ -515,7 +515,6 @@ class DataQualitySuiteRunSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-@extend_schema_serializer(component_name="DataQualityFailingCheckCount")
 class DataQualityAlertDestinationSerializer(serializers.Serializer):
     type = serializers.CharField(help_text="Where the alert sends: slack, webhook, teams, discord, or pagerduty.")
     name = serializers.CharField(help_text="The Slack channel name, or empty for a destination that has none.")
@@ -527,6 +526,7 @@ class DataQualityFailureAlertSerializer(serializers.Serializer):
     destinations = DataQualityAlertDestinationSerializer(many=True, help_text="The alert's enabled destinations.")
 
 
+@extend_schema_serializer(component_name="DataQualityFailingCheckCount")
 class FailingCheckCountSerializer(serializers.Serializer):
     count = serializers.IntegerField(help_text="Enabled checks whose last run reported a failure.")
 

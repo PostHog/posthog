@@ -834,8 +834,6 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         # The schedule is written apart from the settings, so it is not part of the edit.
         check_interval_minutes = fields.pop("check_interval_minutes", None)
 
-        spec = editable_source_configs().get(SourceKind(current.source_kind))
-        takes_ownership = spec is not None and spec.native is not None and spec.native.edit_takes_ownership
         try:
             with transaction.atomic():
                 updated = platform_api.update_configuration(
@@ -845,15 +843,9 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
                     # A partial update names only the fields it changes. The rest keep what is stored.
                     change=lambda stored: replace(stored, **fields),
                     check_interval_minutes=check_interval_minutes,
-                    editor_id=cast(User, request.user).id,
                 )
-                if updated is not None and takes_ownership:
-                    platform_api.assign_native_creator(
-                        team_id=team_id,
-                        source_kinds=self._writable_source_kinds,
-                        configuration_id=configuration_id,
-                        created_by_id=cast(User, request.user).id,
-                    )
+                if updated is not None and self._take_over_if_saving_takes_ownership(team_id, current):
+                    updated = self._readable_configuration(team_id, configuration_id)
         except PlatformAlertNotEditable as error:
             raise Conflict(str(error)) from error
         except InvalidPlatformAlertEdit as error:
@@ -1167,6 +1159,18 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         events.sort(key=lambda event: event["occurred_at"], reverse=True)
         return Response(PlatformAlertEventSerializer(events[:limit], many=True).data)
 
+    def _take_over_if_saving_takes_ownership(self, team_id: int, configuration: PlatformAlertConfigurationView) -> bool:
+        spec = editable_source_configs().get(SourceKind(configuration.source_kind))
+        if spec is None or spec.native is None or not spec.native.edit_takes_ownership:
+            return False
+        return platform_api.take_over(
+            team_id=team_id,
+            source_kinds=self._writable_source_kinds,
+            configuration_id=configuration.id,
+            user_id=cast(User, self.request.user).id,
+            at=timezone.now(),
+        )
+
     def _destination_configuration(self, pk: str, *, write: bool) -> PlatformAlertConfigurationView:
         configuration_id = serializers.UUIDField().run_validation(pk)
         team_id = self._canonical_team_id()
@@ -1242,6 +1246,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
                     is None
                 ):
                     raise NotFound()
+                self._take_over_if_saving_takes_ownership(team_id, configuration)
                 # Each destination is another message every time the alert fires, so one alert has only a few.
                 existing = platform_api.list_alert_destinations(team_id=team_id, configuration_id=configuration.id)
                 if len(existing) >= MAX_DESTINATIONS_PER_ALERT:
@@ -1255,6 +1260,8 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
                 )
         except AlertDestinationValidationError as error:
             raise as_drf_validation_error(error)
+        except InvalidPlatformAlertEdit as error:
+            raise ValidationError({error.field_name: str(error)}) from error
 
         self._log_destination_activity(configuration, "created", {created.id: data["type"]})
         # Robust, so an analytics failure, such as a malformed Referer, cannot fail a create that committed.

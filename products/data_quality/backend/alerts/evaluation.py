@@ -4,14 +4,13 @@ import time
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Final
-from uuid import UUID
 
 from django.db.models import QuerySet
 
 import structlog
 
 from posthog.dataclasses import frozen
-from posthog.models import Team, User
+from posthog.models import Team
 
 from products.alerts_platform.backend.facade.api import due_checks, has_incident_destination, slot_of
 from products.alerts_platform.backend.facade.contracts import (
@@ -50,14 +49,18 @@ from products.alerts_platform.backend.facade.platform_metrics import (
     safe_record,
 )
 from products.alerts_platform.backend.facade.scheduling import is_utc_datetime_blocked, parse_blocked_windows_tuples
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action
 
 from ..facade.enums import CheckRunStatus, SubjectStatus
 from ..logic.checks import live_subject_checks
 from ..models import DataQualityCheck
-from .source_config import EVENT_IDS_BY_INCIDENT_ACTION, EVENT_IDS_BY_KIND, visible_checks_for_creator, watches
+from .source_config import (
+    CHECK_FIELDS,
+    EVENT_IDS_BY_INCIDENT_ACTION,
+    EVENT_IDS_BY_KIND,
+    creator_access,
+    is_uuid,
+    watches,
+)
 from .wording import CHECK_ID_LABEL, CHECK_LABEL, NOT_WATCHED_STATUS, SEVERITY_LABEL, STATUS_LABEL, alert_url
 
 logger = structlog.get_logger(__name__)
@@ -68,26 +71,6 @@ FIRING_STATUSES: Final = frozenset({CheckRunStatus.FAILED.value, CheckRunStatus.
 MAX_FAILING_ROWS: Final = 1000
 CREATOR_GONE_MESSAGE: Final = (
     "The alert's creator no longer has access to this project. Edit the alert to take it over."
-)
-_READ_FIELDS: Final = (
-    "id",
-    "team_id",
-    "name",
-    "check_type",
-    "subject_type",
-    "subject_name",
-    "column_name",
-    "table_id",
-    "saved_query_id",
-    "metric_id",
-    "posthog_table",
-    "config",
-    "severity",
-    "enabled",
-    "deleted",
-    "subject_status",
-    "tags",
-    "last_status",
 )
 
 Decision = tuple[PlatformAlertOutcome, AlertDeliveryRequest | None]
@@ -113,17 +96,19 @@ def evaluate_data_quality_alert_batch(team_id: int, slot: str, cutoff: datetime)
         return SourceBatchEvaluation(outcomes=(), deliveries=())
 
     reading = _read(team_id, checks)
-    visible_by_creator = _visible_by_creator(team, {check.created_by_id for check in checks}, reading)
+    access = creator_access(team, {check.created_by_id for check in checks}, list(reading.checks.values()))
     decided = []
     for check in checks:
+        if check.created_by_id in access.unverifiable:
+            continue
         muted = _in_quiet_hours(check, cutoff, team.timezone)
-        visible = visible_by_creator.get(check.created_by_id) if check.created_by_id is not None else None
+        visible = access.visible.get(check.created_by_id) if check.created_by_id is not None else None
         decided.append(
             _creator_gone(check, now=cutoff, muted=muted)
             if visible is None
             else _decide(check, reading, visible, now=cutoff, muted=muted)
         )
-    evaluation = _collect(decided, team_id=team_id, slot=slot)
+    evaluation = _collect(decided, team_id=team_id, slot=slot, unverified=len(checks) - len(decided))
     safe_record(record_batch_duration, SOURCE.value, int((time.monotonic() - started_at) * 1000))
     return evaluation
 
@@ -141,30 +126,30 @@ def _live(checks: QuerySet[DataQualityCheck]) -> QuerySet[DataQualityCheck]:
 
 
 def _read(team_id: int, checks: Sequence[PlatformAlertCheckInput]) -> _Reading:
-    team_checks = DataQualityCheck.objects.for_team(team_id).only(*_READ_FIELDS)
-    failing = list(_live(team_checks).filter(last_status__in=FIRING_STATUSES).order_by("id")[: MAX_FAILING_ROWS + 1])
-    truncated = len(failing) > MAX_FAILING_ROWS
-    read = {str(row.id): row for row in failing[:MAX_FAILING_ROWS]}
+    team_checks = DataQualityCheck.objects.for_team(team_id).only(*CHECK_FIELDS)
+    watched = _watched_failing_ids(team_checks, checks)
+    kept = watched[:MAX_FAILING_ROWS]
+    read = {str(row.id): row for row in team_checks.filter(id__in=kept)}
     open_ids = _uuids({key for check in checks for key in check.open_keys()} - set(read))
     read.update({str(row.id): row for row in team_checks.filter(id__in=open_ids)})
     live_open = _live(team_checks).filter(id__in=open_ids).values_list("id", flat=True)
-    live_ids = {str(row.id) for row in failing[:MAX_FAILING_ROWS]} | {str(check_id) for check_id in live_open}
-    return _Reading(checks=read, live_ids=frozenset(live_ids), truncated=truncated)
+    live_ids = set(kept) | {str(check_id) for check_id in live_open}
+    return _Reading(checks=read, live_ids=frozenset(live_ids), truncated=len(watched) > MAX_FAILING_ROWS)
 
 
-def _visible_by_creator(
-    team: Team, creator_ids: Collection[int | None], reading: _Reading
-) -> dict[int, frozenset[str]]:
-    """The check ids each creator may see. A creator who is gone, or has lost the project, is left out."""
-    creators = User.objects.filter(id__in=[creator for creator in creator_ids if creator is not None], is_active=True)
-    rows = list(reading.checks.values())
-    return {
-        creator.id: frozenset(str(row.id) for row in visible_checks_for_creator(team, creator, rows))
-        for creator in creators
-        if authorization.check(
-            resource=Resource.project(team.pk), action=Action.VIEW, subject=Subject(user_id=creator.id)
+def _watched_failing_ids(
+    team_checks: QuerySet[DataQualityCheck], checks: Sequence[PlatformAlertCheckInput]
+) -> list[str]:
+    named = {str(item) for check in checks for item in check.source_config.get("check_ids") or []}
+    failing = _live(team_checks).filter(last_status__in=FIRING_STATUSES).order_by("id")
+    watched = [
+        str(check_id)
+        for check_id, tags, severity in failing.values_list("id", "tags", "severity")
+        if any(
+            watches(check.source_config, check_id=str(check_id), tags=tags or [], severity=severity) for check in checks
         )
-    }
+    ]
+    return sorted(watched, key=lambda check_id: check_id not in named)
 
 
 def _decide(
@@ -185,11 +170,11 @@ def _decide(
     def absent(key: str) -> GroupObservation | None:
         row = reading.checks.get(key)
         if row is None:
-            return _resolved(key, {CHECK_ID_LABEL: key, STATUS_LABEL: NOT_WATCHED_STATUS})
+            return _resolved(key, _nameless(key))
+        if not watched(key):
+            return _resolved(key, _labels(row, NOT_WATCHED_STATUS) if key in visible else _nameless(key))
         if key not in visible:
             return None
-        if not watched(key):
-            return _resolved(key, _labels(row, NOT_WATCHED_STATUS))
         if row.last_status != CheckRunStatus.PASSED:
             return None
         return _resolved(key, _labels(row, row.last_status))
@@ -221,6 +206,10 @@ def _decide(
 
 def _resolved(key: str, labels: dict[str, str]) -> GroupObservation:
     return GroupObservation(grouping_key=key, current_breached=False, labels=labels)
+
+
+def _nameless(key: str) -> dict[str, str]:
+    return {CHECK_ID_LABEL: key, STATUS_LABEL: NOT_WATCHED_STATUS}
 
 
 def _labels(row: DataQualityCheck, status: str) -> dict[str, str]:
@@ -333,7 +322,7 @@ def _request(
     )
 
 
-def _collect(decided: Sequence[Decision], *, team_id: int, slot: str) -> SourceBatchEvaluation:
+def _collect(decided: Sequence[Decision], *, team_id: int, slot: str, unverified: int) -> SourceBatchEvaluation:
     """The batch, held to one payload. A check that does not fit keeps its due time for a later tick."""
     outcomes: list[PlatformAlertOutcome] = []
     deliveries: list[AlertDeliveryRequest] = []
@@ -351,16 +340,8 @@ def _collect(decided: Sequence[Decision], *, team_id: int, slot: str) -> SourceB
     if deferred:
         logger.warning("Deferred data quality alert checks over the batch payload budget", team_id=team_id, slot=slot)
         safe_record(increment_checks_deferred, SOURCE.value, deferred)
-    return SourceBatchEvaluation(outcomes=tuple(outcomes), deliveries=tuple(deliveries), omitted=deferred)
+    return SourceBatchEvaluation(outcomes=tuple(outcomes), deliveries=tuple(deliveries), omitted=deferred + unverified)
 
 
 def _uuids(keys: Collection[str]) -> list[str]:
-    return [key for key in keys if _is_uuid(key)]
-
-
-def _is_uuid(value: str) -> bool:
-    try:
-        UUID(value)
-    except ValueError:
-        return False
-    return True
+    return [key for key in keys if is_uuid(key)]

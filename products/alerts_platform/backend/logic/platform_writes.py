@@ -33,7 +33,6 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertNotEditable,
     PlatformAlertSnapshot,
     PlatformAlertUpsert,
-    SourceConfigSpec,
     SourceCreate,
     SourceKind,
     UnknownPlatformAlertGroup,
@@ -79,7 +78,6 @@ def _validated(
     *,
     team_id: int,
     alert_kind: PlatformAlertKind | str = PlatformAlertKind.THRESHOLD,
-    editor_id: int | None = None,
 ) -> PlatformAlertConfigurationEdit:
     spec = source_configs.spec(source_kind, alert_kind)
     if spec is None:
@@ -120,18 +118,9 @@ def _validated(
         source_config = parsed.model_dump(mode="json", exclude_unset=True)
     validated = replace(edit, source_config=source_config, schedule_restriction=schedule_restriction)
     spec.validate(validated)
-    if sets_source_config:
-        _check_source_config(spec, validated, team_id=team_id, editor_id=editor_id)
+    if sets_source_config and spec.check_in_team is not None:
+        spec.check_in_team(team_id=team_id, edit=validated)
     return validated
-
-
-def _check_source_config(
-    spec: SourceConfigSpec, edit: PlatformAlertConfigurationEdit, *, team_id: int, editor_id: int | None
-) -> None:
-    if spec.check_in_team is not None:
-        spec.check_in_team(team_id=team_id, edit=edit)
-    if spec.editor_access is not None and editor_id is not None:
-        spec.editor_access(team_id=team_id, user_id=editor_id, edit=edit)
 
 
 def hold_cap_lock(team_id: int, source_kind: SourceKind) -> None:
@@ -193,7 +182,6 @@ def update_configuration(
     rescheduled: bool = False,
     source_checked: bool = False,
     check_interval_minutes: int | None = None,
-    editor_id: int | None = None,
 ) -> PlatformAlertConfigurationView | None:
     """Applies `change` to the configuration's current settings under its row lock, and mirrors the
     result onto the source's own row. With `snooze_changed`, `snooze_until` becomes the whole alert's mute.
@@ -258,7 +246,6 @@ def update_configuration(
             admit=True,
             guard=guard,
             check_interval_minutes=cadence.check_interval_minutes if cadence is not None else check_interval_minutes,
-            editor_id=editor_id,
         )
         # After the edit, whose enable would reset the due time the cadence sets, and before the snooze,
         # whose deferred due time the cadence would otherwise overwrite.
@@ -313,7 +300,9 @@ def create_configuration(
     spec = source_configs.spec(source_kind, alert_kind)
     if spec is None or not spec.creatable:
         raise PlatformAlertNotEditable(f"{source_kind} {alert_kind} alerts cannot be created through this API.")
-    validated = _validated(source_kind, None, edit, team_id=team_id, alert_kind=alert_kind, editor_id=created_by_id)
+    validated = _validated(source_kind, None, edit, team_id=team_id, alert_kind=alert_kind)
+    if spec.editor_access is not None and created_by_id is not None:
+        spec.editor_access(team_id=team_id, user_id=created_by_id, edit=validated)
     if spec.native is not None and (spec.creates_natively(team_id) if natively is None else natively):
         check_interval_minutes = _native_check_interval(spec.native, validated.check_interval_minutes)
         recurrence_unit = (spec.native.check_intervals or {}).get(check_interval_minutes)
@@ -769,17 +758,40 @@ def assign_native_creator(
     """Makes `created_by_id` the creator of a configuration the platform holds, which its checks run as:
     one whose source keeps no row, or a copy the platform owns. False when there is no such configuration."""
     with transaction.atomic():
-        configuration = (
-            PlatformAlertConfiguration.objects.for_team(team_id, canonical=True)
-            .select_for_update()
-            .filter(PlatformAlertConfiguration.held(), id=configuration_id, source_kind__in=list(source_kinds))
-            .first()
-        )
+        configuration = _locked_held(team_id, source_kinds, configuration_id)
         if configuration is None:
             return False
         configuration.created_by_id = created_by_id
         configuration.save(update_fields=["created_by", "updated_at"])
     return True
+
+
+def take_over(*, team_id: int, source_kinds: Sequence[str], configuration_id: UUID, user_id: int, at: datetime) -> bool:
+    """Hands a held configuration to `user_id` once `editor_access` admits them, and clears a broken status."""
+    with transaction.atomic():
+        configuration = _locked_held(team_id, source_kinds, configuration_id)
+        if configuration is None:
+            return False
+        spec = source_configs.spec(SourceKind(configuration.source_kind), configuration.alert_kind)
+        if spec is not None and spec.editor_access is not None:
+            spec.editor_access(team_id=team_id, user_id=user_id, edit=edit_of(configuration))
+        configuration.created_by_id = user_id
+        configuration.save(update_fields=["created_by", "updated_at"])
+        platform_lifecycle.reset_broken(
+            team_id=team_id, public_id=configuration.legacy_configuration_id or configuration.id, at=at
+        )
+    return True
+
+
+def _locked_held(
+    team_id: int, source_kinds: Sequence[str], configuration_id: UUID
+) -> PlatformAlertConfiguration | None:
+    return (
+        PlatformAlertConfiguration.objects.for_team(team_id, canonical=True)
+        .select_for_update()
+        .filter(PlatformAlertConfiguration.held(), id=configuration_id, source_kind__in=list(source_kinds))
+        .first()
+    )
 
 
 def _pages_by_id(
@@ -878,7 +890,6 @@ def _apply(
     admit: bool = False,
     guard: NativeEditGuard | None = None,
     check_interval_minutes: int | None = None,
-    editor_id: int | None = None,
 ) -> tuple[PlatformAlertConfigurationEdit, control_plane.PendingClose | None]:
     """Validates and writes an edit onto a configuration locked by the caller, and ends the firings it
     makes meaningless. With `admit`, the source's admission decides first on an edit that turns the
@@ -899,7 +910,6 @@ def _apply(
         _with_kept_keys(change(current), current, kept),
         team_id=configuration.team_id,
         alert_kind=configuration.alert_kind,
-        editor_id=editor_id,
     )
     if guard is not None:
         guard(

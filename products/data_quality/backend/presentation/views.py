@@ -46,6 +46,7 @@ from posthog.rate_limit import (
     exhausted_throttle_wait,
 )
 
+from products.alerts_platform.backend.facade.contracts import PlatformAlertReader
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -487,6 +488,8 @@ class DataQualityCheckViewSet(_ProjectQualityViewSet, viewsets.ModelViewSet):
     def dangerously_get_required_scopes(self, request: Request, view: APIView) -> list[str]:
         if getattr(view, "action", None) == "metric_subjects":
             return ["data_catalog:read", "query:read"]
+        if getattr(view, "action", None) == "failure_alerts":
+            return ["query:read", "alert:read"]
         return super().dangerously_get_required_scopes(request, view)
 
     def _authorized_query_subject(self) -> api.SubjectIdentity | None:
@@ -693,16 +696,24 @@ class DataQualityCheckViewSet(_ProjectQualityViewSet, viewsets.ModelViewSet):
         )
 
     @extend_schema(
-        description="The enabled data quality alerts that would send this check's failures, with their "
-        "destinations. Alerts whose creator is deactivated are left out.",
+        description="The enabled data quality alerts you can read that would send this check's failures, with "
+        "the destinations that hear a failure. Alerts whose creator can no longer see the check are left out.",
         responses={200: DataQualityFailureAlertSerializer(many=True)},
     )
     @action(methods=["GET"], detail=True, pagination_class=None)
     def failure_alerts(self, request: Request, **kwargs) -> Response:
         check = self.get_object()
-        alerts = api.covering_alerts(
-            self.team_id, check_id=str(check.id), tags=check.tags or [], severity=check.severity
+        if not authorization.check(
+            resource=Resource(type=ResourceType.ALERT, project_id=self.team.pk),
+            action=Action.VIEW,
+            subject=request_subject(request),
+        ):
+            raise PermissionDenied("You need alert access to see which alerts send this check's failures.")
+        scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
+        reader = PlatformAlertReader(
+            user_id=cast(User, request.user).id, key_scopes=None if scopes is None else frozenset(scopes)
         )
+        alerts = api.covering_alerts(self.team_id, check_id=str(check.id), reader=reader)
         return Response(DataQualityFailureAlertSerializer(alerts, many=True).data)
 
     @extend_schema(

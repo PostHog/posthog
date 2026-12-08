@@ -56,6 +56,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformControlChangePage,
     PlatformControlHistory,
     PlatformLastCheck,
+    ReadableConfiguration,
     RuleMetadata,
     SourceKind,
 )
@@ -162,6 +163,7 @@ def _readable(
     if reader is not None:
         rows = rows.filter(_held_if_read_only(source_kinds))
         rows = rows.filter(_viewable_objects(rows, team_id, source_kinds, reader))
+        rows = rows.filter(_readable_by_source(rows, team_id, source_kinds, reader))
     return rows.prefetch_related(Prefetch("alerts", queryset=instances)).order_by("-created_at", "-id")
 
 
@@ -189,6 +191,39 @@ def _viewable_objects(
         watched_in = Q(KeyTransformIn(KeyTransform(key, "source_config"), list(allowed))) if allowed else Q(pk__in=[])
         viewable &= ~Q(source_kind=source_kind) | watched_in
     return viewable
+
+
+def _readable_by_source(
+    rows: QuerySet[PlatformAlertConfiguration],
+    team_id: int,
+    source_kinds: Sequence[str],
+    reader: PlatformAlertReader,
+) -> Q:
+    readable = Q()
+    for source_kind in source_kinds:
+        registered = source_configs.spec(SourceKind(source_kind))
+        access = registered.reader_access if registered is not None else None
+        if access is None:
+            continue
+        of_kind = rows.filter(source_kind=source_kind)
+        grouping_keys: dict[UUID, list[str]] = {}
+        for configuration_id, grouping_key in (
+            PlatformAlert.objects.for_team(team_id, canonical=True)
+            .filter(configuration__in=of_kind)
+            .values_list("configuration_id", "grouping_key")
+        ):
+            grouping_keys.setdefault(configuration_id, []).append(grouping_key)
+        candidates = [
+            ReadableConfiguration(
+                id=configuration_id,
+                source_config=source_config,
+                grouping_keys=tuple(grouping_keys.get(configuration_id, ())),
+            )
+            for configuration_id, source_config in of_kind.values_list("id", "source_config")
+        ]
+        allowed = access(team_id=team_id, reader=reader, configurations=candidates) if candidates else ()
+        readable &= ~Q(source_kind=source_kind) | Q(id__in=list(allowed))
+    return readable
 
 
 def configuration_facets(

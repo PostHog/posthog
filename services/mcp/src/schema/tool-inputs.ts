@@ -183,7 +183,7 @@ export const DataQualityAlertCreateInputSchema = z.object({
                 .default([])
                 .describe('IDs of the checks to watch, from data-quality-check-results or the check list.'),
             tags: z
-                .array(z.string().min(1))
+                .array(z.string().trim().min(1).max(255))
                 .max(50)
                 .default([])
                 .describe('Watch every check that carries one of these tags. Matching ignores case.'),
