@@ -734,6 +734,51 @@ def test_normalize_table_column_names(source_columns: list[str], expected_column
         assert normalized_table.column(normalized_name).to_pylist() == [f"value of {source_name!r}"]
 
 
+@pytest.mark.parametrize(
+    "source_columns,preferred_storage_names,reserved_storage_names,expected_columns",
+    [
+        # Projected incremental batch omits deselected lowercase `email`; `"Email"` must stay in `_email`.
+        (
+            ["id", "Email"],
+            {"id": "id", "email": "email", "Email": "_email"},
+            {"id", "email", "_email"},
+            {"id": "id", "_email": "Email"},
+        ),
+        # Even without a preferred mapping (legacy snapshot), reserving `email` keeps `"Email"` out of `email`.
+        (
+            ["id", "Email"],
+            {"email": "email"},
+            {"email"},
+            {"id": "id", "_email": "Email"},
+        ),
+        # A newly introduced source column named `_email` must not overwrite `_email` reserved for `"Email"`.
+        (
+            ["id", "_email"],
+            {"id": "id", "Email": "_email"},
+            {"id", "_email"},
+            {"id": "id", "__email": "_email"},
+        ),
+    ],
+)
+def test_normalize_table_column_names_respects_preferred_and_reserved_storage_names(
+    source_columns: list[str],
+    preferred_storage_names: dict[str, str],
+    reserved_storage_names: set[str],
+    expected_columns: dict[str, str],
+) -> None:
+    table = pa.table([pa.array([f"value of {name!r}"]) for name in source_columns], names=source_columns)
+
+    normalized_table = normalize_table_column_names(
+        table,
+        preferred_storage_names=preferred_storage_names,
+        reserved_storage_names=reserved_storage_names,
+    )
+
+    assert sorted(normalized_table.column_names) == sorted(expected_columns)
+    for normalized_name, source_name in expected_columns.items():
+        assert normalized_table.column(normalized_name).to_pylist() == [f"value of {source_name!r}"]
+
+
 def test_table_from_py_list_with_rescaling_decimal_data_loss_error():
     # Very restrictive type, and the large_decimal value is too large for the schema
     schema = pa.schema({"column": pa.decimal128(5, 1)})

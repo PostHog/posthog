@@ -624,6 +624,12 @@ async def validate_schema_and_update_table(
                         if isinstance(raw_source_map, dict)
                         else None
                     )
+                    raw_ambiguous = (schema_model.sync_type_config or {}).get("ambiguous_storage_columns")
+                    ambiguous_storage_columns = (
+                        [col for col in raw_ambiguous if isinstance(col, str)]
+                        if isinstance(raw_ambiguous, list)
+                        else None
+                    )
                     columns = filter_dwh_columns_by_enabled_columns(
                         columns,
                         schema_model.enabled_columns,
@@ -631,6 +637,7 @@ async def validate_schema_and_update_table(
                         schema_model.incremental_field,
                         known_source_columns=known_source_columns,
                         column_source_names=column_source_names,
+                        ambiguous_storage_columns=ambiguous_storage_columns,
                     )
                     table_for_update.set_columns(columns)
                     table_for_update.save(update_fields=["columns", "column_order"])
@@ -866,6 +873,12 @@ async def register_cdc_companion_table(
                             if isinstance(raw_source_map, dict)
                             else None
                         )
+                        raw_ambiguous = (schema_model.sync_type_config or {}).get("ambiguous_storage_columns")
+                        ambiguous_storage_columns = (
+                            [col for col in raw_ambiguous if isinstance(col, str)]
+                            if isinstance(raw_ambiguous, list)
+                            else None
+                        )
                         columns = registered_history_columns(
                             columns,
                             schema_model.enabled_columns,
@@ -874,6 +887,7 @@ async def register_cdc_companion_table(
                             ph_naming=table_for_update.has_ph_history_naming,
                             known_source_columns=known_source_columns,
                             column_source_names=column_source_names,
+                            ambiguous_storage_columns=ambiguous_storage_columns,
                         )
                     table_for_update.set_columns(columns)
                     table_for_update.save(update_fields=["columns", "column_order"])

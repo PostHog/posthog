@@ -2735,6 +2735,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 if isinstance(raw_source_map, dict)
                 else None
             )
+            raw_ambiguous = (instance.sync_type_config or {}).get("ambiguous_storage_columns")
+            ambiguous_storage_columns = (
+                [col for col in raw_ambiguous if isinstance(col, str)] if isinstance(raw_ambiguous, list) else None
+            )
             for table in tables_by_id.values():
                 current_columns = table.columns or {}
                 # A history table also carries its validity and partition columns, which no source column selects.
@@ -2747,6 +2751,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                         ph_naming=table.has_ph_history_naming,
                         known_source_columns=known_source_columns,
                         column_source_names=column_source_names,
+                        ambiguous_storage_columns=ambiguous_storage_columns,
                     )
                 else:
                     projected_columns = _filter_dwh_columns_by_enabled_columns(
@@ -2756,6 +2761,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                         instance.incremental_field,
                         known_source_columns=known_source_columns,
                         column_source_names=column_source_names,
+                        ambiguous_storage_columns=ambiguous_storage_columns,
                     )
                 if projected_columns != current_columns:
                     table.columns = projected_columns
@@ -2850,8 +2856,26 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
             history_table = registered_history_table(updated_instance) or history_table_to_drop
             retained_ids = {table.id for table in retained_unlinked_tables(updated_instance)}
+            raw_source_map = (updated_instance.sync_type_config or {}).get("column_source_names")
+            mask_column_source_names = (
+                {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                if isinstance(raw_source_map, dict)
+                else None
+            )
+            raw_meta_cols = (updated_instance.schema_metadata or {}).get("columns")
+            mask_known_source_columns = (
+                [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
+                if isinstance(raw_meta_cols, list)
+                else None
+            )
             for table_id in {updated_instance.table_id, history_table.id if history_table else None, *retained_ids}:
-                clear_masked_column_bounds(updated_instance.team_id, table_id, updated_instance.masked_columns)
+                clear_masked_column_bounds(
+                    updated_instance.team_id,
+                    table_id,
+                    updated_instance.masked_columns,
+                    column_source_names=mask_column_source_names,
+                    known_source_columns=mask_known_source_columns,
+                )
                 if table_id is not None:
                     tables_to_invalidate_materializations.add(table_id)
         for table_id in tables_to_invalidate_materializations:

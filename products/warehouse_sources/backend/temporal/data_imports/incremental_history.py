@@ -251,6 +251,7 @@ def registered_history_columns(
     ph_naming: bool = True,
     known_source_columns: Sequence[str] | None = None,
     column_source_names: Mapping[str, str] | None = None,
+    ambiguous_storage_columns: Collection[str] | None = None,
 ) -> dict[str, _TColumn]:
     """The synced columns plus the history columns. The table keeps an unselected column's past values, so only its
     registration can hide it."""
@@ -261,6 +262,7 @@ def registered_history_columns(
         incremental_field,
         known_source_columns=known_source_columns,
         column_source_names=column_source_names,
+        ambiguous_storage_columns=ambiguous_storage_columns,
     )
     naming = HISTORY_NAMING if ph_naming else LEGACY_HISTORY_NAMING
     kept = naming.stamped_columns | CAPTURE_COLUMNS

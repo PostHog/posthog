@@ -551,17 +551,29 @@ def _append_debug_column_to_pyarrows_table(table: pa.Table, load_id: int) -> pa.
 UNNAMED_COLUMN_NAME = "unnamed_column"
 
 
-def normalize_table_column_names(table: pa.Table) -> pa.Table:
-    used_names = set()
+def normalize_table_column_names(
+    table: pa.Table,
+    *,
+    preferred_storage_names: Mapping[str, str] | None = None,
+    reserved_storage_names: Collection[str] | None = None,
+) -> pa.Table:
+    used_names: set[str] = set()
+    reserved = set(reserved_storage_names or ())
 
     for column_name in table.column_names:
         # A JSON key or Parquet field can be empty, which the naming convention rejects. A fixed
         # name, rather than one from the column's position, stays the same when key order changes
         # between batches.
-        temp_name = normalize_column_name(column_name) if column_name.strip() else UNNAMED_COLUMN_NAME
+        preferred = preferred_storage_names.get(column_name) if preferred_storage_names else None
+        temp_name = (
+            preferred
+            if isinstance(preferred, str) and preferred
+            else (normalize_column_name(column_name) if column_name.strip() else UNNAMED_COLUMN_NAME)
+        )
+        reserved_for_others = reserved - ({preferred} if isinstance(preferred, str) and preferred else set())
 
-        if temp_name != column_name:
-            while temp_name in used_names or temp_name in table.column_names:
+        if temp_name != column_name or temp_name in used_names or temp_name in reserved_for_others:
+            while temp_name in used_names or temp_name in table.column_names or temp_name in reserved_for_others:
                 temp_name = "_" + temp_name
 
             table = table.set_column(
@@ -570,6 +582,8 @@ def normalize_table_column_names(table: pa.Table) -> pa.Table:
                 table.column(column_name),
             )
             used_names.add(temp_name)
+        else:
+            used_names.add(column_name)
 
     return table
 

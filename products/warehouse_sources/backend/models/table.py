@@ -74,7 +74,6 @@ from products.warehouse_sources.backend.models.util import (
     reconstruct_ordered_columns,
     remove_named_tuples,
 )
-from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.consts import PARTITION_KEY
 from products.warehouse_sources.backend.types import (
     DataWarehouseTableCreatedVia,
@@ -476,8 +475,34 @@ def hogql_fields_and_structure_for_columns(
 
 @frozen
 class _TableMaskState:
-    masked: set[str]
-    pending_masked: set[str]
+    masked_exact: set[str]
+    masked_unmapped: set[str]
+    pending_masked_exact: set[str]
+    pending_masked_unmapped: set[str]
+
+    @property
+    def masked(self) -> set[str]:
+        return self.masked_exact | self.masked_unmapped
+
+    @property
+    def pending_masked(self) -> set[str]:
+        return self.pending_masked_exact | self.pending_masked_unmapped
+
+    def is_pending_masked(self, column_name: str) -> bool:
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+            is_storage_column_masked,
+        )
+
+        return is_storage_column_masked(column_name, self.pending_masked_exact, self.pending_masked_unmapped)
+
+    def is_masked_or_pending(self, column_name: str) -> bool:
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+            is_storage_column_masked,
+        )
+
+        return is_storage_column_masked(
+            column_name, self.pending_masked_exact, self.pending_masked_unmapped
+        ) or is_storage_column_masked(column_name, self.masked_exact, self.masked_unmapped)
 
 
 @frozen
@@ -1409,6 +1434,10 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 if isinstance(raw_source_map, dict)
                 else None
             )
+            raw_ambiguous = row.sync_type_config.get("ambiguous_storage_columns")
+            ambiguous_storage_columns = (
+                [col for col in raw_ambiguous if isinstance(col, str)] if isinstance(raw_ambiguous, list) else None
+            )
             filtered = filter_dwh_columns_by_enabled_columns(
                 columns,
                 [col for col in row.enabled_columns if isinstance(col, str)],
@@ -1417,6 +1446,7 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 fall_back_to_all_columns=False,
                 known_source_columns=known_source_columns,
                 column_source_names=column_source_names,
+                ambiguous_storage_columns=ambiguous_storage_columns,
             )
             row_allowed = set(filtered.keys())
             allowed_names = row_allowed if allowed_names is None else (allowed_names & row_allowed)
@@ -1427,36 +1457,73 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
         return {name: definition for name, definition in columns.items() if name in allowed_names}
 
     def _table_mask_state(self, rows: list[_OwningSchemaProjectionRow] | None = None) -> _TableMaskState:
-        """Folded raw column names masked (and newly masked while a rebuild is pending) on active schema(s)."""
+        """Resolved storage names masked (and newly masked while a rebuild is pending) on active schema(s)."""
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+            expand_masked_storage_names,
+        )
+
         if rows is None:
             rows = self._owning_schema_projection_rows()
 
-        masked: set[str] = set()
-        pending_masked: set[str] = set()
+        masked_exact: set[str] = set()
+        masked_unmapped: set[str] = set()
+        pending_masked_exact: set[str] = set()
+        pending_masked_unmapped: set[str] = set()
         table_id_str = str(self.id)
         for row in rows:
-            row_masked = (
-                {fold_column_name(column) for column in row.masked_columns if isinstance(column, str)}
-                if not row.is_deleted and row.masked_columns is not None
-                else set()
+            raw_source_map = row.sync_type_config.get("column_source_names")
+            column_source_names = (
+                {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                if isinstance(raw_source_map, dict)
+                else None
             )
-            masked.update(row_masked)
+            raw_metadata = row.sync_type_config.get("schema_metadata")
+            raw_meta_cols = raw_metadata.get("columns") if isinstance(raw_metadata, dict) else None
+            known_source_columns = (
+                [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
+                if isinstance(raw_meta_cols, list)
+                else None
+            )
+            row_masked_raw = (
+                [column for column in row.masked_columns if isinstance(column, str)]
+                if not row.is_deleted and row.masked_columns is not None
+                else []
+            )
+            row_masked_exact, row_masked_unmapped = expand_masked_storage_names(
+                row_masked_raw, column_source_names, known_source_columns
+            )
+            masked_exact.update(row_masked_exact)
+            masked_unmapped.update(row_masked_unmapped)
             if not row.is_deleted and row.sync_type_config.get("mask_rebuild_pending") is True:
                 pending_list = row.sync_type_config.get("pending_masked_columns")
                 if isinstance(pending_list, list):
-                    pending_masked.update(
-                        fold_column_name(column) for column in pending_list if isinstance(column, str)
+                    p_exact, p_unmapped = expand_masked_storage_names(
+                        [column for column in pending_list if isinstance(column, str)],
+                        column_source_names,
+                        known_source_columns,
                     )
+                    pending_masked_exact.update(p_exact)
+                    pending_masked_unmapped.update(p_unmapped)
                 else:
-                    pending_masked.update(row_masked)
+                    pending_masked_exact.update(row_masked_exact)
+                    pending_masked_unmapped.update(row_masked_unmapped)
             raw_by_table = row.sync_type_config.get("history_pending_masks_by_table_id")
             if isinstance(raw_by_table, dict):
                 table_pending = raw_by_table.get(table_id_str)
                 if isinstance(table_pending, list):
-                    pending_masked.update(
-                        fold_column_name(column) for column in table_pending if isinstance(column, str)
+                    hp_exact, hp_unmapped = expand_masked_storage_names(
+                        [column for column in table_pending if isinstance(column, str)],
+                        column_source_names,
+                        known_source_columns,
                     )
-        return _TableMaskState(masked=masked, pending_masked=pending_masked)
+                    pending_masked_exact.update(hp_exact)
+                    pending_masked_unmapped.update(hp_unmapped)
+        return _TableMaskState(
+            masked_exact=masked_exact,
+            masked_unmapped=masked_unmapped,
+            pending_masked_exact=pending_masked_exact,
+            pending_masked_unmapped=pending_masked_unmapped,
+        )
 
     def _masked_column_names(self) -> set[str]:
         """Folded raw column names masked on this table's active schema(s)."""
@@ -1531,12 +1598,15 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             columns = self._filter_columns_for_active_selection(columns, projection_rows)
             mask_state = self._table_mask_state(projection_rows)
         else:
-            mask_state = _TableMaskState(masked=set(), pending_masked=set())
+            mask_state = _TableMaskState(
+                masked_exact=set(),
+                masked_unmapped=set(),
+                pending_masked_exact=set(),
+                pending_masked_unmapped=set(),
+            )
         if mask_state.pending_masked:
             columns = {
-                name: definition
-                for name, definition in columns.items()
-                if fold_column_name(name) not in mask_state.pending_masked
+                name: definition for name, definition in columns.items() if not mask_state.is_pending_masked(name)
             }
 
         fields, structure = hogql_fields_and_structure_for_columns(

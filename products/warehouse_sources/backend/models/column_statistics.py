@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 
 from django.db import models
 
@@ -87,14 +87,32 @@ def folded_stat_column_names(names: Iterable[str]) -> set[str]:
     return result
 
 
-def clear_masked_column_bounds(team_id: int, table_id: uuid.UUID | None, masked_columns: list[str] | None) -> None:
+def clear_masked_column_bounds(
+    team_id: int,
+    table_id: uuid.UUID | None,
+    masked_columns: list[str] | None,
+    *,
+    column_source_names: Mapping[str, str] | None = None,
+    known_source_columns: Iterable[str] | None = None,
+) -> None:
     """Drop the stored min and max of masked columns. They hold plaintext from before the mask."""
-    masked = folded_stat_column_names(masked_columns or ())
-    if not masked or table_id is None:
+    if not masked_columns or table_id is None:
+        return
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+        expand_masked_storage_names,
+        is_storage_column_masked,
+    )
+
+    mapped_exact, unmapped_folded = expand_masked_storage_names(
+        masked_columns, column_source_names, known_source_columns
+    )
+    if not (mapped_exact or unmapped_folded):
         return
     statistics = WarehouseColumnStatistics.objects.for_team(team_id).filter(table_id=table_id, has_min_max=True)
     stale = [
-        stat_id for stat_id, name in statistics.values_list("id", "column_name") if fold_column_name(name) in masked
+        stat_id
+        for stat_id, name in statistics.values_list("id", "column_name")
+        if is_storage_column_masked(name, mapped_exact, unmapped_folded)
     ]
     if stale:
         statistics.filter(id__in=stale).update(min_value=None, max_value=None, has_min_max=False)
@@ -145,10 +163,21 @@ def masked_stat_columns_by_table(team_id: int, table_ids: Collection[uuid.UUID])
             schemas_by_table_id[table_id] = owners
 
     result: dict[uuid.UUID, set[str]] = {}
+    unmapped_states = {}
     for table in tables:
         table.__dict__["_active_external_data_schemas"] = schemas_by_table_id.get(table.id, [])
         mask_state = table._table_mask_state()
         masked = mask_state.masked | mask_state.pending_masked
         if masked:
             result[table.id] = folded_stat_column_names(masked)
+        if mask_state.masked_unmapped or mask_state.pending_masked_unmapped:
+            unmapped_states[table.id] = mask_state
+    if unmapped_states:
+        for stat_table_id, stat_col_name in (
+            WarehouseColumnStatistics.objects.for_team(team_id)
+            .filter(table_id__in=unmapped_states)
+            .values_list("table_id", "column_name")
+        ):
+            if unmapped_states[stat_table_id].is_masked_or_pending(stat_col_name):
+                result.setdefault(stat_table_id, set()).add(fold_column_name(stat_col_name))
     return result

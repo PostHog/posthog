@@ -331,6 +331,36 @@ class PipelineV3(Generic[ResumableData]):
         )
         self._observed_columns: dict[str, dict[str, Any]] = {}
         self._column_source_names: dict[str, str] = {}
+        self._preferred_storage_names: dict[str, str] = {}
+        self._reserved_storage_names: set[str] = set()
+        preserves_prior_rows = (
+            self._is_incremental or models.schema.is_append or source_response.replace_scope is not None
+        ) and not self._reset_pipeline
+        if preserves_prior_rows:
+            config = models.schema.sync_type_config if isinstance(models.schema.sync_type_config, dict) else {}
+            raw_ambiguous = config.get("ambiguous_storage_columns")
+            ambiguous = (
+                {name for name in raw_ambiguous if isinstance(name, str)} if isinstance(raw_ambiguous, list) else set()
+            )
+            raw_source_map = config.get("column_source_names")
+            if isinstance(raw_source_map, dict):
+                for storage_name, source_name in raw_source_map.items():
+                    if isinstance(storage_name, str) and isinstance(source_name, str):
+                        self._reserved_storage_names.add(storage_name)
+                        if storage_name not in ambiguous:
+                            self._preferred_storage_names.setdefault(source_name, storage_name)
+            self._reserved_storage_names.update(ambiguous)
+            raw_meta_cols = (models.schema.schema_metadata or {}).get("columns")
+            if isinstance(raw_meta_cols, list):
+                for col in raw_meta_cols:
+                    col_name = col.get("name") if isinstance(col, dict) else None
+                    if isinstance(col_name, str) and col_name.strip():
+                        try:
+                            if normalize_column_name(col_name) == col_name:
+                                self._reserved_storage_names.add(col_name)
+                                self._preferred_storage_names.setdefault(col_name, col_name)
+                        except ValueError:
+                            continue
 
         self._source_resume_manager = resumable_source_manager
         self._resumable_source_manager = resolve_resume_manager(resumable_source_manager, self._resource)
@@ -1273,7 +1303,11 @@ class PipelineV3(Generic[ResumableData]):
         pa_table = _append_debug_column_to_pyarrows_table(drop_internal_columns(pa_table), self._load_id)
         source_column_names = pa_table.column_names
         if not self._resource.preserve_column_names:
-            pa_table = normalize_table_column_names(pa_table)
+            pa_table = normalize_table_column_names(
+                pa_table,
+                preferred_storage_names=self._preferred_storage_names or None,
+                reserved_storage_names=self._reserved_storage_names or None,
+            )
         for source_name, storage_name in zip(source_column_names, pa_table.column_names):
             if storage_name not in INTERNAL_COLUMN_NAMES:
                 self._column_source_names[storage_name] = source_name
@@ -1386,19 +1420,45 @@ class PipelineV3(Generic[ResumableData]):
 
         if self._column_source_names:
             batch_mapping = dict(self._column_source_names)
-            is_full_replace = self._reset_pipeline or not self._is_incremental
+            is_full_replace = self._reset_pipeline or (
+                not self._is_incremental and not self._schema.is_append and self._resource.replace_scope is None
+            )
 
             def _update_column_source_names(config: dict[str, Any]) -> None:
                 has_renamed = any(source_name != storage_name for storage_name, source_name in batch_mapping.items())
-                if not has_renamed and "column_source_names" not in config:
+                if (
+                    not has_renamed
+                    and "column_source_names" not in config
+                    and "ambiguous_storage_columns" not in config
+                ):
                     return
                 if is_full_replace:
                     config["column_source_names"] = batch_mapping
+                    config.pop("ambiguous_storage_columns", None)
                 else:
                     existing = config.get("column_source_names")
                     merged = dict(existing) if isinstance(existing, dict) else {}
-                    merged.update(batch_mapping)
+                    raw_ambiguous = config.get("ambiguous_storage_columns")
+                    ambiguous = (
+                        [name for name in raw_ambiguous if isinstance(name, str)]
+                        if isinstance(raw_ambiguous, list)
+                        else []
+                    )
+                    ambiguous_set = set(ambiguous)
+                    for storage_name, source_name in batch_mapping.items():
+                        previous_source = merged.get(storage_name)
+                        if storage_name in ambiguous_set or (
+                            previous_source is not None and previous_source != source_name
+                        ):
+                            merged.pop(storage_name, None)
+                            if storage_name not in ambiguous_set:
+                                ambiguous.append(storage_name)
+                                ambiguous_set.add(storage_name)
+                        else:
+                            merged[storage_name] = source_name
                     config["column_source_names"] = merged
+                    if ambiguous:
+                        config["ambiguous_storage_columns"] = ambiguous
 
             try:
                 await database_sync_to_async_pool(update_sync_type_config_keys)(

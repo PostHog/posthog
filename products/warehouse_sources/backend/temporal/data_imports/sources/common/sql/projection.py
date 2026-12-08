@@ -12,7 +12,7 @@ Semantics:
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Generic, TypeVar
 
 import structlog
@@ -114,6 +114,7 @@ def filter_dwh_columns_by_enabled_columns(
     fall_back_to_all_columns: bool = True,
     known_source_columns: Sequence[str] | None = None,
     column_source_names: Mapping[str, str] | None = None,
+    ambiguous_storage_columns: Collection[str] | None = None,
 ) -> dict[str, _TColumnValue]:
     """Filter `DataWarehouseTable.columns`-shaped dict to the projection.
 
@@ -190,8 +191,11 @@ def filter_dwh_columns_by_enabled_columns(
                 ):
                     ambiguous_base_keys.add(base)
 
+        ambiguous_storage = {name for name in (ambiguous_storage_columns or ()) if isinstance(name, str)}
         filtered = {}
         for storage_name, column in columns.items():
+            if storage_name in ambiguous_storage:
+                continue
             if column_source_names is not None and storage_name in column_source_names:
                 origin = column_source_names[storage_name]
                 origin_folded = _normalize_for_match(origin)
@@ -219,6 +223,78 @@ def filter_dwh_columns_by_enabled_columns(
         )
         return columns
     return filtered
+
+
+def expand_masked_storage_names(
+    raw_names: Iterable[str],
+    column_source_names: Mapping[str, str] | None = None,
+    known_source_columns: Iterable[str] | None = None,
+) -> tuple[set[str], set[str]]:
+    """Resolve raw masked source column names to physical storage column names.
+
+    Returns ``(mapped_exact, unmapped_folded)``:
+    - ``mapped_exact`` contains exact storage names (and lowercase variants) resolved through
+      ``column_source_names``, including ``_``-prefixed collision aliases such as ``_email`` for ``"Email"``.
+    - ``unmapped_folded`` contains folded raw names that had no unambiguous entry in
+      ``column_source_names``, allowing callers to fail closed on legacy ``_``-prefixed aliases.
+    """
+    raw_set = {name for name in raw_names if isinstance(name, str)}
+    if not raw_set:
+        return set(), set()
+    folded_raw = {_normalize_for_match(name) for name in raw_set}
+    if not column_source_names:
+        return set(), folded_raw
+
+    known_groups: dict[str, set[str]] = {}
+    for source_name in known_source_columns or ():
+        if isinstance(source_name, str):
+            known_groups.setdefault(_normalize_for_match(source_name), set()).add(source_name)
+    for source_name in column_source_names.values():
+        if isinstance(source_name, str):
+            known_groups.setdefault(_normalize_for_match(source_name), set()).add(source_name)
+    colliding_folded = {folded for folded, group in known_groups.items() if len(group) > 1}
+
+    mapped_exact: set[str] = set()
+    matched_raw: set[str] = set()
+    matched_folded: set[str] = set()
+    for storage_name, source_name in column_source_names.items():
+        folded_source = _normalize_for_match(source_name)
+        if source_name in raw_set or (folded_source not in colliding_folded and folded_source in folded_raw):
+            mapped_exact.add(storage_name)
+            mapped_exact.add(storage_name.lower())
+            matched_raw.add(source_name)
+            matched_folded.add(folded_source)
+
+    unmapped_folded: set[str] = set()
+    for name in raw_set:
+        folded = _normalize_for_match(name)
+        if name in matched_raw or (folded not in colliding_folded and folded in matched_folded):
+            continue
+        unmapped_folded.add(folded)
+
+    return mapped_exact, unmapped_folded
+
+
+def is_storage_column_masked(
+    column_name: str,
+    mapped_exact: Collection[str],
+    unmapped_folded: Collection[str],
+) -> bool:
+    """Return whether a physical storage column matches a masked source column set."""
+    if mapped_exact:
+        if column_name in mapped_exact or column_name.lower() in mapped_exact:
+            return True
+        if not column_name.startswith("__") and _normalize_for_match(column_name) in mapped_exact:
+            return True
+    if not unmapped_folded:
+        return False
+    if _normalize_for_match(column_name) in unmapped_folded:
+        return True
+    if column_name.startswith("_"):
+        stripped = column_name.lstrip("_")
+        if stripped and _normalize_for_match(stripped) in unmapped_folded:
+            return True
+    return False
 
 
 def project_arrow_columns(

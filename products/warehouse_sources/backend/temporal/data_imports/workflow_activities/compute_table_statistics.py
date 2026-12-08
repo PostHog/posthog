@@ -52,10 +52,7 @@ from products.warehouse_sources.backend.models.external_data_job import External
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.models.util import clean_type
-from products.warehouse_sources.backend.temporal.data_imports.naming_convention import (
-    NamingConvention,
-    fold_column_name,
-)
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.db_retry import (
     retry_on_operational_error,
 )
@@ -797,22 +794,53 @@ def _write_statistics(
 ) -> None:
     """Persist every column's stats, with no bounds for a column masked at write time."""
 
-    def masked_columns() -> list[str] | None:
-        return (
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
+        expand_masked_storage_names,
+        is_storage_column_masked,
+    )
+
+    def masked_state() -> tuple[list[str] | None, dict[str, str] | None, list[str] | None]:
+        row = (
             ExternalDataSchema.objects.filter(team_id=team.id, id=schema_id)
-            .values_list("masked_columns", flat=True)
+            .values_list("masked_columns", "sync_type_config")
             .first()
         )
+        if row is None:
+            return None, None, None
+        raw_masked, raw_config = row
+        config = raw_config if isinstance(raw_config, dict) else {}
+        raw_source_map = config.get("column_source_names")
+        source_map = (
+            {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(raw_source_map, dict)
+            else None
+        )
+        raw_metadata = config.get("schema_metadata")
+        raw_meta_cols = raw_metadata.get("columns") if isinstance(raw_metadata, dict) else None
+        known_cols = (
+            [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
+            if isinstance(raw_meta_cols, list)
+            else None
+        )
+        return raw_masked, source_map, known_cols
 
-    masked = {fold_column_name(column) for column in masked_columns() or []}
+    masked_cols, source_map, known_cols = masked_state()
+    mapped_exact, unmapped_folded = expand_masked_storage_names(masked_cols or (), source_map, known_cols)
     for column_name, stat in stats_by_column.items():
-        if fold_column_name(column_name) in masked:
+        if is_storage_column_masked(column_name, mapped_exact, unmapped_folded):
             # A masked column's bounds are plaintext until its rebuild lands, and digests after it.
             stat = dataclasses.replace(stat, min_value=None, max_value=None, has_min_max=False)
         _upsert_statistics(team, table, column_name, row_count, stat, delta_version, basis)
     # A mask saved during the writes clears the bounds after its commit. This second read covers a mask
     # saved before that point, so no lock on the schema row is needed.
-    clear_masked_column_bounds(team.id, table.id, masked_columns())
+    post_masked, post_source_map, post_known_cols = masked_state()
+    clear_masked_column_bounds(
+        team.id,
+        table.id,
+        post_masked,
+        column_source_names=post_source_map,
+        known_source_columns=post_known_cols,
+    )
     delete_stale_column_statistics(team.id, table.id, stats_by_column.keys())
 
 

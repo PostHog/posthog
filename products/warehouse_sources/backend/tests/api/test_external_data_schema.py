@@ -8045,6 +8045,134 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert "email" in lower_fields
         assert "_email" not in lower_fields
 
+        # A storage column flagged ambiguous after a conflicting incremental merge stays hidden until full rebuild.
+        schema.sync_type_config = {
+            **schema.sync_type_config,
+            "ambiguous_storage_columns": ["email"],
+        }
+        schema.save(update_fields=["sync_type_config"])
+        ambiguous_fields = table.hogql_definition().fields
+        assert "id" in ambiguous_fields
+        assert "email" not in ambiguous_fields
+        assert "_email" not in ambiguous_fields
+
+    def test_pending_mask_hides_prefixed_storage_alias_and_suppresses_bounds(self) -> None:
+        from products.warehouse_sources.backend.models.column_statistics import (
+            WarehouseColumnStatistics,
+            clear_masked_column_bounds,
+            masked_stat_columns_by_table,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        table = DataWarehouseTable.objects.create(
+            name="postgres_contacts_mask",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/contacts_mask/*",
+            queryable_folder="contacts_mask__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "_email": {"clickhouse": "Nullable(String)"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="contacts_mask",
+            team=self.team,
+            source=source,
+            table=table,
+            should_sync=False,
+            enabled_columns=["id", "Email", "email"],
+            masked_columns=["Email"],
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "mask_rebuild_pending": True,
+                "pending_masked_columns": ["Email"],
+                "column_source_names": {"id": "id", "_email": "Email", "email": "email"},
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "Email", "data_type": "string", "is_nullable": True},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+        WarehouseColumnStatistics.objects.for_team(self.team.pk).create(
+            team=self.team,
+            table=table,
+            column_name="_email",
+            min_value="a@example.com",
+            max_value="z@example.com",
+            has_min_max=True,
+        )
+        WarehouseColumnStatistics.objects.for_team(self.team.pk).create(
+            team=self.team,
+            table=table,
+            column_name="email",
+            min_value="other@example.com",
+            max_value="other2@example.com",
+            has_min_max=True,
+        )
+
+        # With column_source_names, pending mask on "Email" hides `_email` while leaving unmasked `email` visible.
+        fields = table.hogql_definition().fields
+        assert "id" in fields
+        assert "_email" not in fields
+        assert "email" in fields
+
+        masked_stats = masked_stat_columns_by_table(self.team.pk, [table.id])
+        assert "_email" in masked_stats[table.id]
+        assert "email" not in masked_stats[table.id]
+
+        # Even if Postgres later dropped lowercase `email`, `_email` remains hidden via column_source_names.
+        schema.enabled_columns = ["id", "Email"]
+        schema.sync_type_config = {
+            "mask_rebuild_pending": True,
+            "pending_masked_columns": ["Email"],
+            "column_source_names": {"id": "id", "_email": "Email"},
+            "schema_metadata": {
+                "columns": [
+                    {"name": "id", "data_type": "string", "is_nullable": False},
+                    {"name": "Email", "data_type": "string", "is_nullable": True},
+                ]
+            },
+        }
+        schema.save(update_fields=["enabled_columns", "sync_type_config"])
+        dropped_fields = table.hogql_definition().fields
+        assert "id" in dropped_fields
+        assert "_email" not in dropped_fields
+
+        # Clearing bounds with column_source_names wipes `_email` while keeping unmasked `email` bounds intact.
+        clear_masked_column_bounds(
+            self.team.pk,
+            table.id,
+            ["Email"],
+            column_source_names={"id": "id", "_email": "Email", "email": "email"},
+        )
+        alias_stat = WarehouseColumnStatistics.objects.for_team(self.team.pk).get(table=table, column_name="_email")
+        plain_stat = WarehouseColumnStatistics.objects.for_team(self.team.pk).get(table=table, column_name="email")
+        assert alias_stat.has_min_max is False
+        assert alias_stat.min_value is None
+        assert plain_stat.has_min_max is True
+
+        # Without column_source_names (legacy snapshot), `_email` fails closed while `"Email"` is pending mask rebuild.
+        schema.enabled_columns = None
+        schema.sync_type_config = {
+            "mask_rebuild_pending": True,
+            "pending_masked_columns": ["Email"],
+        }
+        schema.save(update_fields=["enabled_columns", "sync_type_config"])
+        legacy_fields = table.hogql_definition().fields
+        assert "id" in legacy_fields
+        assert "_email" not in legacy_fields
+        assert "email" not in legacy_fields
+        legacy_masked_stats = masked_stat_columns_by_table(self.team.pk, [table.id])
+        assert "_email" in legacy_masked_stats[table.id]
+        assert "email" in legacy_masked_stats[table.id]
+
     def test_projection_edit_requires_editor_access_on_companion_history_table(self) -> None:
         from products.access_control.backend.facade.user_access_control import UserAccessControl
 
