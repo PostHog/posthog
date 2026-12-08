@@ -191,38 +191,50 @@ runpy.run_path({str(script)!r}, run_name="__main__")
     assert result.stdout.splitlines() == [baseline]
 
 
+MASTER_MIRROR_RUN = {
+    "path": ".github/workflows/ci-backend-schema-mirror.yml",
+    "event": "schedule",
+    "head_branch": "master",
+    "head_repository": {"id": 1},
+    "repository": {"id": 1},
+}
+
+
+def mirrored(source: str, schema: bytes, *, recorded: bool = True, **run: object) -> tuple[str, bytes, bool, dict]:
+    return source, schema, recorded, {**MASTER_MIRROR_RUN, **run}
+
+
 class FakeGitHubApi(GitHubApi):
-    def __init__(self, dumps: list[tuple[str, str, str]]) -> None:
+    def __init__(self, dumps: list[tuple[str, bytes, bool, dict]]) -> None:
         super().__init__("PostHog/posthog")
         artifacts: list[dict] = []
         self.responses: dict[str, dict] = {
             "actions/artifacts?name=migrated-schema&per_page=100": {"artifacts": artifacts}
         }
         self.archives: dict[str, bytes] = {}
-        for number, (source, event, content) in enumerate(dumps):
+        for number, (source, schema, recorded, run) in enumerate(dumps):
             run_id = 100 + number
             artifacts.append(
                 {
                     "id": number,
                     "expired": False,
                     "created_at": f"2026-12-08T09:{59 - number:02d}:00Z",
-                    "workflow_run": {"id": run_id},
+                    "workflow_run": {
+                        "id": run_id,
+                        "head_branch": run["head_branch"],
+                        "head_repository_id": run["head_repository"]["id"],
+                        "repository_id": run["repository"]["id"],
+                    },
                 }
             )
-            self.responses[f"actions/runs/{run_id}"] = {
-                "id": run_id,
-                "path": ".github/workflows/ci-backend-schema-mirror.yml",
-                "event": event,
-                "head_branch": "master",
-                "head_repository": {"id": 1},
-                "repository": {"id": 1},
-            }
-            self.responses[f"actions/runs/{run_id}/artifacts?per_page=100"] = {
-                "artifacts": [{"name": "migrated-schema"}, {"name": f"migrated-schema-mirrored-{source}"}]
-            }
+            self.responses[f"actions/runs/{run_id}"] = {"id": run_id, **run}
+            run_artifacts = [{"name": "migrated-schema"}]
+            if recorded:
+                run_artifacts.append({"name": f"migrated-schema-mirrored-{source}"})
+            self.responses[f"actions/runs/{run_id}/artifacts?per_page=100"] = {"artifacts": run_artifacts}
             archive = io.BytesIO()
             with zipfile.ZipFile(archive, "w") as zipped:
-                zipped.writestr("schema.sql.gz", gzip.compress(content.encode()))
+                zipped.writestr("schema.sql.gz", schema)
             self.archives[f"actions/artifacts/{number}/zip"] = archive.getvalue()
 
     def get(self, path: str) -> dict:
@@ -233,14 +245,20 @@ class FakeGitHubApi(GitHubApi):
 
 
 @pytest.mark.parametrize(
-    "newest_event,expected",
+    "newest_source,newest_run",
     [
-        pytest.param("schedule", "older master dump", id="skips-dump-newer-than-checkout"),
-        pytest.param("pull_request", "older master dump", id="skips-run-outside-master-mirror"),
+        pytest.param("newer", {}, id="skips-dump-newer-than-checkout"),
+        pytest.param("checkout", {"event": "pull_request"}, id="skips-pull-request-run"),
+        pytest.param("checkout", {"head_repository": {"id": 2}}, id="skips-fork-run"),
+        pytest.param(
+            "checkout", {"event": "workflow_dispatch", "head_branch": "feature"}, id="skips-dispatch-on-other-branch"
+        ),
+        pytest.param("checkout", {"path": ".github/workflows/ci-backend.yml"}, id="skips-other-workflow"),
+        pytest.param("checkout", {"recorded": False}, id="skips-unrecorded-dump"),
     ],
 )
 def test_fetch_artifact_restores_newest_compatible_master_dump(
-    repository: Path, newest_event: str, expected: str
+    repository: Path, newest_source: str, newest_run: dict
 ) -> None:
     older = git(repository, "rev-parse", "HEAD")
     commit_schema_key(repository, {"posthog/migrations/0003_column.py": "column = True"})
@@ -248,20 +266,32 @@ def test_fetch_artifact_restores_newest_compatible_master_dump(
     commit_schema_key(repository, {"posthog/migrations/0004_index.py": "index = True"})
     newer = git(repository, "rev-parse", "HEAD")
     git(repository, "checkout", "-q", checkout)
-    newest_source = newer if newest_event == "schedule" else checkout
-    github = FakeGitHubApi([(newest_source, newest_event, "newest dump"), (older, "schedule", "older master dump")])
+    source = newer if newest_source == "newer" else checkout
+    github = FakeGitHubApi(
+        [
+            mirrored(source, gzip.compress(b"newest dump"), **newest_run),
+            mirrored(older, gzip.compress(b"older master dump")),
+        ]
+    )
     dump = repository / "schema.sql.gz"
 
     assert MasterSchemaCache(repository).fetch_master_artifact(github=github, epoch="v2", dump=dump, limit=8) is True
-    assert gzip.decompress(dump.read_bytes()).decode() == expected
+    assert gzip.decompress(dump.read_bytes()) == b"older master dump"
 
 
-def test_fetch_artifact_leaves_no_dump_when_none_is_compatible(repository: Path) -> None:
+@pytest.mark.parametrize(
+    "lock,schema",
+    [
+        pytest.param("version = 2", gzip.compress(b"older master dump"), id="no-compatible-dump"),
+        pytest.param("version = 1", b"truncated dump", id="corrupt-dump"),
+    ],
+)
+def test_fetch_artifact_leaves_no_dump_when_none_is_usable(repository: Path, lock: str, schema: bytes) -> None:
     older = git(repository, "rev-parse", "HEAD")
-    commit_schema_key(repository, {"uv.lock": "version = 2"})
+    commit_schema_key(repository, {"uv.lock": lock})
     dump = repository / "schema.sql.gz"
 
-    github = FakeGitHubApi([(older, "schedule", "older master dump")])
+    github = FakeGitHubApi([mirrored(older, schema)])
 
     assert MasterSchemaCache(repository).fetch_master_artifact(github=github, epoch="v2", dump=dump, limit=8) is False
     assert not dump.exists()

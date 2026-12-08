@@ -68,10 +68,15 @@ class GitHubApi:
         ).stdout
 
 
+def _is_master_branch_artifact(artifact: dict) -> bool:
+    run = artifact["workflow_run"]
+    return run["head_branch"] == "master" and run["head_repository_id"] == run["repository_id"]
+
+
 def _is_master_mirror_run(run: dict) -> bool:
-    # Only master's copy of the mirror runs on these events with head_branch master, and the mirror
-    # copies dumps of master commits only. A fork or a pull request run can upload an artifact with
-    # the same name, so the name alone proves nothing.
+    # An artifact name does not identify the workflow that uploaded it, so this checks the run. A
+    # schedule or dispatch run of the mirror on master runs master's copy of the workflow, and that
+    # copy mirrors only dumps of commits on master.
     return (
         run["path"].split("@")[0] == MIRROR_WORKFLOW
         and run["event"] in ("schedule", "workflow_dispatch")
@@ -176,8 +181,8 @@ class MasterSchemaCache:
         return True
 
     def fetch_master_artifact(self, *, github: GitHubApi, epoch: str, dump: Path, limit: int) -> bool:
-        # Depot Cache has no branch isolation, so a pull request run can save any schema cache key.
-        # The mirror's artifacts can only come from master, so this fallback restores from them.
+        # This restores only dumps that master's run of the mirror workflow published, so the
+        # schema always comes from a migrate of a master commit.
         try:
             for artifact_id, source in self._mirrored_master_dumps(github, limit):
                 if self._incompatibility_reason(f"posthog-schema-master-{source}", epoch) is not None:
@@ -185,7 +190,11 @@ class MasterSchemaCache:
                 with zipfile.ZipFile(io.BytesIO(github.download(f"actions/artifacts/{artifact_id}/zip"))) as archive:
                     content = archive.read("schema.sql.gz")
                 gzip.decompress(content)
-                dump.write_bytes(content)
+                # The prime step restores any dump it finds, so a step timeout during the write
+                # must not leave a truncated file at the dump path.
+                partial = dump.with_name(f"{dump.name}.partial")
+                partial.write_bytes(content)
+                partial.replace(dump)
                 sys.stdout.write(f"Restored the master schema of {source}; migrate will apply the missing migrations\n")
                 return True
         # Any error falls back to the full migrate, which is always correct.
@@ -202,8 +211,10 @@ class MasterSchemaCache:
 
     def _mirrored_master_dumps(self, github: GitHubApi, limit: int) -> Iterator[tuple[int, str]]:
         artifacts = github.get(f"actions/artifacts?name={MIRRORED_DUMP_ARTIFACT}&per_page=100")["artifacts"]
+        # The listing says which branch and repository each artifact came from, so artifacts of
+        # other branches and forks do not use up the limit or the API calls of the checks below.
         newest_first = sorted(
-            (artifact for artifact in artifacts if not artifact["expired"]),
+            (artifact for artifact in artifacts if not artifact["expired"] and _is_master_branch_artifact(artifact)),
             key=lambda artifact: artifact["created_at"],
             reverse=True,
         )

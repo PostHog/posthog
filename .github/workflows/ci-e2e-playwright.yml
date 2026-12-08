@@ -930,10 +930,12 @@ jobs:
             - name: Fetch master schema artifact
               # Both exact keys miss right after a migration lands on master, until ci-backend
               # re-dumps. This takes the newest master dump that the checkout can migrate forward
-              # from. Depot Cache has no branch isolation, so a pull request run can write any
-              # cache key, while the mirror artifact can only come from master. A miss leaves no
-              # dump, and the migrate step below runs the full history.
+              # from. It restores only artifacts that master's run of ci-backend-schema-mirror.yml
+              # published. A miss, an error or a timeout leaves no dump, and the migrate step below
+              # runs the full history.
               if: steps.schema-cache.outputs.cache-matched-key == ''
+              continue-on-error: true
+              timeout-minutes: 5
               env:
                   GH_TOKEN: ${{ github.token }}
                   # Keep in sync with SCHEMA_CACHE_EPOCH in .depot/workflows/ci-backend.yml.
