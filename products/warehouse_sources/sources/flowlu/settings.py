@@ -37,6 +37,8 @@ FLOWLU_ENDPOINTS: dict[str, FlowluEndpointConfig] = {
     "projects": FlowluEndpointConfig(name="projects", path="/st/projects/list"),
     # Flowlu has three separate stage entities; this one is the project stage (`/st/`).
     "project_stages": FlowluEndpointConfig(name="project_stages", path="/st/stages/list"),
+    # Project templates; resolves `project_type_id` on projects and project stages.
+    "project_types": FlowluEndpointConfig(name="project_types", path="/st/project_types/list"),
     "invoices": FlowluEndpointConfig(name="invoices", path="/fin/invoice/list"),
     "invoice_items": FlowluEndpointConfig(name="invoice_items", path="/fin/invoice_item/list"),
     "recurring_invoices": FlowluEndpointConfig(name="recurring_invoices", path="/fin/recurring_invoice/list"),
@@ -64,6 +66,8 @@ FLOWLU_ENDPOINTS: dict[str, FlowluEndpointConfig] = {
     # Resolves `section_id` (the item category) on products.
     "product_categories": FlowluEndpointConfig(name="product_categories", path="/products/category/list"),
     "telephony_calls": FlowluEndpointConfig(name="telephony_calls", path="/telephony/calls/list"),
+    # Article metadata only; the article body lives in `/knowledgebase/version`.
+    "knowledgebase_articles": FlowluEndpointConfig(name="knowledgebase_articles", path="/knowledgebase/article/list"),
 }
 
 ENDPOINTS = tuple(FLOWLU_ENDPOINTS.keys())
