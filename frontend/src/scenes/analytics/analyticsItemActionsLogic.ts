@@ -2,6 +2,7 @@ import { MakeLogicType, actions, connect, kea, listeners, path, reducers } from 
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
+import type { DashboardApi } from '@posthog/products-dashboards/frontend/generated/api.schemas'
 import { toast } from '@posthog/quill'
 
 import { deleteInsightWithUndo } from 'lib/utils/deleteWithUndo'
@@ -34,10 +35,10 @@ export interface analyticsItemActionsLogicValues {
 export interface analyticsItemActionsLogicActions {
     deleteDashboard: (args_0: any) => any // dashboardsModel
     deleteDashboardSuccess: (
-        dashboard: DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     } // dashboardsModel
     deleteSavedItem: (savedItem: FileSystemEntry) => {
