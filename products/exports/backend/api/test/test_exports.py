@@ -47,7 +47,7 @@ from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.exports.backend.api.exports import BLOCKING_EXPORTS_PER_TEAM, _blocking_exports_limiter
 from products.exports.backend.facade import exporters as export_handlers
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
-from products.exports.backend.facade.exporters import get_asset_renderer
+from products.exports.backend.facade.exporters import AssetRenderer, get_asset_renderer
 from products.exports.backend.models.exported_asset import DATASET_EXPORT_KIND, ExportedAsset
 from products.exports.backend.source_authentication import required_scopes_for_export_target
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_SYSTEM, FAILURE_TYPE_USER
@@ -1711,23 +1711,27 @@ class TestExports(APIBaseTest):
         self.assertEqual(data["expires_after"], expected_expiry)
 
     @parameterized.expand(["video/mp4", "video/webm", "image/gif"])
-    @patch("products.session_replay.backend.facade.temporal_client.async_connect", new_callable=AsyncMock)
-    def test_video_export_is_fire_and_forget(self, export_format, mock_async_connect) -> None:
-        mock_client = AsyncMock()
-        mock_async_connect.return_value = mock_client
+    def test_video_export_is_fire_and_forget(self, export_format) -> None:
+        start = AsyncMock()
+        renderer = AssetRenderer(start=start, timeout=timedelta(minutes=5))
 
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/exports",
-            {
-                "export_format": export_format,
-                "export_context": {"session_recording_id": "session_abc"},
-            },
-        )
+        with patch("products.exports.backend.api.exports.get_asset_renderer", return_value=renderer):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/exports",
+                {
+                    "export_format": export_format,
+                    "export_context": {"session_recording_id": "session_abc"},
+                },
+            )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertFalse(response.json()["has_content"])
-        mock_client.start_workflow.assert_awaited_once()
-        mock_client.execute_workflow.assert_not_awaited()
+        assert start.await_args is not None
+        request = start.await_args.args[0]
+        self.assertEqual(
+            (request.asset_id, request.workflow_id),
+            (response.json()["id"], f"export-video-{response.json()['id']}"),
+        )
 
     @patch("products.exports.backend.api.exports.get_asset_renderer", return_value=None)
     def test_video_export_without_a_renderer_is_rejected_before_the_asset_exists(self, _renderer) -> None:
