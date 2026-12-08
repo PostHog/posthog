@@ -565,6 +565,41 @@ def test_the_sandbox_jwt_key_is_per_machine(sandbox: Sandbox, current: str | Non
     assert (written[-1], "PRIVATE KEY" in result.stdout) == (_MY_JWT if kept else _NEW_JWT, False)
 
 
+_REAL_EXAMPLE_JWT = setup._new_jwt_key()
+_REAL_MY_JWT = setup._new_jwt_key()
+_REAL_OTHER_JWT = setup._new_jwt_key()
+
+
+def _public(private_key: str) -> str:
+    public = setup._public_pem(private_key)
+    assert public is not None
+    return public.replace("\n", "\\n")
+
+
+@pytest.mark.parametrize(
+    "key,value,disabled",
+    [
+        ("SANDBOX_JWT_PUBLIC_KEY", _public(_REAL_EXAMPLE_JWT), True),
+        ("SANDBOX_JWT_PUBLIC_KEY", _public(_REAL_OTHER_JWT), True),
+        ("SANDBOX_JWT_PUBLIC_KEY", _public(_REAL_MY_JWT), False),
+        ("SANDBOX_JWT_PUBLIC_KEY_SECONDARY", _public(_REAL_EXAMPLE_JWT), True),
+        ("SANDBOX_JWT_PUBLIC_KEY_SECONDARY", _public(_REAL_OTHER_JWT), False),
+        ("SANDBOX_JWT_PRIVATE_KEY_SECONDARY", _REAL_EXAMPLE_JWT, True),
+        ("SANDBOX_JWT_PRIVATE_KEY_SECONDARY", _REAL_OTHER_JWT, False),
+    ],
+)
+def test_jwt_keys_that_trust_the_example_key_are_disabled(
+    sandbox: Sandbox, key: str, value: str, disabled: bool
+) -> None:
+    sandbox.write(".env.example", _EXAMPLE.replace(_EXAMPLE_JWT, _REAL_EXAMPLE_JWT))
+    configured = _CONFIGURED.replace(_MY_JWT, _REAL_MY_JWT)
+    sandbox.write(".env", configured + f'{key}="{value}"\n')
+
+    sandbox.run("--yes")
+
+    assert (key not in env_file.values(sandbox.read(".env"))) == disabled
+
+
 def test_a_generated_jwt_key_is_a_writable_rsa_key() -> None:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa

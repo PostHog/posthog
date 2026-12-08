@@ -49,6 +49,10 @@ from hogli_commands.tasks._shared import (
 
 ENV_EXAMPLE = ".env.example"
 JWT_KEY = "SANDBOX_JWT_PRIVATE_KEY"
+JWT_PUBLIC_KEY = "SANDBOX_JWT_PUBLIC_KEY"
+JWT_PUBLIC_KEY_SECONDARY = "SANDBOX_JWT_PUBLIC_KEY_SECONDARY"
+JWT_KEY_SECONDARY = "SANDBOX_JWT_PRIVATE_KEY_SECONDARY"
+JWT_KEYS = frozenset({JWT_KEY, JWT_PUBLIC_KEY, JWT_PUBLIC_KEY_SECONDARY, JWT_KEY_SECONDARY})
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
 MODAL_REASON = "shared dev token"
@@ -311,6 +315,7 @@ def build_plan(
         remaining[f"unsafe:{row.key}"] = f"Set {row.key} in {row.file} by hand"
     rows = [row for row in rows if row not in unsafe]
     rows.extend(_disable_rows(parsed, set(desired)))
+    rows.extend(_jwt_pair_rows(parsed, desired[JWT_KEY].value, example_values.get(JWT_KEY, [])))
     remaining.update(_shell_overrides(parsed, environ, desired))
     verified_token = token.value if token is not None and "token" not in remaining else None
     return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token)
@@ -368,6 +373,56 @@ def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]], managed: set[st
             if reason is not None:
                 rows.append(Row(key, file, _origin(values[-1]), None, "disable", reason))
     return rows
+
+
+def _jwt_pair_rows(
+    parsed: Mapping[str, Mapping[str, list[str]]], private_key: str | None, examples: list[str]
+) -> list[Row]:
+    trusted = _public_pem(private_key)
+    example_publics = {pem for pem in map(_public_pem, examples) if pem is not None}
+    rows: list[Row] = []
+    for file in (ENV, ENV_LOCAL):
+        for key in (JWT_PUBLIC_KEY, JWT_PUBLIC_KEY_SECONDARY, JWT_KEY_SECONDARY):
+            value = _file_value(parsed, file, key)
+            if not value:
+                continue
+            reason = _jwt_pair_reason(key, value, trusted, examples, example_publics)
+            if reason is not None:
+                rows.append(Row(key, file, value, None, "disable", reason))
+    return rows
+
+
+def _jwt_pair_reason(
+    key: str, value: str, trusted: str | None, examples: list[str], example_publics: set[str]
+) -> str | None:
+    if key == JWT_KEY_SECONDARY:
+        return "example key" if value in examples else None
+    pem = _pem(value)
+    if pem in example_publics:
+        return "example key"
+    if key == JWT_PUBLIC_KEY and trusted is not None and pem != trusted:
+        return f"does not match {JWT_KEY}"
+    return None
+
+
+def _pem(value: str) -> str:
+    return value.replace("\\n", "\n").strip()
+
+
+def _public_pem(private_key: str | None) -> str | None:
+    from cryptography.hazmat.primitives import serialization
+
+    if not private_key:
+        return None
+    try:
+        key = serialization.load_pem_private_key(_pem(private_key).encode(), password=None)
+    except ValueError:
+        return None
+    public = key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return public.decode().strip()
 
 
 def _stale_reason(key: str, values: list[str], managed: set[str]) -> str | None:
@@ -547,7 +602,7 @@ def _show(key: str, value: str | None, missing: str) -> str:
         return f"({missing})"
     if value == "":
         return "(empty)"
-    if key not in SECRET_KEYS and key != JWT_KEY:
+    if key not in SECRET_KEYS and key not in JWT_KEYS:
         return value
     if len(value) <= 12:
         return "…"
