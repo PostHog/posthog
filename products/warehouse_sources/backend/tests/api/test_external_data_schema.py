@@ -7984,6 +7984,67 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         after_rev = team_warehouse_projection_revision(self.team.pk)
         assert after_rev is not None and after_rev != before_rev
 
+    def test_colliding_column_normalization_uses_source_mapping_and_fails_closed_without_it(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        table = DataWarehouseTable.objects.create(
+            name="postgres_contacts",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/contacts/*",
+            queryable_folder="contacts__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "_email": {"clickhouse": "Nullable(String)"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="contacts",
+            team=self.team,
+            source=source,
+            table=table,
+            should_sync=False,
+            enabled_columns=["id", "Email"],
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "Email", "data_type": "string", "is_nullable": True},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+
+        # Without a recorded source-to-storage mapping, colliding columns fail closed rather than exposing `email`.
+        unmapped_fields = table.hogql_definition().fields
+        assert "id" in unmapped_fields
+        assert "email" not in unmapped_fields
+        assert "_email" not in unmapped_fields
+
+        # With the recorded source-to-storage mapping, selecting "Email" exposes `_email` and hides `email`.
+        schema.sync_type_config = {
+            **schema.sync_type_config,
+            "column_source_names": {"id": "id", "_email": "Email", "email": "email"},
+        }
+        schema.save(update_fields=["sync_type_config"])
+
+        mapped_fields = table.hogql_definition().fields
+        assert "id" in mapped_fields
+        assert "_email" in mapped_fields
+        assert "email" not in mapped_fields
+
+        # Selecting lowercase "email" exposes `email` and hides `_email`.
+        schema.enabled_columns = ["id", "email"]
+        schema.save(update_fields=["enabled_columns"])
+        lower_fields = table.hogql_definition().fields
+        assert "id" in lower_fields
+        assert "email" in lower_fields
+        assert "_email" not in lower_fields
+
     def test_hogql_definition_enforces_current_enabled_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
         table = DataWarehouseTable.objects.create(

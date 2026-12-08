@@ -2708,6 +2708,18 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 tables_by_id.setdefault(history_table.id, history_table)
             for retained_table in retained_unlinked_tables(instance):
                 tables_by_id.setdefault(retained_table.id, retained_table)
+            raw_meta_cols = (instance.schema_metadata or {}).get("columns")
+            known_source_columns = (
+                [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
+                if isinstance(raw_meta_cols, list)
+                else None
+            )
+            raw_source_map = (instance.sync_type_config or {}).get("column_source_names")
+            column_source_names = (
+                {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                if isinstance(raw_source_map, dict)
+                else None
+            )
             for table in tables_by_id.values():
                 current_columns = table.columns or {}
                 # A history table also carries its validity and partition columns, which no source column selects.
@@ -2718,6 +2730,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                         instance.primary_key_columns,
                         instance.incremental_field,
                         ph_naming=table.has_ph_history_naming,
+                        known_source_columns=known_source_columns,
+                        column_source_names=column_source_names,
                     )
                 else:
                     projected_columns = _filter_dwh_columns_by_enabled_columns(
@@ -2725,6 +2739,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                         effective_enabled_columns,
                         instance.primary_key_columns,
                         instance.incremental_field,
+                        known_source_columns=known_source_columns,
+                        column_source_names=column_source_names,
                     )
                 if projected_columns != current_columns:
                     table.columns = projected_columns

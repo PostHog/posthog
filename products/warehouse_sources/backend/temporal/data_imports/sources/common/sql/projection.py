@@ -12,6 +12,7 @@ Semantics:
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Generic, TypeVar
 
 import structlog
@@ -111,6 +112,8 @@ def filter_dwh_columns_by_enabled_columns(
     *,
     normalize: bool = True,
     fall_back_to_all_columns: bool = True,
+    known_source_columns: Sequence[str] | None = None,
+    column_source_names: Mapping[str, str] | None = None,
 ) -> dict[str, _TColumnValue]:
     """Filter `DataWarehouseTable.columns`-shaped dict to the projection.
 
@@ -119,8 +122,11 @@ def filter_dwh_columns_by_enabled_columns(
 
     - `normalize=True` (warehouse tables): keys are dlt-normalized (snake_cased +
       lowercased), so both sides are folded through `_normalize_for_match` to line up.
-      A raw set-membership test silently drops every column when source names aren't
-      already lowercase (e.g. Snowflake's uppercase identifiers).
+      When `column_source_names` (`{storage_name: source_name}`) is provided, exact
+      source-to-storage ownership determines which storage column matches each selected
+      source name (handling colliding names like Postgres `"Email"` -> `_email` next to
+      `email` -> `email`). Without that mapping, any column in a normalization collision
+      group fails closed instead of exposing the wrong colliding column.
     - `normalize=False` (direct-postgres callers): keys are raw, case-sensitive source
       names — the same namespace as `enabled_columns`. Match exactly so two columns
       that fold to the same key (Postgres allows `"Foo"` and `"foo"` in one table) stay
@@ -135,13 +141,72 @@ def filter_dwh_columns_by_enabled_columns(
     """
     if enabled_columns is None:
         return columns
-    fold = _normalize_for_match if normalize else _identity
-    retained: set[str] = {fold(name) for name in enabled_columns}
-    for pk in primary_keys or []:
-        retained.add(fold(pk))
-    if incremental_field:
-        retained.add(fold(incremental_field))
-    filtered = {name: column for name, column in columns.items() if fold(name) in retained}
+    if not normalize:
+        retained_exact: set[str] = set(enabled_columns)
+        for pk in primary_keys or []:
+            retained_exact.add(pk)
+        if incremental_field:
+            retained_exact.add(incremental_field)
+        filtered = {name: column for name, column in columns.items() if name in retained_exact}
+    else:
+        selected_raw: set[str] = {name for name in enabled_columns if isinstance(name, str)}
+        for pk in primary_keys or []:
+            if isinstance(pk, str):
+                selected_raw.add(pk)
+        if isinstance(incremental_field, str) and incremental_field:
+            selected_raw.add(incremental_field)
+        selected_folded: set[str] = {_normalize_for_match(name) for name in selected_raw}
+
+        known_groups: dict[str, set[str]] = {}
+        for source_name in known_source_columns or ():
+            if isinstance(source_name, str):
+                known_groups.setdefault(_normalize_for_match(source_name), set()).add(source_name)
+        mapped_groups: dict[str, set[str]] = {}
+        for source_name in (column_source_names or {}).values():
+            if isinstance(source_name, str):
+                mapped_groups.setdefault(_normalize_for_match(source_name), set()).add(source_name)
+
+        colliding_folded: set[str] = {norm for norm, group in known_groups.items() if len(group) > 1} | {
+            norm for norm, group in mapped_groups.items() if len(group) > 1
+        }
+
+        ambiguous_base_keys: set[str] = set()
+        for norm, group in known_groups.items():
+            if len(group) > 1 and not group.issubset(selected_raw):
+                ambiguous_base_keys.add(norm)
+                stripped = norm.lstrip("_")
+                if stripped:
+                    ambiguous_base_keys.add(stripped)
+
+        if not known_groups:
+            storage_groups: dict[str, set[str]] = {}
+            for storage_name in columns:
+                base = storage_name.lstrip("_")
+                if base:
+                    storage_groups.setdefault(base, set()).add(storage_name)
+            for base, storage_names in storage_groups.items():
+                if len(storage_names) > 1 and any(
+                    _normalize_for_match(src) == base and src != base for src in selected_raw
+                ):
+                    ambiguous_base_keys.add(base)
+
+        filtered = {}
+        for storage_name, column in columns.items():
+            if column_source_names is not None and storage_name in column_source_names:
+                origin = column_source_names[storage_name]
+                origin_folded = _normalize_for_match(origin)
+                if origin in selected_raw or (
+                    origin_folded not in colliding_folded and origin_folded in selected_folded
+                ):
+                    filtered[storage_name] = column
+                continue
+            folded_storage = _normalize_for_match(storage_name)
+            base_storage = storage_name.lstrip("_")
+            if folded_storage in ambiguous_base_keys or (base_storage and base_storage in ambiguous_base_keys):
+                continue
+            if folded_storage in selected_folded:
+                filtered[storage_name] = column
+
     # A live table reads the source directly, so falling back there would expose the hidden columns.
     if columns and not filtered and fall_back_to_all_columns:
         logger.warning(

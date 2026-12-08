@@ -249,10 +249,19 @@ def registered_history_columns(
     incremental_field: str | None,
     *,
     ph_naming: bool = True,
+    known_source_columns: Sequence[str] | None = None,
+    column_source_names: Mapping[str, str] | None = None,
 ) -> dict[str, _TColumn]:
     """The synced columns plus the history columns. The table keeps an unselected column's past values, so only its
     registration can hide it."""
-    synced = filter_dwh_columns_by_enabled_columns(dict(columns), enabled_columns, primary_keys, incremental_field)
+    synced = filter_dwh_columns_by_enabled_columns(
+        dict(columns),
+        enabled_columns,
+        primary_keys,
+        incremental_field,
+        known_source_columns=known_source_columns,
+        column_source_names=column_source_names,
+    )
     naming = HISTORY_NAMING if ph_naming else LEGACY_HISTORY_NAMING
     kept = naming.stamped_columns | CAPTURE_COLUMNS
     return {name: column for name, column in columns.items() if name in synced or name in kept}

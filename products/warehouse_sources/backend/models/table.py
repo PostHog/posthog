@@ -1396,12 +1396,27 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             primary_keys = [pk for pk in raw_pks if isinstance(pk, str)] if isinstance(raw_pks, list) else None
             raw_inc = row.sync_type_config.get("incremental_field")
             incremental_field = raw_inc if isinstance(raw_inc, str) else None
+            raw_metadata = row.sync_type_config.get("schema_metadata")
+            raw_meta_cols = raw_metadata.get("columns") if isinstance(raw_metadata, dict) else None
+            known_source_columns = (
+                [col["name"] for col in raw_meta_cols if isinstance(col, dict) and isinstance(col.get("name"), str)]
+                if isinstance(raw_meta_cols, list)
+                else None
+            )
+            raw_source_map = row.sync_type_config.get("column_source_names")
+            column_source_names = (
+                {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                if isinstance(raw_source_map, dict)
+                else None
+            )
             filtered = filter_dwh_columns_by_enabled_columns(
                 columns,
                 [col for col in row.enabled_columns if isinstance(col, str)],
                 primary_keys,
                 incremental_field,
                 fall_back_to_all_columns=False,
+                known_source_columns=known_source_columns,
+                column_source_names=column_source_names,
             )
             row_allowed = set(filtered.keys())
             allowed_names = row_allowed if allowed_names is None else (allowed_names & row_allowed)

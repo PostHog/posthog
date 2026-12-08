@@ -76,6 +76,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.s
     source_items_are_framework_output,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
+    INTERNAL_COLUMN_NAMES,
     _append_debug_column_to_pyarrows_table,
     _handle_null_columns_with_definitions,
     drop_internal_columns,
@@ -329,6 +330,7 @@ class PipelineV3(Generic[ResumableData]):
             revenue_analytics_enabled=bool(getattr(models.source, "is_revenue_analytics_enabled", False)),
         )
         self._observed_columns: dict[str, dict[str, Any]] = {}
+        self._column_source_names: dict[str, str] = {}
 
         self._source_resume_manager = resumable_source_manager
         self._resumable_source_manager = resolve_resume_manager(resumable_source_manager, self._resource)
@@ -1272,6 +1274,9 @@ class PipelineV3(Generic[ResumableData]):
         source_column_names = pa_table.column_names
         if not self._resource.preserve_column_names:
             pa_table = normalize_table_column_names(pa_table)
+        for source_name, storage_name in zip(source_column_names, pa_table.column_names):
+            if storage_name not in INTERNAL_COLUMN_NAMES:
+                self._column_source_names[storage_name] = source_name
 
         # Backfill hinted columns before observing and projecting so hints appear in the column
         # picker and deselected hinted columns are dropped rather than re-added as nulls.
@@ -1378,6 +1383,31 @@ class PipelineV3(Generic[ResumableData]):
                 )
             except Exception:
                 await self._logger.aexception("V3 Pipeline: Failed to persist observed columns into schema_metadata")
+
+        if self._column_source_names:
+            batch_mapping = dict(self._column_source_names)
+            is_full_replace = self._reset_pipeline or not self._is_incremental
+
+            def _update_column_source_names(config: dict[str, Any]) -> None:
+                has_renamed = any(source_name != storage_name for storage_name, source_name in batch_mapping.items())
+                if not has_renamed and "column_source_names" not in config:
+                    return
+                if is_full_replace:
+                    config["column_source_names"] = batch_mapping
+                else:
+                    existing = config.get("column_source_names")
+                    merged = dict(existing) if isinstance(existing, dict) else {}
+                    merged.update(batch_mapping)
+                    config["column_source_names"] = merged
+
+            try:
+                await database_sync_to_async_pool(update_sync_type_config_keys)(
+                    self._schema.id,
+                    self._job.team_id,
+                    mutate=_update_column_source_names,
+                )
+            except Exception:
+                await self._logger.aexception("V3 Pipeline: Failed to persist column_source_names")
 
         total_batches = self._total_batches()
 

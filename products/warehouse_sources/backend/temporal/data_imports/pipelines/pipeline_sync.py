@@ -608,11 +608,29 @@ async def validate_schema_and_update_table(
                     columns = merge_columns(db_columns, table_schema_dict or {}, existing_columns)
                     # Project to the latest enabled_columns so disabled columns the user already deselected
                     # don't creep back into HogQL via the Delta schema or a stale pre-edit snapshot.
+                    raw_meta_cols = (schema_model.schema_metadata or {}).get("columns")
+                    known_source_columns = (
+                        [
+                            col["name"]
+                            for col in raw_meta_cols
+                            if isinstance(col, dict) and isinstance(col.get("name"), str)
+                        ]
+                        if isinstance(raw_meta_cols, list)
+                        else None
+                    )
+                    raw_source_map = (schema_model.sync_type_config or {}).get("column_source_names")
+                    column_source_names = (
+                        {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                        if isinstance(raw_source_map, dict)
+                        else None
+                    )
                     columns = filter_dwh_columns_by_enabled_columns(
                         columns,
                         schema_model.enabled_columns,
                         current_primary_keys,
                         schema_model.incremental_field,
+                        known_source_columns=known_source_columns,
+                        column_source_names=column_source_names,
                     )
                     table_for_update.set_columns(columns)
                     table_for_update.save(update_fields=["columns", "column_order"])
@@ -832,12 +850,30 @@ async def register_cdc_companion_table(
                     if project_columns is not None:
                         columns = project_columns(columns)
                     if schema_model is not None and schema_model.enabled_columns is not None:
+                        raw_meta_cols = (schema_model.schema_metadata or {}).get("columns")
+                        known_source_columns = (
+                            [
+                                col["name"]
+                                for col in raw_meta_cols
+                                if isinstance(col, dict) and isinstance(col.get("name"), str)
+                            ]
+                            if isinstance(raw_meta_cols, list)
+                            else None
+                        )
+                        raw_source_map = (schema_model.sync_type_config or {}).get("column_source_names")
+                        column_source_names = (
+                            {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                            if isinstance(raw_source_map, dict)
+                            else None
+                        )
                         columns = registered_history_columns(
                             columns,
                             schema_model.enabled_columns,
                             schema_model.primary_key_columns,
                             schema_model.incremental_field,
                             ph_naming=table_for_update.has_ph_history_naming,
+                            known_source_columns=known_source_columns,
+                            column_source_names=column_source_names,
                         )
                     table_for_update.set_columns(columns)
                     table_for_update.save(update_fields=["columns", "column_order"])
