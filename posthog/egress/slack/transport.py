@@ -103,9 +103,10 @@ def _prepared_slack_file_url(url: str) -> str | None:
     The check reads the prepared URL, not ``url`` itself, because ``urlparse`` and requests can read
     one string as two different hosts. ``https://outside.invalid\\@files.slack.com/file`` parses as a
     Slack host but is sent to ``outside.invalid`` with the bot token, so a backslash or an ``@`` in the
-    authority is refused before anything is parsed.
+    authority is refused before anything is parsed. A Slack file URL has no fragment, and urllib keeps
+    everything up to the last ``#`` while urlsplit stops at the first, so any ``#`` is refused too.
     """
-    if "\\" in url:
+    if "\\" in url or "#" in url:
         return None
     _, separator, rest = url.partition("://")
     authority = re.split(r"[/?#]", rest, maxsplit=1)[0] if separator else ""
