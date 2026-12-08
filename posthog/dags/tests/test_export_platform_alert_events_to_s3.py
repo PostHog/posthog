@@ -28,7 +28,16 @@ def _row(evaluation_key: str, occurred_at: datetime, source_kind: str = "insight
         "condition_snapshot": json.dumps({"detector": {"type": "zscore"}}),
         "source_config_snapshot": json.dumps({"insight_id": 42}),
         "source_detail": json.dumps(
-            {"anomaly_scores": [0.1, 3.2], "interval": "day", "breaches": ["Series 'acme.example.com' above 10"]}
+            {
+                "anomaly_scores": [0.1, 3.2],
+                "interval": "day",
+                "breaches": ["Series 'acme.example.com' above 10"],
+                "triggered_metadata": {
+                    "detector_type": "zscore",
+                    "series_index": 1,
+                    "breakdown_label": "acme.example.com",
+                },
+            }
         ),
         "error_message": "",
         "consecutive_failures": 0,
@@ -45,7 +54,7 @@ def _insert(cluster: ClickhouseCluster, rows: list[dict]) -> None:
 
 
 @pytest.mark.django_db
-def test_export_keeps_one_row_per_insight_check_of_the_day_without_breaches(cluster: ClickhouseCluster) -> None:
+def test_export_keeps_one_row_per_insight_check_of_the_day_without_breakdown_values(cluster: ClickhouseCluster) -> None:
     in_day = datetime(2026, 12, 5, 13, 0, tzinfo=UTC)
     _insert(
         cluster,
@@ -68,11 +77,14 @@ def test_export_keeps_one_row_per_insight_check_of_the_day_without_breaches(clus
 
     assert sorted(by_key) == ["first", "second"]
     assert len(rows) == 2
-    assert "breaches" not in json.dumps(by_key["second"], default=str)
-    assert {key: by_key["second"][key] for key in ("configuration_id", "anomaly_scores", "interval")} == {
+    assert "acme.example.com" not in json.dumps(by_key["second"], default=str)
+    assert {
+        key: by_key["second"][key] for key in ("configuration_id", "anomaly_scores", "interval", "triggered_metadata")
+    } == {
         "configuration_id": str(CONFIGURATION_ID),
         "anomaly_scores": "[0.1,3.2]",
         "interval": "day",
+        "triggered_metadata": '{"detector_type":"zscore","series_index":1}',
     }
 
 

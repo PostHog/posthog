@@ -24,11 +24,40 @@ ONE_GIB = 1024**3
 
 REWRITE_PREVIOUS_DAY_HOURS_UTC = (0, 6)
 
+# breakdown_label, breach_details and the AI rationale stay out: they hold raw breakdown values or text about them.
+TRIGGERED_METADATA_KEYS = (
+    "detector_type",
+    "series_index",
+    "insight_id",
+    "model",
+    "kind",
+    "expected",
+    "lower",
+    "upper",
+    "lower_quantile",
+    "upper_quantile",
+    "actual",
+    "side",
+    "reason",
+    "skipped_reason",
+    "evaluation_delay_intervals",
+    "firing_not_renotified",
+)
+
 daily_partitions = dagster.DailyPartitionsDefinition(
     start_date="2026-09-01",
     timezone="UTC",
     end_offset=1,
 )
+
+
+def _allowed_triggered_metadata() -> str:
+    pairs = ",\n        ".join(
+        f"if(JSONHas(source_detail, 'triggered_metadata', '{key}'), "
+        f"concat('\"{key}\":', JSONExtractRaw(source_detail, 'triggered_metadata', '{key}')), '')"
+        for key in TRIGGERED_METADATA_KEYS
+    )
+    return f"concat('{{', arrayStringConcat(arrayFilter(pair -> notEmpty(pair), [\n        {pairs}\n    ]), ','), '}}')"
 
 
 def platform_alert_events_select(day: date) -> str:
@@ -50,7 +79,7 @@ def platform_alert_events_select(day: date) -> str:
     JSONExtractRaw(source_detail, 'anomaly_scores') AS anomaly_scores,
     JSONExtractRaw(source_detail, 'triggered_points') AS triggered_points,
     JSONExtractRaw(source_detail, 'triggered_dates') AS triggered_dates,
-    JSONExtractRaw(source_detail, 'triggered_metadata') AS triggered_metadata,
+    {_allowed_triggered_metadata()} AS triggered_metadata,
     JSONExtractString(source_detail, 'interval') AS interval,
     JSONExtractString(source_detail, 'error_code') AS error_code
 FROM {PLATFORM_ALERT_EVENTS_TABLE}
