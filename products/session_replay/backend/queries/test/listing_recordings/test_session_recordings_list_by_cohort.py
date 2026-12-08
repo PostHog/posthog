@@ -76,7 +76,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                calculate_cohort_people(cohort_id=cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=cohort)
 
                 produce_replay_summary(
                     distinct_id=user_one,
@@ -192,10 +192,12 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                 )
 
                 static_cohort = create_cohort(team_id=self.team.id, name="a static cohort", groups=[], is_static=True)
-                add_static_cohort_members(cohort_id=static_cohort, distinct_ids=[user_one, user_three])
+                add_static_cohort_members(
+                    team_id=self.team.id, cohort_id=static_cohort, distinct_ids=[user_one, user_three]
+                )
 
-                calculate_cohort_people(cohort_id=dynamic_cohort)
-                calculate_cohort_people(cohort_id=static_cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=dynamic_cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=static_cohort)
 
                 replay_summaries = [
                     (user_one, session_id_one),
@@ -352,7 +354,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                calculate_cohort_people(cohort_id=cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=cohort)
 
                 produce_replay_summary(
                     distinct_id=user_one,
@@ -470,7 +472,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                calculate_cohort_people(cohort_id=cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=cohort)
 
                 self.team.test_account_filters = [
                     {
@@ -556,7 +558,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                calculate_cohort_people(cohort_id=cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=cohort)
 
                 # Create person B (not in cohort)
                 person_b = create_person(
@@ -680,7 +682,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                calculate_cohort_people(cohort_id=internal_cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=internal_cohort)
 
                 # Create session for internal user
                 produce_replay_summary(
@@ -762,7 +764,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                calculate_cohort_people(cohort_id=empty_cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=empty_cohort)
 
                 produce_replay_summary(
                     distinct_id=user,
@@ -850,7 +852,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                         }
                     ],
                 )
-                calculate_cohort_people(cohort_id=internal_cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=internal_cohort)
 
                 # Create sessions
                 for user, session_id in [
@@ -926,14 +928,14 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                     name="internal_users",
                     groups=[{"properties": [{"key": "is_internal", "value": True, "type": "person"}]}],
                 )
-                calculate_cohort_people(cohort_id=internal_cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=internal_cohort)
 
                 beta_cohort = create_cohort(
                     team_id=self.team.id,
                     name="beta_users",
                     groups=[{"properties": [{"key": "is_beta", "value": True, "type": "person"}]}],
                 )
-                calculate_cohort_people(cohort_id=beta_cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=beta_cohort)
 
                 # Create sessions
                 for user, session_id in [
@@ -1006,14 +1008,14 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                     name="internal_users",
                     groups=[{"properties": [{"key": "is_internal", "value": True, "type": "person"}]}],
                 )
-                calculate_cohort_people(cohort_id=internal_cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=internal_cohort)
 
                 beta_cohort = create_cohort(
                     team_id=self.team.id,
                     name="beta_users",
                     groups=[{"properties": [{"key": "is_beta", "value": True, "type": "person"}]}],
                 )
-                calculate_cohort_people(cohort_id=beta_cohort)
+                calculate_cohort_people(team_id=self.team.id, cohort_id=beta_cohort)
 
                 for user, session_id in [
                     (internal_user, session_internal),
@@ -1138,7 +1140,7 @@ class TestSessionRecordingsListByCohort(ClickhouseTestMixin, APIBaseTest):
                 name="internal_users",
                 groups=[{"properties": [{"key": "user_group", "value": "internal", "type": "person"}]}],
             )
-            calculate_cohort_people(cohort_id=internal_cohort)
+            calculate_cohort_people(team_id=self.team.id, cohort_id=internal_cohort)
 
             self._assert_query_matches_session_ids(
                 {

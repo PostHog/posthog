@@ -5383,7 +5383,7 @@ class TestSessionRecordingsListFromQuery(ClickhouseTestMixin, APIBaseTest):
             name="internal_users_cohort",
         )
         flush_persons_and_events()
-        calculate_cohort_people(cohort_id=internal_users_cohort)
+        calculate_cohort_people(team_id=self.team.id, cohort_id=internal_users_cohort)
         # Check that only internal user is in the cohort
         results = get_person_ids_by_cohort_id(self.team.pk, internal_users_cohort)
         assert len(results) == 1
@@ -5483,7 +5483,7 @@ class TestSessionRecordingsListFromQuery(ClickhouseTestMixin, APIBaseTest):
             name="internal_users_cohort",
         )
         flush_persons_and_events()
-        calculate_cohort_people(cohort_id=internal_users_cohort)
+        calculate_cohort_people(team_id=self.team.id, cohort_id=internal_users_cohort)
         # Check that only internal user is in the cohort
         results = get_person_ids_by_cohort_id(self.team.pk, internal_users_cohort)
         assert len(results) == 1
