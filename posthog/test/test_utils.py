@@ -1124,6 +1124,17 @@ class TestOverrideQueryScope(SimpleTestCase):
             ),
             ("data_warehouse_property", {"properties": [{"type": "data_warehouse", "key": "x"}]}, True),
             ("ast_variable", {"env": {"__hx_tag": "HogQLQuery", "query": "select 1"}}, True),
+            (
+                "client_metric_variable_definition",
+                {"metricVariables": [{"name": "x", "source": "sql", "query": "select email from persons"}]},
+                True,
+            ),
+            (
+                "saved_metric_variable_selection",
+                {"metricVariables": [{"name": "x", "current": {"values": ["a"]}}]},
+                False,
+            ),
+            ("variable_named_type", {"type": {"code_name": "region", "value": "us"}}, False),
             ("date_only", {"date_from": "-7d"}, False),
             (
                 "person_breakdown_and_event_property",

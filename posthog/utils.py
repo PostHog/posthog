@@ -2114,15 +2114,23 @@ def override_carries_hogql(value: Any) -> bool:
     # A value tagged this way is turned into AST when it fills a placeholder.
     if "__hx_tag" in value or "__hx_ast" in value:
         return True
-    if value.get("type") in QUERY_SCOPED_PROPERTY_TYPES or value.get("breakdown_type") in _EXPRESSION_BREAKDOWN_TYPES:
+    kind, breakdown_type = value.get("type"), value.get("breakdown_type")
+    # A user-named key such as a variable called `type` can hold a dict, which isn't hashable.
+    kind = kind if isinstance(kind, str) else None
+    if kind in QUERY_SCOPED_PROPERTY_TYPES or (
+        isinstance(breakdown_type, str) and breakdown_type in _EXPRESSION_BREAKDOWN_TYPES
+    ):
+        return True
+    # A client-supplied metric variable definition carries an options query and text spliced into queries.
+    if "name" in value and "source" in value:
         return True
     # An item of `breakdowns` names its type in `type`, next to `property`.
-    if "property" in value and value.get("type") in _EXPRESSION_BREAKDOWN_TYPES:
+    if "property" in value and kind in _EXPRESSION_BREAKDOWN_TYPES:
         return True
     return any(override_carries_hogql(item) for item in value.values())
 
 
-def _require_query_scope_for_hogql_override(request: Request, override: Any, param: str) -> None:
+def require_query_scope_for_hogql_override(request: Request, override: Any, param: str) -> None:
     from posthog.permissions import scopes_caller_lacks
 
     if not override_carries_hogql(override):
@@ -2160,10 +2168,11 @@ def filters_override_requested_by_client(
     except Exception:
         raise serializers.ValidationError({"filters_override": "Invalid JSON passed in filters_override parameter"})
 
+    # Scan before saved definitions are merged in, so selecting a value on a saved variable stays allowed.
+    require_query_scope_for_hogql_override(request, request_filters, "filters_override")
     if isinstance(request_filters, dict):
         request_filters = _with_saved_metric_variables(request_filters, dashboard_filters or {})
     validate_filters_override(request_filters)
-    _require_query_scope_for_hogql_override(request, request_filters, "filters_override")
     return {**dashboard_filters, **request_filters}
 
 
@@ -2234,7 +2243,7 @@ def variables_override_requested_by_client(
     except Exception:
         raise serializers.ValidationError({"variables_override": "Invalid JSON passed in variables_override parameter"})
     if request:
-        _require_query_scope_for_hogql_override(request, request_variables, "variables_override")
+        require_query_scope_for_hogql_override(request, request_variables, "variables_override")
 
     return map_stale_to_latest({**dashboard_variables, **request_variables}, variables)
 
@@ -2266,7 +2275,7 @@ def tile_filters_override_requested_by_client(
         raise serializers.ValidationError(
             {"tile_filters_override": "Invalid JSON passed in tile_filters_override parameter"}
         )
-    _require_query_scope_for_hogql_override(request, request_filters, "tile_filters_override")
+    require_query_scope_for_hogql_override(request, request_filters, "tile_filters_override")
 
     return {**tile_filters, **request_filters}
 

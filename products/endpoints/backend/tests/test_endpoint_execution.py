@@ -585,20 +585,16 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("query_override", {"query_override": {"interval": "hour"}}, "query_override"),
+            ("query_override", {"query_override": {"interval": "hour"}}, "query_override", None),
             (
-                "hogql_breakdown",
+                "hogql_breakdown_from_project_secret_key",
                 {"filters_override": {"breakdown_filter": {"breakdown_type": "hogql", "breakdown": "1"}}},
-                "filters_override",
-            ),
-            (
-                "hogql_property",
-                {"filters_override": {"properties": [{"type": "hogql", "key": "1 = 1"}]}},
-                "filters_override",
+                None,
+                ["endpoint:read"],
             ),
         ]
     )
-    def test_insight_endpoint_rejects_override(self, _name, body, attr):
+    def test_insight_endpoint_rejects_override(self, _name, body, attr, psak_scopes):
         endpoint = create_endpoint_with_version(
             name="trends_no_override",
             team=self.team,
@@ -607,14 +603,26 @@ class TestEndpointExecution(ClickhouseTestMixin, APIBaseTest):
             is_active=True,
         )
 
+        headers = {}
+        if psak_scopes is not None:
+            from products.endpoints.backend.tests.test_endpoint_psak_auth import _make_psak
+
+            token, _ = _make_psak(self.team, label="override-key", scopes=psak_scopes)
+            self.client.logout()
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
         response = self.client.post(
             f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/run/",
             body,
             format="json",
+            **headers,
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.json()["attr"], attr)
+        if attr is None:
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.json()["attr"], attr)
 
     def test_insight_endpoint_accepts_filters_override_for_backwards_compat(self):
         endpoint = create_endpoint_with_version(
