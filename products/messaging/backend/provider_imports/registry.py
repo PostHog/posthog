@@ -1,4 +1,5 @@
 from products.messaging.backend.provider_imports.base import ImportProvider
+from products.messaging.backend.provider_imports.brevo import BrevoImportProvider
 from products.messaging.backend.provider_imports.customerio import CustomerIOImportProvider
 from products.messaging.backend.provider_imports.loops import LoopsImportProvider
 from products.messaging.backend.provider_imports.mailchimp import MailchimpImportProvider
@@ -18,6 +19,7 @@ PROVIDERS: dict[str, ImportProvider] = {
         MailgunImportProvider(),
         MailchimpImportProvider(),
         LoopsImportProvider(),
+        BrevoImportProvider(),
     )
 }
 

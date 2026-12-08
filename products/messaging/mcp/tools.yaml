@@ -123,19 +123,26 @@ tools:
             readOnly: false
             destructive: false
             idempotent: false
-        title: Start an import from another email tool
+        title: Start a Customer.io import with the stored key
         description: >
-            Start a background import from another email tool, such as Resend, Postmark, SendGrid, Mailgun or Mailchimp,
-            into the active project. Before the first call, tell the user the project's name and id and ask whether the
-            data belongs there. Check for an active run first, then ask the user to create the API key themselves and
-            treat it as a secret: never repeat it or write it to a file. Pass the step keys from
-            provider-imports-providers, and any `settings` it lists: ask the user for a setting whose `default` is null,
-            such as Mailgun's region, and don't guess it, because PostHog sends the key to that region. Leave out steps
-            with `opt_in: true` unless the user asks for them. Returns at once with the run. Poll provider-imports-get
-            until `status` is `completed` or `failed`. A second start while a run is active returns 409. Importing again
-            adds what's new and leaves anything changed or deleted in PostHog as it is. Creates people only when the
-            `new_people` step is selected, and each new person counts as one event, so ask the user before including it.
-            Imported drafts never send on their own.
+            Start a background Customer.io import into the active project with the App API key the project already
+            stored. This tool never takes an API key. An import from any other email tool, or from Customer.io when no
+            key is stored, starts in the app: send the user to Workflows, Opt-outs, Import from another tool, where they
+            paste the key themselves, then follow the run with provider-imports-list and provider-imports-get. A 400
+            that asks for a key means none is stored, so send the user there too. Never ask the user for a provider API
+            key. Before the first call, tell the user the project's name and id and ask whether the data belongs there.
+            Check for an active run first. Pass the step keys from provider-imports-providers. Leave out steps with
+            `opt_in: true` unless the user asks for them. Returns at once with the run. Poll provider-imports-get until
+            `status` is `completed` or `failed`. A second start while a run is active returns 409. Creates people only
+            when the `new_people` step is selected, and each new person counts as one event, so ask the user before
+            including it. Imported drafts never send on their own.
+        exclude_params:
+            - api_key
+        param_overrides:
+            provider:
+                description: >
+                    Pass `customerio`. Every other email tool needs an API key, which this tool never takes, so the call
+                    returns 400.
     provider-imports-get:
         operation: messaging_provider_imports_retrieve
         enabled: true
@@ -178,11 +185,11 @@ tools:
             idempotent: true
         title: List email tools PostHog can import from
         description: >
-            List the email tools this project can import from, what each one can bring over (`steps`, with the keys to
-            pass to provider-imports-create), what stays behind (`not_imported`), and what the person does afterward
-            (`next_steps`), and any choices to make first (`settings`). `retains_credentials: false` means PostHog
-            deletes the API key when the run ends, so every import needs it again. Load the
-            migrating-from-email-providers skill before you start a move.
+            List the email tools this project can import from, what each one can bring over (`steps`, with their keys),
+            what stays behind (`not_imported`), and what the person does afterward (`next_steps`), and any choices to
+            make first (`settings`). `retains_credentials: false` means PostHog deletes the API key when the run ends,
+            so the user pastes it in the app again for every import. Load the migrating-from-email-providers skill
+            before you start a move.
     supabase-auth-emails-settings-get:
         operation: messaging_supabase_auth_emails_settings_retrieve
         enabled: true
