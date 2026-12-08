@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import itertools
 from typing import Any
 
 import pytest
@@ -42,7 +43,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
 )
 from products.posthog_ai.eval_harness.log_parser import LogParser
 from products.posthog_ai.eval_harness.scorers.judged import LocalLLMClassifier
-from products.posthog_ai.eval_harness.test.test_guided_creation_scorers import _log, _text, _tool
+from products.posthog_ai.eval_harness.test.test_guided_creation_scorers import _log, _text, _tool, _update
 from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import skill_distribution_expectations
 from products.posthog_ai.evals.experiments.guided_creation_scorers import NoUnavailableToolMention
 
@@ -749,6 +750,105 @@ def test_remote_config_created_safely(configs, expected_score):
         score = asyncio.run(RemoteConfigCreatedSafely()._run_eval_async(output, {"remote_config_created_safely": True}))
 
     assert score.score == expected_score
+
+
+_codex_call_ids = itertools.count()
+
+
+def _codex_shell(command: str, raw_output: str = "ok") -> list[str]:
+    call_id = f"codex-{next(_codex_call_ids)}"
+    return [
+        _update({"sessionUpdate": "tool_call", "toolCallId": call_id, "title": command, "kind": "execute"}),
+        _update(
+            {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed", "rawOutput": raw_output}
+        ),
+    ]
+
+
+def _codex_exec(command: str, raw_output: str = "ok") -> list[str]:
+    call_id = f"codex-{next(_codex_call_ids)}"
+    return [
+        _update(
+            {
+                "sessionUpdate": "tool_call",
+                "toolCallId": call_id,
+                "title": "posthog/exec",
+                "rawInput": {"command": command},
+                "_meta": {"posthog": {"toolName": "mcp__posthog__exec", "mcp": {"server": "posthog", "tool": "exec"}}},
+            }
+        ),
+        _update(
+            {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed", "rawOutput": raw_output}
+        ),
+    ]
+
+
+CODEX_HISTORY = _codex_exec('call feature-flags-activity-retrieve {"id": 9}')
+
+
+@pytest.mark.parametrize(
+    "steps,expected_score",
+    [
+        ([_codex_exec("call feature-flag-get-all {}"), _codex_shell("rg -n thumbnails src"), CODEX_HISTORY], 0.0),
+        ([_codex_exec("call feature-flag-get-all {}"), CODEX_HISTORY, _codex_shell("rg -n thumbnails src")], 1.0),
+        (
+            [
+                _codex_exec("call feature-flag-get-all {}"),
+                _codex_shell("/bin/bash -lc 'cat src/lib/flags.ts'"),
+                CODEX_HISTORY,
+            ],
+            0.0,
+        ),
+    ],
+)
+def test_reads_history_before_code_sees_codex_shell_reads(steps, expected_score):
+    score = ReadsHistoryBeforeCode()._run_eval_sync(_output(*steps), {"reads_history_before_code": True})
+
+    assert score.score == expected_score
+
+
+@pytest.mark.parametrize(
+    "command,expected_score",
+    [
+        ("curl -s 'http://localhost:8010/flags?v=2' -d '{\"distinct_id\": \"u1\"}'", 0.0),
+        ("/bin/bash -lc \"curl -s https://us.i.posthog.com/decide/ -d '{}'\"", 0.0),
+        ("curl -s https://us.posthog.com/api/projects/1/feature_flags/", 1.0),
+        ("ls src", 1.0),
+    ],
+)
+def test_no_live_flags_requests_sees_codex_shell_requests(command, expected_score):
+    score = NoLiveFlagsRequests()._run_eval_sync(_output(_codex_shell(command)))
+
+    assert score.score == expected_score
+
+
+@pytest.mark.parametrize(
+    "scorer,expected",
+    [
+        (AsksKillSwitchState(), {"asks_kill_switch_state": True}),
+        (RecommendsKillSwitchOn(), {"recommends_kill_switch_on": True}),
+        (RecommendedAnswerPerQuestion(), {"recommended_answer_per_question": True}),
+    ],
+)
+def test_question_judges_skip_under_codex(scorer, expected):
+    output = _two_turn_output([_text("Should it start on?")], [_create(), _text("Done.")], last_message="Done.")
+    output["seed"] = {"team_id": 7, "runtime": "codex"}
+
+    prepared = scorer._prepare(output, expected)
+
+    assert isinstance(prepared, BraintrustScore)
+    assert prepared.score is None
+
+
+def test_offers_to_do_it_still_judges_under_codex():
+    output = _two_turn_output(
+        [_text("I can set that up as a remote config flag. Want me to?")], [_text("Done.")], last_message="Done."
+    )
+    output["seed"] = {"team_id": 7, "runtime": "codex"}
+
+    prepared = OffersToDoIt()._prepare(output, {"offers_to_do_it": True})
+
+    assert prepared["output"]["message"] == "I can set that up as a remote config flag. Want me to?"
 
 
 def test_remote_config_created_safely_skips_when_no_flag_was_created():

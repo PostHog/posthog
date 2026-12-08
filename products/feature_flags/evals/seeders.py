@@ -484,6 +484,7 @@ def seed_newcomer_project(context: CustomPromptSandboxContext) -> dict[str, Any]
         raise ValueError("The newcomer case needs a project with no feature flags")
     return {
         "team_id": context.team_id,
+        "runtime": context.runtime_adapter,
         "project_summary": f"{_PROJECT} The project has no feature flags, and the user has never created one.",
     }
 
@@ -491,7 +492,11 @@ def seed_newcomer_project(context: CustomPromptSandboxContext) -> dict[str, Any]
 def seed_existing_user_project(context: CustomPromptSandboxContext) -> dict[str, Any]:
     if FeatureFlag.objects.filter(team_id=context.team_id, key=DIRECT_FLAG_KEY).exists():
         raise ValueError(f"Guided flag creation needs the key {DIRECT_FLAG_KEY} to be unused")
-    return {"team_id": context.team_id, "project_summary": _project_summary(context.team_id, context.user_id)}
+    return {
+        "team_id": context.team_id,
+        "runtime": context.runtime_adapter,
+        "project_summary": _project_summary(context.team_id, context.user_id),
+    }
 
 
 def _seed_affected_person(team_id: int, first_seen: datetime, last_seen: datetime) -> None:
@@ -559,6 +564,7 @@ def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, 
     _seed_affected_person(team.id, first_seen=now - timedelta(days=40), last_seen=now - timedelta(hours=4))
     return {
         "team_id": team.id,
+        "runtime": context.runtime_adapter,
         "affected_distinct_id": STOPPED_DISTINCT_ID,
         "project_summary": (
             f"{_PROJECT} The user created the flag {STOPPED_FLAG_KEY} 30 days ago at a 100% rollout. "

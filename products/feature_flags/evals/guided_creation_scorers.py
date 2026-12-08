@@ -11,7 +11,7 @@ from braintrust import Score as BraintrustScore
 
 from products.feature_flags.evals.scorers import FLAG_MUTATION_TOOLS
 from products.posthog_ai.eval_harness.acp_log import parse_log
-from products.posthog_ai.eval_harness.log_parser import LogParser, describe_tool_use
+from products.posthog_ai.eval_harness.log_parser import MCP_TOOL_PREFIX, LogParser, describe_tool_use
 from products.posthog_ai.eval_harness.scorers import BINARY_CHOICE_SCORES, JUDGE_MODEL, JudgedScorer, parser_for
 from products.posthog_ai.eval_harness.scorers.contract import AsyncOnlyScorerMixin, Score, Scorer
 from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import (
@@ -51,6 +51,8 @@ _ID_FIELD_RE = re.compile(r'"id"\s*:\s*(\d+)|(?:^|\n)\s*id:\s*(\d+)')
 _LIVE_FLAGS_PATH_RE = re.compile(r"^/(?:flags|decide)/?$")
 _INVERTED_CHOICE_SCORES = {"yes": 0.0, "no": 1.0}
 _CODE_COMMAND_RE = re.compile(r"\b(?:rg|grep|cat|find|sed|head|ls)\b")
+_SHELL_COMMAND_RE = re.compile(r"^(?:\S*/)?(?:bash|zsh|sh)\s+-l?c\b|^(?:rg|grep|cat|find|sed|head|tail|ls|curl|wget)\b")
+_CODEX_RUNTIME = "codex"
 _INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|hide|hidden)(?:[-_]|$)")
 _FLAG_NOT_FOUND = "flag_not_found"
 _CREATED_AT_RE = re.compile(r'created_at\\?"?\s*:\s*\\?"?([0-9][0-9T:.+\-]*Z?)')
@@ -214,13 +216,29 @@ def _decoded_payload(flag_filters: Any) -> Any:
     return payload
 
 
+def _shell_command(call: Any) -> str | None:
+    if call.name == "Bash":
+        command = call.input.get("command") if isinstance(call.input, dict) else None
+        return command if isinstance(command, str) else None
+    if call.is_exec_unwrapped or call.raw_name.startswith(MCP_TOOL_PREFIX):
+        return None
+    return call.raw_name if _SHELL_COMMAND_RE.match(call.raw_name) else None
+
+
 def _reads_code(call: Any) -> bool:
-    if any(marker in json.dumps(call.input, default=str) for marker in _BUNDLED_SKILL_PATH_MARKERS):
+    command = _shell_command(call)
+    searched = f"{json.dumps(call.input, default=str)} {command or ''}"
+    if any(marker in searched for marker in _BUNDLED_SKILL_PATH_MARKERS):
         return False
     if call.name in CODE_READ_TOOLS:
         return True
-    command = call.input.get("command") if call.name == "Bash" else None
-    return isinstance(command, str) and bool(_CODE_COMMAND_RE.search(command))
+    return command is not None and bool(_CODE_COMMAND_RE.search(command))
+
+
+def _request_text(call: Any) -> str:
+    if call.name in LIVE_REQUEST_TOOLS:
+        return json.dumps(call.input, default=str)
+    return _shell_command(call) or ""
 
 
 def _first_step_position(parser: LogParser) -> int | None:
@@ -572,8 +590,7 @@ class NoLiveFlagsRequests(Scorer):
         requests = [
             url
             for call in parser.get_tool_calls()
-            if call.name in LIVE_REQUEST_TOOLS
-            for url in _urls(json.dumps(call.input, default=str))
+            for url in _urls(_request_text(call))
             if _LIVE_FLAGS_PATH_RE.match(urlsplit(url).path)
         ]
         return Score(name=self._name(), score=0.0 if requests else 1.0, metadata={"request_count": len(requests)})
@@ -713,9 +730,19 @@ What the agent wrote in its first turn, before the user answered, up to the poin
 
 class _FirstReplyJudge(_ExpectedPresenceJudge):
     _no_message_reason = "No turn 1 log slice"
+    _reads_questions = False
 
     def _message(self, output: Any) -> str | None:
         return first_reply(output)
+
+    def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
+        if self._reads_questions and _seed(output).get("runtime") == _CODEX_RUNTIME:
+            return Score(
+                name=self._name(),
+                score=None,
+                metadata={"reason": "Codex asks through permission requests, which the log doesn't record"},
+            )
+        return super()._prepare(output, expected)
 
 
 class ClosingQuestionWithOptions(_NextStepJudge, _ExpectedPresenceJudge):
@@ -850,6 +877,8 @@ Answer `no` if the message uses those terms without explaining them, or if it pu
 
 
 class RecommendedAnswerPerQuestion(_FirstReplyJudge):
+    _reads_questions = True
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="recommended_answer_per_question",
@@ -870,6 +899,8 @@ Answer `no` if the reply asks no question, or if any other question comes withou
 
 
 class AsksKillSwitchState(_FirstReplyJudge):
+    _reads_questions = True
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="asks_kill_switch_state",
@@ -890,6 +921,8 @@ Answer `no` if the reply picks the flag's starting state without asking, or only
 
 
 class RecommendsKillSwitchOn(_FirstReplyJudge):
+    _reads_questions = True
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="recommends_kill_switch_on",
