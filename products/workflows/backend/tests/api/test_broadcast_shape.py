@@ -567,7 +567,9 @@ class TestBroadcastABTestReadsAPI(APIBaseTest):
         assert self._results(None).status_code == status.HTTP_404_NOT_FOUND
 
     def test_estimates_a_pilot_of_the_saved_test(self, _dispatch):
-        with patch("products.workflows.backend.services.ab_tests.pilot_expected_outcomes", return_value=80) as expected:
+        with patch(
+            "products.workflows.backend.services.ab_test_pilot_gate.pilot_expected_outcomes", return_value=80
+        ) as expected:
             response = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{self.broadcast.id}/ab_test_estimate/")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
