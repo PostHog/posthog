@@ -314,6 +314,24 @@ def _scheduled_run(schedule: HogFlowSchedule, hog_flow: HogFlow, claimed_run_at:
     )
 
 
+def _paused_without_experiment(schedule: HogFlowSchedule, hog_flow: HogFlow) -> bool:
+    # A test added after a recurring schedule was saved has no experiment for this send.
+    if not _is_ab_test_broadcast(hog_flow) or schedule.ab_test:
+        return False
+    logger.warning("Paused an A/B test broadcast schedule with no experiment", schedule_id=str(schedule.id))
+    schedule.status = HogFlowScheduleStatus.PAUSED
+    schedule.save(update_fields=["status", "updated_at"])
+    return True
+
+
+def _ab_test_job_params(schedule: HogFlowSchedule) -> dict[str, Any]:
+    if not schedule.ab_test:
+        return {}
+    # The experiment filters exposures on this run id, which it took when scheduled.
+    ab_test = dict(schedule.ab_test)
+    return {"id": UUID(ab_test.pop("batch_job_id")), "ab_test": ab_test}
+
+
 def process_due_schedules() -> ProcessedSchedules:
     """Execute due schedules and initialize next_run_at for new ones, across all teams."""
     processed: list[str] = []
@@ -363,13 +381,7 @@ def process_due_schedules() -> ProcessedSchedules:
                 if trigger_type == "batch" and dispatch.has_pending:
                     continue
 
-                # A test added after a recurring schedule was saved has no experiment for this send.
-                if _is_ab_test_broadcast(hog_flow) and not schedule.ab_test:
-                    logger.warning(
-                        "Paused an A/B test broadcast schedule with no experiment", schedule_id=str(schedule.id)
-                    )
-                    schedule.status = HogFlowScheduleStatus.PAUSED
-                    schedule.save(update_fields=["status", "updated_at"])
+                if _paused_without_experiment(schedule, hog_flow):
                     continue
 
                 claimed_run_at = schedule.next_run_at
@@ -383,11 +395,7 @@ def process_due_schedules() -> ProcessedSchedules:
                         "variables": claim.variables,
                         "filters": (hog_flow.trigger or {}).get("filters", {}),
                     }
-                    if schedule.ab_test:
-                        # The experiment filters exposures on this run id, which it took when scheduled.
-                        ab_test = dict(schedule.ab_test)
-                        batch_job_params["id"] = UUID(ab_test.pop("batch_job_id"))
-                        batch_job_params["ab_test"] = ab_test
+                    batch_job_params.update(_ab_test_job_params(schedule))
                 else:
                     _require_scheduled_runs_key()
                     scheduled_run = claim
