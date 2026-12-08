@@ -540,12 +540,10 @@ export const serviceAccountLogic: LogicWrapper<serviceAccountLogicType> = kea<se
                         : "Couldn't rename the service account. Try again."
                 )
                 actions.accountRenameFailed()
-                posthog.capture('service account rename failed', { source: 'title' })
                 return
             }
             breakpoint()
             actions.loadAccountSuccess(updated)
-            posthog.capture('service account renamed', { source: 'title' })
         },
         startKeyCreation: () => {
             actions.resetKeyForm()

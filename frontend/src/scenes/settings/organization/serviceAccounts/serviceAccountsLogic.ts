@@ -327,14 +327,9 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
         },
         startRename: ({ account }) => {
             actions.resetAccountRename({ name: account.name })
-            posthog.capture('service account rename started')
         },
         accountRenamed: () => {
             actions.loadAccounts()
-            posthog.capture('service account renamed', { source: 'menu' })
-        },
-        accountRenameFailed: () => {
-            posthog.capture('service account rename failed', { source: 'menu' })
         },
     })),
     afterMount(({ actions }) => {
