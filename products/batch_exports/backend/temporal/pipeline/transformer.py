@@ -632,14 +632,8 @@ class RedshiftQueryStreamTransformer:
                 for column, value in record.items():
                     if column not in self.known_json_columns:
                         record[column] = remove_nul_bytes_recursive(value)
-
-                for json_column in self.known_json_columns:
-                    if record.get(json_column, None) is None:
-                        continue
-
-                    record[json_column] = json.dumps(
-                        remove_escaped_whitespace_recursive(record[json_column]), ensure_ascii=False
-                    )
+                    elif value is not None:
+                        record[column] = json.dumps(remove_escaped_whitespace_recursive(value), ensure_ascii=False)
 
                 chunk = await self.mogrify_record(record)
 
@@ -717,7 +711,7 @@ def remove_escaped_whitespace_recursive(value):
             return value
 
 
-def remove_nul_bytes_recursive(value):
+def remove_nul_bytes_recursive(value: typing.Any) -> typing.Any:
     """Remove all NUL (0x00) characters from strings in given value.
 
     psycopg refuses to quote a string that contains a NUL character and raises a
