@@ -4915,6 +4915,7 @@ describe('EmailService', () => {
                 headers: {
                     'list-unsubscribe': '<https://example.com/unsubscribe>',
                     'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                    'X-Campaign': 'spring',
                 },
                 unsubscribeHeaders: false,
             },
@@ -4945,9 +4946,11 @@ describe('EmailService', () => {
                     leftOutLogged: result.logs.some((log) =>
                         log.message.includes('Leaving out the one-click unsubscribe headers')
                     ),
+                    otherCallerHeader: sent.headers['X-Campaign'],
                 }).toEqual({
                     unsubscribeHeaders: unsubscribeHeaders ? ['List-Unsubscribe', 'List-Unsubscribe-Post'] : [],
                     leftOutLogged: !unsubscribeHeaders,
+                    otherCallerHeader: headers?.['X-Campaign'],
                 })
             }
         )
