@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ingestion_framework::KafkaMessage;
+use ingestion_framework_node_port::KafkaMessage;
 
 use crate::internal_logs::InternalLogs;
 use crate::property_filter::coerce::{is_js_whitespace, js_parse_int};
@@ -25,6 +25,16 @@ pub struct LogsIngestionMessage {
     pub min_timestamp_micros: Option<f64>,
     pub backfill_requested: bool,
     pub internal_logs: Option<InternalLogs>,
+}
+
+impl LogsIngestionMessage {
+    /// Node's `sentAsInternalLogs`: the header is present, verified or not.
+    pub fn sent_as_internal_logs(&self) -> bool {
+        self.message
+            .headers
+            .iter()
+            .any(|(k, _)| k == crate::internal_logs::INTERNAL_LOGS_HEADER)
+    }
 }
 
 impl RateLimitedMessage for LogsIngestionMessage {

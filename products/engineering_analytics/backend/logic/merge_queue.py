@@ -29,6 +29,7 @@ from posthog.dataclasses import frozen
 
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     DECISIVE_FAILURE_CONCLUSIONS_SQL,
+    run_pending_expr,
     run_started_floor_constant,
     run_windowed_job_created_floor_constant,
 )
@@ -163,7 +164,7 @@ def gate_attempts_sql(
             r.head_branch AS attempt,
             min(r.run_started_at) AS started_at,
             max(r.updated_at) AS completed_at,
-            countIf((r.status != 'completed' AND NOT r.stopped_reporting) OR r.updated_at IS NULL) AS unfinished,
+            countIf({run_pending_expr("r.status", "r.stopped_reporting")} OR r.updated_at IS NULL) AS unfinished,
             max({failed}) AS failed,
             any(pr.merged_at) AS merged_at
         FROM {curated.run_source(started_floor=True, since=gate_from)} AS r

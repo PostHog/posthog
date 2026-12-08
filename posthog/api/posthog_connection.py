@@ -5,8 +5,9 @@ grant against another PostHog project, in another region or your own. This views
 user replay any request against that project's API — the server injects the stored token, so the
 caller (a browser, an agent sandbox, an MCP tool) never holds it.
 
-What the connection can do is bounded three ways: the scopes the user granted at consent, the target
-cell's OAuthApplication.allowed_scopes, and the target's normal per-request permission checks. This
+What the connection can do is bounded four ways: the scopes the user granted at consent, the target
+cell's OAuthApplication.allowed_scopes, the target's normal per-request permission checks, and the scopes
+of the caller's own token, which every forward sends in CONNECTION_SCOPES_HEADER for the target to apply. This
 side only resolves the token and forwards; it does not re-implement or gate individual endpoints.
 """
 
@@ -17,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
+from urllib.parse import unquote
 
 from django.core.cache import cache
 
@@ -32,6 +34,8 @@ from rest_framework.throttling import BaseThrottle
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import (
+    CONNECTION_MARKER_HEADER,
+    CONNECTION_SCOPES_HEADER,
     MCP_USER_AGENT_MARKER,
     OAuthAccessTokenAuthentication,
     PersonalAPIKeyAuthentication,
@@ -39,7 +43,6 @@ from posthog.auth import (
     is_mcp_request,
 )
 from posthog.clickhouse.query_tagging import tag_queries
-from posthog.exceptions import InsufficientScope
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.integration import posthog_connect_base_url
 from posthog.oauth_provenance import (
@@ -50,7 +53,7 @@ from posthog.oauth_provenance import (
 )
 from posthog.permissions import DenyWorkloadAccessToken, get_authenticator_scopes
 from posthog.rate_limit import PostHogConnectionForwardThrottle
-from posthog.scopes.checks import scopes_covered_by_legacy_fallback
+from posthog.scopes.checks import scopes_held_by_both
 
 logger = structlog.get_logger(__name__)
 
@@ -64,9 +67,6 @@ CONNECTION_MAX_INFLIGHT_PER_CONNECTION = 10
 # Read at most this much of the target's response into memory. The proxy holds the whole body to
 # re-serialize it, so cap it to keep an oversized upstream response from exhausting a worker.
 CONNECTION_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
-# Header stamped on every forwarded request so the target (and this endpoint) can tell a request came
-# through a connection — used here to refuse a forwarded request being forwarded again.
-CONNECTION_MARKER_HEADER = "X-PostHog-Connection"
 _METHODS_WITH_BODY = ("POST", "PUT", "PATCH", "DELETE")
 _ALLOWED_METHODS = ("GET", *_METHODS_WITH_BODY)
 # A relative API path on the target, e.g. `api/projects/2/insights/`. The host comes from the fixed
@@ -98,33 +98,41 @@ def _connection_access_token(integration: IntegrationRecord) -> str:
     return token
 
 
-def _enforce_caller_covers_connection_scopes(request: Request, integration: IntegrationRecord) -> None:
-    """A connection acts with the creator's stored grant, which may be broader than the API key making
-    this call. Require that key to itself carry the scopes the connection was granted, so a narrowly
-    scoped (or leaked) key can't wield the connection to exceed its own authority. Session auth and
-    full-access (`*`) keys already carry the user's full authority, so they pass."""
+@dataclass(frozen=True, kw_only=True)
+class CallerScopeLimit:
+    """What a forwarded request may hold on the target. `scopes` is None when the caller carries the user's
+    full authority (a session or a `*` key), and the request is then sent without a limit."""
+
+    scopes: list[str] | None
+
+
+# The `target` action reads only who and where the connection points, which its own `integration:read`
+# scope already covers, so those fixed reads are not limited to the caller's scopes on the target.
+_IDENTITY_READ = CallerScopeLimit(scopes=None)
+
+
+def _compact_scopes(scopes: list[str]) -> list[str]:
+    """Drop each `x:read` that an `x:write` in the list covers, so the header stays short."""
+    held = set(scopes)
+    return sorted(
+        scope for scope in held if not (scope.endswith(":read") and scope.removesuffix(":read") + ":write" in held)
+    )
+
+
+def _caller_scope_limit(request: Request, integration: IntegrationRecord) -> CallerScopeLimit:
     caller_scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
     if caller_scopes is None or "*" in caller_scopes:
-        return
-    granted = set(integration.config.get("granted_scopes") or [])
+        return CallerScopeLimit(scopes=None)
+    granted = integration.config.get("granted_scopes") or []
     if not granted:
-        # We don't know what this connection can do — `granted_scopes` is only ever populated from the
-        # target's token-response `scope`, which is OPTIONAL per RFC 6749 §5.1. If the target omitted
-        # it, fail closed: a scoped (or leaked) key must not wield a grant whose reach we can't bound.
+        # The grant is unknown, so send the caller's own scopes. The target still limits the token to them.
+        return CallerScopeLimit(scopes=_compact_scopes(sorted(set(caller_scopes))))
+    shared = scopes_held_by_both(caller_scopes, granted)
+    if not shared:
         raise PermissionDenied(
-            "This PostHog connection's granted scopes are unknown, so it can only be used with a "
-            "full-access API key or a session. Reconnect it to record its scopes."
+            "Your API key has none of the scopes this PostHog connection was granted, so it cannot use it."
         )
-    missing = granted - set(caller_scopes)
-    # A legacy `task:*` key may use a connection granted the `inbox:*` scopes split off it, as the target accepts it.
-    missing -= set(scopes_covered_by_legacy_fallback(caller_scopes, missing))
-    if missing:
-        missing_scopes = sorted(missing)
-        raise InsufficientScope(
-            missing_scopes,
-            detail="Your API key must carry the scopes this connection was granted to use it. "
-            f"Missing: {', '.join(missing_scopes)}.",
-        )
+    return CallerScopeLimit(scopes=_compact_scopes(shared))
 
 
 def _validate_target_path(path: str) -> str:
@@ -132,8 +140,27 @@ def _validate_target_path(path: str) -> str:
     stripped = raw.lstrip("/")
     # Reject a leading `//` (protocol-relative-looking) even though the fixed base URL already fixes
     # the host — it's never a legitimate API path, so refuse it rather than silently normalizing.
-    if not stripped or raw.startswith("//") or "://" in stripped or ".." in stripped or not _SAFE_PATH.match(stripped):
-        raise ValidationError("path must be a relative target API path, e.g. `api/projects/2/insights/`.")
+    invalid = ValidationError("path must be a relative target API path, e.g. `api/projects/2/insights/`.")
+    if raw.startswith("//") or "://" in stripped or ".." in stripped or not _SAFE_PATH.match(stripped):
+        raise invalid
+    # Check the path as the target routes it. The target or its proxy can decode `%2e%2e` and collapse it.
+    decoded = stripped
+    for _ in range(3):
+        once = unquote(decoded)
+        if once == decoded:
+            break
+        decoded = once
+    else:
+        raise invalid
+    segments = decoded.split("/")
+    # Only API routes: the OAuth routes check the token's own scopes, so a forward there would skip the limit.
+    if (
+        not decoded.startswith("api/")
+        or "\\" in decoded
+        or any(segment in (".", "..") for segment in segments)
+        or "" in segments[:-1]
+    ):
+        raise invalid
     return stripped
 
 
@@ -253,6 +280,7 @@ def _forward_through_connection(
     *,
     query: dict[str, Any] | None = None,
     data: Any = None,
+    scope_limit: CallerScopeLimit,
     mcp_origin: bool = False,
     sandbox_origin: bool = False,
     id_jag_origin: bool = False,
@@ -266,6 +294,7 @@ def _forward_through_connection(
     token = _connection_access_token(integration)
     base = posthog_connect_base_url(integration.config.get("region"))
     headers = {"Authorization": f"Bearer {token}", CONNECTION_MARKER_HEADER: "1"}
+    headers[CONNECTION_SCOPES_HEADER] = " ".join(scope_limit.scopes) if scope_limit.scopes is not None else "*"
     if sandbox_origin:
         headers[SANDBOX_ORIGIN_HEADER] = "1"
     if id_jag_origin:
@@ -329,7 +358,7 @@ def _lookup_connected_project(
                 organization_name=organization.get("name") or "",
             )
 
-    result = _forward_through_connection(integration, "GET", f"api/projects/{team_id}/")
+    result = _forward_through_connection(integration, "GET", f"api/projects/{team_id}/", scope_limit=_IDENTITY_READ)
     project = result.data if isinstance(result.data, dict) else {}
     if result.status != status.HTTP_200_OK or project.get("id") != team_id:
         return None
@@ -406,14 +435,13 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return [PostHogConnectionForwardThrottle(), *super().get_throttles()]
         return super().get_throttles()
 
-    def _authorized_connection(self, request: Request, pk: str | None) -> IntegrationRecord:
+    def _authorized_connection(self, request: Request, pk: str | None) -> tuple[IntegrationRecord, CallerScopeLimit]:
         # Refuse to forward a request that itself arrived through a connection, so a same-region (or
         # cross-region) connection can't be chained into itself and tie up workers one hop at a time.
         if request.headers.get(CONNECTION_MARKER_HEADER):
             raise ValidationError("A request forwarded through a PostHog connection cannot be forwarded again.")
         integration = self._get_connection(pk)
-        _enforce_caller_covers_connection_scopes(request, integration)
-        return integration
+        return integration, _caller_scope_limit(request, integration)
 
     def _get_connection(self, pk: str | None) -> IntegrationRecord:
         if pk is None:
@@ -436,7 +464,7 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     @action(detail=True, methods=["post"], url_path="forward", required_scopes=["integration:write"])
     def forward(self, request: Request, pk: str | None = None, **kwargs: Any) -> Response:
-        integration = self._authorized_connection(request, pk)
+        integration, scope_limit = self._authorized_connection(request, pk)
 
         serializer = PostHogConnectionForwardSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -448,6 +476,7 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             _validate_target_path(payload["path"]),
             query=payload.get("query"),
             data=payload.get("data"),
+            scope_limit=scope_limit,
             mcp_origin=is_mcp_request(request),
             sandbox_origin=is_sandbox_origin_request(request),
             id_jag_origin=is_id_jag_origin_request(request),
@@ -467,7 +496,7 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     @action(detail=True, methods=["get"], url_path="target", required_scopes=["integration:read"])
     def target(self, request: Request, pk: str | None = None, **kwargs: Any) -> Response:
-        integration = self._authorized_connection(request, pk)
+        integration, _ = self._authorized_connection(request, pk)
 
         # A reconnect writes a new `refreshed_at` (a token refresh does too), so a new consent gets a new
         # key and takes effect at once instead of after the cache expires.
@@ -479,7 +508,7 @@ class PostHogConnectionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if cached:
             return Response(cached)
 
-        result = _forward_through_connection(integration, "GET", "api/users/@me/")
+        result = _forward_through_connection(integration, "GET", "api/users/@me/", scope_limit=_IDENTITY_READ)
         me = result.data if isinstance(result.data, dict) else {}
         team = me.get("team") or {}
         organization = me.get("organization") or {}

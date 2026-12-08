@@ -54,20 +54,8 @@
     overflow: auto;
     border-radius: 0 0 var(--radius) var(--radius);
 
-    &.DataVisualization > .bg-surface-primary {
-        border-radius: 0;
-    }
-
-    .LineGraph,
-    .AnnotationsOverlay {
+    .LineGraph {
         padding: 0.5rem;
-    }
-
-    // Hog-charts doesn't need the legacy padding compensation — its canvas is
-    // absolutely positioned, so the inherited overlay padding pushes badges
-    // below the x-axis instead of aligning them.
-    .HogChartsAnnotationsLayer .AnnotationsOverlay {
-        padding: 0;
     }
 
     .LemonTable {
@@ -86,6 +74,13 @@
     // scrollbar that overlaps the chart's rightmost points and blocks hover there.
     &--Metric {
         overflow: hidden;
+    }
+}
+
+// Tailwind's rounded utility uses !important, so this override must be in the same layer.
+@layer utilities {
+    .InsightCard__viz.DataVisualization > .bg-surface-primary {
+        border-radius: 0 !important;
     }
 }
 

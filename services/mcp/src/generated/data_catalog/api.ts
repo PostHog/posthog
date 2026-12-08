@@ -81,7 +81,7 @@ export const DataCatalogMetricsListQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            "Find metrics for a measure instead of reading the whole catalog. Send the user's words, the likely metric name, and the spelled-out form of an acronym, separated by commas, such as 'mrr, monthly recurring revenue'. Results come best match first, 20 by default, and match_reason says why each one matched. Words match by stem in the name, display name, description, and definition. Synonyms do not match unless the metric's text contains them."
+            "Word search, plus semantic search when the organization approved AI data processing. Send up to 5 key terms for the metric, separated by commas: its likely name, a synonym, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. Results come best match first, 20 by default, and match_reason says why each one matched."
         ),
     status: zod.string().optional().describe('Only metrics with this review status.'),
 })
@@ -345,7 +345,7 @@ export const DataCatalogMetricsRunCreateBody = () => zod
             .string()
             .optional()
             .describe(
-                "Override the start of the query window (e.g. '-7d'). Rejected for HogQLQuery metrics, whose window is fixed in SQL."
+                "Override the start of the query window (e.g. '-7d'). A HogQLQuery metric accepts date overrides only when its {filters} applies the date range. There, a date_from replaces the stored window, so an omitted date_to means up to today. A date_to alone keeps the stored start."
             ),
         date_to: zod.string().optional().describe('Override the end of the query window.'),
         interval: zod

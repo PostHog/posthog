@@ -64,8 +64,8 @@ class MuxSource(ResumableSource[MuxSourceConfig, MuxResumeConfig]):
 Create an access token under [Settings → Access Tokens](https://dashboard.mux.com/settings/access-tokens) in your Mux dashboard. Tokens are scoped to a single Mux environment.
 
 Grant the following read permissions:
-- **Mux Video** (read) — required for assets, live streams, uploads, playback restrictions and transcription vocabularies
-- **Mux Data** (read) — required for video views, errors, aggregate metrics (watch time, plays, viewer experience), metric timeseries and breakdowns, and dimensions
+- **Mux Video** (read) — required for assets, live streams, uploads, playback restrictions, transcription vocabularies and delivery usage
+- **Mux Data** (read) — required for video views, errors, aggregate metrics (watch time, plays, viewer experience), metric timeseries and breakdowns, dimensions and incidents
 - **Mux System** (read) — required for signing keys
 """,
             iconPath="/static/services/mux.png",
@@ -115,17 +115,6 @@ Grant the following read permissions:
                 "reaches further back than your Mux plan keeps. Check your Mux Data retention window, or "
                 "contact PostHog support if this keeps happening."
             ),
-            # Some Mux Data accounts reject `max_request_latency` timeseries queries with a 400 and
-            # the generic `code=bad_request` (no specific sub-code), regardless of the timeframe —
-            # every request/credential/scope here is otherwise valid, so retrying replays the same
-            # rejection. Matched on the path plus the query prefix (not just `code=bad_request`,
-            # which Mux also returns for genuinely malformed requests on other endpoints) so a 5xx/
-            # timeout for this same URL — whose message carries no query string — stays retryable.
-            "metrics/max_request_latency/timeseries?timeframe": (
-                "Mux rejected the request-latency metric sync for this account. This can happen when "
-                "the account's Mux Data plan doesn't include request-latency metrics. Contact PostHog "
-                "support if this keeps happening."
-            ),
         }
 
     def get_schemas(
@@ -137,9 +126,9 @@ Grant the following read permissions:
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Only video views expose a server-side timestamp filter (`view_end`), so it can sync
-        # incrementally; every other endpoint is full refresh. Append is never offered — the
-        # incremental overlap re-fetches boundary rows, which only a merge (not append) can dedupe.
+        # Only video views and delivery usage can bound a request by time (`view_end`, the usage
+        # day), so they can sync incrementally; every other endpoint is full refresh. Append is never
+        # offered — the incremental overlap re-fetches boundary rows, which only a merge can dedupe.
         def _build_schema(endpoint: str) -> SourceSchema:
             endpoint_config = MUX_ENDPOINTS[endpoint]
             return SourceSchema(
@@ -159,7 +148,8 @@ Grant the following read permissions:
     def validate_credentials(
         self, config: MuxSourceConfig, team_id: int, schema_name: Optional[str] = None, api_version: str | None = None
     ) -> tuple[bool, str | None]:
-        path = MUX_ENDPOINTS[schema_name].path if schema_name in MUX_ENDPOINTS else DEFAULT_VALIDATION_PATH
+        endpoint_config = MUX_ENDPOINTS.get(schema_name) if schema_name else None
+        path = (endpoint_config.validation_path or endpoint_config.path) if endpoint_config else DEFAULT_VALIDATION_PATH
         status = get_validation_status(config.access_token_id, config.secret_key, path)
 
         if status == 200:

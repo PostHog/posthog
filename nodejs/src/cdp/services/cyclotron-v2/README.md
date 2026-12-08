@@ -85,7 +85,12 @@ Responsibilities:
   deleted. Workers reset `janitor_touch_count = 0` on every deliberate release, so
   the budget counts CONSECUTIVE stalls — long-lived waits don't accrue touches for
   life.
-- **Queue depth metrics** — Prometheus gauges per queue
+- **Queue depth metrics** — Prometheus gauges per queue. `cdp_cyclotron_v2_queue_depth` counts available jobs that are due now.
+  `cdp_cyclotron_v2_queue_future_scheduled` counts available jobs scheduled for later per `{queue, priority}`, capped at 250,000 per pair.
+  A queue such as `email` carries transactional sends at priority 0 and bulk workflow sends at priority 1, so each priority reports on its own.
+  A pair that no longer has jobs scheduled for later reports 0.
+  When that count fails, the gauge drops all its series rather than keep a stale value.
+  These gauges only read, so they never advance `cdp_cyclotron_v2_janitor_last_success_timestamp_seconds`.
 
 ## Integration
 

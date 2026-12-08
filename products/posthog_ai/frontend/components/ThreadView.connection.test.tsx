@@ -112,6 +112,24 @@ describe('ThreadView connection state', () => {
         expect(screen.queryByText('Connection lost')).toBeNull()
     })
 
+    it('titles the closing error of a replayed terminal run as the reason the run stopped', async () => {
+        projectLogic.mount()
+        projectLogic.actions.loadCurrentProjectSuccess({ id: 997 } as any)
+        jest.mocked(tasksRunsRetrieve).mockResolvedValue({ status: 'completed' } as TaskRunDetailDTOApi)
+        jest.spyOn(api.tasks.runs, 'getLogEntries').mockResolvedValue([
+            notification('session/update', {
+                update: { sessionUpdate: 'agent_message', messageId: 'm1', content: { text: 'Doing the thing' } },
+            }),
+            notification('_posthog/error', { message: 'The agent hit an unexpected error' }),
+        ])
+
+        act(() => logic.actions.bootstrapRun({ taskId: 'task-1', runId: 'run-1' }))
+
+        await waitFor(() => expect(screen.getByText('Run stopped')).toBeInTheDocument())
+        expect(screen.getByText('The agent hit an unexpected error')).toBeInTheDocument()
+        expect(screen.getByText('Doing the thing')).toBeInTheDocument()
+    })
+
     it('renders an inline agent-error card for a _posthog/error frame', async () => {
         logic.actions.ingestAcpFrame(notification('_posthog/error', { message: 'boom' }), 'replay')
 

@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 19 enabled ops
+ * PostHog API - MCP 20 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -526,11 +526,11 @@ export const OrganizationsProjectsCreateBody = () => zod
                 'V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields.'
             ),
         session_recording_retention_period: zod
-            .enum(['30d', '90d', '1y', '5y'])
-            .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
+            .enum(['30d', '90d', '6m', '1y', '5y'])
+            .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
             .optional()
             .describe(
-                'How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
+                'How long to keep new session recordings. Availability depends on plan.\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
             ),
         session_replay_config: zod.unknown().optional(),
         survey_config: zod.unknown().optional(),
@@ -3502,11 +3502,11 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                 'V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields.'
             ),
         session_recording_retention_period: zod
-            .enum(['30d', '90d', '1y', '5y'])
-            .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
+            .enum(['30d', '90d', '6m', '1y', '5y'])
+            .describe('\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years')
             .optional()
             .describe(
-                'How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
+                'How long to keep new session recordings. Availability depends on plan.\n\n\* `30d` - 30 Days\n\* `90d` - 90 Days\n\* `6m` - 6 Months\n\* `1y` - 1 Year\n\* `5y` - 5 Years'
             ),
         session_replay_config: zod.unknown().optional(),
         survey_config: zod.unknown().optional(),
@@ -6296,11 +6296,69 @@ export const FileSystemMoveCreateParams = () => zod.object({
         ),
 })
 
+export const fileSystemMoveCreateBodyRejectMergeDefault = false
+
 export const FileSystemMoveCreateBody = () => zod.object({
     new_path: zod
         .string()
         .describe(
             "Full new path for the entry, including its own name as the last segment, such as 'Experiments\/Q4\/Weekly signups'. Missing parent folders are created. Escape a '\/' inside a name as '\\\/'."
+        ),
+    reject_merge: zod
+        .boolean()
+        .default(fileSystemMoveCreateBodyRejectMergeDefault)
+        .describe(
+            "Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path."
+        ),
+})
+
+/**
+ * Rank the project's saved items, such as dashboards, notebooks and canvases, by the people who opened them in the last `days` days. By default, people who came back on two or more days count first. Lists only the items that the caller can open.
+ * @summary List the items people open most often
+ */
+export const FileSystemMostViewedListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const fileSystemMostViewedListQueryDaysDefault = 30
+export const fileSystemMostViewedListQueryDaysMax = 35
+
+export const fileSystemMostViewedListQueryLimitDefault = 20
+export const fileSystemMostViewedListQueryLimitMax = 50
+
+export const fileSystemMostViewedListQueryOrderByDefault = `repeat_viewers`
+export const fileSystemMostViewedListQueryTypeMax = 150
+
+export const FileSystemMostViewedListQueryParams = () => zod.object({
+    days: zod
+        .number()
+        .min(1)
+        .max(fileSystemMostViewedListQueryDaysMax)
+        .default(fileSystemMostViewedListQueryDaysDefault)
+        .describe('Count the people who opened each item in this many past days, at most 35.'),
+    limit: zod
+        .number()
+        .min(1)
+        .max(fileSystemMostViewedListQueryLimitMax)
+        .default(fileSystemMostViewedListQueryLimitDefault)
+        .describe('Maximum number of items to return.'),
+    order_by: zod
+        .enum(['repeat_viewers', 'viewers'])
+        .default(fileSystemMostViewedListQueryOrderByDefault)
+        .describe(
+            '`repeat_viewers` (default) ranks first the items that people opened on two or more days, which favors the work a team returns to over a report that many people opened once. `viewers` ranks by the number of people who opened the item.\n\n\* `repeat_viewers` - Repeat viewers\n\* `viewers` - Viewers'
+        ),
+    type: zod
+        .string()
+        .min(1)
+        .max(fileSystemMostViewedListQueryTypeMax)
+        .optional()
+        .describe(
+            'Only rank items of this type, such as `dashboard`, `notebook`, `canvas` or `insight`. Omit it to rank items of every type together.'
         ),
 })
 

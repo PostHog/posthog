@@ -1,5 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { ErrorTrackingFingerprint } from 'lib/components/Errors/types'
 import type { ErrorEventType } from 'lib/components/Errors/types'
@@ -16,6 +17,7 @@ import { issueRecordingFilterLogic } from './issueRecordingFilterLogic'
 import { linkedReportsLogic } from './linkedReportsLogic'
 
 const VALID_ISSUE_ID = '01890a1b-2c3d-4e4f-8a9b-0c1d2e3f4a5b'
+const OTHER_ISSUE_ID = '01890a1b-2c3d-4e4f-8a9b-0c1d2e3f4a5c'
 const ISSUE: ErrorTrackingRelationalIssue = {
     id: VALID_ISSUE_ID,
     name: 'TypeError',
@@ -114,7 +116,85 @@ describe('errorTrackingIssueSceneLogic', () => {
             logic.actions.loadInitialEvent('2026-01-01T00:00:00Z')
         })
             .toDispatchActions(['loadInitialEventSuccess'])
-            .toMatchValues({ initialEvent: null })
+            .toMatchValues({ initialEvent: null, initialEventLoading: false })
+    })
+
+    it('shows the last exception of the summary without a second query', async () => {
+        const queryKinds: string[] = []
+        logic.unmount()
+        useMocks({
+            post: {
+                '/api/environments/:team_id/query/:kind/': async ({ request }) => {
+                    const { query } = (await request.json()) as { query: { kind: string } }
+                    queryKinds.push(query.kind)
+                    return [
+                        200,
+                        {
+                            results: [
+                                {
+                                    last_seen: '2026-01-02T00:00:00Z',
+                                    last_event: {
+                                        uuid: 'last-event',
+                                        distinct_id: 'last-person',
+                                        timestamp: '2026-01-02T00:00:00Z',
+                                        properties: '{"$exception_list":[]}',
+                                    },
+                                    aggregations: { occurrences: 2, sessions: 2, users: 2, volume_buckets: [] },
+                                },
+                            ],
+                        },
+                    ]
+                },
+            },
+        })
+        const capture = jest.spyOn(posthog, 'capture')
+        logic = errorTrackingIssueSceneLogic({ id: OTHER_ISSUE_ID })
+        logic.mount()
+
+        await expectLogic(logic).toDispatchActions(['loadSummarySuccess']).toFinishAllListeners()
+
+        expect(logic.values).toMatchObject({
+            initialEvent: { uuid: 'last-event', properties: { $exception_list: [] } },
+            selectedEvent: { uuid: 'last-event' },
+            exceptionLoading: false,
+        })
+        expect(queryKinds).toEqual(['ErrorTrackingQuery'])
+        const shownCaptures = (): unknown[][] =>
+            capture.mock.calls.filter(([name]) => name === 'error_tracking_issue_exception_shown')
+        expect(shownCaptures()).toEqual([])
+
+        logic.actions.exceptionViewMounted()
+
+        expect(shownCaptures()).toEqual([
+            [
+                'error_tracking_issue_exception_shown',
+                { issue_id: OTHER_ISSUE_ID, duration_since_mount_ms: expect.any(Number) },
+            ],
+        ])
+    })
+
+    it('stops the exception loading state when an exception is selected before the initial event loads', async () => {
+        let releaseQueries = (): void => {}
+        const queriesReleased = new Promise<void>((resolve) => (releaseQueries = resolve))
+        logic.unmount()
+        useMocks({
+            post: {
+                '/api/environments/:team_id/query/:kind/': async () => {
+                    await queriesReleased
+                    return [200, { results: [] }]
+                },
+            },
+        })
+        logic = errorTrackingIssueSceneLogic({ id: OTHER_ISSUE_ID })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadIssueSuccess'])
+        expect(logic.values.exceptionLoading).toBe(true)
+
+        logic.actions.selectEvent({ uuid: 'event-1', timestamp: '2026-01-02T00:00:00Z' } as ErrorEventType)
+
+        expect(logic.values.exceptionLoading).toBe(false)
+        releaseQueries()
+        await expectLogic(logic).toFinishAllListeners()
     })
 
     it('allows the event selection to close', () => {

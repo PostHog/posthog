@@ -18,7 +18,7 @@ const meta: Meta<typeof KpiTile> = {
     title: 'Scenes-App/AI observability/Home/KPI tile',
     component: KpiTile,
     parameters: { testOptions: { snapshotBrowsers: [] } },
-    args: { tile: COST_TILE },
+    args: { tile: COST_TILE, lastBucketPartial: false },
     decorators: [
         (StoryComponent) => (
             <div className="w-56">
@@ -32,6 +32,8 @@ export default meta
 type Story = StoryObj<typeof KpiTile>
 
 export const NeutralChange: Story = {}
+
+export const PartialLastDay: Story = { args: { lastBucketPartial: true } }
 
 export const GoodChange: Story = { args: { tile: tileOf(METRICS.tiles, TraceMetricKeyApi.P95Latency) } }
 

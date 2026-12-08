@@ -26,7 +26,12 @@ from posthog.models.user import User
 from posthog.security.url_validation import PinnedUrlVerdict
 
 from products.alerts_platform.backend.facade import testing as platform_testing
-from products.alerts_platform.backend.facade.api import get_configuration, list_configurations, upsert_configuration
+from products.alerts_platform.backend.facade.api import (
+    get_configuration,
+    list_alert_destinations,
+    list_configurations,
+    upsert_configuration,
+)
 from products.alerts_platform.backend.facade.contracts import (
     DeliveryPath,
     IncidentAction,
@@ -50,6 +55,7 @@ from products.logs.backend.presentation.views.alerts_api import (
     MAX_DESTINATION_IDS_PER_DELETE_REQUEST,
     LogsAlertViewSet,
 )
+from products.logs.backend.test.hog_function_destinations import add_hog_function_destination
 from products.logs.backend.test.platform_handover import hand_over_team
 
 PAGERDUTY_ROUTING_KEY = "0123456789abcdef0123456789abcdef"
@@ -117,6 +123,11 @@ class TestLogsAlertAPI(APIBaseTest):
         response = self.client.get(f"{self.base_url}{alert.id}/")
         assert response.status_code == status.HTTP_200_OK, response.json()
         return response.json()
+
+    def _add_hog_function_destination(self, alert_id: str, payload: dict) -> list[str]:
+        return add_hog_function_destination(
+            team_id=self.team.id, user_id=self.user.id, alert_id=alert_id, payload=payload
+        )
 
     # --- CRUD ---
 
@@ -232,11 +243,11 @@ class TestLogsAlertAPI(APIBaseTest):
         assert [(row["state"], row["next_check_at"]) for row in rows] == [
             ("firing", platform_due_at.isoformat().replace("+00:00", "Z"))
         ] * len(rows)
-        # Settings, runtime, history ids and control-change ids, whatever the page size. A list also
+        # Settings, runtime, destination rows, history ids and control-change ids, whatever the page size. A list also
         # reads which alerts the platform owns and the alerts with no logs row; a single alert also
         # reads its destinations.
         platform_reads = [q for q in queries.captured_queries if "alerts_platformalertconfiguration" in q["sql"]]
-        assert len(platform_reads) == (6 if action == "list" else 5)
+        assert len(platform_reads) == (7 if action == "list" else 6)
 
     def test_list_filters_by_created_by(self):
         other_user = User.objects.create_and_join(self.organization, "other@posthog.com", None)
@@ -852,12 +863,9 @@ class TestLogsAlertAPI(APIBaseTest):
 
     def _add_pagerduty_destination(self, alert_id: str) -> None:
         self._sync_destination_templates()
-        response = self.client.post(
-            self._destinations_url(alert_id),
-            {"type": "pagerduty", "pagerduty_routing_key": PAGERDUTY_ROUTING_KEY},
-            format="json",
+        self._add_hog_function_destination(
+            alert_id, {"type": "pagerduty", "pagerduty_routing_key": PAGERDUTY_ROUTING_KEY}
         )
-        assert response.status_code == status.HTTP_201_CREATED, response.json()
 
     @parameterized.expand(
         [
@@ -1092,9 +1100,11 @@ class TestLogsAlertAPI(APIBaseTest):
         )
 
     @patch("products.logs.backend.presentation.views.alerts_api.report_user_action")
-    def test_create_slack_destination_creates_one_hog_function_per_event_kind(self, mock_report):
+    def test_create_on_a_logs_evaluated_alert_slack_destination_creates_one_hog_function_per_event_kind(
+        self, mock_report
+    ):
         self._sync_destination_templates()
-        created = self._create_via_api()
+        created = self._create_on_logs()
         response = self.client.post(
             self._destinations_url(created["id"]),
             {
@@ -1137,11 +1147,11 @@ class TestLogsAlertAPI(APIBaseTest):
 
     @patch("products.alerts.backend.logic.destinations.reload_hog_functions_on_workers")
     @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
-    def test_create_webhook_destination_creates_one_hog_function_per_event_kind(
+    def test_create_on_a_logs_evaluated_alert_webhook_destination_creates_one_hog_function_per_event_kind(
         self, signal_reload_hog_functions, alert_reload_hog_functions
     ):
         self._sync_destination_templates()
-        created = self._create_via_api()
+        created = self._create_on_logs()
         with self.captureOnCommitCallbacks(execute=True):
             response = self.client.post(
                 self._destinations_url(created["id"]),
@@ -1162,7 +1172,8 @@ class TestLogsAlertAPI(APIBaseTest):
             # A destination with no creator is unattributable in the activity log.
             assert hf.created_by_id == self.user.id
             inputs = hf.inputs or {}
-            assert inputs["url"]["value"] == "https://example.com/hook"
+            assert "url" not in inputs
+            assert (hf.encrypted_inputs or {})["url"]["value"] == "https://example.com/hook"
             body = inputs["body"]["value"]
             assert body["type"] in (
                 "logs_alert.firing",
@@ -1171,9 +1182,9 @@ class TestLogsAlertAPI(APIBaseTest):
                 "logs_alert.errored",
             )
 
-    def test_create_teams_destination_creates_one_hog_function_per_event_kind(self):
+    def test_create_on_a_logs_evaluated_alert_teams_destination_creates_one_hog_function_per_event_kind(self):
         self._sync_destination_templates()
-        created = self._create_via_api()
+        created = self._create_on_logs()
         teams_url = "https://prod-00.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?api-version=2016-06-01"
         response = self.client.post(
             self._destinations_url(created["id"]),
@@ -1188,15 +1199,21 @@ class TestLogsAlertAPI(APIBaseTest):
         for hf in hog_functions:
             assert hf.template_id == "template-microsoft-teams"
             inputs = hf.inputs or {}
-            assert inputs["webhookUrl"]["value"] == teams_url
+            assert "webhookUrl" not in inputs
+            assert (hf.encrypted_inputs or {})["webhookUrl"]["value"] == teams_url
+            detail = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{hf.id}/")
+            assert detail.status_code == status.HTTP_200_OK
+            assert teams_url not in detail.content.decode()
             text_value = inputs["text"]["value"]
             # Adaptive Card markdown: bold label and an inline action link, not Slack-style single asterisks.
             assert text_value.startswith("**")
             assert "[View logs](" in text_value or "[View alert](" in text_value
 
-    def test_create_pagerduty_destination_pairs_a_trigger_with_a_resolve_and_hides_the_key(self):
+    def test_create_on_a_logs_evaluated_alert_pagerduty_destination_pairs_a_trigger_with_a_resolve_and_hides_the_key(
+        self,
+    ):
         self._sync_destination_templates()
-        created = self._create_via_api()
+        created = self._create_on_logs()
         response = self.client.post(
             self._destinations_url(created["id"]),
             {"type": "pagerduty", "pagerduty_routing_key": PAGERDUTY_ROUTING_KEY, "pagerduty_severity": "warning"},
@@ -1265,21 +1282,17 @@ class TestLogsAlertAPI(APIBaseTest):
     ) -> None:
         self._sync_destination_templates()
         created = self._create_via_api()
-        create_response = self.client.post(
-            self._destinations_url(created["id"]),
-            {"type": "webhook", "webhook_url": "https://example.com/hook"},
-            format="json",
+        hog_function_ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"}
         )
-        hog_function_ids = create_response.json()["hog_function_ids"]
         if converted:
             HogFunction.objects.filter(id__in=hog_function_ids).update(deleted=True, enabled=False)
 
         (destination,) = self._read_destinations(created["id"])
         assert destination["id"] is not None
-        assert create_response.json()["id"] == destination["id"]
         assert sorted(destination["hog_function_ids"]) == sorted(hog_function_ids)
 
-        named = hog_function_ids if delete_by == "hog_function_ids" else [create_response.json()["id"]]
+        named = hog_function_ids if delete_by == "hog_function_ids" else [destination["id"]]
         response = self.client.post(self._destinations_delete_url(created["id"]), {delete_by: named}, format="json")
 
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.json()
@@ -1293,11 +1306,9 @@ class TestLogsAlertAPI(APIBaseTest):
         self._sync_destination_templates()
         created = self._create_via_api()
         assert created["platform_owned"] is True
-        hog_function_ids = self.client.post(
-            self._destinations_url(created["id"]),
-            {"type": "webhook", "webhook_url": "https://example.com/hook"},
-            format="json",
-        ).json()["hog_function_ids"]
+        hog_function_ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"}
+        )
         (copied,) = self._read_destinations(created["id"])
 
         kept = self.client.post(
@@ -1334,6 +1345,103 @@ class TestLogsAlertAPI(APIBaseTest):
             "logs alert destination customized",
         ]
 
+    def test_a_new_destination_is_a_row_that_keeps_its_id_through_customize_and_reset(self) -> None:
+        self._sync_destination_templates()
+        created = self._create_via_api()
+        destinations_url = self._destinations_url(created["id"])
+
+        response = self.client.post(
+            destinations_url,
+            {"type": "slack", "slack_workspace_id": 42, "slack_channel_id": "C123", "slack_channel_name": "alerts"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        (row_only,) = self._read_destinations(created["id"])
+        assert response.json() == {"id": row_only["id"], "hog_function_ids": []}
+        assert not HogFunction.objects.filter(team=self.team, deleted=False).exists()
+
+        customized = self.client.post(
+            f"{destinations_url}customize/", {"destination_id": row_only["id"]}, format="json"
+        )
+        assert customized.status_code == status.HTTP_200_OK, customized.json()
+        (listed,) = self._read_destinations(created["id"])
+        assert (listed["id"], sorted(listed["hog_function_ids"])) == (
+            row_only["id"],
+            sorted(customized.json()["hog_function_ids"]),
+        )
+
+        reset = self.client.post(
+            f"{destinations_url}reset/", {"hog_function_ids": customized.json()["hog_function_ids"]}, format="json"
+        )
+        assert reset.status_code == status.HTTP_200_OK, reset.json()
+        (after_reset,) = self._read_destinations(created["id"])
+        assert (after_reset["id"], after_reset["hog_function_ids"]) == (row_only["id"], [])
+
+    @parameterized.expand([("held_on_hog_functions_by_a_customized_destination", True), ("sent_natively", False)])
+    def test_a_new_webhook_keeps_the_legacy_body_a_stock_hog_function_would_send(
+        self, _name: str, held_on_hog_functions: bool
+    ) -> None:
+        self._sync_destination_templates()
+        created = self._create_via_api()
+        if held_on_hog_functions:
+            (edited_id, *_) = self._add_hog_function_destination(
+                created["id"],
+                {"type": "slack", "slack_workspace_id": 42, "slack_channel_id": "C123", "slack_channel_name": "eng"},
+            )
+            HogFunction.objects.filter(id=edited_id).update(
+                masking={"ttl": 3600, "hash": "{event.event}", "threshold": None}
+            )
+
+        response = self.client.post(
+            self._destinations_url(created["id"]),
+            {"type": "webhook", "webhook_url": "https://example.com/hook"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        with team_scope(self.team.id):
+            configuration_id = platform_testing.copy_of(UUID(created["id"])).id
+        (webhook,) = [
+            row
+            for row in list_alert_destinations(team_id=self.team.id, configuration_id=configuration_id)
+            if row.data["type"] == "webhook"
+        ]
+        assert (webhook.id, webhook.legacy_hog_function_ids) == (UUID(response.json()["id"]), ())
+        assert webhook.keeps_legacy_webhook_body is held_on_hog_functions
+
+    @parameterized.expand(
+        [
+            ("released_before_row_ids", "1.0.31", status.HTTP_400_BAD_REQUEST),
+            ("first_release_with_row_ids", "1.0.32", status.HTTP_201_CREATED),
+        ]
+    )
+    def test_a_terraform_provider_that_cannot_track_a_row_is_refused_before_anything_is_written(
+        self, _name: str, version: str, expected_status: int
+    ) -> None:
+        self._sync_destination_templates()
+        created = self._create_via_api()
+
+        response = self.client.post(
+            self._destinations_url(created["id"]),
+            {"type": "webhook", "webhook_url": "https://example.com/hook"},
+            format="json",
+            headers={"User-Agent": f"posthog/terraform-provider; version: {version}"},
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert (response.json()["type"], response.json()["code"]) == (
+                "invalid_request",
+                "terraform_provider_upgrade_required",
+            )
+            assert self._read_destinations(created["id"]) == []
+            assert not HogFunction.objects.filter(team=self.team, deleted=False).exists()
+        else:
+            assert [destination["id"] for destination in self._read_destinations(created["id"])] == [
+                response.json()["id"]
+            ]
+
     def test_reading_an_alert_marks_only_the_destination_with_a_customized_function(self) -> None:
         self._sync_destination_templates()
         created = self._create_via_api()
@@ -1343,19 +1451,17 @@ class TestLogsAlertAPI(APIBaseTest):
             "https://edited.example.com/hook",
             "https://refused.example.com/hook",
         ):
-            response = self.client.post(
-                self._destinations_url(created["id"]), {"type": "webhook", "webhook_url": url}, format="json"
+            ids_by_url[url] = set(
+                self._add_hog_function_destination(created["id"], {"type": "webhook", "webhook_url": url})
             )
-            assert response.status_code == status.HTTP_201_CREATED, response.json()
-            ids_by_url[url] = set(response.json()["hog_function_ids"])
         edited = HogFunction.objects.get(id=sorted(ids_by_url["https://edited.example.com/hook"])[0])
         edited.masking = {"ttl": 3600, "hash": "{event.event}", "threshold": None}
         edited.save(update_fields=["masking"])
         for refused in HogFunction.objects.filter(id__in=ids_by_url["https://refused.example.com/hook"]):
-            inputs = refused.inputs or {}
-            inputs["url"]["value"] = "http://refused.example.com/hook"
-            refused.inputs = inputs
-            refused.save(update_fields=["inputs"])
+            encrypted_inputs = refused.encrypted_inputs or {}
+            encrypted_inputs["url"]["value"] = "http://refused.example.com/hook"
+            refused.encrypted_inputs = encrypted_inputs
+            refused.save(update_fields=["encrypted_inputs"])
 
         customized_by_ids = {
             frozenset(destination["hog_function_ids"]): destination["message_customized"]
@@ -1371,17 +1477,14 @@ class TestLogsAlertAPI(APIBaseTest):
     def test_reading_an_alert_redacts_a_malformed_stored_webhook_url(self) -> None:
         self._sync_destination_templates()
         created = self._create_via_api()
-        create_response = self.client.post(
-            self._destinations_url(created["id"]),
-            {"type": "webhook", "webhook_url": "https://example.com/hook"},
-            format="json",
+        hog_function_ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"}
         )
-        assert create_response.status_code == status.HTTP_201_CREATED
-        hog_function = HogFunction.objects.get(id=create_response.json()["hog_function_ids"][0])
-        inputs = hog_function.inputs or {}
-        inputs["url"]["value"] = "https://[broken/path"
-        hog_function.inputs = inputs
-        hog_function.save(update_fields=["inputs"])
+        hog_function = HogFunction.objects.get(id=hog_function_ids[0])
+        encrypted_inputs = hog_function.encrypted_inputs or {}
+        encrypted_inputs["url"]["value"] = "https://[broken/path"
+        hog_function.encrypted_inputs = encrypted_inputs
+        hog_function.save(update_fields=["encrypted_inputs"])
 
         assert self._read_destinations(created["id"])[0]["webhook_url"] == "<redacted>"
 
@@ -1406,13 +1509,9 @@ class TestLogsAlertAPI(APIBaseTest):
     def test_a_destination_reports_disabled_when_one_of_its_hog_functions_is_off(self) -> None:
         self._sync_destination_templates()
         created = self._create_via_api()
-        create_response = self.client.post(
-            self._destinations_url(created["id"]),
-            {"type": "webhook", "webhook_url": "https://example.com/hook"},
-            format="json",
+        hog_function_ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"}
         )
-        assert create_response.status_code == status.HTTP_201_CREATED
-        hog_function_ids = create_response.json()["hog_function_ids"]
         assert self._read_destinations(created["id"])[0]["enabled"] is True
 
         HogFunction.objects.filter(id=hog_function_ids[0]).update(enabled=False)
@@ -1459,12 +1558,9 @@ class TestLogsAlertAPI(APIBaseTest):
     def test_delete_destination_removes_hog_functions(self, reload_hog_functions):
         self._sync_destination_templates()
         created = self._create_via_api()
-        create_response = self.client.post(
-            self._destinations_url(created["id"]),
-            {"type": "webhook", "webhook_url": "https://example.com/hook"},
-            format="json",
+        ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"}
         )
-        ids = create_response.json()["hog_function_ids"]
 
         with self.captureOnCommitCallbacks(execute=True):
             delete_response = self.client.post(
@@ -1482,12 +1578,9 @@ class TestLogsAlertAPI(APIBaseTest):
     def test_delete_alert_soft_deletes_destination_hog_functions(self):
         self._sync_destination_templates()
         created = self._create_via_api()
-        create_response = self.client.post(
-            self._destinations_url(created["id"]),
-            {"type": "webhook", "webhook_url": "https://example.com/hook"},
-            format="json",
+        ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"}
         )
-        ids = create_response.json()["hog_function_ids"]
 
         delete_response = self.client.delete(f"{self.base_url}{created['id']}/")
         assert delete_response.status_code == status.HTTP_204_NO_CONTENT
@@ -1500,16 +1593,12 @@ class TestLogsAlertAPI(APIBaseTest):
         created_a = self._create_via_api()
         created_b = self._create_via_api(name="Another alert")
 
-        a_ids = self.client.post(
-            self._destinations_url(created_a["id"]),
-            {"type": "webhook", "webhook_url": "https://example.com/a"},
-            format="json",
-        ).json()["hog_function_ids"]
-        b_ids = self.client.post(
-            self._destinations_url(created_b["id"]),
-            {"type": "webhook", "webhook_url": "https://example.com/b"},
-            format="json",
-        ).json()["hog_function_ids"]
+        a_ids = self._add_hog_function_destination(
+            created_a["id"], {"type": "webhook", "webhook_url": "https://example.com/a"}
+        )
+        b_ids = self._add_hog_function_destination(
+            created_b["id"], {"type": "webhook", "webhook_url": "https://example.com/b"}
+        )
 
         response = self.client.post(
             self._destinations_delete_url(created_b["id"]),
@@ -1535,11 +1624,6 @@ class TestLogsAlertAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["attr"] == "hog_function_ids"
 
-    def _create_destination(self, alert_id: str, payload: dict) -> list[str]:
-        response = self.client.post(self._destinations_url(alert_id), payload, format="json")
-        assert response.status_code == status.HTTP_201_CREATED, response.json()
-        return response.json()["hog_function_ids"]
-
     @parameterized.expand(
         [
             (
@@ -1564,8 +1648,8 @@ class TestLogsAlertAPI(APIBaseTest):
     ):
         self._sync_destination_templates()
         created = self._create_via_api()
-        first_ids = self._create_destination(created["id"], first_payload)
-        second_ids = self._create_destination(created["id"], second_payload)
+        first_ids = self._add_hog_function_destination(created["id"], first_payload)
+        second_ids = self._add_hog_function_destination(created["id"], second_payload)
 
         response = self.client.post(
             self._destinations_delete_url(created["id"]),
@@ -1589,7 +1673,9 @@ class TestLogsAlertAPI(APIBaseTest):
     def test_delete_destination_rejects_partial_group(self):
         self._sync_destination_templates()
         created = self._create_via_api()
-        ids = self._create_destination(created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"})
+        ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"}
+        )
 
         response = self.client.post(
             self._destinations_delete_url(created["id"]),
@@ -1604,25 +1690,43 @@ class TestLogsAlertAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            (
-                "slack_channel",
-                {"type": "slack", "slack_workspace_id": 42, "slack_channel_id": "C111", "slack_channel_name": "eng"},
-            ),
-            ("webhook_url", {"type": "webhook", "webhook_url": "https://example.com/hook"}),
-            ("pagerduty_key", {"type": "pagerduty", "pagerduty_routing_key": PAGERDUTY_ROUTING_KEY}),
+            (f"{payload_name}_{existing}", payload, existing)
+            for payload_name, payload in [
+                (
+                    "slack_channel",
+                    {
+                        "type": "slack",
+                        "slack_workspace_id": 42,
+                        "slack_channel_id": "C111",
+                        "slack_channel_name": "eng",
+                    },
+                ),
+                ("webhook_url", {"type": "webhook", "webhook_url": "https://example.com/hook"}),
+                ("pagerduty_key", {"type": "pagerduty", "pagerduty_routing_key": PAGERDUTY_ROUTING_KEY}),
+            ]
+            for existing in ("on_hog_functions", "as_a_row")
         ]
     )
-    def test_create_destination_rejects_a_duplicate_of_an_existing_destination(self, _name: str, payload: dict):
+    def test_create_destination_rejects_a_duplicate_of_an_existing_destination(
+        self, _name: str, payload: dict, existing: str
+    ):
         self._sync_destination_templates()
         created = self._create_via_api()
-        ids = self._create_destination(created["id"], payload)
+        if existing == "on_hog_functions":
+            ids = self._add_hog_function_destination(created["id"], payload)
+        else:
+            first = self.client.post(self._destinations_url(created["id"]), payload, format="json")
+            assert first.status_code == status.HTTP_201_CREATED, first.json()
+            ids = []
 
         response = self.client.post(self._destinations_url(created["id"]), payload, format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json()["detail"] == "This destination is already configured for this alert."
-        assert HogFunction.objects.filter(id__in=ids, deleted=False, enabled=True).count() == len(ids)
-        assert HogFunction.objects.filter(team=self.team, deleted=False).count() == len(ids)
+        assert response.json()["detail"] == "This alert already sends to this destination."
+        assert len(self._read_destinations(created["id"])) == 1
+        assert sorted(
+            map(str, HogFunction.objects.filter(team=self.team, deleted=False).values_list("id", flat=True))
+        ) == sorted(ids)
 
     def test_create_destination_locks_the_alert_row_before_the_duplicate_check(self):
         self._sync_destination_templates()
@@ -1659,7 +1763,9 @@ class TestLogsAlertAPI(APIBaseTest):
     def test_delete_destination_removes_a_pre_existing_duplicate_pair(self):
         self._sync_destination_templates()
         created = self._create_via_api()
-        ids = self._create_destination(created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"})
+        ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"}
+        )
         duplicate_ids = [
             str(self._clone_row_without_the_duplicate_check(hog_function).id)
             for hog_function in HogFunction.objects.filter(id__in=ids)
@@ -1677,7 +1783,9 @@ class TestLogsAlertAPI(APIBaseTest):
     def test_delete_destination_accepts_a_server_group_larger_than_100_ids(self) -> None:
         self._sync_destination_templates()
         created = self._create_via_api()
-        ids = self._create_destination(created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"})
+        ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/hook"}
+        )
         source = HogFunction.objects.get(id=ids[0])
         duplicate_ids = [str(self._clone_row_without_the_duplicate_check(source).id) for _ in range(100)]
         source.inputs = {}
@@ -1707,8 +1815,10 @@ class TestLogsAlertAPI(APIBaseTest):
     def test_delete_alert_removes_both_destinations_of_the_same_type(self):
         self._sync_destination_templates()
         created = self._create_via_api()
-        first_ids = self._create_destination(created["id"], {"type": "webhook", "webhook_url": "https://example.com/a"})
-        second_ids = self._create_destination(
+        first_ids = self._add_hog_function_destination(
+            created["id"], {"type": "webhook", "webhook_url": "https://example.com/a"}
+        )
+        second_ids = self._add_hog_function_destination(
             created["id"], {"type": "webhook", "webhook_url": "https://example.com/b"}
         )
 
@@ -1720,7 +1830,7 @@ class TestLogsAlertAPI(APIBaseTest):
     def test_destination_types_ignores_a_row_carrying_another_products_event(self):
         self._sync_destination_templates()
         created = self._create_via_api()
-        self._create_destination(
+        self._add_hog_function_destination(
             created["id"],
             {"type": "slack", "slack_workspace_id": 42, "slack_channel_id": "C111", "slack_channel_name": "eng"},
         )
@@ -2613,6 +2723,7 @@ class TestLogsAlertAPI(APIBaseTest):
                     "condition": {"threshold_count": 5, "threshold_operator": "above", "window_minutes": 10},
                 },
                 "grouping": {"mode": "by_result_labels", "keys": ["service_name"]},
+                "send_resolved": False,
             }
         )
 
@@ -2636,6 +2747,7 @@ class TestLogsAlertAPI(APIBaseTest):
             "max_instances": 100,
             "on_overflow": "degrade_visible",
         }
+        assert created["send_resolved"] is False
         alert = LogsAlertConfiguration.objects.get(pk=created["legacy_configuration_id"])
         assert (alert.platform_owned, alert.filters, alert.threshold_count, alert.window_minutes, alert.created_by) == (
             True,
@@ -2911,10 +3023,11 @@ class TestLogsAlertAPI(APIBaseTest):
                 {"runbook_url": "http://example.com/runbook"},
                 status.HTTP_400_BAD_REQUEST,
             ),
+            ("no_resolve_message", "send_resolved", False, status.HTTP_201_CREATED),
         ]
     )
-    def test_creating_a_labelled_or_annotated_alert(
-        self, _name: str, field: str, value: dict[str, str], expected_status: int
+    def test_creating_an_alert_with_platform_only_settings(
+        self, _name: str, field: str, value: Any, expected_status: int
     ) -> None:
         alerts_before = LogsAlertConfiguration.objects.filter(team=self.team).count()
 
@@ -2930,11 +3043,13 @@ class TestLogsAlertAPI(APIBaseTest):
             assert response.json()["attr"] == field
             assert LogsAlertConfiguration.objects.filter(team=self.team).count() == alerts_before
 
-    @parameterized.expand([("labels",), ("annotations",)])
-    def test_a_source_owned_alert_rejects(self, field: str) -> None:
+    @parameterized.expand(
+        [("labels", {"team": "checkout"}), ("annotations", {"team": "checkout"}), ("send_resolved", False)]
+    )
+    def test_a_source_owned_alert_rejects(self, field: str, value: Any) -> None:
         created = self._create_on_logs()
 
-        response = self.client.patch(f"{self.base_url}{created['id']}/", {field: {"team": "checkout"}}, format="json")
+        response = self.client.patch(f"{self.base_url}{created['id']}/", {field: value}, format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == field
@@ -3257,258 +3372,6 @@ class TestSimulateEvaluatorParity(ClickhouseTestMixin, APIBaseTest):
                 f"sim={sim_count}, eval={eval_buckets[-1].count}"
             )
             nca += timedelta(minutes=cadence)
-
-
-class TestSimulateEvaluatorLifecycleParity(ClickhouseTestMixin, APIBaseTest):
-    BASE_TIME = datetime(2026, 5, 3, 10, 0, 0, tzinfo=UTC)
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.service = f"lifecycle_parity_test_{self._testMethodName}"
-        self.base_url = f"/api/projects/{self.team.pk}/logs/alerts/"
-        self._ff_patcher = patch("posthoganalytics.feature_enabled", return_value=True)
-        self._ff_patcher.start()
-        self.addCleanup(self._ff_patcher.stop)
-        self._checkpoint_patcher = patch(
-            "products.logs.backend.alert_check_query.fetch_live_logs_checkpoint",
-            return_value=None,
-        )
-        self._checkpoint_patcher.start()
-        self.addCleanup(self._checkpoint_patcher.stop)
-        # Pin the shard offset to 0 so evaluator NCAs align with the simulator's
-        # canonical-grid bucket boundaries. Without this, the evaluator advances NCAs
-        # onto the team's shard offset (e.g. :02/:07 instead of :00/:05) and the
-        # simulator's :00/:05 bucket evaluations disagree on event timing.
-        self._shard_patcher = patch(
-            "products.logs.backend.temporal.activities.compute_shard_offset_seconds",
-            return_value=0,
-        )
-        self._shard_patcher.start()
-        self.addCleanup(self._shard_patcher.stop)
-        # A None return would read as "enqueue failed" and roll back every
-        # notification, so the fake must return a (mock) ProduceResult.
-        self._kafka_patcher = patch(
-            "products.logs.backend.temporal.activities.produce_alert_internal_event",
-            return_value=MagicMock(),
-        )
-        self._kafka_patcher.start()
-        self.addCleanup(self._kafka_patcher.stop)
-
-    def _insert_logs(self, counts_per_minute: list[int]) -> None:
-        rows = []
-        for minute_idx, count in enumerate(counts_per_minute):
-            minute_start = self.BASE_TIME + timedelta(minutes=minute_idx)
-            for log_idx in range(count):
-                ts = minute_start + timedelta(seconds=15, milliseconds=log_idx * 10)
-                rows.append(
-                    _make_log_row(
-                        team_id=self.team.id,
-                        service=self.service,
-                        uuid=f"lc-{minute_idx:04d}-{log_idx:05d}",
-                        ts=ts,
-                        body="lifecycle test",
-                    )
-                )
-        if rows:
-            sync_execute("INSERT INTO logs FORMAT JSONEachRow\n" + "\n".join(json.dumps(r) for r in rows))
-
-    def _make_alert(self, **overrides: object) -> LogsAlertConfiguration:
-        from products.logs.backend.alert_state_machine import AlertState
-
-        defaults: dict[str, Any] = {
-            "team": self.team,
-            "name": "Lifecycle test alert",
-            "filters": {"serviceNames": [self.service]},
-            "threshold_count": 100,
-            "threshold_operator": "above",
-            "window_minutes": 15,
-            "evaluation_periods": 3,
-            "datapoints_to_alarm": 2,
-            "cooldown_minutes": 0,
-            "check_interval_minutes": 5,
-            "enabled": True,
-            "state": AlertState.NOT_FIRING.value,
-        }
-        defaults.update(overrides)
-        return LogsAlertConfiguration.objects.create(**defaults)
-
-    def _drive_evaluator(
-        self,
-        alert: LogsAlertConfiguration,
-        start_nca: datetime,
-        end_nca: datetime,
-    ) -> list[tuple[datetime, str]]:
-        # Run the sync helpers directly rather than the async activities, whose
-        # orchestration is covered by `test_logs_alerting_workflow.py`.
-        from products.logs.backend.temporal.activities import (
-            _cohort_from_manifest,
-            _discover_cohorts_sync,
-            _dispatch_for_alert,
-            _evaluate_single_alert,
-            _finalize_alert,
-            _load_alerts_for_batch,
-            _run_cohort_query,
-            _save_cohort_outcomes,
-        )
-
-        alert.next_check_at = start_nca
-        alert.save(update_fields=["next_check_at"])
-
-        def _one_cycle() -> None:
-            discovery = _discover_cohorts_sync()
-            if not discovery.manifests:
-                return
-            all_ids = {aid for m in discovery.manifests for aid in m.alert_ids}
-            alerts_by_id = _load_alerts_for_batch(all_ids)
-            now = datetime.now(UTC)
-            stats = {"checked": 0, "fired": 0, "resolved": 0, "errored": 0}
-            for manifest in discovery.manifests:
-                cohort = _cohort_from_manifest(manifest, alerts_by_id)
-                query_result = _run_cohort_query(cohort)
-                for a in cohort.alerts:
-                    evaluation = _evaluate_single_alert(a, now, prefetched=query_result.for_alert(a))
-                    dispatched = _dispatch_for_alert(evaluation, now)
-                    saved, _failed = _save_cohort_outcomes([dispatched], now)
-                    for d in saved:
-                        _finalize_alert(d, 0, stats)
-
-        nca = start_nca
-        while nca <= end_nca:
-            with time_machine.travel(nca, tick=False):
-                _one_cycle()
-            nca += timedelta(minutes=alert.check_interval_minutes)
-
-        events: list[tuple[datetime, str]] = []
-        for row in (
-            LogsAlertEvent.objects.filter(alert=alert)
-            .order_by("created_at")
-            .values("created_at", "state_before", "state_after")
-        ):
-            before = row["state_before"]
-            after = row["state_after"]
-            if before == "not_firing" and after == "firing":
-                kind = "fire"
-            elif before == "firing" and after == "not_firing":
-                kind = "resolve"
-            else:
-                continue
-            ts = row["created_at"].replace(second=0, microsecond=0)
-            events.append((ts, kind))
-        return events
-
-    def _run_simulator(
-        self,
-        *,
-        filters: dict,
-        threshold: int,
-        operator: str,
-        window_minutes: int,
-        evaluation_periods: int,
-        datapoints_to_alarm: int,
-        cooldown_minutes: int,
-        date_from: str,
-        check_interval_minutes: int = 5,
-    ) -> list[tuple[datetime, str]]:
-        response = self.client.post(
-            f"{self.base_url}simulate/",
-            {
-                "filters": filters,
-                "threshold_count": threshold,
-                "threshold_operator": operator,
-                "window_minutes": window_minutes,
-                "check_interval_minutes": check_interval_minutes,
-                "evaluation_periods": evaluation_periods,
-                "datapoints_to_alarm": datapoints_to_alarm,
-                "cooldown_minutes": cooldown_minutes,
-                "date_from": date_from,
-            },
-            format="json",
-        )
-        assert response.status_code == status.HTTP_200_OK
-        events: list[tuple[datetime, str]] = []
-        for bucket in response.json()["buckets"]:
-            notif = bucket["notification"]
-            if notif in ("fire", "resolve"):
-                ts = datetime.fromisoformat(bucket["timestamp"])
-                events.append((ts, notif))
-        return events
-
-    def _filter_events_to_window(
-        self, events: list[tuple[datetime, str]], start: datetime, end: datetime
-    ) -> list[tuple[datetime, str]]:
-        return [(t, k) for t, k in events if start <= t <= end]
-
-    def test_old_burst_does_not_fire_at_later_nca(self):
-        counts = [50] * 30 + [0] * 50
-        self._insert_logs(counts)
-
-        alert = self._make_alert()
-
-        start = self.BASE_TIME + timedelta(minutes=60)
-        end = self.BASE_TIME + timedelta(minutes=80)
-
-        eval_events = self._drive_evaluator(alert, start_nca=start, end_nca=end)
-        eval_events = self._filter_events_to_window(eval_events, start, end)
-
-        assert eval_events == []
-
-    def test_only_one_rolling_window_breaches_does_not_fire(self):
-        counts = [0] * 20 + [8] * 15 + [0] * 40
-        self._insert_logs(counts)
-
-        alert = self._make_alert()
-
-        start = self.BASE_TIME
-        end = self.BASE_TIME + timedelta(minutes=70)
-
-        eval_events = self._drive_evaluator(alert, start_nca=start, end_nca=end)
-        eval_events = self._filter_events_to_window(eval_events, start, end)
-
-        assert eval_events == []
-
-    @parameterized.expand(
-        [
-            ("cadence_1min_window_5", 1, 5),
-            ("cadence_5min_window_15", 5, 15),
-            ("cadence_10min_window_30", 10, 30),
-        ]
-    )
-    def test_lifecycle_parity_at_cadence(self, _name: str, cadence: int, window: int) -> None:
-        # 30min quiet, 30min burst @ 30/min, 60min quiet — long enough that
-        # every cadence's rolling window (max 30min wide) slides off the burst.
-        counts = [0] * 30 + [30] * 30 + [0] * 60
-        self._insert_logs(counts)
-
-        alert = self._make_alert(
-            check_interval_minutes=cadence,
-            window_minutes=window,
-            evaluation_periods=3,
-            datapoints_to_alarm=2,
-        )
-
-        start = self.BASE_TIME
-        end = self.BASE_TIME + timedelta(minutes=110)
-
-        with time_machine.travel(end + timedelta(minutes=cadence), tick=False):
-            sim_events = self._run_simulator(
-                filters={"serviceNames": [self.service]},
-                threshold=100,
-                operator="above",
-                window_minutes=window,
-                evaluation_periods=3,
-                datapoints_to_alarm=2,
-                cooldown_minutes=0,
-                date_from="-3h",
-                check_interval_minutes=cadence,
-            )
-        sim_events = self._filter_events_to_window(sim_events, start, end)
-
-        eval_events = self._drive_evaluator(alert, start_nca=start, end_nca=end)
-        eval_events = self._filter_events_to_window(eval_events, start, end)
-
-        assert eval_events == sim_events, f"cadence={cadence}: eval={eval_events}\nsim={sim_events}"
-        assert any(k == "fire" for _, k in eval_events)
-        assert any(k == "resolve" for _, k in eval_events)
 
 
 class TestLogsAlertAPIPersonalAPIKeyScopes(APIBaseTest):
@@ -4039,15 +3902,15 @@ class TestLogsAlertDestinationSends(ClickhouseTestMixin, APIBaseTest):
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         alert_id = response.json()["id"]
-        response = self.client.post(
-            f"{self.base_url}{alert_id}/destinations/",
-            {"type": "webhook", "webhook_url": "https://example.com/hook"},
-            format="json",
+        hog_function_ids = add_hog_function_destination(
+            team_id=self.team.id,
+            user_id=self.user.id,
+            alert_id=alert_id,
+            payload={"type": "webhook", "webhook_url": "https://example.com/hook"},
         )
-        assert response.status_code == status.HTTP_201_CREATED, response.json()
         functions = {
             str(function.id): (function.filters or {})["events"][0]["id"]
-            for function in HogFunction.objects.filter(id__in=response.json()["hog_function_ids"])
+            for function in HogFunction.objects.filter(id__in=hog_function_ids)
         }
         firing = next(i for i, event in functions.items() if event == "$logs_alert_firing")
         resolved = next(i for i, event in functions.items() if event == "$logs_alert_resolved")

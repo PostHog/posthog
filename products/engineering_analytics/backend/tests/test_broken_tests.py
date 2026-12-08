@@ -26,7 +26,12 @@ from products.engineering_analytics.backend.logic.views.source_schema import (
     WORKFLOW_RUNS_COLUMNS,
 )
 from products.engineering_analytics.backend.tests._github_fixtures import _pr_row, _run_row, create_github_source
-from products.engineering_analytics.backend.tests._logic_helpers import _ago, _job_row, _WarehouseMixin
+from products.engineering_analytics.backend.tests._logic_helpers import (
+    _ago,
+    _ago_offset_with_duration,
+    _job_row,
+    _WarehouseMixin,
+)
 
 
 # Ages are seconds before now, so a smaller age is more recent. last_master_hit_age is the newest trunk
@@ -353,6 +358,146 @@ class TestBrokenTestsQueryOverClickHouse(_WarehouseMixin):
         )
 
         assert result.breaking_master_jobs == ["push-job"]
+
+    def test_breaking_master_jobs_drop_a_failure_older_than_its_workflows_newest_green_run(self) -> None:
+        self._github_source = create_github_source(self.team, repository="PostHog/posthog")
+        self._create_table("github_pull_requests", PULL_REQUESTS_COLUMNS, [_pr_row(1, "alice", "open", 0, _ago(1))])
+        red_started, red_updated = _ago_offset_with_duration(1, 0, 600)
+        green_started, green_updated = _ago_offset_with_duration(1, 3600, 600)
+        slow_red_started, slow_red_updated = _ago_offset_with_duration(1, 0, 1200)
+        overlapping_green_started, overlapping_green_updated = _ago_offset_with_duration(1, 600, 1200)
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(8001, "CI", "sha-1", "completed", "failure", red_started, red_updated, head_branch="master"),
+                _run_row(
+                    8002, "CI", "sha-2", "completed", "success", green_started, green_updated, head_branch="master"
+                ),
+                _run_row(
+                    8005,
+                    "Nightly",
+                    "sha-1",
+                    "completed",
+                    "failure",
+                    red_started,
+                    red_updated,
+                    head_branch="master",
+                    event="schedule",
+                ),
+                _run_row(
+                    8006,
+                    "Nightly",
+                    "sha-2",
+                    "completed",
+                    "success",
+                    green_started,
+                    green_updated,
+                    head_branch="master",
+                    event="push",
+                ),
+                _run_row(
+                    8007,
+                    "Deploy",
+                    "sha-1",
+                    "completed",
+                    "failure",
+                    slow_red_started,
+                    slow_red_updated,
+                    head_branch="master",
+                    event="push",
+                ),
+                _run_row(
+                    8008,
+                    "Deploy",
+                    "sha-2",
+                    "completed",
+                    "success",
+                    overlapping_green_started,
+                    overlapping_green_updated,
+                    head_branch="master",
+                    event="push",
+                ),
+                _run_row(8003, "Lint", "sha-1", "completed", "failure", red_started, red_updated, head_branch="master"),
+                _run_row(
+                    8004,
+                    "Lint",
+                    "sha-fork",
+                    "completed",
+                    "success",
+                    green_started,
+                    green_updated,
+                    head_branch="master",
+                    event="pull_request",
+                ),
+            ],
+        )
+        self._create_table(
+            "github_workflow_jobs",
+            WORKFLOW_JOBS_COLUMNS,
+            [
+                _job_row(
+                    80010,
+                    8001,
+                    "Shard (a b)",
+                    "failure",
+                    started=red_started,
+                    completed=red_updated,
+                    head_branch="master",
+                    head_sha="sha-1",
+                ),
+                {
+                    **_job_row(
+                        80030,
+                        8003,
+                        "lint-job",
+                        "failure",
+                        started=red_started,
+                        completed=red_updated,
+                        head_branch="master",
+                        head_sha="sha-1",
+                    ),
+                    "workflow_name": "Lint",
+                },
+                {
+                    **_job_row(
+                        80050,
+                        8005,
+                        "nightly-job",
+                        "failure",
+                        started=red_started,
+                        completed=red_updated,
+                        head_branch="master",
+                        head_sha="sha-1",
+                    ),
+                    "workflow_name": "Nightly",
+                },
+                {
+                    **_job_row(
+                        80070,
+                        8007,
+                        "deploy-job",
+                        "failure",
+                        started=slow_red_started,
+                        completed=slow_red_updated,
+                        head_branch="master",
+                        head_sha="sha-1",
+                    ),
+                    "workflow_name": "Deploy",
+                },
+            ],
+        )
+        date_from = datetime.now(UTC) - timedelta(days=2)
+
+        result = query_broken_tests(
+            curated=CuratedGitHubSource.for_team(self.team),
+            date_from=date_from,
+            hourly_from=date_from,
+            window_days=2,
+            limit=200,
+        )
+
+        assert result.breaking_master_jobs == ["lint-job", "nightly-job"]
 
     @parameterized.expand(
         [

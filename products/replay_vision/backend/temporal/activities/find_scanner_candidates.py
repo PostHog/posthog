@@ -14,8 +14,8 @@ from temporalio.exceptions import ApplicationError
 from posthog.schema import RecordingsQuery
 
 from posthog.dataclasses import frozen
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import read_stuck_session_ids
 
+from products.replay_vision.backend.enqueue_claims import pending_enqueue_claims_for_scanner
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
@@ -77,6 +77,7 @@ from products.replay_vision.backend.temporal.sweep_types import (
     FindScannerCandidatesOutput,
 )
 from products.replay_vision.backend.variant_analysis import pause_variant_analysis_scouts
+from products.session_replay.backend.facade.api import read_stuck_session_ids
 
 
 @frozen
@@ -173,11 +174,11 @@ def _turn_off_unrunnable_scanner(scanner: ReplayScanner, reason: ScannerDisabled
     """
     if experiment_id_of(scanner) is not None and not stop_variant_analysis(scanner):
         record_sweep_outcome(f"{reason}_pause_failed")
-        return FindScannerCandidatesOutput(candidates=[], saturated=False)
+        return FindScannerCandidatesOutput(candidates=[])
     scanner.turn_off(reason)
     record_sweep_outcome(reason)
     activity.logger.info("replay_vision.sweep.disabled_unrunnable_scanner scanner_id=%s reason=%s", scanner.id, reason)
-    return FindScannerCandidatesOutput(candidates=[], saturated=False)
+    return FindScannerCandidatesOutput(candidates=[])
 
 
 def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerCandidatesOutput:
@@ -188,7 +189,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         .first()
     )
     if scanner is None:
-        return FindScannerCandidatesOutput(candidates=[], saturated=False)
+        return FindScannerCandidatesOutput(candidates=[])
 
     # Without AI consent or the creator's recording access a scanner can never spend, so turn it off instead of leaving it silently idle.
     if reason := unrunnable_reason(scanner):
@@ -219,9 +220,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
             record_sweep_outcome("experiment_over")
             pause_sweep(scanner, SweepPauseReason.EXPERIMENT_NOT_RUNNING, timezone.now() + recheck)
             horizon = initial_watermark()
-            return FindScannerCandidatesOutput(
-                candidates=[], saturated=False, swept_through=horizon, deep_swept_through=horizon
-            )
+            return FindScannerCandidatesOutput(candidates=[], swept_through=horizon, deep_swept_through=horizon)
         # Ended, but its last sessions and the deep pass's late arrivals are not swept yet. Keep
         # sweeping with the horizon capped at the end, so the readout gets the whole run.
         sweep_until = end
@@ -233,7 +232,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         # scanner narrowed only by the `scope` column now carries an exposure filter too.
         record_sweep_outcome("no_principal")
         pause_sweep(scanner, SweepPauseReason.NO_PRINCIPAL, timezone.now() + SWEEP_PAUSE_RECHECK)
-        return FindScannerCandidatesOutput(candidates=[], saturated=False)
+        return FindScannerCandidatesOutput(candidates=[])
 
     if filter_error_pending(scanner):
         # The filter failed recently and fails the same way until someone edits it, so skip the
@@ -241,7 +240,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         record_sweep_outcome("filter_error")
         assert scanner.sweep_state.filter_error_at is not None
         pause_sweep(scanner, SweepPauseReason.FILTER_ERROR, scanner.sweep_state.filter_error_at + FILTER_ERROR_RECHECK)
-        return FindScannerCandidatesOutput(candidates=[], saturated=False)
+        return FindScannerCandidatesOutput(candidates=[])
 
     try:
         query = scanner.targeted_recordings_query()
@@ -290,7 +289,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         # A draft heals itself at launch and none of the rest are the sweep's to repair, so skip the
         # tick (no watermark advance) instead of failing it on every fire.
         record_sweep_outcome("experiment_linkage_unresolved")
-        return FindScannerCandidatesOutput(candidates=[], saturated=False)
+        return FindScannerCandidatesOutput(candidates=[])
     except Exception as exc:
         _fail_on_filter_error(scanner, exc)
         raise
@@ -347,9 +346,9 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     # its page has observations without waiting for new sessions to land and settle. Strictly behind
     # the fast walk's range (bounded by the pre-advance watermark), so the two can't overlap.
     priming_candidates: list[CandidateSession] = []
-    priming_limit = min(PRIMING_SCAN_SESSIONS, limit - len(candidates) - len(deep_candidates))
-    if scanner.sweep_state.primed_at is None and priming_limit > 0:
-        priming_candidates = _priming_pass(scanner, query, priming_limit)
+    priming_headroom = limit - len(candidates) - len(deep_candidates)
+    if scanner.sweep_state.primed_at is None and priming_headroom > 0:
+        priming_candidates = _priming_pass(scanner, query, priming_headroom)
         # Marked on the first tick that had headroom to try, whatever the outcome: priming is
         # one-shot, and an empty or failed pass just means the regular sweep takes it from here.
         # A tick whose batches spent the whole in-flight budget defers priming to a later tick.
@@ -383,7 +382,6 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     )
     return FindScannerCandidatesOutput(
         candidates=[CandidateSessionPayload(session_id=c.session_id, session_end=c.session_end) for c in candidates],
-        saturated=batch.saturated,
         # Held at the fast watermark once the walk reached the end, so the advance never moves it back.
         swept_through=scanner.sweep_state.last_swept_at if fast_done else candidate_query.settle_cutoff,
         keyset_end=batch.keyset_end,
@@ -407,7 +405,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
 _DEEP_SWEEP_MAX_EXCLUSIONS = 20_000
 
 
-def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, limit: int) -> list[CandidateSession]:
+def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, headroom: int) -> list[CandidateSession]:
     """A few of the freshest already-settled recordings from before the fast walk's range.
 
     Ignores the scanner's sampling rate, since priming exists to produce examples now.
@@ -419,6 +417,16 @@ def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, limit: int) ->
         # unswept for over a day); there is nothing behind the fast walk to prime from.
         return []
     try:
+        # Excluded inside the query so a pass re-armed after a refused claim spends its limit on unscanned sessions, and the slice loses nothing because a pass only runs below the allowance.
+        observed = list(
+            ReplayObservation.objects.filter(team_id=scanner.team_id, scanner_id=scanner.id).values_list(
+                "session_id", flat=True
+            )[:PRIMING_SCAN_SESSIONS]
+        )
+        # Priming only tops a scanner up to PRIMING_SCAN_SESSIONS observations from any source, counting dispatches still in flight, so retries cannot prime past that.
+        owed = PRIMING_SCAN_SESSIONS - len(observed) - pending_enqueue_claims_for_scanner(scanner.id)
+        if owed <= 0:
+            return []
         return WindowedCandidateQuery(
             team=scanner.team,
             query=query,
@@ -427,7 +435,8 @@ def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, limit: int) ->
             query_type="ReplayVisionPrimingCandidateQuery",
             sampling_rate=1.0,
             sampling_salt=str(scanner.id),
-            candidate_limit=limit,
+            exclude_session_ids=observed,
+            candidate_limit=min(owed, headroom),
             max_execution_time_seconds=PRIMING_MAX_EXECUTION_SECONDS,
             scanner_id=str(scanner.id),
         ).run()

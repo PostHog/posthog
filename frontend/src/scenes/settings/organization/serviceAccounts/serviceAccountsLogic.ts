@@ -14,7 +14,10 @@ import {
 import { forms } from 'kea-forms'
 import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from 'kea-forms'
 import { loaders } from 'kea-loaders'
+import { router } from 'kea-router'
 import posthog from 'posthog-js'
+
+import { urls } from 'scenes/urls'
 
 import { serviceAccountsCreate, serviceAccountsList } from '~/generated/core/api'
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
@@ -224,8 +227,9 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
                 posthog.capture('service account creation started')
             }
         },
-        accountCreated: () => {
+        accountCreated: ({ account }) => {
             actions.loadAccounts()
+            router.actions.push(urls.serviceAccount(account.id))
             posthog.capture('service account created')
         },
         accountCreationFailed: () => {

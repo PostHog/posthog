@@ -20,6 +20,7 @@ import type {
     AnomalySearchResponseApi,
     CancelReportCheckRequestApi,
     CommitDiffResponseApi,
+    ContinueWithoutGithubApi,
     CreateReportCheckRequestApi,
     EditReportRequestApi,
     EditReportResponseApi,
@@ -80,6 +81,7 @@ import type {
     ScoutChatTaskCreateApi,
     ScoutCheckSummaryApi,
     ScoutEmissionReportLinkApi,
+    ScoutEmitReportRequestApi,
     ScoutMemberApi,
     ScoutMessageApi,
     ScoutMetadataApi,
@@ -124,9 +126,11 @@ import type {
     SignalReportCheckReplacementApi,
     SignalReportClaimApi,
     SignalReportDeletionStatusApi,
+    SignalReportErrorTrackingIssueResponseApi,
     SignalReportFeedbackRequestApi,
     SignalReportFeedbackResponseApi,
     SignalReportFeedbackStateApi,
+    SignalReportForYouCountApi,
     SignalReportLeaveReviewersApi,
     SignalReportMergeRequestApi,
     SignalReportMergeResponseApi,
@@ -182,10 +186,12 @@ import type {
     SignalsReportPrReviewCommentsCreateParams,
     SignalsReportsAvailableReviewersRetrieve200,
     SignalsReportsAvailableReviewersRetrieveParams,
+    SignalsReportsForErrorTrackingIssueParams,
     SignalsReportsForMeRetrieveParams,
     SignalsReportsListParams,
     SignalsReportsPlanStepsDestroyParams,
     SignalsReportsPrCiStatusesParams,
+    SignalsReportsRetrieveParams,
     SignalsReportsSearchParams,
     SignalsReportsSectionCountsRetrieveParams,
     SignalsScoutConfigListParams,
@@ -542,6 +548,23 @@ export const signalsOnboardingCompleteCreate = async (
     })
 }
 
+export const getSignalsOnboardingContinueWithoutGithubCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/onboarding/continue_without_github/`
+}
+
+export const signalsOnboardingContinueWithoutGithubCreate = async (
+    projectId: string,
+    continueWithoutGithubApi: ContinueWithoutGithubApi,
+    options?: RequestInit
+): Promise<InboxOnboardingStateApi> => {
+    return apiMutator<InboxOnboardingStateApi>(getSignalsOnboardingContinueWithoutGithubCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(continueWithoutGithubApi),
+    })
+}
+
 export const getSignalsOnboardingExposeCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/signals/onboarding/expose/`
 }
@@ -688,16 +711,29 @@ export const signalsReportsCreate = async (
     })
 }
 
-export const getSignalsReportsRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/signals/reports/${id}/`
+export const getSignalsReportsRetrieveUrl = (projectId: string, id: string, params?: SignalsReportsRetrieveParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/reports/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/reports/${id}/`
 }
 
 export const signalsReportsRetrieve = async (
     projectId: string,
     id: string,
+    params?: SignalsReportsRetrieveParams,
     options?: RequestInit
 ): Promise<SignalReportApi> => {
-    return apiMutator<SignalReportApi>(getSignalsReportsRetrieveUrl(projectId, id), {
+    return apiMutator<SignalReportApi>(getSignalsReportsRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })
@@ -1846,6 +1882,43 @@ export const signalsReportsBulkClaim = async (
     })
 }
 
+export const getSignalsReportsForErrorTrackingIssueUrl = (
+    projectId: string,
+    params: SignalsReportsForErrorTrackingIssueParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/reports/for_error_tracking_issue/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/reports/for_error_tracking_issue/`
+}
+
+/**
+ * Ids of the inbox reports that reference an error tracking issue, most recently updated first, at most 10. Suppressed reports, deleted reports, and reports kept out of the inbox are left out.
+ * @summary List the inbox reports that reference an error tracking issue
+ */
+export const signalsReportsForErrorTrackingIssue = async (
+    projectId: string,
+    params: SignalsReportsForErrorTrackingIssueParams,
+    options?: RequestInit
+): Promise<SignalReportErrorTrackingIssueResponseApi> => {
+    return apiMutator<SignalReportErrorTrackingIssueResponseApi>(
+        getSignalsReportsForErrorTrackingIssueUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
 export const getSignalsReportsForMeRetrieveUrl = (projectId: string, params?: SignalsReportsForMeRetrieveParams) => {
     const normalizedParams = new URLSearchParams()
 
@@ -1872,6 +1945,23 @@ export const signalsReportsForMeRetrieve = async (
     options?: RequestInit
 ): Promise<PersonalRankingApi> => {
     return apiMutator<PersonalRankingApi>(getSignalsReportsForMeRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsReportsForYouCountRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/reports/for_you_count/`
+}
+
+/**
+ * Count the reports in the requesting person's own inbox: the total a list request with `view=for_you` returns. The count is cached for each person for a few minutes, so a client can read it at the start of every session. Takes no parameters.
+ */
+export const signalsReportsForYouCountRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<SignalReportForYouCountApi> => {
+    return apiMutator<SignalReportForYouCountApi>(getSignalsReportsForYouCountRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })
@@ -1999,7 +2089,7 @@ export const getSignalsReportsSearchUrl = (projectId: string, params: SignalsRep
 }
 
 /**
- * Rank the project's inbox reports by how well they match a query, best match first. A hybrid search merges keyword matches on the title and summary with semantic matches on the report's meaning. Reports older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no pages: rephrase the query for different results.
+ * Rank the project's inbox reports by how well they match a query, best match first. A hybrid search merges keyword matches on the title and summary with semantic matches on the report's meaning. Covers reports created in the last 30 days unless `created_after` sets an earlier start. Reports older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no pages: rephrase the query for different results.
  * @summary Search inbox reports
  */
 export const signalsReportsSearch = async (
@@ -3181,14 +3271,14 @@ export const getSignalsScoutEmitReportUrl = (projectId: string, runId: string) =
 export const signalsScoutEmitReport = async (
     projectId: string,
     runId: string,
-    emitReportRequestApi: EmitReportRequestApi,
+    scoutEmitReportRequestApi: ScoutEmitReportRequestApi,
     options?: RequestInit
 ): Promise<EmitReportResponseApi> => {
     return apiMutator<EmitReportResponseApi>(getSignalsScoutEmitReportUrl(projectId, runId), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(emitReportRequestApi),
+        body: JSON.stringify(scoutEmitReportRequestApi),
     })
 }
 
@@ -3711,7 +3801,7 @@ export const getSignalsSlackChannelScoutsCreateUrl = (projectId: string) => {
 }
 
 /**
- * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about them. By default it reports the problems and requests people raise there; pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
+ * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about what its goal asks for: problems and requests by default, highlights, unanswered questions, or a custom focus. Pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
  * @summary Create a Slack channel scout
  */
 export const signalsSlackChannelScoutsCreate = async (

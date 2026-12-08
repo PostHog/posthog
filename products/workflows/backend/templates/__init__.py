@@ -39,6 +39,7 @@ TEMPLATE_FILES = [
     "support-ticket-notify-account-owner.json",
     "support-ticket-prioritize-important.json",
     "support-ticket-notify-assignee.json",
+    "support-ticket-spam-check.json",
 ]
 
 _TEMPLATE_CACHE: Optional[list[dict]] = None

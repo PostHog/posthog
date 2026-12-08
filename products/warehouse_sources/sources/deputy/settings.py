@@ -23,6 +23,7 @@ class DeputyEndpointConfig:
 # Every Resource API object carries `Created` and `Modified`, and QUERY can filter and sort on
 # `Modified`, so every table supports incremental sync.
 DEPUTY_ENDPOINTS: dict[str, DeputyEndpointConfig] = {
+    "comments": DeputyEndpointConfig(resource="Comment"),
     "companies": DeputyEndpointConfig(resource="Company"),
     "contacts": DeputyEndpointConfig(resource="Contact"),
     "employee_agreements": DeputyEndpointConfig(resource="EmployeeAgreement"),
@@ -36,7 +37,10 @@ DEPUTY_ENDPOINTS: dict[str, DeputyEndpointConfig] = {
     "leave_accruals": DeputyEndpointConfig(resource="LeaveAccrual"),
     "memos": DeputyEndpointConfig(resource="Memo"),
     "operational_units": DeputyEndpointConfig(resource="OperationalUnit"),
+    "pay_rules": DeputyEndpointConfig(resource="PayRules"),
+    "roster_open": DeputyEndpointConfig(resource="RosterOpen"),
     "rosters": DeputyEndpointConfig(resource="Roster"),
+    "sales_data": DeputyEndpointConfig(resource="SalesData"),
     "tasks": DeputyEndpointConfig(resource="Task"),
     "teams": DeputyEndpointConfig(resource="Team"),
     "timesheet_pay_returns": DeputyEndpointConfig(resource="TimesheetPayReturn"),

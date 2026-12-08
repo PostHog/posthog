@@ -52,7 +52,7 @@ export function QuillInsightMetaContent({
             {(loading || loadingQueued) && (
                 <span
                     className={clsx(
-                        'ml-1.5 inline-flex items-center gap-1.5 text-sm font-medium',
+                        'ml-1.5 inline-flex h-5 items-center gap-1.5 align-top text-sm leading-none font-medium',
                         loading ? 'text-accent' : 'text-muted'
                     )}
                 >
@@ -100,7 +100,7 @@ export function QuillInsightMetaContent({
                 {onCopyLink && (
                     <Button
                         size="icon-xs"
-                        className="CardMeta__copy-link ml-0.5 shrink-0"
+                        className="CardMeta__copy-link ml-0.5 shrink-0 @max-[22rem]:hidden"
                         onClick={onCopyLink}
                         tooltip="Copy link to insight"
                         aria-label="Copy link to insight"

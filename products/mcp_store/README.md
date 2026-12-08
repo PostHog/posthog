@@ -151,6 +151,12 @@ To show brand icons on a self-hosted instance, create a logo.dev account, genera
 - **OAuth without DCR** ("shared creds"): an operator registers one OAuth app with the vendor and pastes `client_id`/`client_secret` into Django admin (stored encrypted per template). The sync pre-fills `oauth_metadata` from discovery; installs then share the client while each user gets their own tokens. Redirect URI: `{SITE_URL}/api/mcp_store/oauth_redirect/`.
 - **API key**: users supply their own key at install; nothing on the template.
 
+MCP Store requires a token endpoint when starting OAuth and saves it for the attempt. The callback refuses to exchange the code if the saved endpoint is missing or has changed. This check is always on. Attempts that began before deployment may need to restart, but existing connections and token refresh are unchanged.
+
+MCP Store enforces issuer (`iss`) validation by default. The callback rejects a mismatched or duplicate issuer, and rejects a missing issuer when the provider advertises RFC 9207 support. Providers that do not advertise support can still omit `iss`.
+
+For a temporary compatibility rollback, set `MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=false` to log issuer failures as `mcp_oauth_response_issuer_invalid` without rejecting the callback. Blank or unrecognized values leave enforcement on. Token endpoint pinning still applies.
+
 When an OAuth token refresh returns `invalid_grant` or `invalid_client`, or there is no refresh token to send, the installation is marked `needs_reauth`.
 It drops out of agent runs, and the UI asks the user to reconnect.
 Transient failures, including throttling, timeouts, connection errors, and other provider errors, leave the installation alone.

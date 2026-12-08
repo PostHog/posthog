@@ -11,7 +11,7 @@ const HISTOGRAM_BUCKET = /^\[-?[\d.e+-]+,\s*-?[\d.e+-]+\]$/
 export function propertyClickAction(
     mode: 'filter-to' | 'exclude',
     labels: Record<string, string> | undefined,
-    { filters, saved }: FilterControls
+    { filters, saved, canChangeLocked }: FilterControls
 ): MenuAction | null {
     const key = labels?.breakdown
     const value = labels?.breakdown_value
@@ -35,7 +35,11 @@ export function propertyClickAction(
         key: mode,
         label: mode === 'filter-to' ? `Filter to ${value}` : `Exclude ${value}`,
         dataAttr: `dashboard-v2-chart-click-${mode}`,
-        disabledReason: filter ? null : `Add a ${key} filter to this dashboard first`,
+        disabledReason: !filter
+            ? `Add a ${key} filter to this dashboard first`
+            : filter.locked && !canChangeLocked
+              ? 'An editor locked this filter'
+              : null,
         onSelect: () => filter && filters.onValueChange(filter.id, next),
     }
 }

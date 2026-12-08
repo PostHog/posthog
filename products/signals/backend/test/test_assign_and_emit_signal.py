@@ -752,6 +752,7 @@ async def _suppressed_report(team, reason: str) -> SignalReport:
         ("no_action_needed", True),
         ("verified_manually", True),
         ("other", True),
+        ("inactive", True),
         # Only these say the issue is unwanted.
         ("wontfix_intentional", False),
         ("wontfix_irrelevant", False),

@@ -48,6 +48,7 @@ from products.access_control.backend.property_access_control import PropertyAcce
 from products.dashboards.backend.facade.api import query_batch_stream
 from products.dashboards.backend.facade.contracts import QueryBatchInput, QueryBatchTarget
 from products.dashboards.backend.facade.enums import QueryBatchEngine, QueryBatchLanguage
+from products.dashboards.backend.presentation.views.dashboard_v2 import QueryBatchPropertySerializer
 from products.dashboards.backend.v2 import (
     observability,
     query_batch as query_batch_module,
@@ -578,6 +579,53 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
         # A SQL tile is fresh for as long as its range's interval allows, so the hour tile expires first.
         self.assertEqual([line["result"]["cache"]["stale"] for line in later[1:]], [False, True])
 
+    def test_a_sql_tile_reads_dashboard_variables_as_values_never_as_sql(self) -> None:
+        sql = "select {variables.service} as service, has({variables.region}, 'eu') as in_eu, has({variables.zone}, 'eu') as in_zone"
+        query = {
+            "target": {"refId": "sql", "language": "hogql", "query": sql},
+            "variables": {
+                "service": {"values": ["api'; drop table events --"]},
+                "region": {"values": ["eu", "us"], "all": True},
+                "zone": {"values": ["eu"], "multi": True},
+            },
+        }
+
+        [line] = self._lines([query])
+
+        self.assertEqual(line["result"]["result"]["results"], [["api'; drop table events --", 1, 1]])
+
+    def test_a_sql_tile_binds_a_typed_variable_as_a_number_or_a_boolean(self) -> None:
+        query = {
+            "target": {"refId": "sql", "language": "hogql", "query": "select {variables.n} + 1, {variables.b} + 1"},
+            "variables": {
+                "n": {"values": ["10"], "valueType": "number"},
+                "b": {"values": ["True"], "valueType": "boolean"},
+            },
+        }
+
+        [line] = self._lines([query])
+
+        self.assertEqual(line["result"]["result"]["results"], [[11, 2]])
+
+    @parameterized.expand(
+        [
+            ("all_with_no_options", {"values": [], "all": True}, "All isn't supported for the SQL variable service"),
+            ("too_many_values", {"values": [str(i) for i in range(21)]}, "has more than 20 values"),
+            ("not_a_number", {"values": ["ten"], "valueType": "number"}, "needs a number"),
+            ("leading_zero", {"values": ["007"], "valueType": "number"}, "needs a number"),
+            ("not_a_boolean", {"values": ["yes"], "valueType": "boolean"}, "needs true or false"),
+        ]
+    )
+    def test_an_unusable_sql_variable_fails_the_tile_with_a_reason(self, _name, picked, reason) -> None:
+        query = {
+            "target": {"refId": "sql", "language": "hogql", "query": "select {variables.service}"},
+            "variables": {"service": picked},
+        }
+
+        [line] = self._lines([query])
+
+        self.assertIn(reason, line["error"])
+
     @parameterized.expand(
         [
             (kind, access_level)
@@ -620,6 +668,28 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
                     "refId": "traces",
                     "error": "Access control failure. You don't have `viewer` access to the `tracing` resource.",
                 },
+            )
+
+    @parameterized.expand([("none",), ("viewer",)])
+    def test_a_gated_query_runs_only_with_product_access(self, access_level: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        AccessControl.objects.create(resource="session_recording", team=self.team, access_level=access_level)
+        self.client.force_login(
+            self._create_user("replay-member@posthog.com", level=OrganizationMembership.Level.MEMBER)
+        )
+        target = {"refId": "rec", "language": "query", "query": json.dumps({"kind": "RecordingsQuery"})}
+
+        [line] = self._lines([{"target": target, "time": _LAST_7_DAYS}])
+
+        if access_level == "viewer":
+            self.assertNotIn("error", line)
+        else:
+            self.assertEqual(
+                line["error"],
+                "Access control failure. You don't have `viewer` access to the `session_recording` resource.",
             )
 
     def test_a_signed_out_traces_tile_is_refused(self) -> None:
@@ -1394,6 +1464,33 @@ class TestQueryBatchTelemetryTargets(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
         self.assertEqual(lines, [{"i": 0, "refId": "promql", "error": "Unsupported time expression: 'now-99999999y'."}])
 
+    @parameterized.expand([("success", 200, False), ("rejected", 400, True)])
+    def test_a_logql_item_reports_query_executed(self, _name: str, status_code: int, has_error: bool) -> None:
+        payload = _matrix(0) if status_code == 200 else {"status": "error", "error": "parse error"}
+        with (
+            _snuffle_requests(status_code, payload),
+            patch("products.dashboards.backend.v2.query_batch.report_user_or_team_action") as report,
+        ):
+            self._lines([_telemetry("logql", 'sum(rate({service_name="api"}[1m]))')])
+
+        (properties,) = [call.args[1] for call in report.call_args_list if call.args[0] == "query executed"]
+        self.assertEqual(properties["query_type"], "LogQLQuery")
+        self.assertEqual(properties["has_error"], has_error)
+        self.assertTrue(properties["query_id"].startswith("dashboard-v2-batch-"))
+
+    def test_a_logql_item_still_answers_when_reporting_fails(self) -> None:
+        with (
+            _snuffle_requests(200, _matrix(0)),
+            patch(
+                "products.dashboards.backend.v2.query_batch.report_user_or_team_action",
+                side_effect=RuntimeError("capture down"),
+            ),
+        ):
+            lines = self._lines([_telemetry("logql", 'sum(rate({service_name="api"}[1m]))')])
+
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("error", lines[0])
+
     @parameterized.expand([("no_access", "none", False), ("viewer", "viewer", True)])
     def test_a_member_runs_logql_only_with_logs_access(self, _name: str, access_level: str, runs: bool) -> None:
         self.organization.available_product_features = [
@@ -1474,6 +1571,67 @@ class TestResolveQuery(SimpleTestCase):
         self.assertEqual(resolved_hogql.query["filters"]["properties"], [browser])
         assert resolved_node.filters is not None
         self.assertEqual(resolved_node.filters["properties"], [own, browser])
+
+    @parameterized.expand(
+        [
+            ("in", {"key": "12", "type": "cohort", "operator": "in"}, {"value": 12, "operator": "in"}, None),
+            (
+                "not_in",
+                {"key": "12", "type": "cohort", "operator": "not_in"},
+                {"value": 12, "operator": "not_in"},
+                None,
+            ),
+            ("key_is_not_an_id", {"key": "paying", "type": "cohort", "operator": "in"}, None, "key"),
+            ("key_is_a_digit_int_rejects", {"key": "²", "type": "cohort", "operator": "in"}, None, "key"),
+            ("key_overflows_an_id", {"key": "9" * 19, "type": "cohort", "operator": "in"}, None, "key"),
+            ("operator_compares_values", {"key": "12", "type": "cohort", "operator": "exact"}, None, "operator"),
+        ]
+    )
+    def test_a_cohort_property_becomes_the_filter_queries_read(
+        self, _name: str, sent: dict[str, str], applied: dict[str, Any] | None, error_field: str | None
+    ) -> None:
+        serializer = QueryBatchPropertySerializer(data=sent)
+
+        if error_field:
+            self.assertFalse(serializer.is_valid())
+            self.assertIn(error_field, serializer.errors)
+        else:
+            assert applied is not None
+            self.assertTrue(serializer.is_valid(), serializer.errors)
+            self.assertEqual(dict(serializer.validated_data), {"type": "cohort", "key": "id", **applied})
+
+    def test_dashboard_variables_reach_promql_and_the_sql_variables_a_query_declares(self) -> None:
+        picked = {
+            "service": {"values": ["api"]},
+            "region": {"values": ["eu", "us"], "all": True},
+            "count": {"values": [" 2.5"], "valueType": "number"},
+        }
+        promql = QueryBatchTarget(ref_id="a", language=QueryBatchLanguage.PROMQL, query='up{service="$service"}')
+        declared = {
+            "var-1": {"variableId": "var-1", "code_name": "service"},
+            "var-3": {"variableId": "var-3", "code_name": "region"},
+            "var-4": {"variableId": "var-4", "code_name": "count"},
+        }
+        node = QueryBatchTarget(
+            ref_id="b",
+            language=QueryBatchLanguage.QUERY,
+            query=json.dumps({"kind": "HogQLQuery", "query": "select {variables.service}", "variables": declared}),
+        )
+        v1_override = {"var-2": {"variableId": "var-2", "code_name": "env", "value": "prod"}}
+
+        resolved_promql = resolve_query(QueryBatchInput(target=promql, variables=picked))
+        resolved_node = resolve_query(QueryBatchInput(target=node, variables={**picked, **v1_override}))
+
+        self.assertEqual(resolved_promql.query["variables"], {**picked, "count": {"values": [" 2.5"]}})
+        self.assertEqual(
+            resolved_node.variables,
+            {
+                **v1_override,
+                "var-1": {"variableId": "var-1", "code_name": "service", "value": "api"},
+                "var-3": {"variableId": "var-3", "code_name": "region", "value": ["eu", "us"]},
+                "var-4": {"variableId": "var-4", "code_name": "count", "value": 2.5},
+            },
+        )
 
     @parameterized.expand(
         [

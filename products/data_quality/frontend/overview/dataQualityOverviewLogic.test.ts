@@ -199,12 +199,6 @@ describe('dataQualityOverviewLogic', () => {
         ])
     })
 
-    it('opens only the subjects that need attention, once', async () => {
-        await mountLogic()
-
-        expect(logic.values.expandedSubjectKeys).toEqual(['view:uuid-orders'])
-    })
-
     it.each<[string, Record<string, unknown>, string[]]>([
         ['failing only', { status: 'failing' }, ['check-1']],
         ['never run', { status: 'never_run' }, ['check-3']],
@@ -245,30 +239,6 @@ describe('dataQualityOverviewLogic', () => {
         expect(group.checksTotal).toEqual(3)
     })
 
-    it('keeps subjects the user opened through filtering and refreshing', async () => {
-        await mountLogic()
-        logic.actions.toggleSubjectExpanded('view:uuid-customers')
-
-        logic.actions.setFilters({ search: 'orders' })
-        logic.actions.loadOverview()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.expandedSubjectKeys).toEqual(['view:uuid-orders', 'view:uuid-customers'])
-    })
-
-    it('drops expanded subjects that no longer exist', async () => {
-        await mountLogic()
-        logic.actions.toggleSubjectExpanded('view:uuid-customers')
-        ;(dataQualityChecksList as jest.Mock).mockResolvedValue({
-            results: [buildCheck('check-1', 'orders', 'failed')],
-        })
-
-        logic.actions.loadOverview()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.expandedSubjectKeys).toEqual(['view:uuid-orders'])
-    })
-
     it.each<[string, boolean, boolean]>([
         ['the checks call', true, false],
         ['the health call', false, true],
@@ -307,59 +277,20 @@ describe('dataQualityOverviewLogic', () => {
         expect(logic.values.subjectHealth).toHaveLength(2)
     })
 
-    it('summarises a project that has failing checks', async () => {
-        await mountLogic()
-
-        expect(logic.values.overviewSummary).toEqual('1 of 3 checks failing, across 1 tables, views, and metrics.')
-    })
-
-    it('counts a subject whose only failure is warning-only among the failing subjects', async () => {
-        // A warn-severity failure raises the failing-check count but leaves the subject's health at
-        // 'warn', so a subject count taken from the health rollup read "1 of 1 checks failing,
-        // across 0 tables and views".
-        ;(dataQualityChecksList as jest.Mock).mockResolvedValue({
-            results: [buildCheck('check-1', 'orders', 'failed', { severity: 'warn' })],
-        })
-        ;(dataQualityChecksHealthList as jest.Mock).mockResolvedValue([
-            { subject_type: 'view', subject_uuid: 'uuid-orders', health: 'warn', checks_total: 1, checks_failing: 0 },
-        ])
-        await mountLogic()
-
-        expect(logic.values.failingCheckCount).toEqual(1)
-        expect(logic.values.failingSubjectCount).toEqual(1)
-        expect(logic.values.overviewSummary).toEqual('1 of 1 checks failing, across 1 tables, views, and metrics.')
-    })
-
-    it.each<[string, (string | null)[], string | null, OverviewChecksStatus]>([
+    it.each<[string, (string | null)[], OverviewChecksStatus]>([
         // The regression: a not-failing check was reported as passed, so a page of never-run checks
         // read as an all-clear the moment they were created.
-        [
-            'never-run checks as not run, never as passed',
-            [null, null],
-            'None of your checks have run yet.',
-            'some-not-passed',
-        ],
-        [
-            'a fully passing project as all passed',
-            ['passed', 'passed'],
-            'All 2 checks passed on their last run.',
-            'all-passed',
-        ],
-        [
-            'a mix without claiming the unrun ones passed',
-            ['passed', null],
-            '1 of 2 checks passed on their last run, 1 not run yet.',
-            'some-not-passed',
-        ],
-        ['a project with no checks as having none', [], null, 'none'],
-    ])('summarises %s', async (_case, statuses, expected, expectedStatus) => {
+        ['never-run checks as not run, never as passed', [null, null], 'some-not-passed'],
+        ['a fully passing project as all passed', ['passed', 'passed'], 'all-passed'],
+        ['a mix without claiming the unrun ones passed', ['passed', null], 'some-not-passed'],
+        ['a project with no checks as having none', [], 'none'],
+    ])('summarises %s', async (_case, statuses, expectedStatus) => {
         ;(dataQualityChecksList as jest.Mock).mockResolvedValue({
             results: statuses.map((status, index) => buildCheck(`check-${index}`, 'orders', status)),
         })
         ;(dataQualityChecksHealthList as jest.Mock).mockResolvedValue([])
         await mountLogic()
 
-        expect(logic.values.overviewSummary).toEqual(expected)
         expect(logic.values.checksStatus).toEqual(expectedStatus)
     })
 

@@ -23,6 +23,7 @@ const LABELS: Record<TabKey, string> = {
     errors: 'Errors',
     replay: 'Sessions',
     web_analytics: 'Web analytics',
+    experiments: 'Experiments',
 }
 const ICONS = {
     live: nativeIcons.home,
@@ -32,6 +33,7 @@ const ICONS = {
     errors: nativeIcons.errors,
     replay: nativeIcons.replay,
     web_analytics: nativeIcons.webAnalytics,
+    experiments: nativeIcons.experiments,
 } satisfies Record<TabKey, unknown>
 const TEST_IDS: Record<TabKey, string> = {
     live: 'inbox-nav-home',
@@ -41,6 +43,7 @@ const TEST_IDS: Record<TabKey, string> = {
     errors: 'nav-pin-errors',
     replay: 'nav-pin-replay',
     web_analytics: 'nav-pin-web_analytics',
+    experiments: 'nav-pin-experiments',
 }
 
 export function NativeTabsLayout(): ReactElement {

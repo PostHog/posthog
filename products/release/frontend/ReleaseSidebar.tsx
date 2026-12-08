@@ -2,7 +2,7 @@ import { useValues } from 'kea'
 import { router } from 'kea-router'
 import { useState } from 'react'
 
-import { IconCalendar, IconFlag, IconList } from '@posthog/icons'
+import { IconFlag, IconList } from '@posthog/icons'
 
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
@@ -16,6 +16,7 @@ import { SidebarSearchList } from '~/layout/today/sidebar/SidebarSearchList'
 import { newestByName } from '~/layout/today/todayNewestByName'
 import { TodayPinnedRecentSections } from '~/layout/today/TodayPinnedRecentSections'
 import { todayRecentsLogic } from '~/layout/today/todayRecentsLogic'
+import { releasePinEntries } from '~/layout/today/todayReleasePins'
 import { recentItemsModel } from '~/models/recentItemsModel'
 import { FileSystemEntry, FileSystemIconType } from '~/queries/schema/schema-general'
 
@@ -30,7 +31,7 @@ const RECENTS_LIMIT = 6
 
 export function ReleaseSidebar(): JSX.Element {
     const { rows, flagCount, experimentCount, earlyAccessCount, dataLoading, releasesEnabled } = useValues(releaseLogic)
-    const { shortcutData, pinnedShortcutIds } = useValues(sidebarPinsLogic)
+    const { pinnedRecords, pinnedShortcutIds } = useValues(sidebarPinsLogic)
     const { recents } = useValues(recentItemsModel)
     const { releaseRecents } = useValues(todayRecentsLogic)
     const { location } = useValues(router)
@@ -50,23 +51,16 @@ export function ReleaseSidebar(): JSX.Element {
             to: urls.releases(),
             active: path === urls.releases(),
         },
-        {
-            key: 'calendar',
-            label: 'Calendar',
-            icon: <IconCalendar />,
-            to: urls.releaseCalendar(),
-            active: path === urls.releaseCalendar(),
-        },
-    ].filter((item) => (item.key !== 'calendar' || releasesEnabled) && matches(item.label))
+    ].filter((item) => matches(item.label))
 
     const products = [
         {
             key: 'releases',
             label: 'Releases',
             icon: <IconFlag />,
-            to: urls.releaseList(),
+            to: urls.releaseCalendar(),
             count: dataLoading && !rows.length ? undefined : rows.length,
-            active: path === urls.releaseList(),
+            active: path === urls.releaseList() || path === urls.releaseCalendar(),
         },
         {
             key: 'flags',
@@ -96,9 +90,8 @@ export function ReleaseSidebar(): JSX.Element {
 
     const releaseRowsById = new Map(rows.map((row) => [row.id, row]))
     const entryName = (entry: FileSystemEntry): string => releaseSidebarEntryName(entry, releaseRowsById) ?? ''
-    const pinned = shortcutData.filter(
-        (entry) =>
-            !!entry.ref && releaseTypes.includes(entry.type ?? '') && !!entryName(entry) && matches(entryName(entry))
+    const pinned = releasePinEntries(pinnedRecords, new Map(rows.map((row) => [row.id, row.name]))).filter(
+        (entry) => releaseTypes.includes(entry.type ?? '') && matches(entryName(entry))
     )
     const releaseItems: FileSystemEntry[] = releaseRecents.flatMap((recent) => {
         const row = releaseRowsById.get(recent.id)

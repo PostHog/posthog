@@ -230,10 +230,12 @@ export interface featureFlagRulesV2EditorLogicActions {
         payload?:
             | {
                   afterAgentChange?: boolean
+                  afterConflict?: boolean
               }
             | undefined
     ) => {
         afterAgentChange?: boolean
+        afterConflict?: boolean
     } // featureFlagLogic
     setRulesV2DraftDirty: (dirty: boolean) => {
         dirty: boolean

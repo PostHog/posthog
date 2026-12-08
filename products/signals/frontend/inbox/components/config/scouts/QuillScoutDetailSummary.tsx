@@ -7,6 +7,8 @@ import { ScoutRollup } from '../../../utils/scoutRunsWindow'
 import { ScoutExemptionBadge } from './ScoutBadges'
 import { ScoutHealthStrip } from './ScoutHealthStrip'
 import { ScoutOwners } from './ScoutOwners'
+import { ScoutRunBillingBadge } from './ScoutRunBillingBadge'
+import { ScoutSpendLimitStrip } from './ScoutSpendLimitStrip'
 import { ScoutStatusChangeLine } from './ScoutStatusChangeLine'
 
 export function QuillScoutDetailSummary({
@@ -28,9 +30,11 @@ export function QuillScoutDetailSummary({
                 </Badge>
                 {/* The page has no roster group, and the role is not a windowed judgment anyway. */}
                 <ScoutExemptionBadge config={config} group="watching" />
+                <ScoutRunBillingBadge config={config} />
                 <ScoutOwners config={config} />
             </div>
             <ScoutStatusChangeLine config={config} line={scoutPausedByLine(config) ?? scoutTurnedOnByLine(config)} />
+            <ScoutSpendLimitStrip config={config} />
             <ScoutHealthStrip config={config} rollup={rollup} noteCount={noteCount} learnedCount={learnedCount} />
         </div>
     )

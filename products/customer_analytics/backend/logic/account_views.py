@@ -1,6 +1,5 @@
 import re
 import json
-from collections import Counter
 from collections.abc import Callable, Mapping
 from functools import cache, cached_property
 from time import monotonic
@@ -18,6 +17,12 @@ from posthog.hogql.visitor import TraversingVisitor
 
 from products.customer_analytics.backend.facade.enums import AccountViewVisibility
 from products.customer_analytics.backend.models.account_view import AccountView
+from products.customer_analytics.backend.models.custom_property_definition import (
+    DATA_TYPE_BY_DISPLAY_TYPE,
+    CustomPropertyDefinition,
+    DataType,
+    DisplayType,
+)
 from products.notebooks.backend.facade import content as notebook_content
 from products.notebooks.backend.facade.contracts import NotebookMarkdownContentInvalid
 
@@ -49,7 +54,6 @@ ACCOUNT_VIEW_ALLOWED_PROPS = {"config", "nodeId", "span", "title"}
 ACCOUNT_VIEW_COMPONENT_TITLE_MAX_LENGTH = 400
 ACCOUNT_VIEW_CONFIG_MAX_BYTES = 16_384
 ACCOUNT_VIEW_MAX_COMPONENTS = 50
-ACCOUNT_VIEW_COMPONENT_LIMITS = {"SqlQuery": 10}
 ACCOUNT_VIEW_SQL_VALIDATION_SECONDS = 5
 ACCOUNT_VIEW_SQL_MAX_FORMATTING_RULES = 20
 ACCOUNT_VIEW_SQL_MAX_FORMATTING_BYTECODE = 256
@@ -264,6 +268,49 @@ def validate_sql_query_connection_config(config: Mapping[str, object]) -> list[s
     return ["SQL connectionId must be a UUID string. Choose a connection again."]
 
 
+ACCOUNT_SQL_QUERY_PLACEHOLDER = "account_external_id"
+# pinned: saved tile queries reference custom properties as `{custom_<key>}`.
+CUSTOM_PROPERTY_PLACEHOLDER_PREFIX = "custom_"
+CUSTOM_PROPERTY_PLACEHOLDER_PATTERN = re.compile(r"^custom_[a-z0-9_]+$")
+
+
+def _is_sql_query_widget_placeholder(field: list[str | int]) -> bool:
+    return field == [ACCOUNT_SQL_QUERY_PLACEHOLDER] or (
+        len(field) == 1 and isinstance(field[0], str) and bool(CUSTOM_PROPERTY_PLACEHOLDER_PATTERN.match(field[0]))
+    )
+
+
+# Save-time stand-ins match the type each value has when the widget runs, because the printer folds constant
+# comparisons and `'' > 0` fails to print.
+_SQL_QUERY_WIDGET_VALIDATION_VALUES: dict[DataType, str | int | bool] = {
+    DataType.STRING: "",
+    DataType.NUMERIC: 0,
+    DataType.BOOLEAN: False,
+    DataType.DATETIME: "",
+}
+
+
+def _get_sql_query_widget_placeholder_globals(team_id: int, query: str) -> dict[str, str | int | bool]:
+    from posthog.hogql.placeholders import find_placeholders  # noqa: PLC0415 -- keep the HogVM stdlib off startup
+
+    names = {
+        field[0] for field in find_placeholders(parse_select(query)).placeholder_fields if isinstance(field[0], str)
+    }
+    keys = {name.removeprefix(CUSTOM_PROPERTY_PLACEHOLDER_PREFIX) for name in names - {ACCOUNT_SQL_QUERY_PLACEHOLDER}}
+    display_types = dict(
+        CustomPropertyDefinition.objects.for_team(team_id).filter(key__in=keys).values_list("key", "display_type")
+    )
+    return {
+        ACCOUNT_SQL_QUERY_PLACEHOLDER: "",
+        **{
+            f"{CUSTOM_PROPERTY_PLACEHOLDER_PREFIX}{key}": _SQL_QUERY_WIDGET_VALIDATION_VALUES[
+                DATA_TYPE_BY_DISPLAY_TYPE[DisplayType(display_types[key])] if key in display_types else DataType.STRING
+            ]
+            for key in keys
+        },
+    }
+
+
 def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
     if not set(config) <= {"query", "visualization", "connectionId"}:
         return [
@@ -286,10 +333,12 @@ def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
     if (
         placeholders.has_filters
         or placeholders.placeholder_expressions
-        or any(field != ["account_external_id"] for field in placeholders.placeholder_fields)
+        or not all(_is_sql_query_widget_placeholder(field) for field in placeholders.placeholder_fields)
     ):
-        return ["SQL account widgets only support the {account_external_id} placeholder."]
-    if not placeholders.placeholder_fields:
+        return [
+            "SQL account widgets only support the {account_external_id} placeholder and custom property placeholders, such as {custom_arr}."
+        ]
+    if [ACCOUNT_SQL_QUERY_PLACEHOLDER] not in placeholders.placeholder_fields:
         return ["SQL query must use {account_external_id} to filter results to the current account."]
     unsupported_sources = AccountSqlQueryUnsupportedSourceFinder()
     unsupported_sources.visit(select)
@@ -411,7 +460,7 @@ class AccountViewQueryAccess:
             HogQLMetadata(
                 language=HogLanguage.HOG_QL,
                 query=query,
-                globals={"account_external_id": ""},
+                globals=_get_sql_query_widget_placeholder_globals(self.team.id, query),
                 freshSources=True,
                 connectionId=connection_id,
             ),
@@ -453,12 +502,6 @@ def validate_account_view_content(content: dict[str, Any]) -> tuple[dict[str, An
         raise InvalidAccountViewContent(["Add at least one component."])
     if len(components) > ACCOUNT_VIEW_MAX_COMPONENTS:
         raise InvalidAccountViewContent([f"Account views support up to {ACCOUNT_VIEW_MAX_COMPONENTS} components."])
-    component_counts = Counter(component.tag_name for component in components)
-    for tag_name, limit in ACCOUNT_VIEW_COMPONENT_LIMITS.items():
-        if component_counts[tag_name] > limit:
-            raise InvalidAccountViewContent(
-                [f"Account views support up to {limit} {ACCOUNT_VIEW_COMPONENT_LABELS[tag_name]} components."]
-            )
 
     errors: list[str] = []
     node_ids: set[str] = set()

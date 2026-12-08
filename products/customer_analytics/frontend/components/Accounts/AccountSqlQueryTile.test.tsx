@@ -55,6 +55,7 @@ describe('AccountSqlQueryTile', () => {
 
         render(
             <AccountSqlQueryTile
+                projectId={1}
                 accountId="example-account"
                 externalId="example-org"
                 initialConfig={{ query, connectionId, ...(visualization ? { visualization } : {}) }}
@@ -109,6 +110,7 @@ describe('AccountSqlQueryTile', () => {
             })
             const { container } = render(
                 <AccountSqlQueryTile
+                    projectId={1}
                     accountId="example-account"
                     externalId="example-org"
                     initialConfig={{

@@ -36,6 +36,7 @@ function ChannelSettingTags({ channel }: { channel: SlackAppChannelSettingsApi }
             {channel.untagged_question_mode ? (
                 <LemonTag>{QUESTION_MODE_TAGS[channel.untagged_question_mode]}</LemonTag>
             ) : null}
+            {channel.task_instructions ? <LemonTag>Task instructions</LemonTag> : null}
         </div>
     )
 }

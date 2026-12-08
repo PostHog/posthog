@@ -35,6 +35,7 @@ If the reason is no longer correct, write this in the PR and try the idea again.
 ## Add an entry
 
 Add an entry when you close a PR and do not merge it. Add an entry when you revert a change.
+Add a `landed` entry when the change merges but an alternative you measured is still a trap. Add it in the same PR.
 Give the entry the title of the idea. Then give the verdict, the date, and the measurement.
 An entry of five lines has more value than a design document that nobody opens.
 
@@ -601,6 +602,13 @@ Validate its frozen install, workspace build, and agent tests from the sparse tr
 Desktop Quality keeps `products/desktop/`, `packages/agent/`, and the root `.gitignore` for Biome's VCS ignore rules.
 Compare both Biome passes and the host-boundary check against a full checkout when changing these inputs.
 
+Desktop Build and the Electron test job keep `products/desktop/` and `packages/agent/`.
+Desktop Typecheck also keeps `products/canvas/packages/canvas_builder/`, because it compiles a test that imports the builder runtime.
+Desktop unit tests keep that tree plus `products/canvas/backend/sandbox/sandbox_document.html` and `products/tasks/backend/models.py`, which their contract tests read.
+A test that reads a path outside its set fails, or skips when it guards the read, so compare test counts against a full checkout when changing a set.
+Run that comparison with `CI=true` and `TURBO_FORCE=true`: Depot's remote turbo cache replays a test or build task whose package files did not change, so a plain CI run proves nothing about the sparse tree, and outside CI vitest writes a missing file snapshot instead of failing.
+The desktop live e2e job keeps a full checkout: `session-startup.e2e.test.ts` clones the runner's checkout over `file://`, and a sparse checkout's blobless clone cannot serve that.
+
 The HCL schema guard checks out `posthog/clickhouse/hcl/`, which contains its scripts, manifest, layers, golden dumps, and generated SQL.
 Keep the full directory so every environment and role remains available to validation and drift checks.
 
@@ -613,7 +621,7 @@ If you propose this again, name the jobs and prove that each one reads only the 
 
 Ownership lint omits new-path metadata when it checks tracked-file coverage, so files excluded by sparse checkout do not cause another ownership lookup.
 
-Storybook's `select-stories` job checks out only `.nvmrc` from the PR head. It keeps the bounded blobless history for changed-path detection, downloads the module graph, and runs the selector from a separate trusted base checkout, which also carries `common/storybook/storybook-timings.json`. Source files do not need to exist in the PR worktree for this job. The manifest is there because it sizes the shard count, and a file count cannot size that: the stories a frontend diff affects carry about twice the render time per story that the average story does. It is read from the base checkout so the nightly refresh applies to branches behind master and a fork cannot steer the shard count.
+Storybook's `select-stories` job checks out only `.nvmrc` from the PR head. It keeps the bounded blobless history for changed-path detection, downloads the module graph, and runs the selector from a separate trusted base checkout, which also carries `common/storybook/storybook-timings.json`. Source files do not need to exist in the PR worktree for this job. The manifest is there because it sizes the shard count, and a file count cannot size that: the stories a frontend diff affects carry about twice the render time per story that the average story does. The job reads the manifest that `build-storybook` pins for the run, and reads the base checkout's committed copy only when that download fails, so that a fork cannot steer the shard count.
 
 _Also asked as:_ sparse-checkout, partial clone, do not check out the whole repo, speed up the checkout step
 

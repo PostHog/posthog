@@ -157,13 +157,9 @@ def _attempts(depot: DepotJobAttempts, pull_requests_table: str | None, where: s
                     SELECT
                         number,
                         user,
-                        JSONExtract(
-                            ifNull(head, '{{}}'), 'Tuple(ref String, repo Tuple(full_name String, default_branch String))'
-                        ) AS head_fields,
-                        tupleElement(head_fields, 'ref') AS branch,
-                        tupleElement(head_fields, 'repo') AS head_repo,
-                        tupleElement(head_repo, 'default_branch') AS repo_default_branch,
-                        {_of_repository(depot, "tupleElement(head_repo, 'full_name')")} AS is_own_repo
+                        JSONExtractString(head, 'ref') AS branch,
+                        JSONExtractString(head, 'repo', 'default_branch') AS repo_default_branch,
+                        {_of_repository(depot, "JSONExtractString(head, 'repo', 'full_name')")} AS is_own_repo
                     FROM {pull_requests_table}
                 )
                 GROUP BY pr_key

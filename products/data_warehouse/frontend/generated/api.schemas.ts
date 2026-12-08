@@ -1051,6 +1051,8 @@ export interface ManagedWarehouseTrinoMonitoringQueryApi {
     state: string
     /** Warehouse username that ran the query. Blank when it cannot be resolved. */
     user: string
+    /** Label of the login that ran the query, the same as the principal in query history. Falls back to the user when the control plane does not report one. */
+    principal?: string
     /** Client-reported source of the query, such as a tool name. Blank when not set. */
     source: string
     /** SQL text with literal values replaced by ? and comments removed. A placeholder when unavailable. */
@@ -1310,6 +1312,13 @@ export interface WarehouseTrinoStatusApi {
     ready_at: string | null
     /** Whether the organization's Trino catalog is backed by hoglake. Hoglake credentials reach nothing otherwise. */
     hoglake: boolean
+    /** Whether the organization's Trino logins can also read the `hoglake` catalog, read-only, next to their own catalog. */
+    shared_hoglake_access: boolean
+    /**
+     * Schema in the shared `hoglake` catalog that holds this project's events and warehouse source imports. Null unless `shared_hoglake_access` is true.
+     * @nullable
+     */
+    readonly shared_hoglake_schema: string | null
     /** Trino connection target. Null until Trino is ready and reachable. */
     connection: WarehouseTrinoConnectionApi | null
 }
@@ -1643,7 +1652,7 @@ export const LoginKindEnumApi = {
 export interface WarehouseLoginApi {
     /** Trino user name of the login. */
     username: string
-    /** Whether this is the root login, a project login, or another login. Only project logins can be changed.
+    /** Whether this is the root login, a project login, or another login. Every login except root can be changed.
      *
      * * `root` - Root
      * * `project_reader` - Project, read only
@@ -1679,6 +1688,8 @@ export interface WarehouseLoginApi {
      * @nullable
      */
     billable_bytes_30d: number | null
+    /** Whether the login can sign in to the warehouse's Trino endpoint. Project logins cannot yet. */
+    works_with_trino: boolean
 }
 
 export interface WarehouseLoginListApi {
@@ -1720,6 +1731,15 @@ export interface WarehouseLoginCredentialApi {
 export interface PatchedUpdateLoginRequestApi {
     /** True switches the login off. False switches it back on. */
     disabled?: boolean
+}
+
+export interface CreateFullAccessLoginRequestApi {
+    /**
+     * Name of the new login. Letters, numbers, underscores and hyphens, starting with a letter, number or underscore, up to 63 characters. root and names starting with posthog_ are reserved.
+     * @maxLength 63
+     * @pattern ^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$
+     */
+    username: string
 }
 
 /**
@@ -1799,6 +1819,8 @@ export interface QueryHistoryRowApi {
     cpu_seconds: number | null
     /** SQL text of the query. */
     query: string
+    /** True for a query PostHog ran itself to list tables. */
+    internal: boolean
     /**
      * Estimated cost of the query at the per-TiB price. The monthly free tier is not applied per query.
      * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
@@ -2197,6 +2219,17 @@ export interface PatchedWarehouseColumnAnnotationApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -2240,6 +2273,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -4166,6 +4204,10 @@ export type ManagedWarehouseConsoleQueriesRetrieveParams = {
      * Only queries created at or after this time.
      */
     from?: string
+    /**
+     * Include the queries PostHog runs itself to list the warehouse's tables. They are not billed.
+     */
+    include_internal?: boolean
     /**
      * Page size.
      * @minimum 1

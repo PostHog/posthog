@@ -16,10 +16,10 @@ import { AiVisibilityBanner } from './AiVisibilityBanner'
 import { topicLabel } from './aiVisibilityFilters'
 import { AiVisibilityLabelledChip } from './AiVisibilityLabelledChip'
 import { AiVisibilityTable } from './AiVisibilityTable'
+import { ContentAutopilotLabelledRateBar } from './ContentAutopilotLabelledRateBar'
 import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
 import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
 import { positionLabel } from './promptReport'
-import { formatShare } from './shares'
 import { segmentPrompts } from './utils'
 
 const FROM_MD = 'hidden @md/ai-visibility-table:table-cell'
@@ -30,31 +30,40 @@ const Place = ({ place }: { place: number | null }): JSX.Element => (
     </span>
 )
 
-const share = (part: number, whole: number): string => (whole > 0 ? formatShare(part / whole) : '-')
+const rate = (part: number, whole: number): number | null => (whole > 0 ? part / whole : null)
 
 const Chips = ({ detail, brandName }: { detail: AEOPromptSetTopicBrandPromptsApi; brandName: string }): JSX.Element => {
     const answers = detail.prompts.reduce((sum, prompt) => sum + prompt.answers, 0)
     const sum = (pick: (prompt: AEOTopicBrandPromptApi) => number): number =>
         detail.prompts.reduce((total, prompt) => total + pick(prompt), 0)
-    return (
+    const counts = (
         <div className="flex flex-wrap items-center gap-1">
             <AiVisibilityLabelledChip label="Prompts">
                 {humanFriendlyNumber(detail.prompts.length)}
             </AiVisibilityLabelledChip>
             <AiVisibilityLabelledChip label="Answers">{humanFriendlyNumber(answers)}</AiVisibilityLabelledChip>
-            <AiVisibilityLabelledChip label="Your visibility">
-                {share(
+        </div>
+    )
+    return (
+        <div className="flex flex-col gap-2">
+            {counts}
+            <ContentAutopilotLabelledRateBar
+                label="Your visibility"
+                rate={rate(
                     sum((prompt) => prompt.target_answers_mentioning),
                     answers
                 )}
-            </AiVisibilityLabelledChip>
+                tooltip={`Of ${pluralize(answers, 'answer')} to these prompts`}
+            />
             {detail.is_target ? null : (
-                <AiVisibilityLabelledChip label={`${brandName} visibility`}>
-                    {share(
+                <ContentAutopilotLabelledRateBar
+                    label={`${brandName} visibility`}
+                    rate={rate(
                         sum((prompt) => prompt.brand_answers_mentioning),
                         answers
                     )}
-                </AiVisibilityLabelledChip>
+                    tooltip={`Of ${pluralize(answers, 'answer')} to these prompts`}
+                />
             )}
         </div>
     )

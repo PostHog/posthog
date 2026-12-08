@@ -199,7 +199,8 @@ class TestErrorTrackingStackFrameBatchGetRequestSerializer(SimpleTestCase):
             ("empty_raw_ids", {"raw_ids": []}, False),
             ("null_symbol_set", {"symbol_set": None}, False),
             ("raw_ids_only", {"raw_ids": ["hash/0"]}, True),
-            ("symbol_set_only", {"symbol_set": "symbol-set-id"}, True),
+            ("symbol_set_only", {"symbol_set": "0190f2b6-7d3e-7c4a-9b1e-2f6a8c5d4e3b"}, True),
+            ("non_uuid_symbol_set", {"symbol_set": "symbol-set-id"}, False),
         ]
     )
     def test_requires_a_filter(self, _name: str, data: dict, expected_valid: bool) -> None:
@@ -905,6 +906,8 @@ class TestErrorTracking(APIBaseTest):
     def test_issue_merge(self):
         issue_one = self.create_issue(fingerprints=["fingerprint_one"])
         issue_two = self.create_issue(fingerprints=["fingerprint_two"])
+        ErrorTrackingIssue.objects.filter(pk=issue_one.pk).update(last_received_at=EARLIER)
+        ErrorTrackingIssue.objects.filter(pk=issue_two.pk).update(last_received_at=NOW)
 
         assert ErrorTrackingIssue.objects.count() == 2
 
@@ -917,11 +920,14 @@ class TestErrorTracking(APIBaseTest):
         assert ErrorTrackingIssueFingerprintV2.objects.filter(fingerprint="fingerprint_one", version=0).exists()
         assert ErrorTrackingIssueFingerprintV2.objects.filter(fingerprint="fingerprint_two", version=1).exists()
         assert ErrorTrackingIssue.objects.count() == 1
+        issue_one.refresh_from_db()
+        assert issue_one.last_received_at == NOW
 
     def test_issue_merge_drops_stale_source_and_merges_the_rest(self):
         target = self.create_issue(fingerprints=["fingerprint_target"])
         live_source = self.create_issue(fingerprints=["fingerprint_live"])
         stale_source = self.create_issue(fingerprints=["fingerprint_stale"])
+        ErrorTrackingIssue.objects.filter(pk=target.pk).update(last_received_at=NOW)
         ErrorTrackingIssue.objects.filter(id=stale_source.id).delete()
 
         response = self.client.post(
@@ -933,6 +939,8 @@ class TestErrorTracking(APIBaseTest):
         assert response.status_code == 200
         assert not ErrorTrackingIssue.objects.filter(id=live_source.id).exists()
         assert ErrorTrackingIssueFingerprintV2.objects.get(fingerprint="fingerprint_live").issue_id == target.id
+        target.refresh_from_db()
+        assert target.last_received_at == NOW
 
     def test_issue_merge_returns_not_found_when_target_issue_is_stale(self):
         target = self.create_issue(fingerprints=["fingerprint_target"])
@@ -2256,6 +2264,13 @@ class TestErrorTracking(APIBaseTest):
         )
         self.assertEqual(len(response.json()["results"]), 1)
         self.assertEqual(response.json()["results"][0]["symbol_set_ref"], symbol_set.ref)
+
+        # a symbol set that is not a UUID is rejected, not a 500
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data={"symbol_set": "not-a-uuid"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["attr"], "symbol_set")
 
         # a malformed raw_id (non-integer part) is handled gracefully, not a 500
         data = {"raw_ids": ["abc/not-an-int"]}

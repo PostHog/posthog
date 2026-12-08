@@ -27,6 +27,7 @@ from posthog.models.team import Team
 from posthog.models.team.extensions import get_or_create_team_extension
 
 from products.replay_vision.backend.core.prompt_text import sanitize_prompt_text
+from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.gemini_client import (
     REASONING_TEXT_MODEL,
@@ -738,7 +739,7 @@ def _build_user_content(
 ) -> str:
     sections: list[str] = []
     for key, scanner in scanner_keys.items():
-        question = str((scanner.scanner_config or {}).get("prompt") or "")[:_SCANNER_PROMPT_CHARS]
+        question = parse_scanner_config(scanner.scanner_type, scanner.scanner_config).prompt[:_SCANNER_PROMPT_CHARS]
         new = [
             _describe(r, scanner.scanner_version) for r in new_ratings if r.label.observation.scanner_id == scanner.id
         ]

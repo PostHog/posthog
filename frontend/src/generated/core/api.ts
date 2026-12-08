@@ -41,6 +41,8 @@ import type {
     FileSystemFrequentListParams,
     FileSystemHomeFolderApi,
     FileSystemListParams,
+    FileSystemMostViewedApi,
+    FileSystemMostViewedListParams,
     FileSystemMoveRequestApi,
     FileSystemRankedSearchResponseApi,
     FileSystemSearchRetrieveParams,
@@ -98,9 +100,11 @@ import type {
     PatchedProductIntroSeenApi,
     PatchedProjectBackwardCompatApi,
     PatchedProjectSecretAPIKeyApi,
+    PatchedServiceAccountAPIKeyWriteApi,
     PatchedServiceAccountWriteApi,
     PatchedUserApi,
     PatchedWorkloadTrustPolicyApi,
+    PersonalAPIKeyRollApi,
     ProductEnablementApi,
     ProductEnablementResultApi,
     ProjectApi,
@@ -118,6 +122,9 @@ import type {
     SCIMTokenResponseApi,
     SearchIntentRequestApi,
     SearchIntentResponseApi,
+    ServiceAccountAPIKeyApi,
+    ServiceAccountAPIKeyCreateApi,
+    ServiceAccountAPIKeyCreatedApi,
     ServiceAccountApi,
     ServiceAccountWriteApi,
     ServiceAccountsListParams,
@@ -1609,6 +1616,93 @@ export const serviceAccountsPartialUpdate = async (
     })
 }
 
+export const getServiceAccountsApiKeysListUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/`
+}
+
+export const serviceAccountsApiKeysList = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyApi[]> => {
+    return apiMutator<ServiceAccountAPIKeyApi[]>(getServiceAccountsApiKeysListUrl(organizationId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getServiceAccountsApiKeysCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/`
+}
+
+export const serviceAccountsApiKeysCreate = async (
+    organizationId: string,
+    id: string,
+    serviceAccountAPIKeyCreateApi: ServiceAccountAPIKeyCreateApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(serviceAccountAPIKeyCreateApi),
+    })
+}
+
+export const getServiceAccountsApiKeysPartialUpdateUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysPartialUpdate = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    patchedServiceAccountAPIKeyWriteApi?: PatchedServiceAccountAPIKeyWriteApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyApi> => {
+    return apiMutator<ServiceAccountAPIKeyApi>(getServiceAccountsApiKeysPartialUpdateUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedServiceAccountAPIKeyWriteApi),
+    })
+}
+
+export const getServiceAccountsApiKeysDestroyUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysDestroy = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getServiceAccountsApiKeysDestroyUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getServiceAccountsApiKeysRollUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/roll/`
+}
+
+export const serviceAccountsApiKeysRoll = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    personalAPIKeyRollApi?: PersonalAPIKeyRollApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysRollUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(personalAPIKeyRollApi),
+    })
+}
+
 export const getDashboardsSharingListUrl = (projectId: string, dashboardId: number) => {
     return `/api/projects/${projectId}/dashboards/${dashboardId}/sharing/`
 }
@@ -2178,6 +2272,37 @@ export const fileSystemLogViewCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(fileSystemApi),
+    })
+}
+
+export const getFileSystemMostViewedListUrl = (projectId: string, params?: FileSystemMostViewedListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/file_system/most_viewed/?${stringifiedParams}`
+        : `/api/projects/${projectId}/file_system/most_viewed/`
+}
+
+/**
+ * Rank the project's saved items, such as dashboards, notebooks and canvases, by the people who opened them in the last `days` days. By default, people who came back on two or more days count first. Lists only the items that the caller can open.
+ * @summary List the items people open most often
+ */
+export const fileSystemMostViewedList = async (
+    projectId: string,
+    params?: FileSystemMostViewedListParams,
+    options?: RequestInit
+): Promise<FileSystemMostViewedApi[]> => {
+    return apiMutator<FileSystemMostViewedApi[]>(getFileSystemMostViewedListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -4004,7 +4129,11 @@ export const getUsersIntegrationsGithubStartCreateUrl = (uuid: string) => {
  * ``connect_from`` is preserved for first-party clients so they return to
  * the originating client immediately.
  *
- * In both cases the response key is ``install_url`` for compatibility with callers.
+ * **Discover:** with ``discover``, skip the install page. The user signs in
+ * with GitHub, PostHog links every installation that account can access,
+ * and the browser returns to ``next``.
+ *
+ * In every case the response key is ``install_url`` for compatibility with callers.
  * @summary Start GitHub personal integration linking
  */
 export const usersIntegrationsGithubStartCreate = async (

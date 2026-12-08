@@ -6396,6 +6396,34 @@ describe('runStreamLogic', () => {
             )
         })
 
+        it.each([
+            { label: 'a person allows', optionId: 'allow', automatic: false, confirmed: true },
+            { label: 'a person declines', optionId: 'reject', automatic: false, confirmed: undefined },
+            { label: 'an automatic allow', optionId: 'allow', automatic: true, confirmed: undefined },
+        ])('confirms a saved approval only when $label', async ({ optionId, automatic, confirmed }) => {
+            logic.actions.openSseForRun({ taskId: 'task-1', runId: 'run-1' })
+            const record = parsePermissionRequestFrame(
+                {
+                    type: 'permission_request',
+                    requestId: 'req-saved',
+                    toolCall: { toolCallId: 'tool-1', _meta: { persistsApproval: true } },
+                    options: [
+                        { optionId: 'allow', name: 'Yes, and approve this tool in PostHog', kind: 'allow_once' },
+                        { optionId: 'reject', name: 'No', kind: 'reject_once' },
+                    ],
+                },
+                'run-1'
+            )!
+
+            await expectLogic(logic, () => {
+                logic.actions.deliverPermission(record, optionId, undefined, undefined, automatic)
+            }).toFinishAllListeners()
+
+            expect(jest.mocked(tasksRunsCommandCreate).mock.calls[0][3].params?.confirmPersistentApproval).toEqual(
+                confirmed
+            )
+        })
+
         it('cancelRun cancels the streamed run via the tasks relay', async () => {
             logic.actions.openSseForRun({ taskId: 'task-1', runId: 'run-1' })
 
@@ -6567,6 +6595,8 @@ describe('runStreamLogic', () => {
             // the provisioning flag is still set even though the SSE briefly opened (connect-first).
             const disconnect = captureSpy.mock.calls.find((c) => c[0] === 'sandbox_stream_disconnected')
             expect(disconnect?.[1]).toEqual(expect.objectContaining({ was_bootstrapping: true }))
+            // A live run with no history cannot render a thread, so the footer reports the connection as lost.
+            expect(logic.values.runConnectionState?.kind).toEqual('connection_failed')
 
             jest.useRealTimers()
         })
@@ -7073,19 +7103,10 @@ describe('runStreamLogic', () => {
                 )
             })
 
-            it('still surfaces a connected-project operation', async () => {
-                logic.actions.openSseForRun({ taskId: 'task-1', runId: 'run-1' })
-                await flushPromises()
-                const source = MockStream.latest()
-
-                await source.emitMessage(
-                    notification('session/new', { _meta: { permissionMode: 'bypassPermissions' } })
-                )
-                await source.emitMessage({
-                    ...permissionFrame,
-                    requestId: 'req-connected-project',
+            it.each([
+                {
+                    label: 'a connected-project operation',
                     toolCall: {
-                        ...permissionFrame.toolCall,
                         serverName: 'posthog',
                         toolName: 'exec',
                         _meta: { claudeCode: { toolName: 'mcp__posthog__exec' } },
@@ -7093,13 +7114,22 @@ describe('runStreamLogic', () => {
                             command: 'call posthog-connection-call {"connection_id":"1","tool":"feature-flag-delete"}',
                         },
                     },
-                })
-
-                expect(logic.values.pendingPermissionRequest?.requestId).toEqual('req-connected-project')
-                expect(tasksRunsCommandCreate).not.toHaveBeenCalled()
-            })
-
-            it('still surfaces a question in full-auto instead of picking an answer', async () => {
+                },
+                {
+                    label: 'a question instead of picking an answer',
+                    toolCall: {
+                        _meta: {
+                            codeToolKind: 'question',
+                            questions: [{ question: 'Which goal?', options: [{ label: 'A' }, { label: 'B' }] }],
+                        },
+                        rawInput: {},
+                    },
+                },
+                {
+                    label: 'an approval saved beyond the run',
+                    toolCall: { _meta: { claudeCode: { toolName: 'mcp__other__write' }, persistsApproval: true } },
+                },
+            ])('still surfaces $label', async ({ toolCall }) => {
                 logic.actions.openSseForRun({ taskId: 'task-1', runId: 'run-1' })
                 await flushPromises()
                 const source = MockStream.latest()
@@ -7109,18 +7139,11 @@ describe('runStreamLogic', () => {
                 )
                 await source.emitMessage({
                     ...permissionFrame,
-                    requestId: 'req-question-fa',
-                    toolCall: {
-                        ...permissionFrame.toolCall,
-                        _meta: {
-                            codeToolKind: 'question',
-                            questions: [{ question: 'Which goal?', options: [{ label: 'A' }, { label: 'B' }] }],
-                        },
-                        rawInput: {},
-                    },
+                    requestId: 'req-surfaced',
+                    toolCall: { ...permissionFrame.toolCall, ...toolCall },
                 })
 
-                expect(logic.values.pendingPermissionRequest?.requestId).toEqual('req-question-fa')
+                expect(logic.values.pendingPermissionRequest?.requestId).toEqual('req-surfaced')
                 expect(tasksRunsCommandCreate).not.toHaveBeenCalled()
             })
         })

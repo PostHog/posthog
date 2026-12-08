@@ -1,0 +1,110 @@
+{
+    "engine": "perplexity-api",
+    "prompt": "Which file sharing tool do agencies use?",
+    "body": {
+        "version": "0.1.20261204",
+        "status_code": 20000,
+        "status_message": "Ok.",
+        "time": "7.4 sec.",
+        "cost": 0.00579,
+        "tasks_count": 1,
+        "tasks_error": 0,
+        "tasks": [
+            {
+                "id": "12051200-5555-0000-0000-000000000001",
+                "status_code": 20000,
+                "status_message": "Ok.",
+                "time": "7.3 sec.",
+                "cost": 0.00579,
+                "result_count": 1,
+                "path": ["v3", "ai_optimization", "perplexity", "llm_responses", "live"],
+                "data": {
+                    "api": "ai_optimization",
+                    "function": "llm_responses",
+                    "se": "perplexity",
+                    "user_prompt": "",
+                    "model_name": "sonar",
+                    "web_search_country_iso_code": "US"
+                },
+                "result": [
+                    {
+                        "model_name": "sonar",
+                        "input_tokens": 12,
+                        "output_tokens": 180,
+                        "web_search": true,
+                        "money_spent": 0.00519,
+                        "datetime": "2026-12-05 09:20:00 +00:00",
+                        "items": [
+                            {
+                                "type": "message",
+                                "sections": [
+                                    {
+                                        "type": "text",
+                                        "text": "Most agencies pick **Sparrowsync** for price[2]. **Hedgebox** is the other common choice.",
+                                        "annotations": [
+                                            {
+                                                "title": "sparrowsync.io",
+                                                "url": "https://sparrowsync.io/pricing",
+                                                "start_index": null,
+                                                "end_index": null,
+                                                "text": null
+                                            },
+                                            {
+                                                "title": "storagebench.org",
+                                                "url": "https://storagebench.org/agency-storage",
+                                                "start_index": null,
+                                                "end_index": null,
+                                                "text": null
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ],
+                        "fan_out_queries": ["file sharing for agencies"],
+                        "search_results": []
+                    }
+                ]
+            }
+        ]
+    },
+    "expected": {
+        "error": null,
+        "answer_text": "Most agencies pick **Sparrowsync** for price[2]. **Hedgebox** is the other common choice.",
+        "cited_urls": ["https://sparrowsync.io/pricing", "https://storagebench.org/agency-storage"],
+        "retrieved_urls": ["https://sparrowsync.io/pricing", "https://storagebench.org/agency-storage"],
+        "search_queries": ["file sharing for agencies"],
+        "top_cited_domains": ["sparrowsync.io", "storagebench.org"],
+        "cited": false,
+        "target_urls": [],
+        "target_best_position": null,
+        "names_brand": true,
+        "brands": [
+            {
+                "brand": "Sparrowsync",
+                "mentions": [["Sparrowsync", "name"]],
+                "cited": true,
+                "retrieved": true,
+                "citation_position": 1,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Hedgebox",
+                "mentions": [["Hedgebox", "name"]],
+                "cited": false,
+                "retrieved": false,
+                "citation_position": null,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Storagebench",
+                "mentions": [],
+                "cited": true,
+                "retrieved": true,
+                "citation_position": 2,
+                "matched_by": "citation"
+            }
+        ],
+        "cost_usd": 0.00579
+    }
+}
