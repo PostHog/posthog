@@ -31,8 +31,11 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
     JWT_SECRETS_NAME,
     TOKEN_TTL_SECONDS,
     ConnectorAction,
+    GatewayError,
     ResolvedConfig,
+    SourceError,
     TeamContext,
+    TransportError,
     build_request,
     decode_response,
     encode_request,
@@ -77,8 +80,17 @@ def _validate(client: flight.FlightClient, key: str) -> str:
     response = decode_response(_call(client, action.value, body, headers))
     if response.ok:
         return "ok"
-    error = response.error
-    return f"decoded error {error.kind}: {error.message}" if error else "decoded error"
+    return _describe(response.error)
+
+
+def _describe(error: GatewayError | None) -> str:
+    if isinstance(error, TransportError):
+        return f"decoded error {error.kind}: {error.message}"
+    if isinstance(error, SourceError):
+        return f"decoded error {error.code}: {error.user_message}"
+    if error is not None:
+        return f"decoded {error.category} error"
+    return "decoded error"
 
 
 def main() -> int:
