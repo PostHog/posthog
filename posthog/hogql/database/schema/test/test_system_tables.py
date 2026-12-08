@@ -2202,8 +2202,8 @@ class TestSystemTablesActivityLogsFlagAccess(NonAtomicBaseTest):
 
     @parameterized.expand(
         [
-            ("member", OrganizationMembership.Level.MEMBER, {"open"}, {None}),
-            ("admin", OrganizationMembership.Level.ADMIN, {"open", "denied"}, {None, "denied"}),
+            ("member", OrganizationMembership.Level.MEMBER, {"open"}, {None, "open"}),
+            ("admin", OrganizationMembership.Level.ADMIN, {"open", "denied"}, {None, "open", "denied"}),
         ]
     )
     def test_flag_rows_follow_the_readers_flag_access(self, _name, level, expected_flags, expected_rule_flags):
@@ -2226,6 +2226,9 @@ class TestSystemTablesActivityLogsFlagAccess(NonAtomicBaseTest):
             )
         AccessControl.objects.create(
             team=self.team, resource="feature_flag", resource_id=str(flags["denied"].id), access_level="none"
+        )
+        AccessControl.objects.create(
+            team=self.team, resource="feature_flag", resource_id=str(flags["open"].id), access_level="viewer"
         )
         AccessControl.objects.create(team=self.team, resource="feature_flag", access_level="viewer")
 
