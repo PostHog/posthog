@@ -696,7 +696,8 @@ class CHQueries:
             is_impersonated=is_impersonated_session(request) if user.is_authenticated else None,
             client_query_id=self._get_param(request, "client_query_id"),
             session_id=self._get_param(request, "session_id"),
-            http_referer=request.headers.get("referer"),
+            # The query string can carry filter values a user picked, such as an email.
+            http_referer=(request.headers.get("referer") or "").split("?", 1)[0] or None,
             http_user_agent=request.headers.get("user-agent"),
             source=get_event_source(request),
             **get_mcp_properties(request),
