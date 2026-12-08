@@ -7145,7 +7145,7 @@ Note: The API is read-only (GET only) and drf-yasg generated, so the swagger.jso
 
 ## Help Scout — gaps
 
-Today (13): `conversations`, `customers`, `happiness_ratings`, `mailbox_fields`, `mailboxes`, `organizations`, `tags`, `team_members`, `teams`, `threads`, `user_conversation_history`, `users`, `workflows`
+Today (16): `conversations`, `customer_properties`, `customers`, `happiness_ratings`, `mailbox_fields`, `mailbox_folders`, `mailboxes`, `organizations`, `system_users`, `tags`, `team_members`, `teams`, `threads`, `user_conversation_history`, `users`, `workflows`
 
 Diffed against: <https://developer.helpscout.com/mailbox-api/>
 
@@ -7161,9 +7161,9 @@ Note: Compared the official endpoint index and individual request examples with 
 
 Re-audited 2026-11-19 against: <https://developer.helpscout.com/mailbox-api/>
 
-- [ ] `Inbox folders (GET /v2/mailboxes/{mailboxId}/folders)` — Folder names, types and active or total counts per mailbox, to resolve the folderId carried on conversations (medium)
-- [ ] `Customer property definitions (GET /v2/customer-properties)` — Property slugs, types and dropdown options, to read custom customer property values by name (medium)
-- [ ] `System users (GET /v3/system-users)` — Lists AI agent and other system users that act on conversations but are missing from the users table (medium)
+- [x] `Inbox folders (GET /v2/mailboxes/{mailboxId}/folders)` — Folder names, types and active or total counts per mailbox, to resolve the folderId carried on conversations (medium). Added as `mailbox_folders` (fan-out over `mailboxes`).
+- [x] `Customer property definitions (GET /v2/customer-properties)` — Property slugs, types and dropdown options, to read custom customer property values by name (medium). Added as `customer_properties`.
+- [x] `System users (GET /v3/system-users)` — Lists AI agent and other system users that act on conversations but are missing from the users table (medium). Added as `system_users` (v3-only route, called on v3 for both version pins).
 - [ ] `Organization property definitions (GET /v2/organizations/properties)` — Property slugs, types and options for custom organization fields (low)
 - [ ] `Saved replies (GET /v2/mailboxes/{mailboxId}/saved-replies)` — Canned reply names and previews per mailbox, to study reply template content (low)
 
