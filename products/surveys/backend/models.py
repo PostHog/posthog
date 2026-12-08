@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from dateutil.rrule import DAILY, rrule
 
-from posthog.caching.flags_redis_cache import FLAGS_DEDICATED_CACHE_ALIAS
+from posthog.caching.hypercache_redis_cache import HYPERCACHE_DEDICATED_CACHE_ALIAS
 from posthog.migration_helpers import deprecate_field
 from posthog.models.file_system.constants import DEFAULT_SURFACE
 from posthog.models.file_system.file_system_mixin import FileSystemSyncMixin
@@ -511,13 +511,13 @@ def _get_surveys_response(team: "Team") -> dict:
 
 
 def _build_surveys_hypercache() -> HyperCache:
-    has_dedicated_cache = FLAGS_DEDICATED_CACHE_ALIAS in settings.CACHES
+    has_dedicated_cache = HYPERCACHE_DEDICATED_CACHE_ALIAS in settings.CACHES
     return HyperCache(
         namespace="surveys",
         value="surveys.json",
         load_fn=lambda key: _get_surveys_response(HyperCache.team_from_key(key)),
         token_based=True,
-        cache_alias=FLAGS_DEDICATED_CACHE_ALIAS if has_dedicated_cache else None,
+        cache_alias=HYPERCACHE_DEDICATED_CACHE_ALIAS if has_dedicated_cache else None,
         # Mirror to the shared Redis because hypercache-server reads surveys from it.
         secondary_cache_alias="default" if has_dedicated_cache else None,
     )

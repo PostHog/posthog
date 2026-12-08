@@ -775,6 +775,8 @@ QUOTA_LIMITING_REDIS_CLUSTER_ENABLED = get_from_env("QUOTA_LIMITING_REDIS_CLUSTE
 # (see bin/setup-gateway-e2e). Prod sets it explicitly; tests leave it unset.
 AI_GATEWAY_REDIS_URL = os.getenv("AI_GATEWAY_REDIS_URL", "redis://localhost:6381" if DEBUG and not TEST else None)
 
+HYPERCACHE_REDIS_URL = os.getenv("HYPERCACHE_REDIS_URL", None)
+
 TASKS_REDIS_URL = os.getenv("TASKS_REDIS_URL", None)
 
 # Rust feature flags service URL
@@ -1038,6 +1040,19 @@ if AI_GATEWAY_REDIS_URL:
     CACHES[AI_GATEWAY_DEDICATED_CACHE_ALIAS] = {
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": AI_GATEWAY_REDIS_URL,
+        "OPTIONS": {
+            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
+        },
+        "KEY_PREFIX": "posthog",
+    }
+
+if HYPERCACHE_REDIS_URL:
+    from posthog.caching.hypercache_redis_cache import HYPERCACHE_DEDICATED_CACHE_ALIAS
+
+    CACHES[HYPERCACHE_DEDICATED_CACHE_ALIAS] = {
+        "BACKEND": "django_redis.cache.RedisCache",
+        "LOCATION": HYPERCACHE_REDIS_URL,
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
             "COMPRESSOR": "posthog.caching.zstd_compressor.ZstdCompressor",
