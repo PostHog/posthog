@@ -56,7 +56,7 @@ def filter_from_params_to_query(params: dict) -> RecordingsQuery:
     try:
         return RecordingsQuery.model_validate(data_dict)
     except ValidationError as pydantic_validation_error:
-        raise exceptions.ValidationError(json.dumps(_reported_query_errors(pydantic_validation_error)))
+        raise exceptions.ValidationError(json.dumps(_reported_query_errors(pydantic_validation_error))) from None
 
 
 def _reported_query_errors(error: ValidationError) -> list[dict[str, object]]:
