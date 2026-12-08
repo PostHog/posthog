@@ -73,10 +73,12 @@ const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-// any character RFC 6265 allows except `'`, which ends a quoted log string. It may be quoted, or JSON-escaped quoted.
-const COOKIE_VALUE = String.raw`(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\")?[^\s;,"'\\]*`
+// any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string, so it ends
+// the value. It may be quoted, or JSON-escaped quoted.
+const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$))*`
+const COOKIE_VALUE = String.raw`(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\")?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
-    String.raw`(?:(?<==)(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"))?[^\s;,"'\\]*(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
+    String.raw`(?:(?<==)(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"))?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
     'y'
 )
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
@@ -166,7 +168,23 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
 const cookieEnd = (text: string, from: number): number => {
     COOKIE_REST.lastIndex = from
     COOKIE_REST.test(text)
-    return COOKIE_REST.lastIndex
+    const end = COOKIE_REST.lastIndex
+    return openPairStart(text, from, end) ?? end
+}
+
+// A space can stop the last pair before its value ends, as in `authorization=Basic <credential>`. When that pair has
+// an empty value or a credential name, the assignment scan reads it again.
+const openPairStart = (text: string, from: number, end: number): number | null => {
+    const separator = text.lastIndexOf(';', end - 1)
+    if (separator < from || !/\s/.test(text[end] ?? '')) {
+        return null
+    }
+    const pair = text.slice(separator + 1, end).replace(/^[ \t]+/, '')
+    const equals = pair.indexOf('=')
+    if (equals < 0 || (equals < pair.length - 1 && !isCredentialName(pair.slice(0, equals)))) {
+        return null
+    }
+    return from + text.slice(from, separator).replace(/[; \t]+$/, '').length
 }
 
 // In a URL, a `;` after the value starts the next parameter, not another cookie. A header name takes `:` instead.
