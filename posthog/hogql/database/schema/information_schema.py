@@ -460,6 +460,14 @@ class _ExternalDataTable(DANGEROUS_NoTeamIdCheckTable):
         return self.name or ""
 
 
+_EXTERNAL_TABLE_PREFIX = "__ph_information_schema_"
+
+
+def reads_catalog_rows(context: "HogQLContext") -> bool:
+    """Whether the printed query carries information_schema rows built from the compiling user's catalog."""
+    return any(name.startswith(_EXTERNAL_TABLE_PREFIX) for name in context.external_tables)
+
+
 def _external_table_name(table_label: str, allowed: Optional[frozenset[str]]) -> str:
     # Deterministic per (table, pushdown filter) so re-registration within a query is idempotent and
     # the printed name always matches the data attached to the request.
@@ -468,7 +476,7 @@ def _external_table_name(table_label: str, allowed: Optional[frozenset[str]]) ->
     else:
         # Non-cryptographic: just a stable, collision-resistant suffix for the table name.
         suffix = "f" + hashlib.sha256("\x01".join(sorted(allowed)).encode()).hexdigest()[:12]
-    return f"__ph_information_schema_{table_label}_{suffix}"
+    return f"{_EXTERNAL_TABLE_PREFIX}{table_label}_{suffix}"
 
 
 def _rows_select(

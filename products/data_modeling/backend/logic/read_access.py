@@ -9,6 +9,7 @@ from posthog.schema import HogQLQueryModifiers
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.schema.information_schema import reads_catalog_rows
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.modifiers import create_default_modifiers_for_team
@@ -29,6 +30,7 @@ from .node_suspension import unsuspend_saved_query
 
 PROPERTY_DENIED = "You don't have access to a property this query reads."
 ROWS_DENIED = "You don't have access to some rows this query reads."
+CATALOG_DENIED = "Only organization admins can save or schedule a view that reads system.information_schema."
 
 
 def assert_user_can_read_saved_query(
@@ -85,10 +87,16 @@ def _assert_reads_nothing_hidden_from(
     user_sql = _clickhouse_sql(sql, user_context)
     if user_context.access_control_restricted_resources:
         raise exceptions.PermissionDenied(ROWS_DENIED)
+    if reads_catalog_rows(user_context) and not _is_organization_admin(database):
+        raise exceptions.PermissionDenied(CATALOG_DENIED)
     if denied_properties and user_sql != _clickhouse_sql(
         sql, _print_context(team.pk, user, database, modifiers, set())
     ):
         raise exceptions.PermissionDenied(PROPERTY_DENIED)
+
+
+def _is_organization_admin(database: Database) -> bool:
+    return database.user_access_control is not None and database.user_access_control.is_organization_admin
 
 
 def _stored_query_text(saved_query: DataWarehouseSavedQuery) -> str:
