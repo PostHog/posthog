@@ -1,4 +1,5 @@
 import dataclasses
+from collections.abc import Callable
 from typing import Any
 
 from django.conf import settings
@@ -193,8 +194,12 @@ def delete_webhook_and_hog_function(
     config: Config,
     source_id: str,
     api_version: str | None = None,
+    delete_external: Callable[[str], tuple[bool, str | None]] | None = None,
 ) -> WebhookDeletionSetupResult:
-    """Delete the HogFunction and attempt to remove the external webhook."""
+    """Delete the HogFunction and attempt to remove the external webhook.
+
+    `delete_external` takes the webhook URL and returns `(success, error)`. Without it, the call runs on `source`.
+    """
 
     try:
         hog_function = HogFunction.objects.get(
@@ -208,9 +213,13 @@ def delete_webhook_and_hog_function(
 
     webhook_url = get_webhook_url(hog_function.id)
 
-    external_result: WebhookDeletionResult = source.delete_webhook(
-        config, webhook_url, team.pk, api_version=api_version
-    )
+    if delete_external is not None:
+        external_success, external_error = delete_external(webhook_url)
+    else:
+        external_result: WebhookDeletionResult = source.delete_webhook(
+            config, webhook_url, team.pk, api_version=api_version
+        )
+        external_success, external_error = external_result.success, external_result.error
 
     hog_function.deleted = True
     hog_function.enabled = False
@@ -218,6 +227,6 @@ def delete_webhook_and_hog_function(
 
     return WebhookDeletionSetupResult(
         success=True,
-        external_deleted=external_result.success,
-        error=external_result.error if not external_result.success else None,
+        external_deleted=external_success,
+        error=external_error if not external_success else None,
     )

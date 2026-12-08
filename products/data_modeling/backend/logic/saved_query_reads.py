@@ -329,6 +329,17 @@ def backing_table_ids_by_saved_query(team_id: int, *, table_ids: Collection[UUID
     }
 
 
+def table_backs_endpoint_view(team_id: int, table_id: UUID) -> bool:
+    """Whether a live endpoint view keeps its materialized rows in this table."""
+    return (
+        DataWarehouseSavedQuery.objects.filter(
+            team_id=team_id, table_id=table_id, origin=DataWarehouseSavedQuery.Origin.ENDPOINT
+        )
+        .exclude(deleted=True)
+        .exists()
+    )
+
+
 def get_materialized_table_uri(team_id: int, saved_query_id: UUID | str) -> str | None:
     """The S3 Delta table a materialized view's rows live in, for a consumer that reads them directly.
 

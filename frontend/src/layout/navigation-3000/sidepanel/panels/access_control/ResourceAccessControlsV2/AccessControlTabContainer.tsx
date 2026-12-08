@@ -17,7 +17,7 @@ export function AccessControlTabContainer(props: {
             </PayGateMini>
         )
     }
-    if (props.activeTab === 'members') {
+    if (props.activeTab === 'members' || props.activeTab === 'service_accounts') {
         return (
             <PayGateMini feature={AvailableFeature.ACCESS_CONTROL} featureDetail="access-control-members">
                 {props.children}

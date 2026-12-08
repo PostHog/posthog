@@ -25,7 +25,7 @@ import structlog
 from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
 from posthog.exceptions_capture import capture_exception
-from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
+from posthog.helpers.normal_login import normal_login_url
 from posthog.models.oauth import has_live_oauth_connection, login_with_live_oauth_connection
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -33,7 +33,7 @@ from posthog.models.user import User
 from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
 from ee.partners.stripe.api.provisioning.constants import VERIFY_EMAIL_REASON, is_well_formed_token, provisioning_cache
-from ee.partners.stripe.api.provisioning.core import is_safe_deep_link_path
+from ee.partners.stripe.api.provisioning.core import is_safe_deep_link_path, login_policy_refusal_reason
 
 logger = structlog.get_logger(__name__)
 
@@ -85,7 +85,7 @@ def _session_refusal(user: User, redirect_path: str, *, team_id: int | None, pur
     if user.is_email_verified is not True:
         return _block_unverified_email(user)
 
-    normal_login_reason = normal_login_required_reason(user)
+    normal_login_reason = login_policy_refusal_reason(user)
     if normal_login_reason is not None:
         _capture(normal_login_reason.value, user_id=user.id, team_id=team_id, purpose=purpose)
         logger.warning(
