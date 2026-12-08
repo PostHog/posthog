@@ -3,6 +3,7 @@ from collections.abc import Iterable
 from typing import Any, cast
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
@@ -115,9 +116,9 @@ IMPERSONATION_CANNOT_ISSUE_KEYS = (
 
 STALE_SESSION_CANNOT_ISSUE_KEYS = "Confirm it's you before you create, roll or add scopes to a project secret API key."
 
-TOKEN_CANNOT_ISSUE_GATEWAY_KEYS = (
-    "Use the PostHog app to create or roll a project secret API key with the llm_gateway:read scope, "
-    "or to add that scope to a key. API keys and tokens can't do this."
+TOKEN_CANNOT_ISSUE_KEYS = (
+    "Use the PostHog app to create or roll a project secret API key, or to add scopes to one. "
+    "API keys and tokens can't do this."
 )
 
 
@@ -131,21 +132,25 @@ def _session_reauthed_for_key_issue(request: Request) -> bool:
     return last_reauth_at > requested_at and reauth_is_fresh(request.session)
 
 
-def _enforce_caller_may_issue_key(request: Request, scopes: Iterable[str]) -> None:
+def _enforce_caller_may_issue_key(request: Request) -> None:
     if is_impersonated(request):
         raise PermissionDenied(IMPERSONATION_CANNOT_ISSUE_KEYS)
-    if isinstance(request.successful_authenticator, SessionAuthentication):
-        if not _session_reauthed_for_key_issue(request):
-            request.session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY] = time.time()
-            raise PermissionDenied(STALE_SESSION_CANNOT_ISSUE_KEYS, code="sensitive_action_required_reauth")
-    elif "llm_gateway:read" in scopes:
-        raise PermissionDenied(TOKEN_CANNOT_ISSUE_GATEWAY_KEYS)
+    if not isinstance(request.successful_authenticator, SessionAuthentication):
+        raise PermissionDenied(TOKEN_CANNOT_ISSUE_KEYS)
+    if not _session_reauthed_for_key_issue(request):
+        request.session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY] = time.time()
+        raise PermissionDenied(STALE_SESSION_CANNOT_ISSUE_KEYS, code="sensitive_action_required_reauth")
 
 
-def _spend_session_reauth(request: Request) -> None:
-    if isinstance(request.successful_authenticator, SessionAuthentication):
-        assert _session_reauthed_for_key_issue(request)
-        del request.session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY]
+def _claim_session_reauth(request: Request) -> None:
+    assert isinstance(request.successful_authenticator, SessionAuthentication)
+    assert _session_reauthed_for_key_issue(request)
+    assert request.session.session_key is not None
+    requested_at = request.session.pop(settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY)
+    claim_key = f"project_secret_api_key_reauth_claim:{request.session.session_key}:{requested_at}"
+    if not cache.add(claim_key, True, timeout=settings.SESSION_FRESH_REAUTH_AGE):
+        request.session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY] = time.time()
+        raise PermissionDenied(STALE_SESSION_CANNOT_ISSUE_KEYS, code="sensitive_action_required_reauth")
 
 
 def _enforce_caller_may_grant_scopes(request: Request, view: "ProjectSecretAPIKeyViewSet", scopes: list[str]) -> None:
@@ -271,7 +276,7 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
         # Renaming a key or narrowing its scopes issues nothing, so only creating or widening one is gated.
         self._issues_key = self.instance is None or bool(added)
         if self._issues_key:
-            _enforce_caller_may_issue_key(self.context["request"], added)
+            _enforce_caller_may_issue_key(self.context["request"])
         _enforce_caller_may_grant_scopes(self.context["request"], self.context["view"], added)
         if "llm_gateway:read" in added:
             _enforce_gateway_bans(self.context["request"], self.context["view"].team)
@@ -295,16 +300,17 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
         masked_key_value = mask_key_value(key_value)
         secure_key_value = hash_key_value(key_value)
         try:
-            project_secret_api_key = ProjectSecretAPIKey.objects.create(
-                team=team,
-                secure_value=secure_key_value,
-                mask_value=masked_key_value,
-                created_by=cast(User, user),
-                label=validated_data["label"],
-                scopes=validated_data["scopes"],
-            )
+            with transaction.atomic():
+                project_secret_api_key = ProjectSecretAPIKey.objects.create(
+                    team=team,
+                    secure_value=secure_key_value,
+                    mask_value=masked_key_value,
+                    created_by=cast(User, user),
+                    label=validated_data["label"],
+                    scopes=validated_data["scopes"],
+                )
+                _claim_session_reauth(self.context["request"])
             project_secret_api_key._value = key_value  # type: ignore
-            _spend_session_reauth(self.context["request"])
             return project_secret_api_key
         except IntegrityError as e:
             if "unique_team_label" in str(e):
@@ -312,9 +318,10 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
             raise
 
     def update(self, instance: ProjectSecretAPIKey, validated_data: dict) -> ProjectSecretAPIKey:
-        instance = super().update(instance, validated_data)
-        if getattr(self, "_issues_key", False):
-            _spend_session_reauth(self.context["request"])
+        with transaction.atomic():
+            instance = super().update(instance, validated_data)
+            if getattr(self, "_issues_key", False):
+                _claim_session_reauth(self.context["request"])
         return instance
 
     def roll(self, project_secret_api_key: ProjectSecretAPIKey) -> ProjectSecretAPIKey:
@@ -400,10 +407,10 @@ class ProjectSecretAPIKeyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def roll(self, request: Request, *args: Any, **kwargs: Any) -> response.Response:
         instance = self.get_object()
         # Rolling hands back a usable secret, so it needs what granting the scopes needs.
-        scopes = instance.scopes or []
-        _enforce_caller_may_issue_key(request, scopes)
-        _enforce_caller_may_grant_scopes(request, self, scopes)
+        _enforce_caller_may_issue_key(request)
+        _enforce_caller_may_grant_scopes(request, self, instance.scopes or [])
         serializer = cast(ProjectSecretAPIKeySerializer, self.get_serializer(instance))
-        serializer.roll(instance)
-        _spend_session_reauth(request)
+        with transaction.atomic():
+            serializer.roll(instance)
+            _claim_session_reauth(request)
         return response.Response(serializer.data, status=status.HTTP_200_OK)

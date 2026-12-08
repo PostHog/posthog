@@ -1016,6 +1016,7 @@ def post_login(sender, user, request: HttpRequest, **kwargs):
                 login_method=request.backend.name, sso_enforced_method=sso_enforcement, user_uuid=user.uuid
             ).inc()
 
+    request.session.cycle_key()
     request.session[settings.SESSION_COOKIE_CREATED_AT_KEY] = time.time()
 
     # Every (re)auth refreshes the step-up window and drops any pending step-up requirement, so a

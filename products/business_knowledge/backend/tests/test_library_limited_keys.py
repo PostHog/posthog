@@ -215,6 +215,11 @@ class TestLibraryLimitedKeys(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert not ProjectSecretAPIKey.objects.filter(team=self.team).exists()
 
+        retried = self.client.post(
+            f"{self.base}/keys/", {"label": "Docs agent", "library_id": str(self.public.id)}, format="json"
+        )
+        assert retried.status_code == status.HTTP_201_CREATED, retried.content
+
     def test_member_who_cannot_manage_the_project_creates_no_key(self, _embed: Any) -> None:
         response = self._create_key(self.public.id)
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content

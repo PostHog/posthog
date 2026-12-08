@@ -15,7 +15,7 @@ from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.permissions import TeamMemberStrictManagementPermission, TimeSensitiveActionPermission
 
 from ..key_libraries import key_limits, limit_key_to_library
-from ..libraries import LibraryNotFound
+from ..libraries import LibraryNotFound, get_library
 from .key_serializers import KnowledgeKeyCreateSerializer, KnowledgeKeySerializer
 
 _READ_SCOPE = "business_knowledge:read"
@@ -76,6 +76,8 @@ class KnowledgeKeyViewSet(TeamAndOrgViewSetMixin, ViewSet):
         )
         serializer.is_valid(raise_exception=True)
         try:
+            if library_id is not None:
+                get_library(self.team_id, library_id)
             # One transaction, so a key meant for one library never reads the whole project, even when the limit fails.
             with transaction.atomic():
                 key = serializer.save()
