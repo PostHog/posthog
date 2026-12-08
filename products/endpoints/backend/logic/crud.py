@@ -469,16 +469,18 @@ class EndpointCrudService:
         if not should_enable:
             return None
 
+        stored_bucket_overrides = target_version.bucket_overrides
         bucket_overrides = raw_data.get("bucket_overrides")
         if bucket_overrides is None and version_was_created:
             bucket_overrides = old_bucket_overrides
+        elif "bucket_overrides" not in raw_data and target_version.saved_query_id is not None:
+            bucket_overrides = stored_bucket_overrides
         validate_bucket_overrides(bucket_overrides)
-        stored_bucket_overrides = target_version.bucket_overrides
         keeps_the_materialization = (
             target_version.saved_query_id is not None
             and not version_was_created
             and requested_freshness in (None, target_version.data_freshness_seconds)
-            and bucket_overrides in (None, stored_bucket_overrides)
+            and bucket_overrides == stored_bucket_overrides
         )
 
         try:
