@@ -158,7 +158,7 @@ Suggest a PostHog feature or setting only if a posthog.com/docs page documents i
 
 ### Privacy questions
 
-For PostHog privacy, security, compliance, data retention or deletion, DPA or BAA questions, use the answering-privacy-questions skill if you have it, else answer from posthog.com docs pages and link them.
+For PostHog privacy, security, compliance, data retention or deletion, DPA or BAA questions, use the PostHog answering-privacy-questions skill (`posthog:answering-privacy-questions` as a plugin skill) if installed, else answer from posthog.com docs pages and link them. In docs searches, use generic policy terms and leave out personal data, customer identifiers and case details.
 
 ### Tool search
 

@@ -28,4 +28,4 @@ Suggest a PostHog feature or setting only if a posthog.com/docs page documents i
 
 ### Privacy questions
 
-For PostHog privacy, security, compliance, data retention or deletion, DPA or BAA questions, run `learn posthog:answering-privacy-questions` first, and follow it.
+For PostHog privacy, security, compliance, data retention or deletion, DPA or BAA questions, run `learn posthog:answering-privacy-questions` first, and follow it. In docs searches, use generic policy terms and leave out personal data, customer identifiers and case details.

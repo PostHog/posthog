@@ -315,7 +315,7 @@ describe('InstructionsFormatter prompt snapshots', () => {
     )
 
     const LEARN_ROUTE = 'run `learn posthog:answering-privacy-questions` first.'
-    const BUNDLED_ROUTE = 'use the answering-privacy-questions skill if you have it.'
+    const BUNDLED_ROUTE = 'use the posthog:answering-privacy-questions skill if installed.'
     it.each([
         ['skills flag on', undefined, LEARN_ROUTE, BUNDLED_ROUTE],
         ['plugin, skills flag on', 'plugin', BUNDLED_ROUTE, LEARN_ROUTE],

@@ -429,7 +429,7 @@ export class InstructionsFormatter {
         return formatPrompt(PRIVACY_QUESTIONS, {
             privacy_route: learnCall
                 ? `${learnCall} \`learn posthog:answering-privacy-questions\` first, and follow it.`
-                : 'use the answering-privacy-questions skill if you have it, else answer from posthog.com docs pages and link them.',
+                : 'use the PostHog answering-privacy-questions skill (`posthog:answering-privacy-questions` as a plugin skill) if installed, else answer from posthog.com docs pages and link them.',
         })
     }
 
@@ -453,7 +453,7 @@ export class InstructionsFormatter {
             formatPrompt(PRIVACY_QUESTIONS_COMPACT, {
                 privacy_route: ctx.learnToolEnabled
                     ? 'run `learn posthog:answering-privacy-questions` first.'
-                    : 'use the answering-privacy-questions skill if you have it.',
+                    : 'use the posthog:answering-privacy-questions skill if installed.',
             }),
             FEATURE_AVAILABILITY_COMPACT,
         ]
