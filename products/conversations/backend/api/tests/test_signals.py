@@ -126,6 +126,7 @@ class TestTicketMessageSignals(BaseTest):
 
         [entry] = ActivityLog.objects.filter(team_id=self.team.id, scope="Ticket", item_id=str(self.ticket.id))
         assert entry.user is None
+        assert entry.detail is not None
         assert [(c["field"], c["before"], c["after"]) for c in entry.detail["changes"]] == [
             ("status", "resolved", "open")
         ]
