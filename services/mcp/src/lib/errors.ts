@@ -492,6 +492,7 @@ export interface PostHogPermissionErrorOptions {
     url: string
     method: string
     remediation?: string | undefined
+    reason?: string | undefined
 }
 
 /**
@@ -507,6 +508,7 @@ export class PostHogPermissionError extends Error {
     public readonly url: string
     public readonly method: string
     public readonly remediation: string | undefined
+    public readonly reason: string | undefined
 
     constructor(options: PostHogPermissionErrorOptions) {
         const message = options.missingScope
@@ -520,6 +522,7 @@ export class PostHogPermissionError extends Error {
         this.url = options.url
         this.method = options.method
         this.remediation = options.remediation
+        this.reason = options.reason
     }
 
     get requiredScopes(): string[] | undefined {
@@ -544,6 +547,18 @@ export function wrapError(message: string, cause: unknown): Error {
 }
 
 const PERSONAL_API_KEY_DOCS_URL = 'https://posthog.com/docs/api#how-to-authenticate-with-the-posthog-api'
+
+// Keyed by the reasons `BillingRoleDenied` in ee/api/billing.py sends. Another call does not change a role, so the
+// agent stops. A billing denial with no reason, such as a project filter, stays generic because a retry can succeed.
+// Only the `/api/billing/` routes send these reasons, and they read the organization of the user's current project in
+// the PostHog app, not the organization the MCP has selected. So the stop names only the tools on those routes.
+const BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS = new Map<string, string>([
+    [
+        'billing_usage_spend_access_required',
+        'Do not call billing-usage-get, billing-spend-get, or billing-overview-get again.',
+    ],
+    ['billing_access_required', 'Do not call billing-overview-get again.'],
+])
 
 export function formatPermissionErrorMessage(error: PostHogPermissionError): string {
     const callTarget =
@@ -573,6 +588,19 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
             'To fix: use a Personal API key or OAuth token with organization access. In PostHog, open User settings → Personal API keys and set the key access to "All access" or "Organizations" (with this organization), not "Projects".',
             '',
             `See: ${PERSONAL_API_KEY_DOCS_URL}`,
+        ].join('\n')
+    }
+
+    const billingStopInstruction = error.reason ? BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS.get(error.reason) : undefined
+    if (billingStopInstruction) {
+        return [
+            'PostHog API permission denied',
+            '',
+            `The request to ${callTarget} was rejected with HTTP 403. The user's role does not give this billing access in the organization of their current project in the PostHog app. Another call, another API key or OAuth token for the same user, or more scopes do not fix this.`,
+            '',
+            `${billingStopInstruction} These tools read that organization, not the one the MCP has selected, so switch-organization does not change the result. Call them again only if the user says that their access changed or that they changed their current project in the PostHog app.`,
+            '',
+            'Tell the user that someone with billing access in the organization of their current project, such as an owner, can run this request or change their role.',
         ].join('\n')
     }
 

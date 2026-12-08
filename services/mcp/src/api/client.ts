@@ -721,6 +721,7 @@ export class ApiClient {
                 challengeScopes: parseInsufficientScopeChallenge(response.headers.get('WWW-Authenticate')),
                 url,
                 method,
+                reason: typeof errorData.extra?.reason === 'string' ? errorData.extra.reason : undefined,
             })
         }
 
