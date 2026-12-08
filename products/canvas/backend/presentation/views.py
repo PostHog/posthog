@@ -28,7 +28,7 @@ from posthog.event_usage import report_user_action
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, log_activity
 from posthog.models.user import User
-from posthog.oauth_provenance import is_sandbox_oauth_request
+from posthog.oauth_provenance import is_sandbox_oauth_request, is_sandbox_origin_request
 from posthog.permissions import AccessControlPermission, APIScopePermission, TeamMemberAccessPermission, is_service_auth
 from posthog.storage.object_storage import ObjectStorageError
 
@@ -1661,7 +1661,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         it. The home surface calls this on open.
         """
         user = self._request_user()
-        if user is None or self._is_sandbox_authenticated(request):
+        if user is None or is_sandbox_origin_request(request):
             return Response(
                 {"detail": "Home is a viewer surface; sandbox tokens cannot provision it."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1963,7 +1963,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         """
         canvas = self._canvas()
         user = self._state_actor(request)
-        if user is None or self._is_sandbox_authenticated(request):
+        if user is None or is_sandbox_origin_request(request):
             return Response(
                 {"detail": "Canvas actions are invoked by viewers; sandbox tokens cannot use them."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -2028,8 +2028,8 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         """
         canvas = self._canvas()
         user = self._state_actor(request)
-        # A sandbox token authenticates as its user, so the user check alone lets an agent through.
-        if user is None or self._is_sandbox_authenticated(request):
+        # A sandbox token, or a connection forwarding for one, authenticates as its user, so the user check alone lets an agent through.
+        if user is None or is_sandbox_origin_request(request):
             return Response(
                 {"detail": "Canvas tools are run by viewers; sandbox tokens cannot use them."},
                 status=status.HTTP_403_FORBIDDEN,

@@ -3402,7 +3402,8 @@ class TestCanvasActions(CanvasAPIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    def test_sandbox_tokens_cannot_invoke_actions(self):
+    @parameterized.expand([("sandbox_token", False), ("forwarded_for_sandbox", True)])
+    def test_sandbox_callers_cannot_invoke_actions(self, _name: str, forwarded: bool):
         canvas_id = self._actions_canvas()
         task = Task.objects.create(
             team=self.team,
@@ -3413,13 +3414,17 @@ class TestCanvasActions(CanvasAPIBaseTest):
             origin_product=Task.OriginProduct.USER_CREATED,
         )
         Canvas.objects.unscoped().filter(id=canvas_id).update(generation_task_id=task.id)
-        client = self._sandbox_client(task.id, scope="canvas:read canvas:write task:read task:write")
+        if forwarded:
+            client, headers = self.client, {"HTTP_X_POSTHOG_SANDBOX_ORIGIN": "1"}
+        else:
+            client = self._sandbox_client(task.id, scope="canvas:read canvas:write task:read task:write")
+            headers = {"HTTP_X_POSTHOG_TASK_ID": str(task.id)}
 
         response = client.post(
             f"/api/projects/{self.team.id}/canvases/{canvas_id}/actions/invoke/",
             {"verb": "tasks.create", "payload": {"title": "t"}},
             format="json",
-            HTTP_X_POSTHOG_TASK_ID=str(task.id),
+            **headers,
         )
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
