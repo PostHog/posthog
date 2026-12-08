@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import uuid
 import base64
 import hashlib
@@ -49,6 +50,7 @@ from products.knowledge_writer.backend.logic.docs_pages import (
     SOURCE_DIFF_ATTACHMENT_NAME,
     WRITER_QUOTES_PATH,
     dense_block_problems,
+    unstated_version_lines,
 )
 from products.knowledge_writer.backend.logic.grounding import GroundingReply, LineSupport, ground_draft
 from products.knowledge_writer.backend.logic.launch import (
@@ -1365,6 +1367,13 @@ def test_a_source_owner_without_a_github_integration_is_grounded(
     with patch(GITHUB_REQUEST, side_effect=DocsGitHub()):
         grounding = ground_draft({source: source_github(team.id, source, "posthog-docs/posthog.com")}, [added_page])
     assert (grounding.ran, grounding.unsupported_lines) == (True, expected_unsupported_lines)
+
+
+def test_a_long_line_of_repeated_two_part_prereleases_is_checked_in_linear_time() -> None:
+    long_line = "Presets need " + "1.2rc-" * 64_000
+    started_at = time.perf_counter()
+    unstated_version_lines([{"filename": NEW_PAGE_PATH, "patch": f"+{long_line}"}], SOURCE_DIFF)
+    assert time.perf_counter() - started_at < 1
 
 
 @pytest.mark.django_db
