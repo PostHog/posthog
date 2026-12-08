@@ -17,6 +17,16 @@ IDENTITY_PROJECTION: Projection = "identity"
 SCD2_PROJECTION: Projection = "scd2"
 
 
+def decode_projections(raw: Any) -> list[Projection]:
+    """A row queued before projections existed writes the table only. Any value it carries is kept as is,
+    so the loader refuses one it cannot write instead of reading it as the table."""
+    if raw is None:
+        return [IDENTITY_PROJECTION]
+    if not isinstance(raw, list):
+        raise ValueError(f"projections must be a list, got {raw!r}")
+    return list(raw)
+
+
 @frozen
 class ReplaceScopeRef:
     """Where the loader finds a run's replace scope (see `ReplaceScope`).
@@ -131,5 +141,5 @@ class ExportSignalMessage:
             external_destination_ids=data.get("external_destination_ids"),
             replace_scope=ReplaceScopeRef.from_dict(data.get("replace_scope")),
             continued_job_ids=list(data.get("continued_job_ids") or []),
-            projections=list(data.get("projections") or [IDENTITY_PROJECTION]),
+            projections=decode_projections(data.get("projections")),
         )
