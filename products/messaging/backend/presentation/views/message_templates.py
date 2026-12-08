@@ -32,6 +32,7 @@ from drf_spectacular.utils import (
 from rest_framework import exceptions, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ErrorDetail, NotFound
+from rest_framework.fields import empty
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -1696,10 +1697,11 @@ class MessageTemplatesViewSet(
     def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         partial = kwargs.pop("partial", False)
         template = self.get_object()
-        # Content can render a document, so a caller the locked check below would refuse never starts a render.
-        if template.transactional_hog_flow_id and "content" in request.data:
-            self._require_workflow_editor(template.transactional_hog_flow_id)
         serializer = self.get_serializer(self._with_creators([template])[0], data=request.data, partial=partial)
+        # Content can render a document, so a caller the locked check below would refuse never starts a render. The
+        # field reads content the way validation will, including form fields such as `content.email.design`.
+        if template.transactional_hog_flow_id and serializer.fields["content"].get_value(request.data) is not empty:
+            self._require_workflow_editor(template.transactional_hog_flow_id)
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
         if fields.keys() == {"draft_content"}:

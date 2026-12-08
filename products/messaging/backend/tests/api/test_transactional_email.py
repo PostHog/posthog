@@ -13,6 +13,7 @@ from unittest.mock import ANY, MagicMock, _Call, call, patch
 from django.conf import settings
 from django.db import OperationalError, connection
 from django.test import override_settings
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -3345,6 +3346,15 @@ class TestTransactionalEmailWorkflowAccess(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
         mock_post.assert_not_called()
         renderer.assert_not_called()
+
+    def test_a_member_denied_the_workflow_is_refused_before_form_content_is_validated(self, mock_post, _flag):
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/",
+            encode_multipart(BOUNDARY, {"content.email.subject": ""}),
+            content_type=MULTIPART_CONTENT,
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
 
     def test_a_member_denied_the_workflow_cannot_send_code_under_its_template_key(self, mock_post, _flag):
         MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
