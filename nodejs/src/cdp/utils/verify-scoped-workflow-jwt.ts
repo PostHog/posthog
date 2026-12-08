@@ -17,6 +17,18 @@ export function verifyScopedWorkflowJwt(
     label: string,
     extraClaims?: Record<string, string | undefined>
 ): boolean {
+    if (!scopedWorkflowJwtMatches(jwt, req, extraClaims)) {
+        res.status(401).json({ error: `Unauthorized: Invalid ${label} token` })
+        return false
+    }
+    return true
+}
+
+export function scopedWorkflowJwtMatches(
+    jwt: ScopedServiceJwt,
+    req: ModifiedRequest,
+    extraClaims?: Record<string, string | undefined>
+): boolean {
     const { team_id, id } = req.params
     const authHeader = req.headers['authorization']
     const token = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : undefined
@@ -28,9 +40,5 @@ export function verifyScopedWorkflowJwt(
     }
     const extrasMatch = !extraClaims || Object.entries(extraClaims).every(([key, value]) => claims?.[key] === value)
     const flowMatches = id === undefined || claims?.hog_flow_id === id
-    if (!claims || claims.team_id !== parseInt(team_id) || !flowMatches || !extrasMatch) {
-        res.status(401).json({ error: `Unauthorized: Invalid ${label} token` })
-        return false
-    }
-    return true
+    return !!claims && claims.team_id === parseInt(team_id) && flowMatches && extrasMatch
 }

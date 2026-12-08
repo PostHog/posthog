@@ -14,6 +14,7 @@ from products.workflows.backend.services.batch_jobs import (
     rate_limit_change_unpaces_batch,
     set_batch_job_status,
 )
+from products.workflows.backend.services.finished_broadcasts import restore_broadcast_archived_as_sent
 
 __all__ = [
     "batch_run_may_send_after_failed_dispatch",
@@ -25,5 +26,6 @@ __all__ = [
     "list_batch_jobs",
     "rate_limit_change_unpaces_batch",
     "request_audience_snapshot",
+    "restore_broadcast_archived_as_sent",
     "set_batch_job_status",
 ]

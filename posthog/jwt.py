@@ -37,6 +37,7 @@ class PosthogJwtAudience(Enum):
     WORKFLOWS_SEND_TRANSACTIONAL_EMAIL = "posthog:workflows:send_transactional_email"
     WORKFLOWS_RESUME_BATCH = "posthog:workflows:resume_batch"
     WORKFLOWS_SCHEDULED_RUNS = "posthog:workflows:scheduled_runs"
+    WORKFLOWS_IN_FLIGHT_COUNT = "posthog:workflows:in_flight_count"
     CREDENTIALS_SERVICE = "posthog:credentials_service"
     CREDENTIALS_SERVICE_INTEGRATIONS = "posthog:credentials_service:integrations"
     TASKS_CREATE = "posthog:tasks:create"

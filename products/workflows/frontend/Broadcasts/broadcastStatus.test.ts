@@ -15,6 +15,18 @@ describe('broadcast status', () => {
     it.each([
         ['a draft, whatever its runs say', flow('draft'), withJob('completed'), 'draft'],
         ['an archived broadcast', flow('archived'), withJob('completed'), 'archived'],
+        [
+            'a broadcast archived after its send finished',
+            { ...flow('archived'), archived_as_sent: true },
+            { ...withJob('completed'), hasPendingSchedule: false },
+            'sent',
+        ],
+        [
+            'a broadcast archived after a partly failed send',
+            { ...flow('archived'), archived_as_sent: true },
+            { ...withJob('partially_failed'), hasPendingSchedule: false },
+            'partially_failed',
+        ],
         ['a run still going', flow('active'), withJob('active'), 'sending'],
         ['a run that finished', flow('active'), { ...withJob('completed'), hasPendingSchedule: false }, 'sent'],
         ['a finished run whose schedules did not load', flow('active'), withJob('completed'), 'unknown'],

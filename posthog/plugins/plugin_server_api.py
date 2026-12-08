@@ -183,13 +183,33 @@ def create_hog_flow_scheduled_invocations(runs: list[dict[str, Any]]) -> request
     )
 
 
+# Web holds the cancel key and the Celery worker holds the reschedule key, so each signs with the one it has.
+WORKFLOWS_IN_FLIGHT_COUNT_JWT_PURPOSES = (
+    ScopedServiceJwtPurpose(
+        audience=PosthogJwtAudience.WORKFLOWS_IN_FLIGHT_COUNT,
+        settings_name="WORKFLOWS_CANCEL_JWT_SECRETS",
+        default_ttl=timedelta(minutes=2),
+    ),
+    ScopedServiceJwtPurpose(
+        audience=PosthogJwtAudience.WORKFLOWS_IN_FLIGHT_COUNT,
+        settings_name="WORKFLOWS_RESCHEDULE_JWT_SECRETS",
+        default_ttl=timedelta(minutes=2),
+    ),
+)
+
+
 def get_hog_flow_in_flight_count(team_id: int, hog_flow_id: str) -> requests.Response:
+    """Raises RuntimeError when neither signing key is set. CdpApi.getHogFlowInFlightCount verifies the token."""
+    purpose = next((p for p in WORKFLOWS_IN_FLIGHT_COUNT_JWT_PURPOSES if p.enabled()), None)
+    if purpose is None:
+        raise RuntimeError("No signing key is configured for the in-flight count")
+    token = purpose.mint({"team_id": team_id, "hog_flow_id": hog_flow_id})
     # The count scans every in-flight row for the flow, which can be slow on a very large flow with
     # a cold visibility map. The timeout keeps a slow scan from pinning the calling request thread —
     # callers already treat any failure as "count unavailable" and render the impact without it.
     return internal_requests.get(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/in_flight_count",
-        headers=get_internal_api_headers(),
+        headers={"Authorization": f"Bearer {token}"},
         timeout=10,
     )
 

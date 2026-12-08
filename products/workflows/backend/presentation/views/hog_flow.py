@@ -201,6 +201,7 @@ from products.workflows.backend.facade.batch_jobs import (
     list_batch_jobs,
     rate_limit_change_unpaces_batch,
     request_audience_snapshot,
+    restore_broadcast_archived_as_sent,
     set_batch_job_status,
 )
 from products.workflows.backend.facade.blast_radius import (
@@ -239,6 +240,7 @@ from products.workflows.backend.facade.contracts import (
     WorkflowHasNoDraft,
     WorkflowListFiltersInvalid,
     WorkflowListQuery,
+    WorkflowNotActiveForBatchRun,
     WorkflowNotFound,
     WorkflowProposalConflicts,
     WorkflowProposalNotFound,
@@ -4059,6 +4061,13 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
     abort_action = serializers.CharField(read_only=True, allow_null=True)
     variables: serializers.Field = serializers.JSONField(read_only=True, allow_null=True)
     billable_action_types = serializers.JSONField(read_only=True, allow_null=True)
+    archived_as_sent = serializers.BooleanField(
+        read_only=True,
+        help_text=(
+            "True when the system archived this broadcast because its send finished. It reads as sent, not "
+            "archived. Any status a person sets, such as archived or draft, sets it back to false."
+        ),
+    )
     last_run = serializers.SerializerMethodField(
         help_text="Newest task this loop workflow created, as its last run. Null when the workflow is not a loop or has not run."
     )
@@ -4097,6 +4106,7 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
             "tags",
             "version",
             "status",
+            "archived_as_sent",
             "origin_product",
             "kind",
             "channels",
@@ -4712,6 +4722,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             "tags",
             "version",
             "status",
+            "archived_as_sent",
             "origin_product",
             "kind",
             "channels",
@@ -5419,7 +5430,7 @@ class HogFlowTestConfigurationSerializer(HogFlowSerializer):
         fields = [
             name
             for name in HogFlowSerializer.Meta.fields
-            if name not in ("warnings", "entry_attempt_id", "kind", "channels")
+            if name not in ("warnings", "entry_attempt_id", "kind", "channels", "archived_as_sent")
         ]
 
 
@@ -6343,7 +6354,9 @@ _BROADCAST_DOCS = {"x-product": "workflows", "x-swagger-tag": ["workflows", "bro
                     "sent, partially_sent, failed, archived. Scheduled, sending, sent, partially_sent and failed "
                     "come from the latest run and whether a schedule still has sends to come. A latest run that is "
                     "completed reads as sent, partially_failed as partially_sent, and failed or cancelled as failed. "
-                    "With a schedule still to come, a completed or partially_failed latest run reads as scheduled."
+                    "With a schedule still to come, a completed or partially_failed latest run reads as scheduled. "
+                    "A broadcast archived automatically after its send finished reads as sent or partially_sent, "
+                    "not archived."
                 ),
             ),
             OpenApiParameter(
@@ -6782,11 +6795,18 @@ class HogFlowViewSet(
 
         Because rerun replays historical event/person/group data, it requires
         `person:read` and `group:read` on top of `hog_flow:write`.
+
+        A broadcast that was archived automatically after its send is made
+        active again first, so the retried invocations run.
         """
         hog_flow = self._workflow_ref()
         serializer = HogInvocationRerunRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         self._require_replay_vision_caller_access(request, self._edit_state().actions)
+        if hog_flow.archived_as_sent:
+            # Committed before the rerun reaches the job queue, so the workers load the broadcast as active and
+            # run the retried invocations instead of canceling them.
+            restore_broadcast_archived_as_sent(actor=self._activity_actor(), hog_flow_id=hog_flow.id)
 
         # `serializer.data` runs `to_representation`, which converts the
         # `DateTimeField`s on `filter.window_start` / `filter.window_end` to
@@ -9060,6 +9080,8 @@ class HogFlowViewSet(
             # A batch run sends real messages, so only fire for an enabled workflow. The scheduler applies the
             # same gate (see internal_process_due_schedules) and the UI disables the manual trigger for non-active
             # workflows; enforce it here too so API/MCP callers can't start a run the consumer would only drop.
+            if hog_flow.archived_as_sent:
+                raise SentBroadcastLockedError()
             if hog_flow.status != HogFlowState.ACTIVE:
                 raise exceptions.ValidationError("Workflow must be active to run a batch. Enable it first.")
 
@@ -9106,6 +9128,8 @@ class HogFlowViewSet(
                     # caller-supplied filters are never what actually runs.
                     filters=hog_flow.trigger_filters,
                 )
+            except WorkflowNotActiveForBatchRun:
+                raise exceptions.ValidationError("Workflow must be active to run a batch. Enable it first.")
             except BroadcastLocked:
                 raise SentBroadcastLockedError()
             except Exception as error:

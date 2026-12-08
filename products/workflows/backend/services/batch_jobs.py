@@ -15,7 +15,12 @@ from posthog.exceptions_capture import capture_exception
 from posthog.plugins.plugin_server_api import get_hog_flow_in_flight_count, resume_hog_flow_batch_job
 
 from products.cohorts.backend.models.cohort import Cohort
-from products.workflows.backend.facade.contracts import BroadcastLocked, WorkflowBatchJob, WorkflowBatchJobNotFound
+from products.workflows.backend.facade.contracts import (
+    BroadcastLocked,
+    WorkflowBatchJob,
+    WorkflowBatchJobNotFound,
+    WorkflowNotActiveForBatchRun,
+)
 from products.workflows.backend.facade.enums import HogFlowBatchJobState, HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
@@ -58,7 +63,10 @@ def create_batch_job(
     that already started sending."""
     # The workflow's row lock orders this check against another dispatch and against edits, which take it too.
     with transaction.atomic():
-        hog_flow = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
+        hog_flow = HogFlow.objects.select_for_update().filter(pk=hog_flow_id, team_id=team_id).first()
+        # A stop or the archive of a finished broadcast either commits first and is seen here, or waits for this job.
+        if hog_flow is None or hog_flow.status != HogFlow.State.ACTIVE:
+            raise WorkflowNotActiveForBatchRun()
         if broadcast_is_locked(hog_flow):
             raise BroadcastLocked()
         job = HogFlowBatchJob(
@@ -205,17 +213,19 @@ def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection
         ),
     )
     live = Q(status=HogFlow.State.ACTIVE)
+    # A broadcast the system archived after its send finished still reads as sent.
+    sent = live | Q(status=HogFlow.State.ARCHIVED, archived_as_sent=True)
     # Only a wizard launch always leaves a schedule or a run. An opened workflow can wait for an API send.
     nothing_to_come = Q(_latest_run_status__isnull=True, _has_pending_schedule=False)
     unfinished_launch = nothing_to_come & Q(origin_product="broadcasts")
     running = [HogFlowBatchJobState.WAITING, HogFlowBatchJobState.QUEUED, HogFlowBatchJobState.ACTIVE]
     conditions = {
         "draft": Q(status=HogFlow.State.DRAFT),
-        "archived": Q(status=HogFlow.State.ARCHIVED),
+        "archived": Q(status=HogFlow.State.ARCHIVED, archived_as_sent=False),
         "sending": live & Q(_latest_run_status__in=running),
-        "sent": live & Q(_latest_run_status=HogFlowBatchJobState.COMPLETED, _has_pending_schedule=False),
+        "sent": sent & Q(_latest_run_status=HogFlowBatchJobState.COMPLETED, _has_pending_schedule=False),
         # Kept apart from failed, because a sender who sees Failed can resend and reach the same people twice.
-        "partially_sent": live
+        "partially_sent": sent
         & Q(_latest_run_status=HogFlowBatchJobState.PARTIALLY_FAILED, _has_pending_schedule=False),
         "scheduled": live
         & (

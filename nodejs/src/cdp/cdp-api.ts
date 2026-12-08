@@ -95,7 +95,7 @@ import { PosthogJwtAudience } from './utils/jwt-utils'
 import { LiquidCheckBudget, LiquidCheckBudgetExceeded, findLiquidTemplateError } from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 import { settleAllThenThrowFirst } from './utils/settle-all'
-import { verifyScopedWorkflowJwt } from './utils/verify-scoped-workflow-jwt'
+import { scopedWorkflowJwtMatches, verifyScopedWorkflowJwt } from './utils/verify-scoped-workflow-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
 
 // Allowlist of safe content types for webhook responses to prevent XSS
@@ -226,6 +226,7 @@ export class CdpApi {
     private cancelInvocationsJwt: ScopedServiceJwt
     private cancelBatchJwt: ScopedServiceJwt
     private manualRunJwt: ScopedServiceJwt
+    private inFlightCountJwts: ScopedServiceJwt[]
     private scheduledRunsJwt: ScopedServiceJwt
     private stepResumeJwt: ScopedServiceJwt
     private liquidValidateJwt: ScopedServiceJwt
@@ -299,6 +300,15 @@ export class CdpApi {
             PosthogJwtAudience.WORKFLOWS_MANUAL_RUN,
             config.WORKFLOWS_CANCEL_JWT_SECRET || ''
         )
+        // Web signs with the cancel key and the Celery worker with the reschedule key.
+        this.inFlightCountJwts = [config.WORKFLOWS_CANCEL_JWT_SECRET, config.WORKFLOWS_RESCHEDULE_JWT_SECRET].map(
+            (keys) => new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_IN_FLIGHT_COUNT, keys || '')
+        )
+        if (!this.inFlightCountJwts.some((jwt) => jwt.enabled)) {
+            logger.warn(
+                'In-flight count requests will be refused: WORKFLOWS_CANCEL_JWT_SECRET and WORKFLOWS_RESCHEDULE_JWT_SECRET unset'
+            )
+        }
         this.scheduledRunsJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_SCHEDULED_RUNS,
             config.WORKFLOWS_CANCEL_JWT_SECRET || ''
@@ -1328,10 +1338,12 @@ export class CdpApi {
     // executing). Django calls this to show publish/edit impact before a live workflow changes.
     private getHogFlowInFlightCount = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         try {
+            if (!this.inFlightCountJwts.some((jwt) => jwt.enabled && scopedWorkflowJwtMatches(jwt, req))) {
+                return res.status(401).json({ error: 'Unauthorized: Invalid in-flight count token' })
+            }
+
             if (!this.batchResolverProducer) {
-                return res.status(503).json({
-                    error: 'Cyclotron producer not initialized (CYCLOTRON_NODE_DATABASE_URL unset)',
-                })
+                return res.status(503).json({ error: 'Workflow run counts are unavailable' })
             }
 
             const { team_id, id } = req.params
