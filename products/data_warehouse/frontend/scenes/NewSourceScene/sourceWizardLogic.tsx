@@ -302,6 +302,10 @@ function webhookResultHasNoPendingInputs(webhookResult: WebhookCreateResult | nu
 // than the status code itself, so don't let it stand in for a message the source wrote.
 const GENERIC_SERVER_ERROR_DETAIL = 'A server error occurred.'
 
+// Mirror the `prefix` and `description` max_length on the source create and update serializers.
+export const SOURCE_PREFIX_MAX_LENGTH = 100
+export const SOURCE_DESCRIPTION_MAX_LENGTH = 400
+
 // A wrong-but-valid JSON file (a client config instead of a service account key, say) parses
 // fine, so the API is left rejecting it by naming its own config fields. Check the keys the
 // source declared while the file is still in hand.
@@ -3254,6 +3258,7 @@ export const getErrorsForFields = (
     values:
         | {
               prefix: string
+              description?: string | null
               payload: Record<string, any>
               access_method?: 'warehouse' | 'direct'
           }
@@ -3281,6 +3286,16 @@ export const getErrorsForFields = (
             errors['prefix'] =
                 'Prefix must contain only letters, numbers, and underscores, and start with a letter or underscore'
         }
+    }
+
+    // The API caps these lengths, but it only rejects them when the source is created, steps after the field.
+    if (!errors['prefix'] && (values?.prefix?.length ?? 0) > SOURCE_PREFIX_MAX_LENGTH) {
+        errors['prefix'] = isDirectMode
+            ? `Shorten the name to ${SOURCE_PREFIX_MAX_LENGTH} characters or fewer.`
+            : `Shorten the prefix to ${SOURCE_PREFIX_MAX_LENGTH} characters or fewer.`
+    }
+    if ((values?.description?.length ?? 0) > SOURCE_DESCRIPTION_MAX_LENGTH) {
+        errors['description'] = `Shorten the description to ${SOURCE_DESCRIPTION_MAX_LENGTH} characters or fewer.`
     }
 
     // Payload errors

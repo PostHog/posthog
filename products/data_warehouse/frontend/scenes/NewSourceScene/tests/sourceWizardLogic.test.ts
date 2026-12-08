@@ -759,6 +759,23 @@ describe('sourceWizardLogic', () => {
             expect(res.prefix).toBeUndefined()
         })
 
+        it.each([
+            ['warehouse', 'prefix', 'a'.repeat(100), undefined],
+            ['warehouse', 'prefix', 'a'.repeat(101), 'Shorten the prefix to 100 characters or fewer.'],
+            ['direct', 'prefix', 'a'.repeat(101), 'Shorten the name to 100 characters or fewer.'],
+            ['warehouse', 'description', 'a'.repeat(400), undefined],
+            ['warehouse', 'description', 'a'.repeat(401), 'Shorten the description to 400 characters or fewer.'],
+            ['direct', 'description', 'a'.repeat(401), 'Shorten the description to 400 characters or fewer.'],
+        ] as const)('checks the %s-mode %s length (%#)', (accessMethod, field, value, expected) => {
+            const res = getErrorsForFields([], {
+                prefix: field === 'prefix' ? value : 'my_source',
+                description: field === 'description' ? value : '',
+                payload: {},
+                access_method: accessMethod,
+            })
+            expect(res[field]).toEqual(expected)
+        })
+
         it('returns errors for an empty required text field', () => {
             const res = getErrorsForFields(
                 [
