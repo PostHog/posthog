@@ -181,7 +181,7 @@ def emit_ticket_tag_added_event(
 
 
 @receiver(post_save, sender=Comment)
-def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs):
+def update_ticket_on_message(sender: type[Comment], instance: Comment, created: bool, **kwargs: Any) -> None:
     """
     Update ticket stats when a new message is created.
     - Increment message_count, update last_message_at/text (only for non-private messages)
@@ -220,7 +220,7 @@ def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs)
     item_context = instance.item_context
     created_by_id = _get_comment_created_by_id(instance)
 
-    def do_update():
+    def do_update() -> None:
         author_type = item_context.get("author_type") if isinstance(item_context, dict) else None
 
         # Private messages don't update denormalized stats (to avoid leaking to widget).
