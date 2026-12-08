@@ -944,7 +944,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         control = controls.get(instance.id)
         data["state_timeline"] = self._platform_state_timeline(instance, history, control, runtime.state, window)
         # With no platform check in the window, the logs row is the newest check anyone made.
-        if history is not None:
+        if history is not None and history.last_checked_at is not None:
             data["last_checked_at"] = self.fields["last_checked_at"].to_representation(history.last_checked_at)
             data["last_error_message"] = history.last_error_message
         return data

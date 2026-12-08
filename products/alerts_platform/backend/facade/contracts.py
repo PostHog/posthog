@@ -456,12 +456,13 @@ class PlatformStateChange:
 class PlatformAlertHistory:
     """What the platform's check history says about an alert it owns, over one window.
 
-    An alert the platform did not check in the window has no history at all, so a source can
-    tell "not checked here" from "checked and succeeded".
+    An alert with neither a check nor a state change in the window has no history at all, so a
+    source can tell "not checked here" from "checked and succeeded".
     """
 
     state_changes: tuple[PlatformStateChange, ...]
-    last_checked_at: datetime
+    # None when the window holds no check, only control-plane changes such as a person's resolve.
+    last_checked_at: datetime | None
     # None when the last check in the window succeeded.
     last_error_message: str | None
 

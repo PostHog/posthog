@@ -615,7 +615,8 @@ def history(
     """Each configuration's state changes and last check in `[since, until)`, in one query.
 
     Only the ungrouped instance is read unless `all_groups`, because a source that shows one state
-    per alert has no groups. A configuration with no check in the window is left out.
+    per alert has no groups. A configuration with neither a check nor a state change in the window
+    is left out.
 
     Raises on a ClickHouse failure, because only the caller knows what it can show instead.
     """
@@ -638,7 +639,7 @@ def history(
         send_receive_timeout=READ_SOCKET_TIMEOUT_SECONDS,
     )
     changes: dict[UUID, list[PlatformStateChange]] = {}
-    latest: dict[UUID, tuple[datetime, str]] = {}
+    latest: dict[UUID, tuple[datetime | None, str]] = {}
     for configuration_id, occurred_at, previous_state, state, error_message, is_latest, grouping_key in rows:
         if previous_state != state:
             changes.setdefault(configuration_id, []).append(
@@ -651,6 +652,9 @@ def history(
             )
         if is_latest:
             latest[configuration_id] = (occurred_at, error_message)
+        else:
+            # A window that holds only control-plane changes, such as a person's resolve, still shows them.
+            latest.setdefault(configuration_id, (None, ""))
     return {
         configuration_id: PlatformAlertHistory(
             state_changes=tuple(changes.get(configuration_id, ())),

@@ -10,7 +10,7 @@ from parameterized import parameterized
 
 from posthog.models.scoping import team_scope
 
-from products.alerts_platform.backend.facade.contracts import AlertEventKind
+from products.alerts_platform.backend.facade.contracts import AlertEventKind, PlatformAlertState
 from products.alerts_platform.backend.logic.platform_alert_events import (
     PlatformAlertEventRow,
     history,
@@ -100,14 +100,24 @@ class TestGroupedHistory(ClickhouseTestMixin, APIBaseTest):
             until=resolved_at + timedelta(hours=1),
             all_groups=True,
         )
+        only_resolve = history(
+            self.team.id,
+            ids,
+            since=resolved_at - timedelta(minutes=1),
+            until=resolved_at + timedelta(hours=1),
+            all_groups=True,
+        )
         last = last_checks(self.team.id, ids, all_groups=True)
 
         changes = read[self.configuration.id]
-        assert (changes.last_checked_at, len(changes.state_changes), last[self.configuration.id].checked_at) == (
-            CHECKED,
-            2,
-            CHECKED,
-        )
+        resolve_only = only_resolve[self.configuration.id]
+        assert (
+            changes.last_checked_at,
+            len(changes.state_changes),
+            last[self.configuration.id].checked_at,
+            resolve_only.last_checked_at,
+            [change.state for change in resolve_only.state_changes],
+        ) == (CHECKED, 2, CHECKED, None, [PlatformAlertState.NOT_FIRING])
 
     def test_a_history_read_past_its_row_ceiling_fails_rather_than_loading_it(self) -> None:
         window = {"since": CHECKED - timedelta(hours=1), "until": CHECKED + timedelta(hours=1)}
