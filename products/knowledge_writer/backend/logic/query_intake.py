@@ -86,9 +86,10 @@ def run_query_intake(*, now: datetime, enqueue: Callable[[DocsRequest], None]) -
 
 def query_rows(team: Team, *, since: datetime, until: datetime) -> list[QueryRow] | None:
     query = parse_select(
-        "SELECT toString(page_url) AS page_url, left(toString(text), {max_characters}) AS text, "
-        f"toDateTime(at) AS at FROM {QUERY_VIEW} "
-        "WHERE at >= {since} AND at <= {until} AND lengthUTF8(cutQueryStringAndFragment(toString(page_url))) <= {max_page_url_characters} "
+        "SELECT cutQueryStringAndFragment(toString(page_url)) AS page_url_without_query, "
+        "left(toString(text), {max_characters}) AS text, toDateTime(at) AS at FROM "
+        f"{QUERY_VIEW} "
+        "WHERE at >= {since} AND at <= {until} AND lengthUTF8(page_url_without_query) <= {max_page_url_characters} "
         "ORDER BY at DESC LIMIT {limit}",
         placeholders={
             "max_characters": Constant(value=MAX_ROW_CHARACTERS),
