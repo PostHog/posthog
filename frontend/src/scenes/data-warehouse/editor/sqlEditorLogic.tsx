@@ -3501,18 +3501,20 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 )
                 const restoredTab = values.activeTab
                 const restoredQuery = values.queryInput
-                const restoredSourceQuery = values.sourceQuery
                 try {
                     const view = tab.view
                         ? await warehouseSavedQueriesRetrieve(String(teamLogic.values.currentTeamId), tab.view.id)
                         : undefined
                     const insight = tab.insight ? await insightsApi.getByShortId(tab.insight.short_id) : undefined
                     breakpoint()
-                    if (
-                        values.activeTab !== restoredTab ||
-                        values.queryInput !== restoredQuery ||
-                        values.sourceQuery !== restoredSourceQuery
-                    ) {
+                    // Compare by value, not object identity. The variables panel replaces the tab and source
+                    // query with equivalent copies after a restore (for example `variables: {}`). An identity
+                    // check reads that as an edit and keeps the stale saved query in the editor.
+                    const sameTarget =
+                        values.activeTab?.uri?.toString() === restoredTab?.uri?.toString() &&
+                        values.activeTab?.view?.id === restoredTab?.view?.id &&
+                        values.activeTab?.insight?.short_id === restoredTab?.insight?.short_id
+                    if (!sameTarget || values.queryInput !== restoredQuery || values.hasEditorChanges) {
                         return
                     }
                     restore(
