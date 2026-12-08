@@ -36,10 +36,8 @@ _COHORTS_UNDER_SCAN: ContextVar[frozenset[int]] = ContextVar("cohorts_under_scan
 
 
 def _inlining_allowed(mode: InlineCohortCalculation | None, team: "Team") -> bool:
-    """Whether the modifiers and the `inline-cohort-calculation` flag let a query inline a cohort. In AUTO mode,
-    `inline_cohort_query` also skips a cohort whose recent calculations were slow."""
-    if mode == InlineCohortCalculation.OFF:
-        return False
+    """Whether a mode other than OFF and the `inline-cohort-calculation` flag let a query inline a cohort. In AUTO
+    mode, `inline_cohort_query` also skips a cohort whose recent calculations were slow."""
     return mode == InlineCohortCalculation.ALWAYS or _is_inline_flag_enabled(team)
 
 
