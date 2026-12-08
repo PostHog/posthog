@@ -98,10 +98,19 @@ def one_at_a_time(key: str, busy_message: str) -> Iterator[None]:
 def one_import_start(team_id: int, provider: str) -> AbstractContextManager[None]:
     """The active-run check comes before the key check, so two starts at once could both reach the provider. A start
     holds this claim until its run exists, and the second start gets the same 409 an active run gives. The legacy
-    Customer.io import holds the same claim, because both write the project's one Customer.io key."""
+    Customer.io import holds the same claim while it saves the key, because both write the project's one Customer.io
+    key."""
     return one_at_a_time(
         f"messaging_provider_import_start:{team_id}:{provider}",
         "An import from this tool is already starting for this project. Wait for it, then follow its progress.",
+    )
+
+
+def one_legacy_customerio_import(team_id: int) -> AbstractContextManager[None]:
+    """The legacy Customer.io import syncs in the request, so a second one would write the same opt-outs twice."""
+    return one_at_a_time(
+        f"messaging_legacy_customerio_import:{team_id}",
+        "A Customer.io import is already running for this project. Wait for it to finish.",
     )
 
 

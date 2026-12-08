@@ -1,7 +1,7 @@
-// The policy is the boundary, together with a sandbox that allows nothing. Images, stylesheets and fonts load the way a
-// mail client loads them, and anything an email has no use for, such as a frame, a plugin or a form, stays blocked.
+// The policy is the boundary, together with a sandbox that allows nothing. Images load the way a mail client loads
+// them. Remote stylesheets, fonts, frames and forms stay blocked.
 const PREVIEW_POLICY =
-    "default-src 'none'; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; base-uri 'none'; form-action 'none'"
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; base-uri 'none'; form-action 'none'"
 
 // No policy directive covers these. A refresh navigates the frame, which a sandbox without allow-scripts already
 // refuses, a connection hint can open a connection to its host, and the email's own referrer policy would replace

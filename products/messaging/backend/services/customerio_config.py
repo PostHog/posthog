@@ -63,9 +63,12 @@ def stored_app_api_key(team_id: int, integration_id: int) -> str | None:
     return integration.sensitive_config.get("app_api_key")
 
 
-def import_from_customerio(team_id: int, app_api_key: str | None, created_by_id: int | None) -> dict[str, Any]:
-    api_key = resolve_app_api_key(team_id, app_api_key)
-    save_app_integration(team_id, api_key, created_by_id)
+def save_app_api_key(team_id: int, app_api_key: str | None, created_by_id: int | None) -> None:
+    save_app_integration(team_id, resolve_app_api_key(team_id, app_api_key), created_by_id)
+
+
+def import_from_customerio(team_id: int, created_by_id: int | None) -> dict[str, Any]:
+    api_key = resolve_app_api_key(team_id, None)
     config = OptOutSyncConfig.objects.get(team_id=team_id)
 
     # Run import synchronously

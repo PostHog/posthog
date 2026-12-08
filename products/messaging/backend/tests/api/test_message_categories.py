@@ -458,24 +458,40 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         assert without_a_key == [400, 400]
         assert with_the_stored_key == [200, 200, 429]
 
+    @parameterized.expand(
+        [
+            ("a_second_legacy_import", "import_from_customerio", 409),
+            ("a_background_import", "background", 201),
+        ]
+    )
+    @patch("products.messaging.backend.services.customerio_import_service.CustomerIOClient")
+    @patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow")
     @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
-    def test_import_from_customerio_refuses_a_second_import_while_one_runs(self, mock_service_class):
+    def test_import_from_customerio_while_it_syncs(
+        self, _name, second, expected, mock_service_class, _start_workflow, _client_class
+    ):
         url = self._url("import_from_customerio")
         Integration.objects.create(
             team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
         )
         statuses: list[int] = []
 
-        def import_while_another_request_starts(*args, **kwargs):
-            statuses.append(self.client.post(url, {}, format="json").status_code)
+        def another_start_arrives_during_the_sync(*args, **kwargs):
+            if second == "background":
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/messaging_provider_imports/",
+                    {"provider": "customerio", "steps": ["suppressions"]},
+                )
+            else:
+                response = self.client.post(url, {}, format="json")
+            statuses.append(response.status_code)
             return {"status": "completed", "errors": []}
 
-        mock_service_class.return_value.import_api_data.side_effect = import_while_another_request_starts
+        mock_service_class.return_value.import_api_data.side_effect = another_start_arrives_during_the_sync
 
         first = self.client.post(url, {}, format="json")
-        after = self.client.post(url, {}, format="json")
 
-        assert (first.status_code, statuses[0], after.status_code) == (200, 409, 200)
+        assert (first.status_code, statuses) == (200, [expected])
 
     @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
     def test_import_from_customerio_leaves_a_newer_claim_alone_when_its_own_expired(self, mock_service_class):

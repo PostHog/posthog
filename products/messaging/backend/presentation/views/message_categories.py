@@ -36,12 +36,14 @@ from products.messaging.backend.facade.customerio import (
     remove_app_config,
     remove_track_config,
     remove_webhook_config,
+    save_customerio_app_key,
     save_track_config,
     save_webhook_config,
 )
 from products.messaging.backend.presentation.provider_key_budget import (
     is_sendable_key,
     one_import_start,
+    one_legacy_customerio_import,
     project_key_check,
     spend_person_key_check,
 )
@@ -218,15 +220,14 @@ class MessageCategoryViewSet(
             "start",
         )
         try:
-            with (
-                one_import_start(self.team_id, "customerio"),
-                project_key_check(
-                    self.team_id,
-                    "start",
-                    provider_not_reached=lambda e: isinstance(e, CustomerIOConfigIncomplete | CustomerIOConfigConflict),
-                ),
-            ):
-                result = import_from_customerio(self.team_id, app_api_key, request.user.id)
+            with one_legacy_customerio_import(self.team_id):
+                # A background import writes the same key, so it waits while the key is saved, not during the sync.
+                with one_import_start(self.team_id, "customerio"):
+                    save_customerio_app_key(self.team_id, app_api_key, request.user.id)
+                with project_key_check(
+                    self.team_id, "start", provider_not_reached=lambda e: isinstance(e, CustomerIOConfigIncomplete)
+                ):
+                    result = import_from_customerio(self.team_id, request.user.id)
         except CustomerIOConfigIncomplete as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except CustomerIOConfigConflict as e:
