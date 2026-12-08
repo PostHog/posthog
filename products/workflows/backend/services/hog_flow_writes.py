@@ -242,11 +242,11 @@ TRANSACTIONAL_STEP_TYPES: dict[str, str] = {
 }
 
 
-def _ab_test_configs(actions: object) -> list:
+def _ab_test_configs(actions: list[dict[str, Any]] | None) -> list:
     return [action.get("config") for action in actions or [] if action.get("type") == AB_TEST_ACTION_TYPE]
 
 
-def _refuse_ab_test_change_with_scheduled_send(instance: HogFlow, actions: object) -> None:
+def _refuse_ab_test_change_with_scheduled_send(instance: HogFlow, actions: list[dict[str, Any]] | None) -> None:
     # A scheduled A/B send started its experiment from the test as it stood then, and dispatches with it.
     if _ab_test_configs(actions) == _ab_test_configs(instance.actions):
         return
