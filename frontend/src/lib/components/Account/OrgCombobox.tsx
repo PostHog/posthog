@@ -17,7 +17,7 @@ import { AccessLevelIndicator } from '~/layout/navigation/AccessLevelIndicator'
 import { AvailableFeature } from '~/types'
 
 import { upgradeModalLogic } from '../UpgradeModal/upgradeModalLogic'
-import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from './OrgSwitcher'
+import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from './exclusiveMembershipReasons'
 
 export function OrgCombobox({ allowCreate = true }: { allowCreate?: boolean }): JSX.Element {
     const { preflight } = useValues(preflightLogic)

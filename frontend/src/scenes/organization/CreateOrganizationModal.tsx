@@ -3,7 +3,7 @@ import { useState } from 'react'
 
 import { IconLetter } from '@posthog/icons'
 
-import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from 'lib/components/Account/OrgSwitcher'
+import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from 'lib/components/Account/exclusiveMembershipReasons'
 import { pendingInvitesLogic } from 'lib/components/Account/pendingInvitesLogic'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'

@@ -22,11 +22,9 @@ import { globalModalsLogic } from '~/layout/globalModalsLogic'
 import { AccessLevelIndicator } from '~/layout/navigation/AccessLevelIndicator'
 import { AvailableFeature, OrganizationBasicType } from '~/types'
 
+import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from './exclusiveMembershipReasons'
 import { newAccountMenuLogic } from './newAccountMenuLogic'
 import { pendingInvitesLogic, PendingInviteForCurrentUser } from './pendingInvitesLogic'
-
-export const EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON =
-    "An organization you belong to doesn't let its members create other organizations"
 
 interface OrgListItem {
     type: 'org'
