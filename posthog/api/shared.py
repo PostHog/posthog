@@ -117,13 +117,14 @@ class UserBasicSerializer(serializers.ModelSerializer):
 
     def get_hedgehog_config(self, user: User) -> Optional[dict]:
         config = user.hedgehog_config
-        if not config:
+        # Saved verbatim from the user, so it may not even be an object.
+        if not config or not isinstance(config, dict):
             return None
         options = config.get("actor_options") if config.get("version") == 2 else config
         if not isinstance(options, dict):
             options = {}
         return {
-            "use_as_profile": config.get("use_as_profile"),
+            "use_as_profile": config.get("use_as_profile") is True,
             "color": _shared_hedgehog_value(options.get("color")),
             "accessories": _shared_hedgehog_accessories(options.get("accessories")),
             "skin": _shared_hedgehog_value(options.get("skin")),

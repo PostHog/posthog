@@ -321,6 +321,24 @@ class TestUserAPI(APIBaseTest):
 
         assert shared == {"use_as_profile": True, "color": None, "skin": "default", "accessories": expected}
 
+    @parameterized.expand(
+        [
+            ("a list", ["beret"], None),
+            ("a string", "beret", None),
+            ("a non-boolean profile toggle", {"use_as_profile": {"a": "x" * 10_000}}, False),
+        ]
+    )
+    def test_shared_hedgehog_config_tolerates_malformed_configs(self, _name, config, expected_use_as_profile):
+        self.user.hedgehog_config = config
+        self.user.save()
+
+        shared = UserBasicSerializer(self.user).data["hedgehog_config"]
+
+        if expected_use_as_profile is None:
+            assert shared is None
+        else:
+            assert shared["use_as_profile"] is expected_use_as_profile
+
     def test_can_update_ui_configuration(self):
         configuration = {"version": 1, "sql_editor": {"vim_mode_enabled": True, "vimrc": "imap jj <Esc>"}}
 
