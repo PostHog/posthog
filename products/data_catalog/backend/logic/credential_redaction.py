@@ -36,6 +36,8 @@ _POSTHOG_SECRET = (
 )
 # An AI gateway token holds URL-safe characters after its prefix.
 _AI_GATEWAY_TOKEN = _START + r"phe_[A-Za-z0-9_-]{16,}"
+# An MCP gateway agent token is a Django signed value: base64 parts with `.` and `:` between them.
+_MCP_GATEWAY_TOKEN = _START + r"mcp_gw_[A-Za-z0-9_.:-]{16,}"
 # A GitHub installation token can hold a JWT, so its pattern takes dots and dashes too.
 _GITHUB_INSTALLATION_TOKEN = _START + r"ghs_[A-Za-z0-9._-]{20,}"
 _GITHUB_TOKEN = _START + r"gh[pour]_[A-Za-z0-9]{20,}" + _END
@@ -72,6 +74,7 @@ _CREDENTIAL = re.compile(
         (
             _POSTHOG_SECRET,
             _AI_GATEWAY_TOKEN,
+            _MCP_GATEWAY_TOKEN,
             _GITHUB_INSTALLATION_TOKEN,
             _GITHUB_TOKEN,
             _GITHUB_FINE_GRAINED_TOKEN,

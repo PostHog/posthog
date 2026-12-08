@@ -15,6 +15,7 @@ class TestRedactCredentials(SimpleTestCase):
             ("posthog_project_secret", "phs_" + _LETTERS, REDACTED),
             ("posthog_heatmap_secret", "phh_" + _LETTERS, REDACTED),
             ("ai_gateway_token", "phe_" + _LETTERS + "-_x", REDACTED),
+            ("mcp_gateway_token", "mcp_gw_." + _LETTERS + ":1fake2:" + _LETTERS + "-_x", REDACTED),
             ("posthog_key_after_an_underscore", "my_phx_" + _LETTERS, f"my_{REDACTED}"),
             ("posthog_key_before_an_underscore", "phx_" + _LETTERS + "_prod", f"{REDACTED}_prod"),
             ("posthog_key_after_an_escaped_newline", "label:\\nphx_" + _LETTERS, f"label:\\n{REDACTED}"),
