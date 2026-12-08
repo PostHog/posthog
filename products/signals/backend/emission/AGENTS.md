@@ -48,7 +48,8 @@ A filter that cannot be evaluated drops the signal.
 A dropped signal reports itself as `signal_source_filter_dropped` with a `filter_reason`, and never fires `signal_emission_started`.
 
 A pair listed in `DIRECT_STEERABLE_SOURCES` that the registry also serves would have every record judged twice, so the two sets must stay disjoint (`tests/test_direct_gate.py` holds that).
-The roster's `steerable` flags in `products/signals/frontend/inbox/components/config/agentRosterMeta.ts` mirror the same set: a source that offers the steering form without a gate behind it stores text nothing reads.
+The roster's `steerable` flags in `products/signals/frontend/inbox/components/config/agentRosterMeta.ts` mark sources from the same set: a source that offers the steering form without a gate behind it stores text nothing reads.
+A source in the set can go without the flag when the roster has no config row to save the text on, as Replay vision and logs do. Its steering is then set through the API.
 
 ### Registry
 
