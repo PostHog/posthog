@@ -367,6 +367,7 @@ from products.workflows.backend.facade.templates import get_function_template_sc
 from products.workflows.backend.facade.validation import (
     DURATION_PATTERN,
     TRANSACTIONAL_ORIGINS,
+    canonical_category_id,
     duration_cap_error,
     duration_error,
     duration_minutes,
@@ -2626,10 +2627,11 @@ class HogFlowActionSerializer(serializers.Serializer):
             return
         category = self._current_category(get_team, config.get("message_category_id"))
         self._classify_category_type(flow, step, config, category.category_type if category else None)
-        if category is not None:
-            # Django reads a UUID with or without hyphens, braces or a URN prefix, but Node and the opt-out checks
-            # compare the id as a string. So the step stores the id in the form the category table uses.
-            config["message_category_id"] = str(category.id)
+        # Django reads a UUID with or without hyphens, braces or a URN prefix, but Node and the opt-out checks
+        # compare the id as a string. So the step stores the canonical spelling, also for a deleted category.
+        canonical = str(category.id) if category else canonical_category_id(config.get("message_category_id"))
+        if canonical is not None:
+            config["message_category_id"] = canonical
 
     def _current_category(self, get_team: Callable[[], Team], category_id: Any) -> MessageCategoryRow | None:
         if not category_id:

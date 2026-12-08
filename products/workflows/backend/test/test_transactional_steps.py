@@ -9,6 +9,7 @@ from products.workflows.backend.services.transactional_steps import (
     EmailSendClass,
     email_send_class,
     require_transactional_steps_allowed,
+    with_canonical_category_ids,
 )
 from products.workflows.backend.templates import load_global_templates
 
@@ -160,3 +161,18 @@ class TestRequireTransactionalStepsAllowed(SimpleTestCase):
                 refused.append(template["id"])
 
         assert refused == []
+
+
+class TestWithCanonicalCategoryIds(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("email_step", "function_email", "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"),
+            ("push_step", "function_push", "0190a1b2c3d47e5f8a9b0c1d2e3f4a5b"),
+        ]
+    )
+    def test_respells_only_email_steps(self, _name: str, step_type: str, compared_id: str) -> None:
+        step = {"id": "step", "type": step_type, "config": {"message_category_id": "0190a1b2c3d47e5f8a9b0c1d2e3f4a5b"}}
+
+        [compared] = with_canonical_category_ids([step])
+
+        assert compared["config"]["message_category_id"] == compared_id

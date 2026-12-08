@@ -158,18 +158,25 @@ def same_category_id(left: str | UUID | None, right: str | UUID | None) -> bool:
 
 
 def with_canonical_category_ids(actions: Any) -> Any:
-    """The actions with each step's category id in its canonical spelling, so comparing two versions of a workflow
-    does not read a respelled id as a changed category."""
+    """The actions with each email step's category id in its canonical spelling, so comparing two versions of a
+    workflow does not read a respelled id as a changed category. Only email steps: a save stores their id in the
+    canonical spelling, while other steps keep the spelling they were sent with and the worker matches it exactly."""
     if not isinstance(actions, list):
         return actions
     return [
         {**action, "config": {**action["config"], "message_category_id": canonical}}
         if isinstance(action, dict)
+        and is_email_step(action)
         and isinstance(action.get("config"), dict)
-        and (canonical := _canonical_uuid(action["config"].get("message_category_id"))) is not None
+        and (canonical := canonical_category_id(action["config"].get("message_category_id"))) is not None
         else action
         for action in actions
     ]
+
+
+def canonical_category_id(value: str | UUID | None) -> str | None:
+    """The canonical spelling of a category id, or None when the value is not a UUID."""
+    return _canonical_uuid(value)
 
 
 def _canonical_uuid(value: Any) -> str | None:

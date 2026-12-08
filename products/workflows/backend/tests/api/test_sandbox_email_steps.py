@@ -1585,6 +1585,8 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         step = self._sandbox_step_to_me()
         if not to_me:
             teammate = User.objects.create_and_join(self.organization, "teammate@example.com", None)
+            teammate.is_email_verified = True
+            teammate.save(update_fields=["is_email_verified"])
             step["config"]["inputs"]["email"]["value"]["to"] = {"email": teammate.email, "name": ""}
         step["config"].update(
             message_category_id=str(self._category("transactional", key="claimed")),

@@ -346,15 +346,27 @@ class TestTransactionalStepRules(APIBaseTest):
         assert flow.actions[1]["config"]["message_category_id"] == self.categories["transactional"]
         assert "message_category_type" not in flow.actions[1]["config"]
 
-    def test_a_sent_broadcast_stops_with_its_unchanged_actions_when_a_category_id_has_no_hyphens(self) -> None:
+    @parameterized.expand([("stored_without_hyphens", False), ("sent_without_hyphens_for_a_deleted_category", True)])
+    def test_a_sent_broadcast_stops_with_its_unchanged_actions_when_a_category_id_has_no_hyphens(
+        self, _name: str, deleted: bool
+    ) -> None:
+        category_id = self.categories["marketing"]
+        if deleted:
+            category_id = str(
+                create_message_category_for_test(team_id=self.team.id, key="old", name="old", deleted=True)
+            )
         created = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
-            {"name": "News", "actions": [BATCH, self._email(category_type="marketing")]},
+            {
+                "name": "News",
+                "actions": [BATCH, self._email(category_type="marketing", message_category_id=category_id)],
+            },
             format="json",
         )
         assert created.status_code == 201, created.json()
         flow = HogFlow.objects.get(pk=created.json()["id"])
-        flow.actions[1]["config"]["message_category_id"] = self.categories["marketing"].replace("-", "")
+        if not deleted:
+            flow.actions[1]["config"]["message_category_id"] = category_id.replace("-", "")
         flow.origin_product = "broadcasts"
         flow.status = "active"
         flow.save(update_fields=["actions", "origin_product", "status"])
@@ -363,12 +375,15 @@ class TestTransactionalStepRules(APIBaseTest):
         ):
             HogFlowBatchJob.objects.create(team=self.team, hog_flow=flow, status="completed", filters={}, variables={})
         loaded = self.client.get(self._url(flow)).json()
+        loaded["actions"][1]["config"]["message_category_id"] = category_id.replace("-", "")
 
         response = self.client.patch(
             self._url(flow), {"status": "draft", "actions": loaded["actions"], "edges": loaded["edges"]}, format="json"
         )
 
         assert response.status_code == 200, response.json()
+        flow.refresh_from_db()
+        assert flow.actions[1]["config"]["message_category_id"] == category_id
 
     def test_a_staged_draft_cannot_add_a_transactional_step(self) -> None:
         flow = self._stored(ON_PAGEVIEW, self._email("email_1", "marketing"), status="active")

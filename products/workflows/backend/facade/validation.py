@@ -6,6 +6,7 @@ from products.workflows.backend.services import batch_audience_cohorts
 from products.workflows.backend.services.batch_audience_cohorts import find_behavioral_cohort_name
 from products.workflows.backend.services.transactional_steps import (
     TRANSACTIONAL_ORIGINS,
+    canonical_category_id,
     grandfathered_step_ids,
     is_email_step,
     keeps_category_without_type,
@@ -68,6 +69,7 @@ __all__ = [
     "is_duration",
     "is_email_step",
     "is_signed_duration",
+    "canonical_category_id",
     "keeps_category_without_type",
     "same_category_id",
     "may_claim_transactional",
