@@ -1165,6 +1165,12 @@ class OAuthValidator(OAuth2Validator):
         if not rt:
             return False
 
+        # PostHog: upstream never checks the user, so a deactivated user's refresh token kept
+        # minting access tokens. Introspection and the access-token authenticator already
+        # reject inactive users.
+        if not rt.user.is_active:
+            return False
+
         if rt.revoked is not None and rt.revoked <= timezone.now() - timedelta(
             seconds=oauth2_settings.REFRESH_TOKEN_GRACE_PERIOD_SECONDS
         ):

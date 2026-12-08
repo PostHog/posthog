@@ -3704,6 +3704,28 @@ class TestOAuthAPI(APIBaseTest):
             self.assertEqual(reuse_response.json()["refresh_token"], new_refresh_token)
             self.assertEqual(reuse_response.json()["access_token"], new_access_token)
 
+    def test_refresh_token_rejected_for_deactivated_user(self):
+        response = self.client.post("/oauth/authorize/", self.base_authorization_post_body)
+        code = response.json()["redirect_to"].split("code=")[1].split("&")[0]
+
+        token_response = self.post("/oauth/token/", {**self.base_token_body, "code": code})
+        refresh_token = token_response.json()["refresh_token"]
+
+        self.user.is_active = False
+        self.user.save()
+
+        refresh_response = self.post(
+            "/oauth/token/",
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": self.confidential_application.client_id,
+                "client_secret": "test_confidential_client_secret",
+            },
+        )
+        self.assertEqual(refresh_response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(refresh_response.json()["error"], "invalid_grant")
+
     @parameterized.expand([("by_its_client", True), ("by_another_client", False)])
     @time_machine.travel("2025-01-01 00:00:00", tick=False)
     def test_refresh_token_reuse_after_grace_period_revokes_token_family(self, _name: str, by_its_client: bool):
