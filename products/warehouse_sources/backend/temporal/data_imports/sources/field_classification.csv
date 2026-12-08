@@ -138,7 +138,7 @@ AzureDataFactory,,,,,,azure-data-factory
 AzureDevOps,organization personal_access_token,,,,,azure-dev-ops
 AzureLogAnalytics,tenant_id client_id client_secret workspace_id,,,tables,,azure-log-analytics
 AzureMonitorAlerts,,,,,,azure-monitor-alerts
-AzureMonitorMetrics,,,,,,azure-monitor-metrics
+AzureMonitorMetrics,tenant_id client_id client_secret subscription_id,,,resource_types,,azure-monitor-metrics
 AzureOpenaiUsage,,,,,,azure-openai-usage
 AzurePolicyInsights,,,,,,azure-policy-insights
 AzureReservations,,,,,,azure-reservations

@@ -6,4 +6,8 @@ from products.warehouse_sources.sources.sdk import config
 
 @config.config
 class AzureMonitorMetricsSourceConfig(config.Config):
-    pass
+    tenant_id: str
+    client_id: str
+    client_secret: str
+    subscription_id: str
+    resource_types: str | None = None

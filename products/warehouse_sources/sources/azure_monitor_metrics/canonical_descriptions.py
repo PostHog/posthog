@@ -1,0 +1,57 @@
+from products.warehouse_sources.sources.sdk import CanonicalDescriptions
+
+CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
+    "resources": {
+        "description": "Azure Resource Manager resources in the subscription.",
+        "docs_url": "https://learn.microsoft.com/en-us/rest/api/resources/resources/list",
+        "columns": {
+            "id": "Fully qualified Azure resource ID.",
+            "name": "Resource name.",
+            "type": "Resource type, for example Microsoft.Web/sites.",
+            "location": "Azure region of the resource.",
+            "kind": "Kind of the resource.",
+            "tags": "Resource tags.",
+            "resource_group": "Resource group the resource belongs to, taken from its ID.",
+            "created_time": "When the resource was created.",
+            "changed_time": "When the resource was last changed.",
+            "provisioning_state": "Provisioning state of the resource.",
+        },
+    },
+    "metric_definitions": {
+        "description": "Metrics a resource emits, as listed by the Azure Monitor metric definitions API.",
+        "docs_url": "https://learn.microsoft.com/en-us/rest/api/monitor/metric-definitions/list",
+        "columns": {
+            "resource_id": "Fully qualified ID of the resource the metric belongs to.",
+            "namespace": "Metric namespace.",
+            "name": "Metric name.",
+            "display_name": "Locale-specific metric name.",
+            "display_description": "Description of what the metric measures.",
+            "category": "Metric category.",
+            "unit": "Unit of the metric.",
+            "primary_aggregation_type": "Default aggregation type for the metric.",
+            "supported_aggregation_types": "Aggregation types the metric supports.",
+            "metric_availabilities": "Time grains the metric is available at, with their retention.",
+            "dimensions": "Dimensions the metric can be split by.",
+            "is_dimension_required": "Whether the metric can only be read split by a dimension.",
+        },
+    },
+    "metrics": {
+        "description": "Hourly Azure Monitor platform metric values per resource, aggregated across dimensions.",
+        "docs_url": "https://learn.microsoft.com/en-us/rest/api/monitor/metrics/list",
+        "columns": {
+            "resource_id": "Fully qualified ID of the resource the value belongs to.",
+            "resource_type": "Type of the resource.",
+            "namespace": "Metric namespace.",
+            "name": "Metric name.",
+            "display_name": "Locale-specific metric name.",
+            "unit": "Unit of the metric.",
+            "interval": "Time grain of the value, as an ISO 8601 duration.",
+            "timestamp": "Start of the time grain the value covers, in UTC.",
+            "average": "Average of the samples in the time grain.",
+            "minimum": "Smallest sample in the time grain.",
+            "maximum": "Largest sample in the time grain.",
+            "total": "Sum of the samples in the time grain.",
+            "count": "Number of samples in the time grain.",
+        },
+    },
+}
