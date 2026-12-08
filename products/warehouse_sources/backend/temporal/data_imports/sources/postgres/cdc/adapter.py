@@ -11,9 +11,15 @@ import psycopg
 import structlog
 from sshtunnel import BaseSSHTunnelForwarderError
 
+from posthog.psycopg_helpers import BinaryResultRefusedError
+
 from products.warehouse_sources.backend.logic.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
-from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import cdc_error_info
+from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import (
+    CDCErrorCategory,
+    cdc_error_info,
+    iter_cause_chain,
+)
 from products.warehouse_sources.backend.temporal.data_imports.cdc.naming import cdc_qualified_table_name
 from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCLag
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
@@ -265,6 +271,9 @@ class PostgresCDCAdapter:
         return _customer_fixable_setup_message(exc)
 
     def classify_error(self, exc: BaseException) -> CDCErrorInfo | None:
+        # Closing the cursor after a refusal can fail too, and that error must not turn the refusal into a retry.
+        if any(isinstance(err, BinaryResultRefusedError) for err in iter_cause_chain(exc)):
+            return cdc_error_info(CDCErrorCategory.WAL_DECODE_ERROR)
         category = classify_postgres_cdc_error(exc)
         return cdc_error_info(category) if category is not None else None
 

@@ -225,7 +225,7 @@ def cdc_error_info(category: CDCErrorCategory) -> CDCErrorInfo:
     return CDCErrorInfo(category=category, friendly_message=message, retryable=retryable)
 
 
-def _iter_cause_chain(exc: BaseException) -> Iterator[BaseException]:
+def iter_cause_chain(exc: BaseException) -> Iterator[BaseException]:
     """Yield ``exc`` and every exception in its ``__cause__``/``__context__`` chain once."""
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -242,7 +242,7 @@ def classify_cdc_error(exc: BaseException, adapter: CDCSourceAdapter | None) -> 
     matched here; engine-specific interpretation is delegated to ``adapter.classify_error``.
     Falls back to a retryable ``unknown`` so a misclassification never strands a recoverable run.
     """
-    for err in _iter_cause_chain(exc):
+    for err in iter_cause_chain(exc):
         if isinstance(err, CDCSlotNotConfiguredError):
             return cdc_error_info(CDCErrorCategory.SLOT_NOT_CONFIGURED)
         if isinstance(err, CDCTransactionTooLargeError):
