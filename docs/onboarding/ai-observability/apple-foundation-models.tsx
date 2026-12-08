@@ -129,6 +129,13 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
 
                             Events are captured shortly after each turn ends. PostHog sends them to its AI endpoint with
                             \`PostHogSDK.captureAi\`, and your \`beforeSend\` hooks run on them like on any other event.
+
+                            If you call \`reset()\` or \`optOut()\` while a turn is running, that turn's events aren't
+                            sent, so they can't be attributed to the wrong user. If an anonymous user logs in with
+                            \`identify()\` mid-turn, the turn is still sent, under their identified user.
+
+                            Wait for a response to finish before sending the next prompt. Foundation Models rejects a
+                            prompt sent while the session is still responding, and that rejected prompt isn't captured.
                         `}
                     </Markdown>
                     {NotableGenerationProperties && <NotableGenerationProperties />}
@@ -146,7 +153,7 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
 
                             - \`postHogPrivacyMode\` – leaves content out of events. Defaults to \`false\`. See the next step.
                             - \`postHogProperties\` – properties to add to every event from the session, such as
-                              \`["feature": "chat"]\`.
+                              \`["feature": "chat"]\`. They override the built-in properties.
                             - \`postHogSessionId\` – the \`$ai_session_id\` that groups the session's turns. Defaults to a
                               new ID for each session. Pass the same ID to several sessions, such as one restored from a
                               transcript, to show them as one conversation.
