@@ -1250,7 +1250,7 @@ class JoinExpr(Expr):
     column_aliases: Optional[list[str]] = None
     table_final: Optional[bool] = None
     # Set on a membership-table join that code builds to read a cohort reference. The parser never sets it, so the
-    # resolver takes a membership join without it for one that the query text names.
+    # resolver treats an unmarked membership join as one that the query text names.
     cohort_reference_read: Optional[bool] = None
     constraint: Optional[JoinConstraint] = None
     next_join: Optional["JoinExpr"] = None

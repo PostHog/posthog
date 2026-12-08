@@ -2528,6 +2528,12 @@ class TestSharingPublishGate(APIBaseTest):
 
         assert leaves == ([{"type": "hogql", "key": expected}] if expected else [])
 
+    @parameterized.expand([("digit_string", "123", [123]), ("int", 123, [123]), ("all", "all", [])])
+    def test_cohort_breakdown_reads_each_named_cohort(self, _name: str, key: str | int, expected_ids: list[int]):
+        leaves = dashboard_filter_leaves({"breakdown_filter": {"breakdown_type": "cohort", "breakdown": key}})
+
+        assert leaves == [{"type": "cohort", "key": "id", "value": cohort_id} for cohort_id in expected_ids]
+
     @parameterized.expand([("dashboard_filters",), ("tile_overrides",)])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
     def test_denied_dashboard_filters_saved_before_sharing_block_enabling(self, target: str, _flag):
@@ -3213,6 +3219,11 @@ class TestCohortPublishGate(APIBaseTest):
             name="Hidden dynamic",
             groups=[{"properties": [{"key": "name", "value": "x", "type": "person"}]}],
         )
+        self.visible_dynamic = Cohort.objects.create(
+            team=self.team,
+            name="Visible dynamic",
+            groups=[{"properties": [{"key": "name", "value": "x", "type": "person"}]}],
+        )
         for cohort in (self.hidden, self.hidden_dynamic):
             AccessControl.objects.create(
                 team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none"
@@ -3238,6 +3249,13 @@ class TestCohortPublishGate(APIBaseTest):
         Cohort.objects.create(team=self.team, name="Hidden", is_static=True)
         return _hogql("SELECT id FROM persons WHERE id IN COHORT 'Hidden'")
 
+    def _slow_outer_cohort_query(self, nested: Cohort) -> dict[str, Any]:
+        outer = self._outer_cohort(nested)
+        patcher = patch("posthog.hogql.functions.cohort._is_cohort_fast_enough_to_inline", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return _hogql(f"SELECT id FROM persons WHERE id IN COHORT {outer.pk}", inlineCohortCalculation="auto")
+
     def _membership_read_without_cohort_restrictions(self) -> dict[str, Any]:
         AccessControl.objects.filter(team=self.team, resource="cohort").delete()
         return _hogql("SELECT person_id FROM cohort_people")
@@ -3246,12 +3264,14 @@ class TestCohortPublishGate(APIBaseTest):
         [
             (f"{reference}_{via}", via, reference, expected)
             for via in ("subquery", "leftjoin", "leftjoin_conjoined")
-            for reference, expected in (("hidden", ["cohort"]), ("visible", []))
+            for reference, expected in (("hidden", ["cohort"]), ("visible", []), ("visible_dynamic", []))
         ]
     )
     def test_in_cohort_by_id_is_denied_only_for_a_hidden_cohort(self, _name, via, reference, expected):
         cohort = getattr(self, reference)
-        query = _hogql(f"SELECT id FROM persons WHERE id IN COHORT {cohort.pk}", inCohortVia=via)
+        query = _hogql(
+            f"SELECT id FROM persons WHERE id IN COHORT {cohort.pk}", inCohortVia=via, inlineCohortCalculation="off"
+        )
 
         assert denied_query_resources(self.user, self.team, [query]) == expected
 
@@ -3282,6 +3302,11 @@ class TestCohortPublishGate(APIBaseTest):
                     f"SELECT id FROM persons WHERE id IN COHORT {t._outer_cohort(t.hidden).pk}",
                     inlineCohortCalculation="always",
                 ),
+                ["cohort"],
+            ),
+            (
+                "too_slow_to_inline_with_hidden_static_nested",
+                lambda t: t._slow_outer_cohort_query(t.hidden),
                 ["cohort"],
             ),
             (

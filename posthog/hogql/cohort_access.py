@@ -47,7 +47,7 @@ _T_Query = TypeVar("_T_Query", bound=ast.Expr)
 
 def mark_cohort_reference_reads(query: _T_Query) -> _T_Query:
     """`query`, with `cohort_reference_read` set on each join that names a membership table. Code that reads
-    membership for a cohort reference marks its joins, so the resolver doesn't take them for ones the query text
+    membership for a cohort reference marks its joins, so the resolver doesn't treat them as ones the query text
     names."""
     _CohortReferenceReadMarker().visit(query)
     return query

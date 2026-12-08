@@ -112,7 +112,9 @@ Notices never name a cohort the user can't read or give its ID.
 The creator of a cohort keeps access to it, and org admins may query every cohort.
 Unlike system tables, cohort membership fails open: a query with no user (cohort calculation, or a caller that forgets to pass the user), a shared link (`SharedLinkUser`), or a project secret API key (`SyntheticUser`) reads every cohort.
 So the save-time gates (`denied_query_resources`) deny `cohort` when a query reads the members of a cohort that the publisher can't read.
-A query reads them when it names a hidden cohort by id, names it by a name that any hidden cohort has, inlines a cohort whose definition reads a hidden cohort, or names a membership table while some cohort is hidden from the publisher.
+A query reads them when it names a hidden cohort by id, names it by a name that any hidden cohort has, references a cohort that inlining may expand and whose definition reads a hidden cohort, or names a membership table while some cohort is hidden from the publisher.
+Inlining may expand a cohort whenever the query's `inlineCohortCalculation` mode and the `inline-cohort-calculation` flag allow it, whatever the cohort's calculation speed, because a reader who compiles the query later can find the cohort fast enough.
+This counts even when the publisher's own compile reads the cohort's stored rows.
 `find_cohort` and `inline_cohort_query` record the hidden cohorts in `HogQLContext.hidden_cohort_ids`, and the resolver records a membership table that the query text or the body of a view that isn't materialized names.
 Code that reads membership for a cohort reference sets `JoinExpr.cohort_reference_read` with `mark_cohort_reference_reads`, and the resolver doesn't record a marked join.
 A new membership read that code generates must be marked, or the gates refuse every query that uses it for a member with any cohort restriction.
