@@ -56,14 +56,12 @@ from posthog.temporal.common.schedule import a_create_schedule, a_delete_schedul
 from posthog.temporal.entitlement_reactions.schedule import create_entitlement_repair_schedule
 from posthog.temporal.health_checks.schedule import create_health_check_schedules
 from posthog.temporal.ingestion_acceptance_test.schedule import create_ingestion_acceptance_test_schedule
-from posthog.temporal.logs_alerting.schedule import create_logs_alert_check_schedule
 from posthog.temporal.mcp_analytics.intent_clustering.schedule import create_intent_clustering_coordinator_schedule
 from posthog.temporal.quota_limiting.run_quota_limiting import RunQuotaLimitingInputs
 from posthog.temporal.salesforce_enrichment.conversations_slack_workflow import ConversationsSlackEnrichmentInputs
 from posthog.temporal.salesforce_enrichment.stripe_workflow import StripeEnrichmentInputs
 from posthog.temporal.salesforce_enrichment.usage_workflow import UsageEnrichmentInputs
 from posthog.temporal.salesforce_enrichment.workflow import SalesforceEnrichmentInputs
-from posthog.temporal.session_replay.delete_recordings.types import PurgeDeletedMetadataInput
 from posthog.temporal.session_replay.enforce_max_replay_retention.types import EnforceMaxReplayRetentionInput
 from posthog.temporal.session_replay.replay_count_metrics.types import ReplayCountMetricsInput
 from posthog.temporal.sync_events_retention.types import SyncEventsRetentionInput
@@ -100,6 +98,22 @@ async def cleanup_retired_replay_vision_schedules(client: Client):
     await _delete_retired_schedules(
         client, ["replay-vision-search-suggestions-refresher-schedule", "replay-vision-jev-watch-rank-schedule"]
     )
+
+
+async def cleanup_retired_logs_alert_check_schedule(client: Client):
+    await _delete_retired_schedules(client, ["logs-alert-check-schedule"])
+
+
+async def cleanup_purge_deleted_recording_metadata_schedule(client: Client) -> None:
+    await _delete_retired_schedules(client, ["purge-deleted-recording-metadata-schedule"])
+    # The old schedule set no execution timeout, and no worker serves the workflow any more, so a run
+    # still open would retry its next task forever.
+    async for execution in client.list_workflows(
+        query='WorkflowType = "purge-deleted-recording-metadata" AND ExecutionStatus = "Running"'
+    ):
+        await client.get_workflow_handle(execution.id, run_id=execution.run_id).terminate(
+            reason="the purge moved to the replay_metadata_purge Dagster job"
+        )
 
 
 async def create_run_quota_limiting_schedule(client: Client):
@@ -522,46 +536,6 @@ async def create_ducklake_compaction_schedule(client: Client):
         )
 
 
-async def create_purge_deleted_recording_metadata_schedule(client: Client):
-    """Create or update the schedule for the purge deleted recording metadata workflow.
-
-    This schedule runs daily at 3 AM UTC to permanently delete ClickHouse metadata
-    for recordings that have been deleted.
-    """
-    purge_deleted_recording_metadata_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "purge-deleted-recording-metadata",
-            PurgeDeletedMetadataInput(),
-            id="purge-deleted-recording-metadata-schedule",
-            task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-            retry_policy=common.RetryPolicy(
-                maximum_attempts=3,
-                initial_interval=timedelta(minutes=5),
-            ),
-        ),
-        spec=ScheduleSpec(
-            calendars=[
-                ScheduleCalendarSpec(
-                    comment="Daily at 3 AM UTC",
-                    hour=[ScheduleRange(start=3, end=3)],
-                )
-            ]
-        ),
-    )
-
-    if await a_schedule_exists(client, "purge-deleted-recording-metadata-schedule"):
-        await a_update_schedule(
-            client, "purge-deleted-recording-metadata-schedule", purge_deleted_recording_metadata_schedule
-        )
-    else:
-        await a_create_schedule(
-            client,
-            "purge-deleted-recording-metadata-schedule",
-            purge_deleted_recording_metadata_schedule,
-            trigger_immediately=False,
-        )
-
-
 async def create_replay_count_metrics_schedule(client: Client) -> None:
     """Create or update the schedule for the replay count metrics workflow.
 
@@ -880,7 +854,6 @@ schedules = [
     create_evaluation_sampler_schedule,
     create_evaluation_clustering_schedule,
     create_ducklake_compaction_schedule,
-    create_purge_deleted_recording_metadata_schedule,
     cleanup_cohort_calculation_schedules,
     cleanup_non_cloud_ai_observability_schedules,
     create_ingestion_acceptance_test_schedule,
@@ -888,11 +861,12 @@ schedules = [
     create_health_check_schedules,
     create_wa_weekly_digest_schedule,
     create_wa_digest_notification_schedule,
-    create_logs_alert_check_schedule,
+    cleanup_retired_logs_alert_check_schedule,
     create_schedule_due_alert_checks_schedule,
     create_run_investigation_safety_net_schedule,
     create_cleanup_alert_checks_schedule,
     cleanup_retired_replay_vision_schedules,
+    cleanup_purge_deleted_recording_metadata_schedule,
 ]
 
 # AI observability summarization and clustering call the cloud-only guard in

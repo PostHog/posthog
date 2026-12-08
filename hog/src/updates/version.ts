@@ -76,7 +76,8 @@ export function isMeaningfullyBehind(
         return false
     }
 
-    if (newest.major !== running.major || newest.minor !== running.minor) {
+    // A prerelease is for trying what comes next, so any newer release is worth a notice.
+    if (newest.major !== running.major || newest.minor !== running.minor || running.prerelease.length > 0) {
         return true
     }
 

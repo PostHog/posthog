@@ -5,7 +5,6 @@ from collections.abc import Generator
 from typing import TYPE_CHECKING, Any
 
 import requests
-from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
@@ -19,10 +18,12 @@ from products.warehouse_sources.sources.aws_config.settings import (
 from products.warehouse_sources.sources.sdk import (
     BoundedRetry,
     SourceResponse,
+    aws_redact_values,
     camel_to_snake,
     frozen,
     lift_nested,
     make_tracked_session,
+    sign_aws_request,
 )
 
 if TYPE_CHECKING:
@@ -42,6 +43,13 @@ _TIMESTAMP_COLUMNS = {
     "configuration_item_delivery_time",
     "invocation_time",
     "evaluation_start_timestamp",
+    "last_successful_invocation_time",
+    "last_failed_invocation_time",
+    "last_successful_evaluation_time",
+    "last_failed_evaluation_time",
+    "first_activated_time",
+    "last_deactivated_time",
+    "last_debug_log_delivery_time",
 }
 
 # Config reads use POST, so the transport must retry this method for transient HTTP failures.
@@ -91,9 +99,7 @@ def error_for_response(response: requests.Response) -> AwsConfigError:
 
 
 class AwsConfigClient:
-    def __init__(self, config: "AwsConfigSourceConfig", api_version: str) -> None:
-        if not config.aws_access_key_id or not config.aws_secret_access_key:
-            raise ValueError("Enter both an AWS access key ID and a secret access key.")
+    def __init__(self, config: "AwsConfigSourceConfig", api_version: str, credentials: Credentials) -> None:
         self.region = config.region or "us-east-1"
         if not _REGION.fullmatch(self.region):
             raise ValueError("Enter an AWS region such as us-east-1.")
@@ -102,15 +108,8 @@ class AwsConfigClient:
         self.target_prefix = TARGET_PREFIXES[api_version]
         suffix = "amazonaws.com.cn" if self.region.startswith("cn-") else "amazonaws.com"
         self.url = f"https://config.{self.region}.{suffix}/"
-        self._signer = SigV4Auth(
-            Credentials(config.aws_access_key_id, config.aws_secret_access_key, config.aws_session_token or None),
-            "config",
-            self.region,
-        )
-        self._session = make_tracked_session(
-            retry=TRANSPORT_RETRY,
-            redact_values=tuple(value for value in (config.aws_secret_access_key, config.aws_session_token) if value),
-        )
+        self._credentials = credentials
+        self._session = make_tracked_session(retry=TRANSPORT_RETRY, redact_values=aws_redact_values(credentials))
 
     def close(self) -> None:
         self._session.close()
@@ -132,7 +131,7 @@ class AwsConfigClient:
                 "X-Amz-Target": f"{self.target_prefix}.{operation}",
             },
         )
-        self._signer.add_auth(request)
+        sign_aws_request(request, self._credentials, "config", self.region)
         response = self._session.post(
             self.url, data=body, headers=dict(request.headers), timeout=60, allow_redirects=False
         )
@@ -271,6 +270,12 @@ def parent_values(parent: AwsConfigEndpoint, item: Any, params: tuple[str, ...])
     return tuple(values)
 
 
+def child_params(endpoint: AwsConfigEndpoint, group: list[tuple[str, ...]]) -> dict[str, Any]:
+    if endpoint.parent_batch_param is not None:
+        return {endpoint.parent_batch_param: [values[0] for values in group]}
+    return dict(zip(endpoint.parent_params, group[0]))
+
+
 def parent_key(values: tuple[str, ...]) -> str:
     # Single-value keys stay plain strings so checkpoints saved before composite keys still resume.
     return values[0] if len(values) == 1 else json.dumps(values)
@@ -299,7 +304,9 @@ def get_fan_out_rows(
         body = request_page(client, parent.operation, payload, manager, restarting_parent)
         restarting_parent = False
         parents = [parent_values(parent, item, params) for item in body.get(parent.result_key) or []]
-        names = [parent_key(values) for values in parents]
+        batch = endpoint.parent_batch_size
+        groups = [parents[index : index + batch] for index in range(0, len(parents), batch)]
+        names = [parent_key(group[0]) for group in groups]
         next_parent_token = body.get(parent.token_key) or None
         if next_parent_token is not None and (
             not isinstance(next_parent_token, str) or next_parent_token == parent_token
@@ -320,7 +327,7 @@ def get_fan_out_rows(
             manager.safe_point()
         for index in range(start, len(names)):
             name = names[index]
-            values = parents[index]
+            group = groups[index]
             if index + 1 < len(names):
                 done = AwsConfigResumeConfig(parent_next_token=parent_token, parent_key=names[index + 1], since=since)
             elif next_parent_token is not None:
@@ -328,7 +335,7 @@ def get_fan_out_rows(
             else:
                 done = AwsConfigResumeConfig(complete=True)
             while True:
-                child_payload = {**request_payload(endpoint, since=since), **dict(zip(params, values))}
+                child_payload = {**request_payload(endpoint, since=since), **child_params(endpoint, group)}
                 if child_token:
                     child_payload[endpoint.token_key] = child_token
                 child_body = request_page(
@@ -336,8 +343,9 @@ def get_fan_out_rows(
                 )
                 restarting_child = False
                 rows, child_token = parse_page(endpoint, child_body, client.region, child_token)
-                for row in rows:
-                    row.update(zip(columns, values))
+                if endpoint.parent_batch_param is None:
+                    for row in rows:
+                        row.update(zip(columns, group[0]))
                 manager.save_state(
                     AwsConfigResumeConfig(
                         parent_next_token=parent_token, parent_key=name, next_token=child_token, since=since
@@ -357,6 +365,7 @@ def get_fan_out_rows(
 
 def get_rows(
     config: "AwsConfigSourceConfig",
+    credentials: Credentials,
     endpoint: AwsConfigEndpoint,
     api_version: str,
     manager: "ResumableSourceManager[AwsConfigResumeConfig]",
@@ -368,7 +377,7 @@ def get_rows(
         return
     if resume is not None and resume.since is not None:
         since = resume.since
-    client = AwsConfigClient(config, api_version)
+    client = AwsConfigClient(config, api_version, credentials)
     try:
         if endpoint.parent is None:
             yield from get_page_rows(client, endpoint, manager, resume, since)
@@ -380,13 +389,13 @@ def get_rows(
 
 
 def validate_credentials(
-    config: "AwsConfigSourceConfig", api_version: str, schema_name: str | None = None
+    config: "AwsConfigSourceConfig", credentials: Credentials, api_version: str, schema_name: str | None = None
 ) -> tuple[bool, str | None]:
     endpoint = AWS_CONFIG_ENDPOINTS.get(schema_name or "config_rules")
     if endpoint is None:
         return False, f"Unknown AWS Config table: {schema_name}"
     try:
-        client = AwsConfigClient(config, api_version)
+        client = AwsConfigClient(config, api_version, credentials)
     except ValueError as error:
         return False, str(error)
     probe = endpoint.parent or endpoint
@@ -401,7 +410,7 @@ def validate_credentials(
                 try:
                     client.request(
                         operation,
-                        {**request_payload(endpoint, probe=True), **dict(zip(endpoint.parent_params, values))},
+                        {**request_payload(endpoint, probe=True), **child_params(endpoint, [values])},
                     )
                 except AwsConfigError as error:
                     if error.code not in endpoint.empty_error_codes:
@@ -421,6 +430,7 @@ def validate_credentials(
 
 def aws_config_source(
     config: "AwsConfigSourceConfig",
+    credentials: Credentials,
     endpoint: str,
     api_version: str,
     manager: "ResumableSourceManager[AwsConfigResumeConfig]",
@@ -436,7 +446,7 @@ def aws_config_source(
     partition_key = endpoint_config.partition_key
     return SourceResponse(
         name=endpoint,
-        items=lambda: get_rows(config, endpoint_config, api_version, manager, since),
+        items=lambda: get_rows(config, credentials, endpoint_config, api_version, manager, since),
         primary_keys=list(endpoint_config.primary_key),
         partition_count=1 if partition_key else None,
         partition_size=1 if partition_key else None,

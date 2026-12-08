@@ -496,6 +496,7 @@ export const highlightPicksStarterLogic: LogicWrapper<highlightPicksStarterLogic
                         refreshes += 1
                         highlightPicksLogic.findMounted(props)?.actions.loadPicks()
                         if (refreshes >= SETTLED_REFRESH_MAX) {
+                            cache.disposables.dispose('settled-refresh')
                             actions.feedWindowElapsed()
                         }
                     }, SETTLED_REFRESH_MS)

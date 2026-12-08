@@ -22,6 +22,7 @@ from redis.exceptions import (
     TimeoutError as RedisTimeoutError,
 )
 
+from products.aeo.backend.facade.contracts import AI_VISIBILITY_ACCESS_FLAG
 from products.posthog_ai.eval_harness import long_lived_subprocess
 from products.posthog_ai.eval_harness.harness import services
 from products.posthog_ai.eval_harness.harness.services import (
@@ -235,6 +236,8 @@ def test_start_mcp_server_isolates_the_selected_skill_delivery(
     # The skill delivery switch must not displace the overrides every eval run relies on.
     assert overrides["dashboard-widgets"] is True
     assert overrides["notebook-app-builder"] is True
+    assert overrides[AI_VISIBILITY_ACCESS_FLAG] is True
+    assert overrides["mcp-guidance-error-tracking-sd-activation"] is True
     if skill_archive_url is None:
         assert "POSTHOG_MCP_SKILLS_URL" not in env
         assert "POSTHOG_MCP_SKILLS_SHA256" not in env

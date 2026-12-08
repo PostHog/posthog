@@ -23,6 +23,7 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import read_stuck_session_ids
 
+from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
 from products.replay_vision.backend.enqueue_claims import claim_enqueue_slot_prefix
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import apply_experiment_targeting
@@ -61,7 +62,6 @@ from products.replay_vision.backend.temporal.constants import (
     FIND_BACKFILL_CANDIDATES_TIMEOUT,
     REAP_BACKFILL_SCHEDULES_HEARTBEAT_TIMEOUT,
     backfill_dispatch_budget,
-    build_apply_scanner_workflow_id,
 )
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.metrics import record_backfill_tick_outcome
@@ -154,7 +154,7 @@ def prepare_backfill_tick_activity(inputs: BackfillTickInputs) -> PrepareBackfil
 def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> FindBackfillCandidatesOutput:
     backfill = (
         ReplayScannerBackfill.objects.for_team(inputs.team_id)
-        .select_related("team", "created_by")
+        .select_related("scanner__team", "created_by")
         .filter(pk=inputs.backfill_id)
         .first()
     )
@@ -202,8 +202,10 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
     # Live exposure counts against the frozen scope, matching the sweep: the same salted hash plus
     # the same rates keep sampling decisions stable between a live sweep and a backfill of the
     # same range.
+    # The row's own team is the project's main environment, but the recordings belong to the scanner's.
+    team = backfill.scanner.team
     variant_plan = variant_sampling_plan_for_scope(
-        backfill.team,
+        team,
         scope=snapshot_scope,
         scanner_config=snapshot.scanner_config,
         sampling_rate=snapshot.sampling_rate,
@@ -211,7 +213,7 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
         scanner_id=str(backfill.scanner_id),
     )
     candidate_query = WindowedCandidateQuery(
-        team=backfill.team,
+        team=team,
         query=query,
         # The exposure filter's access check runs as whoever launched the backfill.
         user=backfill.created_by,
@@ -260,7 +262,7 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
     unobserved = [c for c in candidates if c.session_id not in succeeded_at]
     # After the Postgres filter, so the scan covers only ids that could still be dispatched.
     excluded = excluded_sessions.excluded_session_ids(
-        team=backfill.team,
+        team=team,
         candidate_query=candidate_query,
         candidates=unobserved,
         query_type=BACKFILL_EXCLUDED_SESSIONS_QUERY_TYPE,
@@ -313,6 +315,7 @@ def find_backfill_candidates_activity(inputs: FindBackfillCandidatesInputs) -> F
     skipped = sum(1 for c in candidates[:walked_through] if c.session_id in overtaken)
 
     return FindBackfillCandidatesOutput(
+        scanner_team_id=team.id,
         variant_sampling_rates=variant_plan.rates if variant_plan is not None else None,
         started_from_cursor_end_time=backfill.cursor_end_time,
         started_from_cursor_session_id=backfill.cursor_session_id,
@@ -385,7 +388,8 @@ def _active_backfills_by_id() -> dict[UUID, tuple[int, UUID, str]]:
         rows = list(
             ReplayScannerBackfill.objects.unscoped()
             .filter(status__in=ACTIVE_BACKFILL_STATUSES)
-            .values_list("id", "team_id", "scanner_id", "status")
+            # The row's own team is the project's main environment, but the schedule reads the scanner's.
+            .values_list("id", "scanner__team_id", "scanner_id", "status")
         )
     return {row_id: (team_id, scanner_id, row_status) for row_id, team_id, scanner_id, row_status in rows}
 

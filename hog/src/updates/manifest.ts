@@ -4,6 +4,8 @@ import { HogError } from '@/core/errors'
 import { parseJson } from '@/core/json'
 import type { Runtime } from '@/core/runtime'
 
+import type { Channel } from './channel'
+import { NoticeList } from './notices'
 import { manifestUrl } from './release-urls'
 import { parseVersion } from './version'
 
@@ -24,6 +26,8 @@ export const ManifestSchema = z.object({
     buildDate: z.iso.datetime({ offset: true }),
     // Releases below it have a problem bad enough that every command warns about it.
     minimumVersion: VersionText.optional(),
+    // Messages for the hogs that read this manifest, such as a version reaching its end of support.
+    notices: NoticeList.optional(),
     baseUrl: z.url(),
     mirrorUrl: z.url(),
     artifacts: z.record(z.string(), ArtifactSchema),
@@ -34,9 +38,9 @@ export type Manifest = z.infer<typeof ManifestSchema>
 
 export async function fetchManifest(
     runtime: Pick<Runtime, 'env' | 'fetch'>,
-    options: { version?: string; timeoutMs?: number } = {}
+    options: { version?: string; channel?: Channel; timeoutMs?: number } = {}
 ): Promise<Manifest> {
-    const url = manifestUrl(runtime, options.version)
+    const url = manifestUrl(runtime, options.version, options.channel)
     let response: Response
     try {
         response = await runtime.fetch(url, { timeoutMs: options.timeoutMs ?? 10_000, skipRateLimit: true })

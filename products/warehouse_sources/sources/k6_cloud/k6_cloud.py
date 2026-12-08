@@ -1,12 +1,17 @@
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from typing import Any, Optional, cast
 from urllib.parse import urlencode, urljoin, urlparse
 
 from requests import Response
 
-from products.warehouse_sources.sources.k6_cloud.settings import K6_CLOUD_ENDPOINTS, PAGE_SIZE, K6CloudEndpointConfig
+from products.warehouse_sources.sources.k6_cloud.settings import (
+    K6_CLOUD_ENDPOINTS,
+    PAGE_SIZE,
+    PER_RUN_LOOKBACK,
+    K6CloudEndpointConfig,
+)
 from products.warehouse_sources.sources.sdk import (
     BaseNextUrlPaginator,
     ClientConfig,
@@ -17,7 +22,9 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
+    frozen,
     make_tracked_session,
+    resolve_incremental_start,
     rest_api_resource,
     validate_via_probe,
 )
@@ -29,11 +36,14 @@ K6_CLOUD_BASE_URL = f"https://{K6_CLOUD_HOST}/cloud/v6"
 REQUEST_TIMEOUT_SECONDS = 60
 
 
-@dataclasses.dataclass
+@frozen
 class K6CloudResumeConfig:
     # Absolute `@nextLink` URL to fetch next. The server encodes the original filter and
     # `$skip` offset into it, so resuming replays exactly where we stopped.
-    next_url: str
+    next_url: Optional[str] = None
+    # Per-test-run tables: the `build_dependent_resource` checkpoint (finished runs, the run in
+    # progress and the parent `test_runs` page).
+    fanout_state: Optional[dict[str, Any]] = None
 
 
 def _get_headers(api_token: str, stack_id: str) -> dict[str, str]:
@@ -64,6 +74,16 @@ def _created_after_value(value: Any) -> Optional[str]:
     if value is None:
         return None
     return _format_rfc3339(value)
+
+
+def _parent_window_start(last_value: Any) -> str:
+    """`created_after` for the `test_runs` listing of an incremental per-run table.
+
+    The lookback reads recent runs again, because a run that was still running at the last sync
+    can have gained metrics and labels since.
+    """
+    start = resolve_incremental_start(True, last_value, default=PER_RUN_LOOKBACK, lookback=PER_RUN_LOOKBACK)
+    return _format_rfc3339(start)
 
 
 def _require_k6_origin(url: str) -> str:
@@ -149,6 +169,24 @@ def _explode_distribution(row: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _explode_labels(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn one `{"status": ..., "data": [<label name>, ...]}` body into one row per label."""
+    if "data" not in row:
+        raise ValueError(f"k6 Cloud: labels response for test run {row['test_run_id']} has no `data`")
+    return [
+        {"test_run_id": row["test_run_id"], "test_run_created": row["test_run_created"], "label": label}
+        for label in row["data"] or []
+    ]
+
+
+# Fan-out children whose body is one object rather than a `value` list: the whole body is read as
+# one row, then split into table rows.
+_WHOLE_BODY_ROW_MAPS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
+    "test_run_distribution": _explode_distribution,
+    "test_run_labels": _explode_labels,
+}
+
+
 def _source_response(endpoint: str, config: K6CloudEndpointConfig, resource: Iterable[Any]) -> SourceResponse:
     return SourceResponse(
         name=endpoint,
@@ -162,29 +200,69 @@ def _source_response(endpoint: str, config: K6CloudEndpointConfig, resource: Ite
     )
 
 
-def _distribution_source(
-    api_token: str, stack_id: str, endpoint: str, config: K6CloudEndpointConfig, team_id: int, job_id: str
+def _test_run_fanout_source(
+    api_token: str,
+    stack_id: str,
+    endpoint: str,
+    config: K6CloudEndpointConfig,
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[K6CloudResumeConfig],
+    should_use_incremental_field: bool,
+    incremental_field: Optional[str],
+    db_incremental_field_last_value: Optional[Any],
 ) -> SourceResponse:
     assert config.fanout is not None
+    fanout = config.fanout
+    if config.incremental_fields and db_incremental_field_last_value is not None:
+        # The v5 endpoints have no time filter, so the `test_runs` listing bounds an incremental sync.
+        fanout = dataclasses.replace(
+            fanout,
+            parent_params={
+                **fanout.parent_params,
+                "created_after": _parent_window_start(db_incremental_field_last_value),
+            },
+        )
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+
+    def save_fanout_state(state: Optional[dict[str, Any]]) -> None:
+        if state:
+            resumable_source_manager.save_state(K6CloudResumeConfig(fanout_state=state))
+
+    row_map = _WHOLE_BODY_ROW_MAPS.get(endpoint)
+    child_endpoint_extra: Endpoint = (
+        {"paginator": SinglePagePaginator()}
+        if row_map is not None
+        else {"data_selector": "value", "data_selector_required": True, "paginator": K6NextLinkPaginator()}
+    )
     resource = build_dependent_resource(
         endpoint_configs=K6_CLOUD_ENDPOINTS,
         child_endpoint=endpoint,
-        fanout=config.fanout,
+        fanout=fanout,
         client_config=_client_config(api_token, stack_id),
         path_format_values={},
         team_id=team_id,
         job_id=job_id,
         db_incremental_field_last_value=None,
+        should_use_incremental_field=should_use_incremental_field,
+        incremental_field=incremental_field or config.default_incremental_field,
+        # No child request takes a time filter; the child still merges on its primary key.
+        incremental_config_factory=lambda _field: None,
         parent_endpoint_extra={
             "data_selector": "value",
             "data_selector_required": True,
             "paginator": K6NextLinkPaginator(),
         },
-        # The body is one object keyed by load zone, so no selector: the whole body is the row.
-        child_endpoint_extra={"paginator": SinglePagePaginator()},
+        child_endpoint_extra=child_endpoint_extra,
         page_size_param=None,
+        resume_hook=save_fanout_state,
+        initial_paginator_state=resume.fanout_state if resume else None,
+        # The parent paginator pins a resumed `next_url` to the k6 origin in `set_resume_state`.
+        resume_parent_pagination=True,
     )
-    return _source_response(endpoint, config, cast(Resource, resource).add_map(_explode_distribution))
+    if row_map is not None:
+        resource = cast(Resource, resource).add_map(row_map)
+    return _source_response(endpoint, config, resource)
 
 
 def k6_cloud_source(
@@ -195,10 +273,23 @@ def k6_cloud_source(
     job_id: str,
     resumable_source_manager: ResumableSourceManager[K6CloudResumeConfig],
     db_incremental_field_last_value: Optional[Any] = None,
+    should_use_incremental_field: bool = False,
+    incremental_field: Optional[str] = None,
 ) -> SourceResponse:
     config = K6_CLOUD_ENDPOINTS[endpoint]
     if config.fanout is not None:
-        return _distribution_source(api_token, stack_id, endpoint, config, team_id, job_id)
+        return _test_run_fanout_source(
+            api_token,
+            stack_id,
+            endpoint,
+            config,
+            team_id,
+            job_id,
+            resumable_source_manager,
+            should_use_incremental_field,
+            incremental_field,
+            db_incremental_field_last_value,
+        )
 
     params: dict[str, Any] = {}
     if config.paginated:

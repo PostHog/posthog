@@ -249,6 +249,9 @@ export interface maxContextLogicActions {
     resetContext: () => {
         value: true
     }
+    restoreContext: (context: Partial<MaxUIContext>) => {
+        context: Partial<MaxUIContext>
+    }
     setSelectedContextOption: (value: string) => {
         value: string
     }
@@ -342,6 +345,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
             item: TaxonomicItem
         ) => ({ value, groupType, item }),
         resetContext: true,
+        restoreContext: (context: Partial<MaxUIContext>) => ({ context }),
     }),
     reducers({
         loadedEntities: [
@@ -365,6 +369,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextInsight: (state: MaxInsightContext[], { id }: { id: string | number }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.insights ?? [],
             },
         ],
         contextDashboards: [
@@ -375,6 +380,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextDashboard: (state: MaxDashboardContext[], { id }: { id: string | number }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.dashboards ?? [],
             },
         ],
         contextEvents: [
@@ -385,6 +391,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextEvent: (state: MaxEventContext[], { id }: { id: string | number }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.events ?? [],
             },
         ],
         contextActions: [
@@ -395,6 +402,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextAction: (state: MaxActionContext[], { id }: { id: string | number }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.actions ?? [],
             },
         ],
         contextErrorTrackingIssues: [
@@ -407,6 +415,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextErrorTrackingIssue: (state: MaxErrorTrackingIssueContext[], { id }: { id: string }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.error_tracking_issues ?? [],
             },
         ],
         contextNotebooks: [
@@ -418,6 +427,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 ) => addOrUpdateEntity(state, notebookToMaxContextPayload(data)),
                 removeContextNotebook: (state: MaxNotebookContext[], { id }: { id: string }) => removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.notebooks ?? [],
             },
         ],
         contextEvaluations: [
@@ -440,6 +450,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextEvaluation: (state: MaxEvaluationContext[], { id }: { id: string }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.evaluations ?? [],
             },
         ],
     }),

@@ -3,12 +3,41 @@ from typing import TYPE_CHECKING, cast
 
 from django.db.models import Model
 
+from posthog.models import User
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.exports.backend.models.exported_asset import ExportedAsset
 
 if TYPE_CHECKING:
     from posthog.session_recordings.models.session_recording import SessionRecording
 
     from products.access_control.backend.facade.user_access_control import UserAccessControl
+
+
+def is_logs_query(source: object) -> bool:
+    # Container nodes such as DataTableNode wrap the query they run under "source".
+    while isinstance(source, dict):
+        if source.get("kind") == "LogsQuery":
+            return True
+        source = source.get("source")
+    return False
+
+
+def can_view_logs(user_access_control: "UserAccessControl") -> bool:
+    """Whether the user of `user_access_control` may view logs in its team."""
+    team = user_access_control.team
+    if team is None:
+        return False
+    user = user_access_control.user
+    # A synthetic principal has no user id; the SDK then reads the current request's principal.
+    subject = Subject(user_id=user.pk) if isinstance(user, User) and user.pk is not None else None
+    with authorization.authorization_session():
+        authorization.reuse_current_rules(user_access_control)
+        return authorization.check(
+            resource=Resource(type=ResourceType.LOGS, project_id=team.pk), action=Action.VIEW, subject=subject
+        )
 
 
 def can_user_view_exported_asset(
@@ -40,6 +69,9 @@ def can_user_view_exported_asset(
             related, required_level="viewer"
         ):
             return False
+
+    if is_logs_query(export_context.get("source")) and not can_view_logs(user_access_control):
+        return False
 
     session_recording_id = export_context.get("session_recording_id")
     if not session_recording_id:

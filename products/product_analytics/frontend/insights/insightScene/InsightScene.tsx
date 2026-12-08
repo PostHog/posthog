@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 
 import { NotFound } from 'lib/components/NotFound'
 import { insightSceneLogic } from 'scenes/insights/insightSceneLogic'
+import { SceneLoadingFallback } from 'scenes/SceneLoadingFallback'
 import { SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
@@ -53,7 +54,7 @@ export function InsightScene(): JSX.Element {
     }
 
     if (insightLoading) {
-        return <InsightSkeleton />
+        return <SceneLoadingFallback fallback={<InsightSkeleton />} />
     }
 
     return <NotFound object="insight" />

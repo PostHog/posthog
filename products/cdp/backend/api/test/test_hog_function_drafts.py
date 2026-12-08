@@ -11,6 +11,7 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.cdp.backend.api.hog_function import HogFunctionViewSet
+from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
 from products.cdp.backend.templates.helpers import mock_transpile
@@ -571,17 +572,67 @@ class TestHogFunctionDrafts(DraftTestCase):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
 
+    def test_invocations_without_a_configuration_test_the_saved_function(self):
+        function_id = self._create()
+        self._stage(function_id, {"hog": EDITED_HOG})
+
+        response, mock_invoke = self._test_invoke(function_id, {"globals": {"event": {"event": "signed_up"}}})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        configuration = mock_invoke.call_args.kwargs["payload"]["configuration"]
+        assert configuration["hog"] == LIVE_HOG
+        assert configuration["inputs"]["token"]["value"] == "live-token"
+
+    @parameterized.expand(
+        [
+            ("mock_by_default", {}, status.HTTP_400_BAD_REQUEST),
+            ("mocked", {"mock_async_functions": True}, status.HTTP_400_BAD_REQUEST),
+            ("real", {"mock_async_functions": False}, status.HTTP_200_OK),
+            ("real_as_string", {"mock_async_functions": "false"}, status.HTTP_200_OK),
+        ]
+    )
+    def test_invocations_without_a_configuration_of_an_unmocked_destination(
+        self, _name: str, mock_flag: dict, expected: int
+    ):
+        HogFunctionTemplate.objects.create(
+            template_id="native-example",
+            sha="1.0.0",
+            name="Example",
+            code="return event",
+            code_language="hog",
+            inputs_schema=[],
+            type="destination",
+            status="stable",
+        )
+        function_id = self._create()
+        HogFunction.objects.filter(id=function_id).update(template_id="native-example")
+
+        response, _ = self._test_invoke(function_id, {"globals": {"event": {"event": "signed_up"}}, **mock_flag})
+
+        assert response.status_code == expected, response.json()
+        if expected == status.HTTP_400_BAD_REQUEST:
+            assert response.json()["attr"] == "mock_async_functions"
+
+    def test_invalid_invocation_configuration_names_the_field(self):
+        function_id = self._create()
+
+        response, _ = self._test_invoke(function_id, {"configuration": {"inputs": {"url": {}}}})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["type"] == "validation_error"
+        assert response.json()["attr"] == "configuration__inputs__url"
+
     @parameterized.expand(
         [
             # Only the destination type is held to the create-disabled-then-enable path: the alert
             # recipe legitimately creates internal_destination functions enabled in one call, and the
             # web builder is a human clicking through a confirm UI.
-            ("agent_destination", True, "destination", status.HTTP_400_BAD_REQUEST),
-            ("agent_internal_destination", True, "internal_destination", status.HTTP_201_CREATED),
-            ("web_destination", False, "destination", status.HTTP_201_CREATED),
+            ("agent_destination", True, "destination", False),
+            ("agent_internal_destination", True, "internal_destination", True),
+            ("web_destination", False, "destination", True),
         ]
     )
-    def test_create_as_enabled(self, _name: str, from_agent: bool, function_type: str, expected: int):
+    def test_create_as_enabled(self, _name: str, from_agent: bool, function_type: str, expected_enabled: bool):
         payload: dict[str, Any] = {**BASE_FUNCTION, "type": function_type}
         if function_type == "internal_destination":
             # Internal destinations have to name the event they subscribe to.
@@ -590,7 +641,8 @@ class TestHogFunctionDrafts(DraftTestCase):
 
         response = self.client.post(self._url(), data=payload, headers=headers)
 
-        assert response.status_code == expected, response.json()
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert response.json()["enabled"] is expected_enabled
 
 
 class TestHogFunctionRevisions(DraftTestCase):

@@ -26,7 +26,7 @@ class PostHogConfig(AppConfig):
     name = "posthog"
     verbose_name = "PostHog"
 
-    def ready(self):
+    def ready(self) -> None:
         # Route all JSONField (jsonb) decode through orjson before any query runs.
         if settings.JSONFIELD_ORJSON_DECODE:
             from posthog.helpers.orjson_jsonfield import apply as apply_orjson_jsonfield  # noqa: PLC0415
@@ -53,6 +53,7 @@ class PostHogConfig(AppConfig):
         # shell) would lose them. They live in dedicated import-light modules — never wire
         # ready() through an API module, even one that looks light today.
         import posthog.checks  # noqa: F401, PLC0415
+        import posthog.proxy_signal_handlers  # noqa: F401, PLC0415
         import posthog.user_analytics_deletion  # noqa: F401, PLC0415
         import posthog.request_log_signal_handlers  # noqa: F401, PLC0415
         import posthog.workos_radar_signal_handlers  # noqa: F401, PLC0415
@@ -91,10 +92,8 @@ class PostHogConfig(AppConfig):
         if before_send is not None:
             posthoganalytics.before_send = before_send  # ty: ignore[invalid-assignment]
 
-        # Config for the SDK's `client.metrics` API. The pinned SDK version predates
-        # the metrics API and ignores this attr; once posthoganalytics is bumped to
-        # >=7.23 it's picked up by setup(), so metrics get a real service.name
-        # instead of 'unknown_service'.
+        # Config for the SDK's `client.metrics` API, picked up by setup() so metrics
+        # get a real service.name instead of 'unknown_service'.
         posthoganalytics.metrics = {  # ty: ignore[invalid-assignment]
             # Same fallback as the OTel trace resource (otel_instrumentation.py) —
             # metrics and traces from one process must share a service identity.
@@ -153,15 +152,6 @@ class PostHogConfig(AppConfig):
         # load feature flag definitions if not already loaded
         if not posthoganalytics.disabled and posthoganalytics.feature_flag_definitions() is None:
             posthoganalytics.load_feature_flags()
-
-        if settings.SKIP_ASYNC_MIGRATIONS_SETUP:
-            logger.warning("Skipping async migrations setup. This is unsafe in production!")
-        else:
-            from posthog.async_migrations.setup import (
-                setup_async_migrations,  # noqa: PLC0415 — keeps the heavy dep off the import path
-            )
-
-            setup_async_migrations()
 
         from posthog.api.file_system import registrations as file_system_registrations
 

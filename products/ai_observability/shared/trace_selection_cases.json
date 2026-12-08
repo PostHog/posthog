@@ -13,6 +13,19 @@
         "expected_counts": { "total": 4, "errors": 0, "feedback": 0 }
     },
     {
+        "name": "oldest first by first event with the trace id breaking ties",
+        "events": [
+            { "event": "$ai_generation", "trace_id": "older", "minutes": -30 },
+            { "event": "$ai_generation", "trace_id": "tie-b", "minutes": 0 },
+            { "event": "$ai_span", "trace_id": "tie-a", "minutes": 0 },
+            { "event": "$ai_generation", "trace_id": "tie-a", "minutes": 20 },
+            { "event": "$ai_generation", "trace_id": "newer", "minutes": 15 }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "order": "oldest_first" },
+        "expected_trace_ids": ["older", "tie-a", "tie-b", "newer"],
+        "expected_counts": { "total": 4, "errors": 0, "feedback": 0 }
+    },
+    {
         "name": "a trace that started before the window but has an event inside it sits at its first event",
         "events": [
             { "event": "$ai_span", "trace_id": "early-start", "minutes": -9 },
@@ -353,6 +366,171 @@
         "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
     },
     {
+        "name": "a person scope keeps a trace whole, with the events other people sent",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "shared",
+                "minutes": 5,
+                "person_id": "00000000-0000-4000-8000-00000000000a"
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "shared",
+                "minutes": 0,
+                "person_id": "00000000-0000-4000-8000-00000000000b",
+                "properties": { "$ai_is_error": true }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "person-only",
+                "minutes": 2,
+                "person_id": "00000000-0000-4000-8000-00000000000a"
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "other-person",
+                "minutes": 3,
+                "person_id": "00000000-0000-4000-8000-00000000000b"
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "person_id": "00000000-0000-4000-8000-00000000000a" },
+        "expected_trace_ids": ["person-only", "shared"],
+        "expected_counts": { "total": 2, "errors": 1, "feedback": 0 }
+    },
+    {
+        "name": "an error scope keeps whole traces with a flagged event that failed with exactly that message",
+        "events": [
+            { "event": "$ai_span", "trace_id": "matching", "minutes": -5 },
+            {
+                "event": "$ai_generation",
+                "trace_id": "matching",
+                "minutes": 5,
+                "properties": { "$ai_is_error": true, "$ai_error_normalized": "Rate limit <N> reached" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "matching-later",
+                "minutes": 2,
+                "properties": { "$ai_is_error": true, "$ai_error_normalized": "Rate limit <N> reached" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "other-message",
+                "minutes": 3,
+                "properties": { "$ai_is_error": true, "$ai_error_normalized": "Request timed out" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "longer-message",
+                "minutes": 4,
+                "properties": { "$ai_is_error": true, "$ai_error_normalized": "Rate limit <N> reached for model" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "not-flagged",
+                "minutes": 6,
+                "properties": { "$ai_error_normalized": "Rate limit <N> reached" }
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "error": "Rate limit <N> reached" },
+        "expected_trace_ids": ["matching-later", "matching"],
+        "expected_counts": { "total": 2, "errors": 2, "feedback": 0 }
+    },
+    {
+        "name": "a tool scope keeps whole traces with a generation that called the tool, reading spaces and empty parts in the list",
+        "events": [
+            { "event": "$ai_span", "trace_id": "spaced", "minutes": -5 },
+            {
+                "event": "$ai_generation",
+                "trace_id": "spaced",
+                "minutes": 5,
+                "properties": { "$ai_tools_called": "search_docs, run_query" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "plain",
+                "minutes": 3,
+                "properties": { "$ai_tools_called": "run_query" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "empty-parts",
+                "minutes": 4,
+                "properties": { "$ai_tools_called": "lookup,, run_query," }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "longer-name",
+                "minutes": 1,
+                "properties": { "$ai_tools_called": "run_query_batch" }
+            },
+            {
+                "event": "$ai_span",
+                "trace_id": "span-only",
+                "minutes": 2,
+                "properties": { "$ai_tools_called": "run_query" }
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "tool": "run_query" },
+        "expected_trace_ids": ["empty-parts", "plain", "spaced"],
+        "expected_counts": { "total": 3, "errors": 0, "feedback": 0 }
+    },
+    {
+        "name": "a tool scope matches a name holding a quote and a backslash as it was sent",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "quoted",
+                "minutes": 5,
+                "properties": { "$ai_tools_called": "search, read_\"file\"\\v2" }
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "tool": "read_\"file\"\\v2" },
+        "expected_trace_ids": ["quoted"],
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+    },
+    {
+        "name": "a tool scope trims spaces only, so a name after a tab is another tool",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "tabbed",
+                "minutes": 5,
+                "properties": { "$ai_tools_called": "search,\tfetch_page" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "plain",
+                "minutes": 3,
+                "properties": { "$ai_tools_called": " fetch_page " }
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "tool": "\tfetch_page" },
+        "expected_trace_ids": ["tabbed"],
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+    },
+    {
+        "name": "a failed tool scope reads the tool errors, not the tools called",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "failed",
+                "minutes": 0,
+                "properties": { "$ai_tools_called": "lookup, charge_card", "$ai_tool_errors": "lookup, charge_card" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "called-only",
+                "minutes": 1,
+                "properties": { "$ai_tools_called": "charge_card" }
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "failed_tool": "charge_card" },
+        "expected_trace_ids": ["failed"],
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+    },
+    {
         "name": "a group scope keeps only that group's traces",
         "events": [
             {
@@ -396,5 +574,98 @@
         "selection": { "date_from": -60, "date_to": 60 },
         "expected_trace_ids": [],
         "expected_counts": { "total": 0, "errors": 0, "feedback": 0 }
+    },
+    {
+        "name": "session scope keeps only that session's traces",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "mine-late",
+                "minutes": 10,
+                "properties": { "$ai_session_id": "session-a" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "other-session",
+                "minutes": 5,
+                "properties": { "$ai_session_id": "session-b" }
+            },
+            { "event": "$ai_generation", "trace_id": "no-session", "minutes": 4 },
+            {
+                "event": "$ai_generation",
+                "trace_id": "mine-early",
+                "minutes": 0,
+                "properties": { "$ai_session_id": "session-a" }
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "session_id": "session-a", "order": "oldest_first" },
+        "expected_trace_ids": ["mine-early", "mine-late"],
+        "expected_counts": null
+    },
+    {
+        "name": "a trace sits in a session at the earliest of its events that name the session",
+        "events": [
+            { "event": "$ai_span", "trace_id": "late-tagged", "minutes": 1 },
+            {
+                "event": "$ai_generation",
+                "trace_id": "late-tagged",
+                "minutes": 5,
+                "properties": { "$ai_session_id": "session-a" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "tagged",
+                "minutes": 3,
+                "properties": { "$ai_session_id": "session-a" }
+            },
+            { "event": "$ai_generation", "trace_id": "untagged", "minutes": 0 }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "session_id": "session-a", "order": "oldest_first" },
+        "expected_trace_ids": ["tagged", "late-tagged"],
+        "expected_counts": null
+    },
+    {
+        "name": "a session ignores the project's default test account filtering",
+        "team_test_account_filters": [
+            { "key": "deployment", "value": ["staging"], "operator": "is_not", "type": "event" }
+        ],
+        "team_test_account_filters_default_checked": true,
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "internal",
+                "minutes": 1,
+                "properties": { "$ai_session_id": "session-a", "deployment": "staging" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "customer",
+                "minutes": 0,
+                "properties": { "$ai_session_id": "session-a" }
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "session_id": "session-a", "order": "oldest_first" },
+        "expected_trace_ids": ["customer", "internal"],
+        "expected_counts": null
+    },
+    {
+        "name": "a trace whose events name two sessions is in each of them, here the later one",
+        "events": [
+            {
+                "event": "$ai_span",
+                "trace_id": "switched",
+                "minutes": 0,
+                "properties": { "$ai_session_id": "session-a" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "switched",
+                "minutes": 1,
+                "properties": { "$ai_session_id": "session-b" }
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "session_id": "session-b", "order": "oldest_first" },
+        "expected_trace_ids": ["switched"],
+        "expected_counts": null
     }
 ]

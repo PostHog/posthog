@@ -1,5 +1,4 @@
 import { useActions, useValues } from 'kea'
-import { router } from 'kea-router'
 import { useState } from 'react'
 
 import { IconChevronDown, IconCopy, IconLogomark, IconSparkles } from '@posthog/icons'
@@ -30,9 +29,8 @@ import {
 } from 'lib/ui/quill'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { cn } from 'lib/utils/css-classes'
-import { newInternalTab } from 'lib/utils/newInternalTab'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { projectLogic } from 'scenes/projectLogic'
-import { urls } from 'scenes/urls'
 
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
@@ -217,8 +215,8 @@ const AGENTS: AgentDef[] = [
         // The rail gives PostHog AI its own home under Spaces, so the chat opens there in this tab, not a new one.
         open: (prompt) =>
             todayShellLogic.findMounted()?.values.todayRailEnabled
-                ? router.actions.push(urls.ai(undefined, prompt))
-                : newInternalTab(urls.ai(undefined, prompt)),
+                ? void openAiPrompt(prompt, { target: 'scene' })
+                : void openAiPrompt(prompt, { target: 'new-tab' }),
     },
     {
         key: 'posthog-code',

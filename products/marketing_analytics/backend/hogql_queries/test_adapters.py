@@ -457,6 +457,68 @@ class TestMarketingAnalyticsAdapters(ClickhouseTestMixin, BaseTest):
                     },
                 },
             ),
+            "meta_custom_event_campaigns": DataConfig(
+                csv_filename="test/meta_ads/custom_event_campaigns.csv",
+                table_name="metaads_custom_event_campaigns",
+                platform="Meta Ads",
+                source_type="MetaAds",
+                bucket_suffix="meta_custom_event_campaigns",
+                column_schema={
+                    "id": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "name": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                },
+            ),
+            "meta_custom_event_adsets": DataConfig(
+                csv_filename="test/meta_ads/custom_event_adsets.csv",
+                table_name="metaads_custom_event_adsets",
+                platform="Meta Ads",
+                source_type="MetaAds",
+                bucket_suffix="meta_custom_event_adsets",
+                column_schema={
+                    "id": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "name": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "campaign_id": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "promoted_object": {
+                        "hogql": "StringDatabaseField",
+                        "clickhouse": "Nullable(String)",
+                        "schema_valid": True,
+                    },
+                },
+            ),
+            "meta_custom_event_campaign_stats": DataConfig(
+                csv_filename="test/meta_ads/custom_event_campaign_stats.csv",
+                table_name="metaads_custom_event_campaign_stats",
+                platform="Meta Ads",
+                source_type="MetaAds",
+                bucket_suffix="meta_custom_event_campaign_stats",
+                column_schema={
+                    "campaign_id": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "date_stop": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "impressions": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True},
+                    "clicks": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True},
+                    "spend": {"hogql": "FloatDatabaseField", "clickhouse": "Float64", "schema_valid": True},
+                    "actions": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "action_values": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "conversions": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                },
+            ),
+            "meta_custom_event_adset_stats": DataConfig(
+                csv_filename="test/meta_ads/custom_event_adset_stats.csv",
+                table_name="metaads_custom_event_adset_stats",
+                platform="Meta Ads",
+                source_type="MetaAds",
+                bucket_suffix="meta_custom_event_adset_stats",
+                column_schema={
+                    "adset_id": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "date_stop": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "impressions": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True},
+                    "clicks": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True},
+                    "spend": {"hogql": "FloatDatabaseField", "clickhouse": "Float64", "schema_valid": True},
+                    "actions": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "action_values": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                    "conversions": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+                },
+            ),
             "tiktok_campaigns": DataConfig(
                 csv_filename="test/tiktok_ads/campaigns.csv",
                 table_name="tiktokads_campaigns",
@@ -2233,6 +2295,48 @@ class TestMarketingAnalyticsAdapters(ClickhouseTestMixin, BaseTest):
 
         sources = [row[3] for row in results]
         assert all(source == "pinterest" for source in sources), "All sources should be 'pinterest'"
+
+    @parameterized.expand(
+        [
+            (
+                "campaign",
+                MarketingAnalyticsDrillDownLevel.CAMPAIGN,
+                "campaign",
+                {"Signup funnel": 30.0, "Checkout": 4.0, "Traffic": 0.0},
+            ),
+            (
+                "ad_group",
+                MarketingAnalyticsDrillDownLevel.AD_GROUP,
+                "ad_group_name",
+                {"Signup started": 20.0, "Workspace created": 8.0, "Checkout viewed": 4.0, "Link clicks": 0.0},
+            ),
+        ]
+    )
+    def test_meta_ads_counts_custom_event_the_adset_optimizes_for(
+        self,
+        _name: str,
+        level: MarketingAnalyticsDrillDownLevel,
+        name_column: str,
+        expected_conversions: dict[str, float],
+    ) -> None:
+        config = MetaAdsConfig(
+            campaign_table=self._setup_csv_table("meta_custom_event_campaigns").table,
+            stats_table=self._setup_csv_table("meta_custom_event_campaign_stats").table,
+            adset_table=self._setup_csv_table("meta_custom_event_adsets").table,
+            adset_stats_table=self._setup_csv_table("meta_custom_event_adset_stats").table,
+            source_type="MetaAds",
+            source_id="meta_ads",
+        )
+        adapter = MetaAdsAdapter(config=config, context=replace(self.context, drill_down_level=level))
+
+        query = adapter.build_query()
+        assert query is not None
+        result = execute_hogql_query(query.to_hogql(), self.team)
+
+        assert result.columns is not None
+        name_index = result.columns.index(name_column)
+        conversions_index = result.columns.index("reported_conversion")
+        assert {row[name_index]: row[conversions_index] for row in result.results} == expected_conversions
 
     def test_multi_adapter_union_with_real_data(self):
         bigquery_info = self._setup_csv_table("bigquery")

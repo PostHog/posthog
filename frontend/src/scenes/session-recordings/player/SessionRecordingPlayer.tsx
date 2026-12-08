@@ -10,6 +10,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { FloatingContainerContext } from 'lib/hooks/useFloatingContainerContext'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { isFeedReplayLayout, playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
+import { replayLayoutFeedbackLogic } from 'scenes/session-recordings/playlist/replayLayoutFeedbackLogic'
 import { MatchingEventsMatchType } from 'scenes/session-recordings/playlist/sessionRecordingsPlaylistLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -42,6 +43,7 @@ function WatchPanelResizablePanel(): JSX.Element {
     const handle = useRef<PanelHandle | null>(null)
     const collapsed = useRef(watchPanelCollapsed)
     collapsed.current = watchPanelCollapsed
+    const mounted = useRef(false)
 
     useEffect(() => {
         const panel = handle.current
@@ -67,6 +69,13 @@ function WatchPanelResizablePanel(): JSX.Element {
             }}
             onResize={() => {
                 const isCollapsed = handle.current?.isCollapsed() ?? false
+                if (!mounted.current) {
+                    mounted.current = true
+                    if (collapsed.current && !isCollapsed) {
+                        handle.current?.collapse()
+                        return
+                    }
+                }
                 if (isCollapsed !== collapsed.current) {
                     setWatchPanelCollapsed(isCollapsed)
                 }
@@ -85,6 +94,7 @@ export interface SessionRecordingPlayerProps extends SessionRecordingPlayerLogic
     withSidebar?: boolean
     matchingEventsMatchType?: MatchingEventsMatchType
     accessToken?: string
+    watchStacked?: boolean
 }
 
 export function SessionRecordingPlayer(props: SessionRecordingPlayerProps): JSX.Element {
@@ -108,6 +118,7 @@ export function SessionRecordingPlayer(props: SessionRecordingPlayerProps): JSX.
         skipToFirstMatchingEvent,
         exposureSkipExperimentId,
         watchLayout,
+        watchStacked = false,
     } = props
 
     const ownPlayerRef = useRef<HTMLDivElement>(null)
@@ -142,6 +153,7 @@ export function SessionRecordingPlayer(props: SessionRecordingPlayerProps): JSX.
                 noBorder={noBorder}
                 withSidebar={withSidebar}
                 playerRef={playerRef}
+                watchStacked={watchStacked}
             />
         </BindLogic>
     )
@@ -152,16 +164,25 @@ function SessionRecordingPlayerInternal({
     noBorder,
     withSidebar,
     playerRef,
+    watchStacked,
 }: {
     noMeta: boolean
     noBorder: boolean
     withSidebar: boolean
     playerRef: React.RefObject<HTMLDivElement>
+    watchStacked: boolean
 }): JSX.Element {
     const { isVerticallyStacked, sidebarOpen, debugMode, replayLayout, watchDebugDock, watchPanelLayout } =
         useValues(playerSettingsLogic)
     const { setWatchDebugDock, setWatchPanelLayout } = useActions(playerSettingsLogic)
-    const { logicProps, isFullScreen } = useValues(sessionRecordingPlayerLogic)
+    const { logicProps, isFullScreen, endReached } = useValues(sessionRecordingPlayerLogic)
+    const { recordingEnded } = useActions(replayLayoutFeedbackLogic)
+    const watchLayout = playerUsesWatchLayout(replayLayout, logicProps)
+    useEffect(() => {
+        if (endReached && watchLayout) {
+            recordingEnded()
+        }
+    }, [endReached, watchLayout, recordingEnded])
     const visionSurfaceShown = useVisionSurfaceShown()
     const { featureFlags } = useValues(featureFlagLogic)
     const { user } = useValues(userLogic)
@@ -170,51 +191,68 @@ function SessionRecordingPlayerInternal({
     // The player modal covers the side panel, so the conversation would open out of sight.
     const debugReplayAction = showDebugReplayButton && logicProps.playerKey !== 'modal' ? <DebugReplayButton /> : null
 
-    if (playerUsesWatchLayout(replayLayout, logicProps)) {
+    if (watchLayout) {
         const feed = isFeedReplayLayout(replayLayout)
-        const rightDock = debugMode && !feed && watchDebugDock === 'right' && !isFullScreen
+        const debugInListColumn = feed || watchStacked
+        const rightDock = debugMode && !debugInListColumn && watchDebugDock === 'right' && !isFullScreen
+        const playerClassName = clsx(
+            'SessionRecordingPlayerWrapper__player',
+            isFullScreen && 'SessionRecordingPlayerWrapper__player--fullscreen'
+        )
+        const player = (
+            <>
+                <PurePlayer noMeta={noMeta} noBorder={noBorder} />
+                {/* Fullscreen shows the player panel alone, so debug moves inside it. */}
+                {debugMode && isFullScreen && (
+                    <FloatingContainerContext.Provider value={playerRef.current}>
+                        <div data-not-quill className="contents">
+                            <PlayerSidebar
+                                tabs={debugTabKeys(linkedIssuesAvailable)}
+                                stacking={SessionRecordingSidebarStacking.Horizontal}
+                            />
+                        </div>
+                    </FloatingContainerContext.Provider>
+                )}
+            </>
+        )
         return (
             <div
                 className={clsx('SessionRecordingPlayerWrapper SessionRecordingPlayerWrapper--watch', {
                     'SessionRecordingPlayerWrapper--watch-right-dock': rightDock,
+                    'SessionRecordingPlayerWrapper--watch-stacked': watchStacked,
                 })}
             >
-                <ResizablePanelGroup
-                    orientation="vertical"
-                    className="SessionRecordingPlayerWrapper__column"
-                    defaultLayout={watchPanelLayout ?? undefined}
-                    onLayoutChanged={(layout) => {
-                        setWatchPanelLayout(layout)
-                    }}
-                >
-                    <ResizablePanel
-                        id="player"
-                        // Fullscreen targets the player alone so the watch panel stays mounted
-                        elementRef={playerRef}
-                        defaultSize={70}
-                        minSize="12rem"
-                        className={clsx(
-                            'SessionRecordingPlayerWrapper__player',
-                            isFullScreen && 'SessionRecordingPlayerWrapper__player--fullscreen'
-                        )}
+                {watchStacked ? (
+                    <div className="SessionRecordingPlayerWrapper__column">
+                        <div ref={playerRef} className={playerClassName}>
+                            {player}
+                        </div>
+                        <WatchPanel stacked />
+                    </div>
+                ) : (
+                    <ResizablePanelGroup
+                        orientation="vertical"
+                        className="SessionRecordingPlayerWrapper__column"
+                        defaultLayout={watchPanelLayout ?? undefined}
+                        onLayoutChanged={(layout) => {
+                            setWatchPanelLayout(layout)
+                        }}
                     >
-                        <PurePlayer noMeta={noMeta} noBorder={noBorder} />
-                        {/* Fullscreen shows the player panel alone, so debug moves inside it. */}
-                        {debugMode && isFullScreen && (
-                            <FloatingContainerContext.Provider value={playerRef.current}>
-                                <div data-not-quill className="contents">
-                                    <PlayerSidebar
-                                        tabs={debugTabKeys(linkedIssuesAvailable)}
-                                        stacking={SessionRecordingSidebarStacking.Horizontal}
-                                    />
-                                </div>
-                            </FloatingContainerContext.Provider>
-                        )}
-                    </ResizablePanel>
-                    <ResizableHandle withHandle data-attr="watch-panel-resize-handle" />
-                    <WatchPanelResizablePanel />
-                </ResizablePanelGroup>
-                {feed && debugMode && !isFullScreen && <FeedDebugPanel />}
+                        <ResizablePanel
+                            id="player"
+                            // Fullscreen targets the player alone so the watch panel stays mounted
+                            elementRef={playerRef}
+                            defaultSize={70}
+                            minSize="12rem"
+                            className={playerClassName}
+                        >
+                            {player}
+                        </ResizablePanel>
+                        <ResizableHandle withHandle data-attr="watch-panel-resize-handle" />
+                        <WatchPanelResizablePanel />
+                    </ResizablePanelGroup>
+                )}
+                {debugInListColumn && debugMode && !isFullScreen && <FeedDebugPanel belowList={watchStacked} />}
                 {rightDock && (
                     <PlayerSidebar
                         tabs={debugTabKeys(linkedIssuesAvailable)}

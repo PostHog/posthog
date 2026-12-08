@@ -48,6 +48,19 @@
             "description": "Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker.",
             "type": "boolean"
         },
+        "max_messages_per_day": {
+            "anyOf": [
+                {
+                    "maximum": 32767,
+                    "minimum": 0,
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access."
+        },
         "max_report_actions_per_day": {
             "description": "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it.",
             "maximum": 20,
@@ -85,6 +98,54 @@
                 "inbox": {
                     "description": "Whether this scout's reports appear in the shared inbox. Defaults to true. Set false to keep the reports this scout authors out of the inbox and its Slack notifications, for example for a digest scout read in Slack. Reports this scout only edits are not affected. An update that omits this key keeps the stored value.",
                     "type": "boolean"
+                },
+                "messages": {
+                    "description": "Routes the scout may message on, through `slack.integration_id`. Omit to keep, `[]` to clear.",
+                    "items": {
+                        "properties": {
+                            "key": {
+                                "description": "Slug the scout names to send on this route.",
+                                "maxLength": 64,
+                                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+                                "type": "string"
+                            },
+                            "to": {
+                                "items": {
+                                    "properties": {
+                                        "channel": {
+                                            "description": "Slack channel ID, for `slack_channel`. Never a shared channel.",
+                                            "maxLength": 255,
+                                            "type": "string"
+                                        },
+                                        "type": {
+                                            "description": "* `slack_dm` - Slack direct message\n* `slack_channel` - Slack channel",
+                                            "enum": ["slack_dm", "slack_channel"],
+                                            "type": "string"
+                                        },
+                                        "user": {
+                                            "description": "Slack member ID, for `slack_dm`.",
+                                            "maxLength": 255,
+                                            "type": "string"
+                                        }
+                                    },
+                                    "required": ["type"],
+                                    "type": "object"
+                                },
+                                "maxItems": 5,
+                                "minItems": 1,
+                                "type": "array"
+                            },
+                            "when": {
+                                "description": "When the scout should send, shown in its run prompt.",
+                                "maxLength": 300,
+                                "type": "string"
+                            }
+                        },
+                        "required": ["key", "when", "to"],
+                        "type": "object"
+                    },
+                    "maxItems": 10,
+                    "type": "array"
                 },
                 "slack": {
                     "anyOf": [

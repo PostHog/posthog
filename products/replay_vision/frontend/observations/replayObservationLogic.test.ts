@@ -351,6 +351,41 @@ describe('replayObservationLogic', () => {
         }
     })
 
+    it('keeps the settled result when a slower poll response lands after the stream completes', async () => {
+        observationStatus = 'running'
+        const logic = replayObservationLogic({ id: 'obs-1' })
+        logic.mount()
+        try {
+            await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
+            let releasePoll: () => void = () => {}
+            const pollHeld = new Promise<void>((resolve) => (releasePoll = resolve))
+            let calls = 0
+            useMocks({
+                get: {
+                    '/api/projects/:team/vision/observations/:id/': async () => {
+                        calls += 1
+                        if (calls === 1) {
+                            await pollHeld
+                            return [200, { id: 'obs-1', session_id: 'sess-1', status: 'running' }]
+                        }
+                        return [200, { id: 'obs-1', session_id: 'sess-1', status: 'succeeded' }]
+                    },
+                },
+            })
+
+            logic.actions.loadObservation()
+            logic.actions.streamCompleted()
+            await waitFor(() => expect(logic.values.observation?.status).toBe('succeeded'))
+            releasePoll()
+            await waitFor(() => expect(calls).toBe(2))
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logic.values.observation?.status).toBe('succeeded')
+        } finally {
+            logic.unmount()
+        }
+    })
+
     // A pending or running observation reloads every few seconds. The reload re-enters the loading
     // state, so prev/next must not fall back to a spinner that rejects clicks on every tick.
     it('keeps prev/next clickable while a background reload runs', async () => {

@@ -124,6 +124,8 @@ export function resolveEffectiveClientName(
 // send `"posthog_ai"`; only PostHog Desktop renders MCP UI apps, so this is the
 // sole consumer that gates UI-apps payload emission in single-exec mode.
 export const POSTHOG_CODE_CONSUMER = 'posthog-code'
+export const SLACK_CONSUMER = 'slack'
+export const POSTHOG_AI_CONSUMER = 'posthog_ai'
 
 // Claude web/desktop and Cowork are MCP Apps hosts that render interactive UI
 // (iframes), so the `render-ui` tool is meaningful for them. They send
@@ -175,7 +177,12 @@ export type ClientCapabilities = {
     // clients inject into the model's system prompt. Codex discards it, so
     // we skip sending it (saving the payload cost) for those sessions.
     supportsInstructions: boolean
+    // Set only from a client's documented limit; a client without one gets its results whole.
+    toolResultTokenLimit?: number
 }
+
+/** Codex's `truncation_policy` (codex-rs/models-manager/models.json); it cuts larger results out of the middle. */
+export const CODEX_TOOL_RESULT_TOKEN_LIMIT = 10_000
 
 export const DEFAULT_CLIENT_CAPABILITIES: ClientCapabilities = {
     supportsInstructions: true,
@@ -195,7 +202,7 @@ const CLIENT_CAPABILITY_OVERRIDES: readonly CapabilityOverride[] = [
     {
         fragments: ['codex'],
         userAgentFragments: ['codex'],
-        capabilities: { supportsInstructions: false },
+        capabilities: { supportsInstructions: false, toolResultTokenLimit: CODEX_TOOL_RESULT_TOKEN_LIMIT },
     },
 ]
 

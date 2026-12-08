@@ -360,7 +360,7 @@ macro_rules! ctx_log {
         let ctx = &$ctx;
         ::tracing::event!(
             $level,
-            token = %ctx.api_token,
+            token = %$crate::token::LoggableToken(&ctx.api_token),
             request_id = %ctx.request_id,
             sdk_info = %ctx.sdk_info,
             attempt = ctx.attempt,
@@ -370,8 +370,8 @@ macro_rules! ctx_log {
             content_type = %ctx.content_type,
             content_encoding = ?ctx.content_encoding,
             client_ip = %ctx.client_ip,
+            forwarded_for = %ctx.forwarded_for,
             method = %ctx.method,
-            query = ?ctx.raw_query,
             path = %ctx.path,
             $($rest)+
         )

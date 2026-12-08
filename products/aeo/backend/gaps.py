@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import dataclasses
 from collections import Counter, defaultdict
 from typing import Any
 
-from django.db.models import BooleanField, Case, F, Q, Value, When
+from django.db.models import BooleanField, Case, F, Q, QuerySet, Value, When
 
 from products.aeo.backend.brand import mention_filter
 from products.aeo.backend.catalog import own_domains
@@ -15,6 +16,8 @@ from products.aeo.backend.seeding import prompt_hash
 
 MAX_GAP_URLS = 10
 MAX_GAP_QUERIES = 10
+# Answers run to tens of thousands of characters, so only the worst-cited gaps carry them.
+MAX_GAPS_WITH_ANSWERS = 200
 
 
 def _ranked(counter: Counter[str], limit: int) -> tuple[str, ...]:
@@ -72,24 +75,10 @@ def list_citation_gaps(team_id: int, *, since: dt.datetime) -> list[CitationGap]
             "created_at",
         )
     )
-    answers = (
-        checks_in_window.exclude(answer_text__isnull=True)
-        .exclude(answer_text="")
-        .order_by("prompt_id", "engine", "-created_at")
-        .distinct("prompt_id", "engine")
-        .values("prompt_id", "engine", "answer_text", "created_at")
-    )
 
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         grouped[str(row["prompt_id"])].append(dict(row))
-    latest_answers_by_prompt: dict[str, list[EngineAnswer]] = defaultdict(list)
-    for answer in sorted(answers, key=lambda answer: answer["created_at"], reverse=True):
-        latest_answers_by_prompt[str(answer["prompt_id"])].append(
-            EngineAnswer(
-                engine=answer["engine"], answer_text=answer["answer_text"] or "", checked_at=answer["created_at"]
-            )
-        )
 
     # A text edit changes `prompt_hash`, so the gap key comes from version 1, which never changes.
     first_versions = AEOPromptVersion.objects.for_team(team_id).filter(prompt_id__in=grouped.keys(), version=1)
@@ -137,9 +126,39 @@ def list_citation_gaps(team_id: int, *, since: dt.datetime) -> list[CitationGap]
                 competitor_domains=_ranked(domain_counts, MAX_GAP_URLS),
                 engine_search_queries=_ranked(queries, MAX_GAP_QUERIES),
                 our_cited_urls=_ranked(our_urls, MAX_GAP_URLS),
-                latest_answers=tuple(latest_answers_by_prompt[prompt_id]),
+                latest_answers=(),
                 last_checked_at=latest["created_at"],
             )
         )
 
-    return sorted(gaps, key=lambda gap: (gap.cited_checks / gap.checks, -gap.checks))
+    gaps.sort(key=lambda gap: (gap.cited_checks / gap.checks, -gap.checks))
+    answers = _latest_answers(team_id, checks_in_window, [gap.prompt_id for gap in gaps[:MAX_GAPS_WITH_ANSWERS]])
+    return [dataclasses.replace(gap, latest_answers=answers.get(gap.prompt_id, ())) for gap in gaps]
+
+
+def _latest_answers(
+    team_id: int, checks: QuerySet[AEOCitationCheck], prompt_ids: list[str]
+) -> dict[str, tuple[EngineAnswer, ...]]:
+    """Each prompt's latest answer on each engine, newest first."""
+    if not prompt_ids:
+        return {}
+    # Pick the latest checks by id first, so the sort never carries answer text.
+    latest_ids = (
+        checks.filter(prompt_id__in=prompt_ids)
+        .exclude(answer_text__isnull=True)
+        .exclude(answer_text="")
+        .order_by("prompt_id", "engine", "-created_at")
+        .distinct("prompt_id", "engine")
+        .values("id")
+    )
+    answers: dict[str, list[EngineAnswer]] = defaultdict(list)
+    for prompt_id, engine, answer_text, created_at in (
+        AEOCitationCheck.objects.for_team(team_id)
+        .filter(id__in=latest_ids)
+        .order_by("-created_at")
+        .values_list("prompt_id", "engine", "answer_text", "created_at")
+    ):
+        answers[str(prompt_id)].append(
+            EngineAnswer(engine=engine, answer_text=answer_text or "", checked_at=created_at)
+        )
+    return {prompt_id: tuple(prompt_answers) for prompt_id, prompt_answers in answers.items()}

@@ -1,0 +1,5 @@
+id,name,campaign_id,promoted_object
+801,Signup started,9001,"{""pixel_id"":""111000111"",""custom_event_type"":""OTHER"",""custom_event_str"":""signup_started""}"
+802,Workspace created,9001,"{""pixel_id"":""111000111"",""custom_event_type"":""OTHER"",""custom_event_str"":""workspace_created""}"
+803,Checkout viewed,9002,"{""pixel_id"":""111000111"",""custom_event_type"":""OTHER"",""custom_event_str"":""checkout_viewed""}"
+804,Link clicks,9003,

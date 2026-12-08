@@ -3,6 +3,7 @@ import { useActions, useValues } from 'kea'
 import { LemonButton, LemonModal, LemonTable, Link } from '@posthog/lemon-ui'
 
 import { IconOpenInNew } from 'lib/lemon-ui/icons'
+import { experimentRuleError } from 'scenes/experiments/utils'
 import { FeatureFlagFiltersSection } from 'scenes/feature-flags/FeatureFlagFilters'
 import { urls } from 'scenes/urls'
 
@@ -82,6 +83,7 @@ export const SelectExistingFeatureFlagModal = ({
                                         <LemonButton
                                             size="xsmall"
                                             type="primary"
+                                            disabledReason={experimentRuleError(flag) ?? undefined}
                                             onClick={() => {
                                                 onSelect(flag)
                                                 handleClose()

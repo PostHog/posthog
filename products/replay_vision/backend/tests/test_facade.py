@@ -107,7 +107,7 @@ class TestFetchPageSessionObservations(APIBaseTest):
 class TestStartWorkflowObservationRequest(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
-        for target in ("api.trigger.async_to_sync", "api.trigger.sync_connect"):
+        for target in ("scan_trigger.async_to_sync", "scan_trigger.sync_connect"):
             patcher = patch(f"products.replay_vision.backend.{target}")
             self.addCleanup(patcher.stop)
             patcher.start()

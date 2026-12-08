@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from django.conf import settings
+
 import structlog
 
 from posthog.event_usage import groups
@@ -23,6 +25,15 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
+def is_internal_install(integration: WorkspaceIntegration) -> bool:
+    """Whether the install belongs to one of PostHog's own organizations, so analysis can leave PostHog's own use out.
+
+    ``POSTHOG_INTERNAL_ORG_IDS`` is set per deployment and empty by default, so every install reads as external
+    unless a deployment lists its organization.
+    """
+    return str(integration.team.organization_id) in settings.POSTHOG_INTERNAL_ORG_IDS
+
+
 def slack_event_props(integration: WorkspaceIntegration, *, slack_user_id: str | None = None, **extra: object) -> dict:
     """The standard property bundle attached to every Slack app event, plus any ``extra`` props."""
     props: dict = {
@@ -30,6 +41,7 @@ def slack_event_props(integration: WorkspaceIntegration, *, slack_user_id: str |
         "slack_team_id": integration.integration_id,
         "team_id": integration.team_id,
         "organization_id": str(integration.team.organization_id),
+        "is_internal": is_internal_install(integration),
     }
     if slack_user_id:
         props["slack_user_id"] = slack_user_id

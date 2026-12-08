@@ -1,12 +1,14 @@
+import re
 import datetime
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Optional, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, Self, cast
 from uuid import UUID
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field as PydanticField,
+    model_validator,
 )
 
 from posthog.hogql.base import Expr
@@ -91,10 +93,27 @@ class FloatDatabaseField(DatabaseField):
 
 
 class DecimalDatabaseField(DatabaseField):
+    scale: Optional[int] = None
+
     def get_constant_type(self) -> "ConstantType":
         from posthog.hogql.ast import DecimalType
 
         return DecimalType(nullable=self.is_nullable())
+
+
+_CLICKHOUSE_DECIMAL_TYPE = re.compile(
+    r"(?:Nullable\()?Decimal(?P<bits>32|64|128|256)?\(\s*(?P<first>\d+)\s*(?:,\s*(?P<second>\d+)\s*)?\)\)?",
+    re.IGNORECASE,
+)
+
+
+def clickhouse_decimal_scale(clickhouse_type: str) -> int | None:
+    match = _CLICKHOUSE_DECIMAL_TYPE.fullmatch(clickhouse_type.strip())
+    if match is None:
+        return None
+    if match["bits"] is not None:
+        return None if match["second"] is not None else int(match["first"])
+    return int(match["second"] or 0)
 
 
 class StringDatabaseField(DatabaseField):
@@ -250,7 +269,20 @@ class Table(FieldOrTable):
     # When True, a persons join from this table applies personIdPushdown when the modifier is unset.
     person_id_pushdown_default: bool = False
     workload: Optional[Workload] = None
+    # `FieldTraverser` keys that `SELECT *` returns. Each one makes every `SELECT *` on the table run its join.
+    asterisk_traversers: list[str] = []
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _check_asterisk_traversers(self) -> Self:
+        for key in self.asterisk_traversers:
+            field_ = self.fields.get(key)
+            if not isinstance(field_, FieldTraverser) or str(field_.chain[-1]) != key:
+                raise ValueError(
+                    f"asterisk_traversers: {key!r} must be a FieldTraverser to a column also named {key!r}, "
+                    "because HogQL names a traversed column after its target"
+                )
+        return self
 
     def has_field(self, name: str | int) -> bool:
         return str(name) in self.fields
@@ -288,7 +320,9 @@ class Table(FieldOrTable):
         for key, field_ in self.fields.items():
             if key in fields_to_avoid:
                 continue
-            if isinstance(field_, Table) or isinstance(field_, LazyJoin) or isinstance(field_, FieldTraverser):
+            if isinstance(field_, FieldTraverser) and key in self.asterisk_traversers:
+                asterisk[key] = field_
+            elif isinstance(field_, Table) or isinstance(field_, LazyJoin) or isinstance(field_, FieldTraverser):
                 pass  # ignore virtual tables and columns for now
             elif isinstance(field_, DatabaseField):
                 if not field_.hidden:  # Skip over hidden field
@@ -545,6 +579,14 @@ class LazyTable(Table):
     ) -> Any:
         raise NotImplementedError("LazyTable.lazy_select not overridden")
 
+    def held_join_conjuncts(self, join: "JoinExpr") -> list[Any]:
+        """The conjuncts of the join's constraint that this table holds an unresolved copy of."""
+        return []
+
+    def take_join_filter(self, join: "JoinExpr") -> None:
+        """Removes the resolved predicates that this table already carries from the join's constraint."""
+        return None
+
 
 @dataclass(frozen=False)
 class LazyTableToAdd:
@@ -595,6 +637,11 @@ class FunctionCallTable(Table):
     requires_args: bool = True
     min_args: Optional[int] = None
     max_args: Optional[int] = None
+
+
+class CTETable(Table):
+    def get_asterisk(self):
+        return {key: field_ for key, field_ in self.fields.items() if isinstance(field_, DatabaseField)}
 
 
 class DANGEROUS_NoTeamIdCheckTable(Table):

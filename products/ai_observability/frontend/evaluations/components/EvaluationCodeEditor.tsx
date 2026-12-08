@@ -6,10 +6,7 @@ import { LemonButton, LemonCollapse, LemonTag, Link } from '@posthog/lemon-ui'
 
 import { LemonMenu, LemonMenuItem } from 'lib/lemon-ui/LemonMenu'
 import { CodeEditorResizeable } from 'lib/monaco/CodeEditorResizable'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
-
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { SidePanelTab } from '~/types'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 
 import { useAttachedContext } from 'products/posthog_ai/frontend/api/logics'
 
@@ -194,7 +191,7 @@ const HOG_EVAL_GLOBALS_BY_TARGET = {
 export function EvaluationCodeEditor(): JSX.Element {
     const { evaluation } = useValues(llmEvaluationLogic)
     const { setHogSource, setAllowsNA, setTrueIsFailure } = useActions(llmEvaluationLogic)
-    const { openSidePanel } = useActions(sidePanelStateLogic)
+
     useAttachedContext(
         evaluation?.evaluation_type === 'hog' ? hogAdaptContext(evaluation, evaluation.evaluation_config.source) : null
     )
@@ -269,7 +266,7 @@ export function EvaluationCodeEditor(): JSX.Element {
                             type="secondary"
                             size="xsmall"
                             icon={<IconSparkles />}
-                            onClick={() => openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(HOG_ADAPT_PROMPT))}
+                            onClick={() => void openAiPrompt(HOG_ADAPT_PROMPT)}
                             data-attr="llma-evaluation-hog-adapt-with-ai"
                         >
                             Adapt with PostHog AI

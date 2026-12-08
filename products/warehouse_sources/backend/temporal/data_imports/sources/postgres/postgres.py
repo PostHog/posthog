@@ -3021,6 +3021,13 @@ def _has_duplicate_primary_keys(
         # the same non-retryable classification (where the message names an access denial) as the
         # extraction failure; a transient custom raise stays retryable either way.
         raise
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        # SQLSTATE 42P01 / 42703: the table or the assumed `id` column is gone. This is common with a
+        # postgres_fdw foreign table whose remote table or view changed, because the foreign table
+        # definition still lists the old columns. The read that follows selects the same table and
+        # columns, so it fails on the same error, which `get_non_retryable_errors` classifies through
+        # its "does not exist" key. Swallowing it here would only add error-tracking noise.
+        raise
     except psycopg.OperationalError:
         # A connection-level failure here (e.g. a foreign-data-wrapper server refusing a new
         # connection with "too many connections") means the probe never ran — swallowing it as

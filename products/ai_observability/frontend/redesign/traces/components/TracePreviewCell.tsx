@@ -1,8 +1,8 @@
 import type { TracePreviewMissingReasonApi } from '../../../generated/api.schemas'
-import type { TraceCellStatus } from '../types'
+import type { TraceCellStatus } from '../../shared/cellLoads'
 import { TraceCellValue } from './TraceCellValue'
 
-const MISSING_REASON_LABELS: Record<TracePreviewMissingReasonApi, string> = {
+export const MISSING_REASON_LABELS: Record<TracePreviewMissingReasonApi, string> = {
     too_large: 'Too large to preview',
     timed_out: 'Preview timed out',
 }

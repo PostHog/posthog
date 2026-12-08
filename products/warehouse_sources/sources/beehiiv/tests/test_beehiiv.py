@@ -181,6 +181,50 @@ class TestBeehiivFanout:
                 assert request.param(name) == value
         assert result.saved_states == []
 
+    def test_resumable_fanout_resumes_the_parent_page_and_the_current_child_cursor(self) -> None:
+        # A list's subscriptions can be most of the subscriber base, so a resumed run must not
+        # re-list earlier parent pages, refetch finished lists, or restart the list it was reading.
+        prefix = "/v2/publications/pub_123/newsletter_lists"
+        child_path = "/publications/pub_123/newsletter_lists/{}/subscriptions"
+        result = _driver().run(
+            "NewsletterListSubscriptions",
+            route(
+                {
+                    f"{prefix}/c/subscriptions": _pages("cursor", [{"id": "s3"}]),
+                    f"{prefix}/d/subscriptions": _pages("cursor", [{"id": "s4"}], [{"id": "s5"}]),
+                    prefix: [
+                        ScriptedResponse(
+                            json={"data": [{"id": "b"}, {"id": "c"}, {"id": "d"}], "page": 2, "total_pages": 2}
+                        )
+                    ],
+                }
+            ),
+            resume_state=BeehiivResumeConfig(
+                paginator_state={
+                    "completed": [child_path.format("a"), child_path.format("b")],
+                    "current": child_path.format("c"),
+                    "child_state": {"cursor": "cur-c"},
+                    "parent": {"page": 2},
+                }
+            ),
+        )
+
+        assert result.raised is None
+        parent_requests = [r.param("page") for r in result.requests if r.path == prefix]
+        assert parent_requests == ["2"]
+        child_requests = [(r.path, r.param("cursor")) for r in result.requests if r.path.endswith("/subscriptions")]
+        assert child_requests == [
+            (f"{prefix}/c/subscriptions", "cur-c"),
+            (f"{prefix}/d/subscriptions", None),
+            (f"{prefix}/d/subscriptions", "c1"),
+        ]
+        assert [(row["newsletter_list_id"], row["id"]) for row in result.rows] == [
+            ("c", "s3"),
+            ("d", "s4"),
+            ("d", "s5"),
+        ]
+        assert all("parent" in state.paginator_state for state in result.saved_states)
+
     def test_child_404_for_a_deleted_parent_skips_that_parent(self) -> None:
         prefix = "/v2/publications/pub_123/polls"
         result = _driver().run(

@@ -47,7 +47,6 @@ DELETE_RECORDINGS_ACTIVITY_TYPES = {
     "load-session-id-chunk",
     "cleanup-session-id-chunks",
     "delete-recordings",
-    "purge-deleted-metadata",
 }
 
 DELETE_RECORDINGS_WORKFLOW_TYPES = {
@@ -55,7 +54,6 @@ DELETE_RECORDINGS_WORKFLOW_TYPES = {
     "delete-recordings-with-team",
     "delete-recordings-with-query",
     "delete-recordings-with-session-ids",
-    "purge-deleted-recording-metadata",
 }
 
 # ---------------------------------------------------------------------------

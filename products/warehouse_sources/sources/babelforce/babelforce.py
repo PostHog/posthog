@@ -195,6 +195,14 @@ def _to_epoch(value: Any) -> Optional[int]:
     return None
 
 
+def _created_at_or_after(start: int) -> Callable[[dict[str, Any]], bool]:
+    def keep(row: dict[str, Any]) -> bool:
+        created = _to_epoch(row.get("dateCreated"))
+        return created is None or created >= start
+
+    return keep
+
+
 def _build_params(
     config: BabelforceEndpointConfig, from_timestamp: Optional[int], to_timestamp: Optional[int]
 ) -> dict[str, Any]:
@@ -354,6 +362,11 @@ def babelforce_source(
             resume_hook=save_checkpoint,
             initial_paginator_state=initial_paginator_state,
         )
+        window_start = params.get("dateCreated.start")
+        if window_start is not None:
+            # Rows before the window can only arrive when the server ignores the filter. Dropping
+            # them keeps an append sync from adding the whole history again.
+            resource.add_filter(_created_at_or_after(int(window_start)))
         items = resource
         column_hints = resource.column_hints
 

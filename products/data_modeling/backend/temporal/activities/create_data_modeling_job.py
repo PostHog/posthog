@@ -55,6 +55,7 @@ class RecordSkippedDataModelingJobsInputs:
     skipped_nodes: list[SkippedDataModelingNode]
     # Trino shadows reuse one parent workflow id across runs, so jobs from earlier runs must not count as already recorded.
     run_started_at: str | None = None
+    manually_triggered_by_id: int | None = None
 
 
 @database_sync_to_async_pool
@@ -184,6 +185,7 @@ def _record_skipped_data_modeling_jobs(
                 workflow_id=workflow_id,
                 workflow_run_id=workflow_run_id,
                 parent_workflow_id=workflow_id,
+                manually_triggered_by_id=inputs.manually_triggered_by_id,
                 created_by_id=node.saved_query.created_by_id if node.saved_query else None,
             )
         )

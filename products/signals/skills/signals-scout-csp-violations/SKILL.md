@@ -1,5 +1,6 @@
 ---
 name: signals-scout-csp-violations
+disable-model-invocation: true
 scout-display-name: CSP violations
 description: >
   Signals scout for Content Security Policy violations. Watches `$csp_violation` events for
@@ -14,6 +15,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: csp_violations
 scout-precheck-query: |

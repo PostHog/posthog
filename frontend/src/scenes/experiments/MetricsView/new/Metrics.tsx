@@ -1,4 +1,4 @@
-import { useMountedLogic, useValues } from 'kea'
+import { useValues } from 'kea'
 
 import { IconInfo } from '@posthog/icons'
 import { LemonBanner, Tooltip } from '@posthog/lemon-ui'
@@ -8,12 +8,11 @@ import { IconAreaChart } from 'lib/lemon-ui/icons'
 import type { ExperimentMetric } from '~/queries/schema/schema-general'
 import { experimentLogic } from '~/scenes/experiments/experimentLogic'
 import { experimentMetricsLogic } from '~/scenes/experiments/experimentMetricsLogic'
-import { AddMetricButton } from '~/scenes/experiments/Metrics/AddMetricButton'
 import { getExperimentVariants, isSavedExperiment, metricResults } from '~/scenes/experiments/utils'
 import { Experiment } from '~/types'
 
+import { AddMetricButton } from 'products/experiments/frontend/components/AddMetricButton'
 import { SummarizeExperimentButton } from 'products/experiments/frontend/components/SummarizeExperimentButton'
-import { experimentExposuresWindowLogic } from 'products/experiments/frontend/exposures/experimentExposuresWindowLogic'
 import { METRIC_CONTEXTS } from 'products/experiments/frontend/modals/ExperimentMetricModal/experimentMetricModalLogic'
 
 import { HowToReadTooltip } from './HowToReadTooltip'
@@ -33,7 +32,6 @@ export function Metrics({ isSecondary }: { isSecondary?: boolean }): JSX.Element
 }
 
 function MetricsContent({ experiment, isSecondary }: { experiment: Experiment; isSecondary?: boolean }): JSX.Element {
-    useMountedLogic(experimentExposuresWindowLogic({ experiment }))
     const { hasMinimumExposureForResults } = useValues(experimentLogic)
     const {
         primaryMetricsResults,

@@ -342,12 +342,6 @@ class PersonHogServiceStub:
             response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorResponse.FromString,
             _registered_method=True,
         )
-        self.SetPersonVersionFloor = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/SetPersonVersionFloor",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorResponse.FromString,
-            _registered_method=True,
-        )
         self.EnsurePersonVersionFloors = channel.unary_unary(
             "/personhog.service.v1.PersonHogService/EnsurePersonVersionFloors",
             request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.EnsurePersonVersionFloorsRequest.SerializeToString,
@@ -709,12 +703,6 @@ class PersonHogServiceServicer:
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
-    def SetPersonVersionFloor(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details("Method not implemented!")
-        raise NotImplementedError("Method not implemented!")
-
     def EnsurePersonVersionFloors(self, request, context):
         """Version floors for the ClickHouse cleanup jobs.
         The write goes to the primary: same routing caveat as DeletePersons above.
@@ -1008,11 +996,6 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             servicer.SetPersonDistinctIdVersionFloor,
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorResponse.SerializeToString,
-        ),
-        "SetPersonVersionFloor": grpc.unary_unary_rpc_method_handler(
-            servicer.SetPersonVersionFloor,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorResponse.SerializeToString,
         ),
         "EnsurePersonVersionFloors": grpc.unary_unary_rpc_method_handler(
             servicer.EnsurePersonVersionFloors,
@@ -2545,36 +2528,6 @@ class PersonHogService:
             "/personhog.service.v1.PersonHogService/SetPersonDistinctIdVersionFloor",
             personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorRequest.SerializeToString,
             personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True,
-        )
-
-    @staticmethod
-    def SetPersonVersionFloor(
-        request,
-        target,
-        options=(),
-        channel_credentials=None,
-        call_credentials=None,
-        insecure=False,
-        compression=None,
-        wait_for_ready=None,
-        timeout=None,
-        metadata=None,
-    ):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            "/personhog.service.v1.PersonHogService/SetPersonVersionFloor",
-            personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorResponse.FromString,
             options,
             channel_credentials,
             insecure,

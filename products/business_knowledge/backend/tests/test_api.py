@@ -501,6 +501,60 @@ class TestKnowledgeSourceAPI(APIBaseTest):
     def _libraries_url(self) -> str:
         return f"/api/projects/{self.team.id}/business_knowledge/libraries/"
 
+    def test_add_sources_keeps_the_sources_already_in_the_library(self, _ff) -> None:
+        kept, added = (
+            self.client.post(self.url, {"name": name, "text": "Pricing is public."}, format="json").json()["id"]
+            for name in ("Kept", "Added")
+        )
+        library_id = self.client.post(self._libraries_url(), {"name": "Docs"}, format="json").json()["id"]
+        self.client.patch(f"{self.url}{kept}/", {"library_ids": [library_id]}, format="json")
+
+        response = self.client.post(
+            f"{self._libraries_url()}{library_id}/add_sources/", {"source_ids": [kept, added]}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert response.json()["source_count"] == 2
+        assert set(
+            KnowledgeLibrarySource.objects.unscoped().filter(library_id=library_id).values_list("source_id", flat=True)
+        ) == {UUID(kept), UUID(added)}
+
+    def test_add_sources_with_an_unknown_source_adds_none(self, _ff) -> None:
+        source_id = self.client.post(self.url, {"name": "Docs", "text": "Pricing is public."}, format="json").json()[
+            "id"
+        ]
+        library_id = self.client.post(self._libraries_url(), {"name": "Docs"}, format="json").json()["id"]
+
+        response = self.client.post(
+            f"{self._libraries_url()}{library_id}/add_sources/",
+            {"source_ids": [source_id, "11111111-1111-1111-1111-111111111111"]},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["attr"] == "source_ids"
+        assert not KnowledgeLibrarySource.objects.unscoped().filter(library_id=library_id).exists()
+
+    def test_several_libraries_can_receive_learned_sources_but_not_none(self, _ff) -> None:
+        learned = self.client.post(self._libraries_url(), {"name": "Learned"}, format="json").json()["id"]
+        support = self.client.post(self._libraries_url(), {"name": "Support"}, format="json").json()["id"]
+
+        for library_id in (learned, support):
+            added = self.client.patch(f"{self._libraries_url()}{library_id}/", {"is_default": True}, format="json")
+            assert added.status_code == status.HTTP_200_OK, added.content
+            assert added.json()["is_default"] is True
+
+        removed = self.client.patch(f"{self._libraries_url()}{learned}/", {"is_default": False}, format="json")
+        assert removed.status_code == status.HTTP_200_OK, removed.content
+        last = self.client.patch(f"{self._libraries_url()}{support}/", {"is_default": False}, format="json")
+
+        assert last.status_code == status.HTTP_400_BAD_REQUEST
+        assert last.json()["attr"] == "is_default"
+        receiving = {
+            library["name"] for library in self.client.get(self._libraries_url()).json() if library["is_default"]
+        }
+        assert receiving == {"Support"}
+
     def test_lists_live_indexed_urls(self, _ff) -> None:
         from posthog.models.team import Team
 
@@ -875,7 +929,7 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
         self.organization.save()
         gateway = MagicMock()
 
-        with patch("products.business_knowledge.backend.logic.build_ai_gateway_anthropic_client", return_value=gateway):
+        with patch("products.business_knowledge.backend.logic.build_anthropic_client", return_value=gateway):
             response = self.client.get(self.url, {"query": "lorem", "rerank": "true"})
 
         assert response.status_code == status.HTTP_200_OK, response.content

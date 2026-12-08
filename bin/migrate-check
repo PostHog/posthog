@@ -17,4 +17,3 @@ if ! python manage.py migrate --check; then
 	exit 1
 fi
 python manage.py migrate_clickhouse --check
-python manage.py run_async_migrations --check

@@ -38,7 +38,7 @@ This document compares the `/i/v0/ai` endpoint with the `/i/v0/e` (events) endpo
 | Feature | Implementation Status |
 |---------|----------------------|
 | Gzip decompression | ✅ Both |
-| Token validation | ✅ Both (format check, reject personal API keys) |
+| Token validation | ✅ Both (format check, reject personal API keys and other PostHog secrets) |
 | Timestamp computation with clock skew correction | ✅ Both |
 | Client IP extraction | ✅ Both |
 | UUID handling | ✅ Both (generate v7 if missing) |

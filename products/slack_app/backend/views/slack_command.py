@@ -36,6 +36,7 @@ from products.slack_app.backend.api import (
     resolve_region_or_terminal_route,
     was_proxied,
 )
+from products.slack_app.backend.error_context import tag_slack_error_context
 from products.slack_app.backend.services.commands import SLASH_COMMAND_PREFIX
 from products.slack_app.backend.services.integration_resolver import load_integrations
 
@@ -75,6 +76,7 @@ def slack_app_command_handler(request: HttpRequest) -> HttpResponse:
 
     if not slack_team_id or not slack_user_id:
         return _ephemeral_response("Missing Slack payload fields.")
+    tag_slack_error_context(slack_team_id)
 
     # A bare ``/posthog`` (no arguments) behaves as ``/posthog help``.
     sub_command_text = raw_text or "help"

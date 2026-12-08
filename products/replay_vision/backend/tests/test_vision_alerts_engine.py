@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.models import Team
 from posthog.models.utils import uuid7
 
 from products.replay_vision.backend.models.replay_observation import (
@@ -73,7 +74,7 @@ class TestVisionAlertEngine(BaseTest):
             model_output["score"] = score
         return ReplayObservation.objects.create(
             scanner=self.scanner,
-            team=self.team,
+            team=self.scanner.team,
             session_id=f"s-{uuid7()}",
             status=status,
             completed_at=completed_at or timezone.now(),
@@ -147,7 +148,19 @@ class TestVisionAlertEngine(BaseTest):
         assert alert.consecutive_failures == 0
         produce.assert_not_called()
 
-    def test_avg_score_below_direction_fires(self) -> None:
+    @parameterized.expand([("main_environment", False), ("child_environment", True)])
+    def test_avg_score_below_direction_fires(self, _name: str, in_child: bool) -> None:
+        if in_child:
+            child = Team.objects.create(
+                organization=self.organization, project=self.team.project, parent_team=self.team
+            )
+            self.scanner = ReplayScanner.objects.create(
+                team=child,
+                name="Child monitor",
+                scanner_type=ScannerType.MONITOR,
+                scanner_config={"prompt": "did the user check out?"},
+                model=ScannerModel.GEMINI_3_8_FLASH,
+            )
         alert = self._make_alert(metric=VisionAlertMetric.AVG_SCORE, threshold=3, direction="below", selection={})
         self._make_observation(score=1.0)
         self._make_observation(score=2.0)

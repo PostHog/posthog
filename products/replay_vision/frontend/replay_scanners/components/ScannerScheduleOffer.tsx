@@ -5,7 +5,7 @@ import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { lemonBannerLogic } from 'lib/lemon-ui/LemonBanner/lemonBannerLogic'
 
 import { formatCreditCount } from '../../utils/credits'
-import { replayScannerLogic } from '../replayScannerLogic'
+import { scannerEstimateLogic } from '../scannerEstimateLogic'
 import { scannerRunTabLogic } from '../scannerRunTabLogic'
 
 // pinned: localStorage key prefix, renaming it shows the offer again to everyone who dismissed it
@@ -22,8 +22,8 @@ export function ScannerScheduleOffer({ scannerId }: { scannerId: string }): JSX.
 }
 
 function VisibleScannerScheduleOffer({ scannerId }: { scannerId: string }): JSX.Element {
-    const { scannerEstimate, scannerEstimateLoading } = useValues(replayScannerLogic({ id: scannerId }))
-    const { loadScannerEstimate } = useActions(replayScannerLogic({ id: scannerId }))
+    const { scannerEstimate, scannerEstimateLoading } = useValues(scannerEstimateLogic({ id: scannerId }))
+    const { loadScannerEstimate } = useActions(scannerEstimateLogic({ id: scannerId }))
     const { scheduleOfferShown, acceptScheduleOffer, dismissScheduleOffer } = useActions(
         scannerRunTabLogic({ scannerId })
     )

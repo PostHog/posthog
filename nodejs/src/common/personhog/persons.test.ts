@@ -89,7 +89,6 @@ const SERVICE_DEFAULTS: ServiceImpl<typeof PersonHogService> = {
     listPersonTombstoneQueue: () => ({ entries: [] }),
     splitPerson: () => ({ splits: [] }),
     setPersonDistinctIdVersionFloor: () => ({}),
-    setPersonVersionFloor: () => ({ updated: false }),
     ensurePersonVersionFloors: () => ({ results: [] }),
     getDistinctIdRows: () => ({ rows: [] }),
     listPersonsForTeam: () => ({ persons: [] }),

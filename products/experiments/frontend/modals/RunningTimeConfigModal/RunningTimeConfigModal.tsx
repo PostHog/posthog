@@ -3,12 +3,12 @@ import { useActions, useValues } from 'kea'
 import { LemonBanner, LemonButton, LemonInput, LemonModal, LemonSegmentedButton, Spinner } from '@posthog/lemon-ui'
 
 import { Label } from 'lib/ui/Label/Label'
-import { ManualCalculatorMetricType } from 'scenes/experiments/RunningTimeCalculator/calculations'
-import { runningTimeLogic } from 'scenes/experiments/RunningTimeCalculator/runningTimeLogic'
 
 import { Experiment } from '~/types'
 
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
+import { ManualCalculatorMetricType } from 'products/experiments/frontend/modals/RunningTimeConfigModal/calculations'
+import { runningTimeLogic } from 'products/experiments/frontend/modals/RunningTimeConfigModal/runningTimeLogic'
 
 import { DetectableEffectTable } from './DetectableEffectTable'
 import { MinimumDetectableEffectField } from './MinimumDetectableEffectField'

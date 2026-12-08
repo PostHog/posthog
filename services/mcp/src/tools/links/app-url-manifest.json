@@ -29,6 +29,11 @@
         "params": [],
         "scope": "project"
     },
+    "agentTranscript": {
+        "template": "/agent-transcript",
+        "params": [],
+        "scope": "project"
+    },
     "agenticAccountMismatch": {
         "template": "/agentic/account-mismatch",
         "params": [],
@@ -169,16 +174,6 @@
         "params": [],
         "scope": "project"
     },
-    "aiObservabilityTag": {
-        "template": "/ai-evals/taggers/{id}",
-        "params": ["id"],
-        "scope": "project"
-    },
-    "aiObservabilityTags": {
-        "template": "/ai-evals/taggers",
-        "params": [],
-        "scope": "project"
-    },
     "aiObservabilityTools": {
         "template": "/ai-observability/tools",
         "params": [],
@@ -258,21 +253,6 @@
         "template": "/settings/environment-approvals",
         "params": [],
         "scope": "project"
-    },
-    "asyncMigrations": {
-        "template": "/instance/async_migrations",
-        "params": [],
-        "scope": "global"
-    },
-    "asyncMigrationsFuture": {
-        "template": "/instance/async_migrations/future",
-        "params": [],
-        "scope": "global"
-    },
-    "asyncMigrationsSettings": {
-        "template": "/instance/async_migrations/settings",
-        "params": [],
-        "scope": "global"
     },
     "autoresearch": {
         "template": "/autoresearch",
@@ -1289,6 +1269,16 @@
         "params": [],
         "scope": "project"
     },
+    "mcpAnalyticsUser": {
+        "template": "/mcp-analytics/users/{distinctId}",
+        "params": ["distinctId"],
+        "scope": "project"
+    },
+    "mcpAnalyticsUsers": {
+        "template": "/mcp-analytics/users",
+        "params": [],
+        "scope": "project"
+    },
     "mcpGateway": {
         "template": "/mcp-servers",
         "params": [],
@@ -1352,6 +1342,11 @@
     "notebooks": {
         "template": "/notebooks",
         "params": [],
+        "scope": "project"
+    },
+    "oauthApplication": {
+        "template": "/settings/organization-oauth-apps/{id}",
+        "params": ["id"],
         "scope": "project"
     },
     "oauthAuthorize": {
@@ -1468,16 +1463,6 @@
         "template": "/preflight",
         "params": [],
         "scope": "global"
-    },
-    "productTour": {
-        "template": "/product_tours/{id}",
-        "params": ["id"],
-        "scope": "project"
-    },
-    "productTours": {
-        "template": "/product_tours",
-        "params": [],
-        "scope": "project"
     },
     "projectCreateFirst": {
         "template": "/organization/create-project",
@@ -1819,6 +1804,11 @@
         "params": [],
         "scope": "project"
     },
+    "tagDefinitions": {
+        "template": "/data-management/tags",
+        "params": [],
+        "scope": "project"
+    },
     "taskDetail": {
         "template": "/tasks/{taskId}",
         "params": ["taskId"],
@@ -2047,6 +2037,11 @@
     "webAnalyticsContentAutopilot": {
         "template": "/web/ai-visibility",
         "params": [],
+        "scope": "project"
+    },
+    "webAnalyticsContentAutopilotBrand": {
+        "template": "/web/ai-visibility/brands/{id}",
+        "params": ["id"],
         "scope": "project"
     },
     "webAnalyticsContentAutopilotPrompt": {

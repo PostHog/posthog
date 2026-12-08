@@ -18,6 +18,8 @@ import {
     Experiment,
     FeatureFlagBucketingIdentifier,
     FeatureFlagEvaluationRuntime,
+    FeatureFlagRulesV2ExperimentRule,
+    FeatureFlagRulesV2Rule,
     FeatureFlagType,
     FeatureFlagWithV1Config,
     PropertyFilterType,
@@ -30,17 +32,22 @@ import {
     FUNNEL_DATA_WAREHOUSE_COMPLETION_REASON,
     FUNNEL_SERVER_SIDE_COMPLETION_REASON,
     NOT_A_FUNNEL_REASON,
+    experimentRuleError,
     exposureConfigToSeries,
     featureFlagEligibleForExperiment,
     getBaselineVariantKey,
     getDisplayOrderedIndices,
     getEventCountQuery,
+    getExperimentVariants,
+    getFlagVariants,
     getFunnelDropoffReason,
     getMetricIncompleteReason,
     getSessionLinkabilityEventNames,
+    hasFreeExperimentRule,
     isEvenlyDistributed,
     isLegacyExperiment,
     isLegacyExperimentQuery,
+    linkedFlagConfig,
     metricResults,
     percentageDistribution,
     seriesToExposureConfig,
@@ -366,6 +373,202 @@ describe('checkFeatureFlagEligibility', () => {
     })
     it('returns true for a feature flag with control not as the first variant', () => {
         expect(featureFlagEligibleForExperiment(withVariants(['foobar', 'control']))).toEqual(true)
+    })
+
+    describe('a flag with rules', () => {
+        const experimentRule = (
+            id: string,
+            variantKeys: string[],
+            description?: string
+        ): FeatureFlagRulesV2ExperimentRule => ({
+            id,
+            rule_type: 'experiment',
+            description,
+            targeting: { properties: [] },
+            rollout_percentage: 80,
+            on_rollout_miss: 'continue',
+            assignment_algorithm: 'sha1_60_v1',
+            seed: `seed-${id}`,
+            paused: false,
+            variants: variantKeys.map((key, index) => ({ key, weight: index === 0 ? 40 : 60, value: index })),
+        })
+        const release: FeatureFlagRulesV2Rule = {
+            id: 'release',
+            rule_type: 'targeted_release',
+            targeting: { properties: [] },
+            value: 1,
+        }
+        const withRules = (...rules: FeatureFlagRulesV2Rule[]): FeatureFlagType => ({
+            ...baseFeatureFlag,
+            filters: { version: 2, return_type: 'number', default_value: 0, rules },
+        })
+
+        it.each([
+            ['an experiment rule with 2 variants', withRules(release, experimentRule('a', ['control', 'test']))],
+            [
+                'one eligible experiment rule among others',
+                withRules(experimentRule('a', ['control']), experimentRule('b', ['control', 'test'])),
+            ],
+        ])('is eligible with %s', (_, flag) => {
+            expect(featureFlagEligibleForExperiment(flag)).toEqual(true)
+        })
+
+        it.each([
+            ['no experiment rule', withRules(release)],
+            ['only an experiment rule with 1 variant', withRules(experimentRule('a', ['control']))],
+        ])('is not eligible with %s', (_, flag) => {
+            expect(() => featureFlagEligibleForExperiment(flag)).toThrow(
+                'Feature flag must have an experiment rule with 2 to 20 variants.'
+            )
+        })
+
+        it('reads variants from the named rule, else from the first eligible rule', () => {
+            const flag = withRules(
+                release,
+                experimentRule('single', ['only']),
+                experimentRule('a', ['control', 'test']),
+                experimentRule('b', ['old', 'new'])
+            )
+
+            expect(getFlagVariants(flag, 'b')).toEqual([
+                { key: 'old', rollout_percentage: 40 },
+                { key: 'new', rollout_percentage: 60 },
+            ])
+            expect(getFlagVariants(flag).map(({ key }) => key)).toEqual(['control', 'test'])
+            expect(getFlagVariants(flag, 'missing')).toEqual([])
+        })
+
+        it('reads the variants of a saved experiment from its rule', () => {
+            const flag = withRules(experimentRule('a', ['control', 'test']), experimentRule('b', ['old', 'new']))
+
+            const variants = getExperimentVariants({
+                feature_flag: { ...flag, id: 1, team_id: 1 },
+                feature_flag_rule_id: 'b',
+            })
+
+            expect(variants.map(({ key }) => key)).toEqual(['old', 'new'])
+        })
+
+        it('links the experiment rule the experiment runs on, and no rule for a flag without rules', () => {
+            const flag = withRules(experimentRule('a', ['control', 'test']), experimentRule('b', ['old', 'new']))
+
+            expect(linkedFlagConfig(flag, 'b')).toEqual({
+                feature_flag_key: 'test',
+                variants: [
+                    { key: 'old', rollout_percentage: 40 },
+                    { key: 'new', rollout_percentage: 60 },
+                ],
+                feature_flag_rule_id: 'b',
+            })
+            expect(linkedFlagConfig(flag).feature_flag_rule_id).toEqual('a')
+            expect(linkedFlagConfig(withVariants(['control', 'test']))).toEqual({
+                feature_flag_key: 'test',
+                variants: [
+                    { key: 'control', rollout_percentage: 50 },
+                    { key: 'test', rollout_percentage: 50 },
+                ],
+                feature_flag_rule_id: null,
+            })
+        })
+
+        describe('rules that experiments already run on', () => {
+            const withExperiments = (
+                flag: FeatureFlagType,
+                experiments: { id: number; name: string; feature_flag_rule_id: string | null }[]
+            ): FeatureFlagType => ({
+                ...flag,
+                experiment_set_metadata: experiments.map((experiment) => ({ ...experiment, is_running: false })),
+            })
+            const twoRules = withRules(experimentRule('a', ['control', 'test']), experimentRule('b', ['old', 'new']))
+
+            it('links the first rule that no experiment runs on', () => {
+                const flag = withExperiments(twoRules, [{ id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' }])
+
+                expect(linkedFlagConfig(flag).feature_flag_rule_id).toEqual('b')
+                expect(experimentRuleError(flag)).toBeNull()
+            })
+
+            it.each([
+                ['no experiment runs on a rule', [], 'a', null],
+                [
+                    'the picked rule has an experiment and another is free',
+                    [{ id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' }],
+                    'a',
+                    'Used by the experiment "Pro plan". Pick another rule.',
+                ],
+                [
+                    'every rule has an experiment',
+                    [
+                        { id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' },
+                        { id: 31, name: 'Everyone else', feature_flag_rule_id: 'b' },
+                    ],
+                    null,
+                    'Every experiment rule of this flag that can run an experiment already has one. Add an experiment rule to the flag, or pick another flag.',
+                ],
+                [
+                    'the picked rule is no longer on the flag',
+                    [],
+                    'removed-rule',
+                    'This rule is no longer on the flag. Pick another rule.',
+                ],
+                [
+                    'an experiment on the flag runs on no rule',
+                    [{ id: 30, name: 'Legacy', feature_flag_rule_id: null }],
+                    'a',
+                    null,
+                ],
+            ])('explains the rule when %s', (_, experiments, ruleId, expected) => {
+                expect(experimentRuleError(withExperiments(twoRules, experiments), ruleId)).toEqual(expected)
+            })
+
+            it.each([
+                [
+                    'no rule has enough variants',
+                    withRules(experimentRule('a', ['control'])),
+                    'No experiment rule of this flag has 2 to 20 variants. Change the variants of a rule, or pick another flag.',
+                ],
+                [
+                    'the only rule with enough variants has an experiment',
+                    withExperiments(withRules(experimentRule('a', ['control']), experimentRule('b', ['old', 'new'])), [
+                        { id: 31, name: 'Everyone else', feature_flag_rule_id: 'b' },
+                    ]),
+                    'Every experiment rule of this flag that can run an experiment already has one. Add an experiment rule to the flag, or pick another flag.',
+                ],
+            ])('says why no rule is free when %s', (_, flag, expected) => {
+                expect(experimentRuleError(flag)).toEqual(expected)
+            })
+
+            it.each([
+                ['a rule is free', [{ id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' }], true],
+                [
+                    'every rule has an experiment',
+                    [
+                        { id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' },
+                        { id: 31, name: 'Everyone else', feature_flag_rule_id: 'b' },
+                    ],
+                    false,
+                ],
+            ])('can start another experiment on the flag when %s', (_, experiments, expected) => {
+                expect(hasFreeExperimentRule(withExperiments(twoRules, experiments))).toEqual(expected)
+            })
+
+            it('has no free rule on a flag without rules', () => {
+                expect(hasFreeExperimentRule(withVariants(['control', 'test']))).toEqual(false)
+            })
+
+            it('has no rule error for a flag without rules', () => {
+                expect(experimentRuleError(withVariants(['control', 'test']))).toBeNull()
+            })
+
+            it('still counts a flag whose rules all have experiments as eligible', () => {
+                const flag = withExperiments(twoRules, [
+                    { id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' },
+                    { id: 31, name: 'Everyone else', feature_flag_rule_id: 'b' },
+                ])
+
+                expect(featureFlagEligibleForExperiment(flag)).toEqual(true)
+            })
+        })
     })
 })
 

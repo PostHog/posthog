@@ -20,7 +20,6 @@ class TestTypesSets:
             ("load-session-id-chunk",),
             ("cleanup-session-id-chunks",),
             ("delete-recordings",),
-            ("purge-deleted-metadata",),
         ]
     )
     def test_activity_types(self, activity_type):
@@ -32,7 +31,6 @@ class TestTypesSets:
             ("delete-recordings-with-team",),
             ("delete-recordings-with-query",),
             ("delete-recordings-with-session-ids",),
-            ("purge-deleted-recording-metadata",),
         ]
     )
     def test_workflow_types(self, workflow_type):

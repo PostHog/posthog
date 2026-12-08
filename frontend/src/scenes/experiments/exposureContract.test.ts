@@ -1,3 +1,5 @@
+import { dayjs } from 'lib/dayjs'
+
 import {
     ExperimentEventExposureConfig,
     ExperimentExposureConfig,
@@ -8,16 +10,18 @@ import {
 import { AnyPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
 import {
+    draftDefaultExposureEvent,
     exposureEventLabel,
     getActivationConfig,
     getExposureEventAndProperty,
     hasNegatedEventFilter,
     isDefaultExposureConfig,
     resolvedExposureEvent,
+    ruleExposureCriteriaError,
 } from './exposureContract'
 
 describe('exposureContract', () => {
-    it('uses the rollout event for a local draft without a server-resolved event', () => {
+    it('uses the fallback event for a local draft without a server-resolved event', () => {
         expect(resolvedExposureEvent({}, '$experiment_exposure')).toBe('$experiment_exposure')
     })
 
@@ -25,6 +29,15 @@ describe('exposureContract', () => {
         expect(resolvedExposureEvent({ resolved_exposure_event: '$feature_flag_called' }, '$experiment_exposure')).toBe(
             '$feature_flag_called'
         )
+    })
+
+    it.each([
+        ['no cutoff', null, '$feature_flag_called'],
+        ['a cutoff after now', '2026-09-01T00:00:01+00:00', '$feature_flag_called'],
+        ['a cutoff at now', '2026-09-01T00:00:00+00:00', '$experiment_exposure'],
+        ['a cutoff before now', '2026-08-01T00:00:00+00:00', '$experiment_exposure'],
+    ])('gives a draft launched now with %s the default event the backend resolves', (_name, cutoff, expected) => {
+        expect(draftDefaultExposureEvent(cutoff, dayjs('2026-09-01T00:00:00Z'))).toBe(expected)
     })
 
     it.each([
@@ -92,7 +105,7 @@ describe('exposureContract', () => {
         expect(getExposureEventAndProperty({ featureFlagKey: 'my-flag', exposureCriteria })).toEqual(expected)
     })
 
-    // The rollout swaps the default event server-side, so the default branches must name the
+    // The cutoff swaps the default event server-side, so the default branches must name the
     // resolved event while a custom event stays untouched.
     it.each<[string, ExperimentExposureCriteria | undefined, string | null]>([
         ['no exposure config', undefined, '$experiment_exposure'],
@@ -185,6 +198,60 @@ describe('exposureContract', () => {
         ],
     ])('resolves the activation config for %s', (_name, exposureCriteria, expectActive) => {
         expect(getActivationConfig(exposureCriteria)).toEqual(expectActive ? activationConfig : undefined)
+    })
+
+    it.each<[string, ExperimentExposureCriteria | null, unknown]>([
+        ['no criteria', null, null],
+        ['test account filtering only', { filterTestAccounts: true }, null],
+        [
+            'the default event with property filters',
+            {
+                exposure_config: {
+                    kind: NodeKind.ExperimentEventExposureConfig,
+                    event: '$feature_flag_called',
+                    properties: [
+                        { type: PropertyFilterType.Event, key: 'plan', operator: PropertyOperator.Exact, value: 'pro' },
+                    ],
+                },
+            },
+            null,
+        ],
+        [
+            'the $experiment_exposure event',
+            {
+                exposure_config: {
+                    kind: NodeKind.ExperimentEventExposureConfig,
+                    event: '$experiment_exposure',
+                    properties: [],
+                },
+            },
+            null,
+        ],
+        [
+            'a custom event',
+            { exposure_config: { kind: NodeKind.ExperimentEventExposureConfig, event: '$pageview', properties: [] } },
+            expect.stringContaining('custom exposure'),
+        ],
+        [
+            'an action',
+            { exposure_config: { kind: NodeKind.ActionsNode, id: 42 } },
+            expect.stringContaining('custom exposure'),
+        ],
+        [
+            'a warehouse query',
+            {
+                exposure_config: {
+                    kind: NodeKind.ExperimentWarehouseNativeExposureConfig,
+                    connection_id: 'x',
+                    query: 'SELECT 1',
+                    unit: { unit_type: 'customer', id_namespace: 'billing_customer_id' },
+                },
+            },
+            expect.stringContaining('warehouse query'),
+        ],
+        ['an activation event', { activation_config: activationConfig }, expect.stringContaining('activation event')],
+    ])('checks %s against an experiment on a flag rule', (_name, exposureCriteria, expectedError) => {
+        expect(ruleExposureCriteriaError(exposureCriteria)).toEqual(expectedError)
     })
 
     const eventConfig = (...properties: AnyPropertyFilter[]): ExperimentEventExposureConfig => ({

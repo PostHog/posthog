@@ -27,6 +27,7 @@ from products.replay_vision.backend.benchmark import labeling_api
 from products.replay_vision.backend.benchmark.consensus import Question, cell_consensus
 from products.replay_vision.backend.benchmark.labeling_api import LabelingExportClient, build_snapshot
 from products.replay_vision.backend.benchmark.layout import BenchmarkCase
+from products.replay_vision.backend.core.constants import BUILD_BENCHMARK_WORKFLOW_NAME
 from products.replay_vision.backend.error_kinds import IneligibleSessionKind
 from products.replay_vision.backend.temporal import benchmark_workflow
 from products.replay_vision.backend.temporal.activities import benchmark as benchmark_activities
@@ -44,7 +45,6 @@ from products.replay_vision.backend.temporal.benchmark_types import (
     WriteBenchmarkManifestInputs,
 )
 from products.replay_vision.backend.temporal.benchmark_workflow import BuildBenchmarkWorkflow
-from products.replay_vision.backend.temporal.constants import BUILD_BENCHMARK_WORKFLOW_NAME
 from products.replay_vision.backend.temporal.errors import IneligibleSessionError
 from products.replay_vision.backend.temporal.types import EventTable, ScannerLlmInputs, SessionMetadata
 

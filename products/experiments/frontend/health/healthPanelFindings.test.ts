@@ -24,11 +24,14 @@ const serverFinding = (
     check: 'no_metric',
 })
 
-const exposureFinding = (code: ExperimentExposureHealthFindingCode): ExperimentExposureHealthFinding => ({
+const exposureFinding = (
+    code: ExperimentExposureHealthFindingCode,
+    severity: ExperimentExposureHealthFinding['severity'] = 'warning'
+): ExperimentExposureHealthFinding => ({
     code,
     subcode: null,
     reason: null,
-    severity: 'warning',
+    severity,
     title: code,
     detail: code,
     evidence: {},
@@ -92,6 +95,27 @@ describe('healthPanelFindings', () => {
             exposures: UNEVEN_EXPOSURES,
             isExperimentDraft: false,
             expected: ['no_metric', 'srm', 'bias_risk_multiple_excluded', 'forced_variant_release_condition'],
+        },
+        {
+            name: 'the note that the result is ready steps aside for a bias warning of the exposure answer',
+            health: { findings: [serverFinding('result_ready', 'info')], checks: [] },
+            exposures: UNEVEN_EXPOSURES,
+            isExperimentDraft: false,
+            expected: ['srm', 'bias_risk_multiple_excluded'],
+        },
+        {
+            name: 'the note that the result is ready stays next to a small sample ratio mismatch',
+            health: { findings: [serverFinding('result_ready', 'info')], checks: [] },
+            exposures: { ...UNEVEN_EXPOSURES, health_findings: [exposureFinding('srm', 'info')] },
+            isExperimentDraft: false,
+            expected: ['result_ready', 'srm'],
+        },
+        {
+            name: 'the note that the result is ready stays next to a warning that says nothing about bias',
+            health: { findings: [serverFinding('result_ready', 'info')], checks: [] },
+            exposures: { ...UNEVEN_EXPOSURES, health_findings: [exposureFinding('events_billing_limit')] },
+            isExperimentDraft: false,
+            expected: ['events_billing_limit', 'result_ready'],
         },
         {
             name: 'a code the experiment read sent is not added again from the exposure answer',

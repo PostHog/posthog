@@ -17,6 +17,7 @@ from posthog.event_usage import groups
 from posthog.models.organization import OrganizationMembership
 
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.enqueue_claims import release_enqueue_claim
 from products.replay_vision.backend.learned_rules import current_ruleset_ids
@@ -49,7 +50,6 @@ from products.replay_vision.backend.temporal.metrics import (
     record_consent_skip,
     record_quota_exhausted_skip,
     record_scanner_admission_busy,
-    record_scanner_limit_reached,
 )
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot, ScannerSnapshot

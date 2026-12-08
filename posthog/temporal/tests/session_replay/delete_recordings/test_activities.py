@@ -12,13 +12,8 @@ from posthog.session_recordings.recordings.errors import RecordingApiConfigurati
 from posthog.temporal.session_replay.delete_recordings.activities import (
     _parse_session_recording_list_response,
     delete_recordings,
-    purge_deleted_metadata,
 )
-from posthog.temporal.session_replay.delete_recordings.types import (
-    DeleteRecordingsInput,
-    LoadRecordingError,
-    PurgeDeletedMetadataInput,
-)
+from posthog.temporal.session_replay.delete_recordings.types import DeleteRecordingsInput, LoadRecordingError
 
 
 @pytest.mark.asyncio
@@ -207,50 +202,6 @@ async def test_delete_recordings_raises_on_http_error():
 
         with pytest.raises(httpx.HTTPStatusError):
             await delete_recordings(DeleteRecordingsInput(team_id=1, session_ids=["s1"], deleted_by="test@posthog.com"))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "grace_period_days",
-    [
-        pytest.param(1, id="minimum"),
-        pytest.param(10, id="default"),
-        pytest.param(30, id="monthly"),
-        pytest.param(365, id="maximum"),
-    ],
-)
-async def test_purge_deleted_metadata_parameterizes_grace_period(grace_period_days):
-    mock_client = AsyncMock()
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=False)
-
-    with (
-        patch("posthog.temporal.session_replay.delete_recordings.activities.get_client", return_value=mock_client),
-        patch("posthog.settings.data_stores.CLICKHOUSE_CLUSTER", "posthog"),
-    ):
-        result = await purge_deleted_metadata(PurgeDeletedMetadataInput(grace_period_days=grace_period_days))
-
-    mock_client.execute_query.assert_called_once()
-    call_kwargs = mock_client.execute_query.call_args
-    assert call_kwargs.kwargs["query_parameters"] == {"grace_period_days": grace_period_days}
-    assert "{grace_period_days:Int32}" in call_kwargs.args[0]
-    assert result.started_at is not None
-    assert result.completed_at is not None
-    assert result.completed_at >= result.started_at
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "invalid_days",
-    [
-        pytest.param(0, id="zero"),
-        pytest.param(-1, id="negative"),
-        pytest.param(366, id="over_max"),
-    ],
-)
-async def test_purge_deleted_metadata_rejects_invalid_grace_period(invalid_days):
-    with pytest.raises(ValueError, match="grace_period_days must be between 1 and 365"):
-        await purge_deleted_metadata(PurgeDeletedMetadataInput(grace_period_days=invalid_days))
 
 
 @pytest.mark.parametrize(

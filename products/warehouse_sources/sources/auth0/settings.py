@@ -54,6 +54,8 @@ class Auth0EndpointConfig:
     # Children are paged with `from`/`take` and a `next` token, because Auth0 refuses offset
     # paging past 1000 rows on these collections and offers no window to slide on.
     parent: Optional[str] = None
+    # Child collections that document only `page`/`per_page` are walked by offset instead.
+    offset_child: bool = False
     parent_id_field: str = "id"
     parent_id_column: Optional[str] = None
     # Fields requested from the parent collection to keep its pages small. Must include the
@@ -186,6 +188,44 @@ AUTH0_ENDPOINTS: dict[str, Auth0EndpointConfig] = {
         parent_id_field="user_id",
         parent_id_column="user_id",
         parent_fields="user_id,created_at",
+    ),
+    "organization_invitations": Auth0EndpointConfig(
+        name="organization_invitations",
+        path_template="/api/{version}/organizations/{parent_id}/invitations",
+        data_key="invitations",
+        primary_keys=("organization_id", "id"),
+        partition_key="created_at",
+        required_scope="read:organization_invitations",
+        parent="organizations",
+        parent_id_column="organization_id",
+        offset_child=True,
+        # Auth0 lists invitations newest first by default, so an invitation sent mid-walk would shift
+        # every offset page and repeat a row.
+        extra_params={"sort": "created_at:1"},
+    ),
+    "role_permissions": Auth0EndpointConfig(
+        name="role_permissions",
+        path_template="/api/{version}/roles/{parent_id}/permissions",
+        data_key="permissions",
+        primary_keys=("role_id", "resource_server_identifier", "permission_name"),
+        capture_samples=True,
+        required_scope="read:roles",
+        parent="roles",
+        parent_id_column="role_id",
+        offset_child=True,
+    ),
+    # Holds the permissions assigned to the user directly and through directly assigned roles.
+    "user_permissions": Auth0EndpointConfig(
+        name="user_permissions",
+        path_template="/api/{version}/users/{parent_id}/permissions",
+        data_key="permissions",
+        primary_keys=("user_id", "resource_server_identifier", "permission_name"),
+        required_scope="read:users",
+        parent="users",
+        parent_id_field="user_id",
+        parent_id_column="user_id",
+        parent_fields="user_id,created_at",
+        offset_child=True,
     ),
 }
 

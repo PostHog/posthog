@@ -375,7 +375,7 @@ export async function runApproval<Pending extends PendingApproval, Value>(
     // Over SSH, a browser would open on the remote machine, where nobody sees it.
     const overSsh = runtime.env.SSH_CONNECTION !== undefined || runtime.env.SSH_TTY !== undefined
     const opened = !overSsh && (await runtime.openUrl(pending.url))
-    const spinner = prompts.spinner(
+    const spinner = await prompts.spinner(
         opened ? 'Waiting for you to approve in the browser' : 'Open the link above to approve. Waiting'
     )
     return { status: 'approved', value: await withSpinner(spinner, flow.noun, waitFor(runtime, flow, pending)) }
@@ -395,7 +395,7 @@ export async function resumeApproval<Pending extends PendingApproval, Value>(
         )
     }
     flow.checkResumable?.(pending)
-    const spinner = ctx.prompts?.spinner(`Waiting for you to approve the ${flow.noun} in the browser`)
+    const spinner = await ctx.prompts?.spinner(`Waiting for you to approve the ${flow.noun} in the browser`)
     return { pending, value: await withSpinner(spinner, flow.noun, waitFor(ctx.runtime, flow, pending)) }
 }
 

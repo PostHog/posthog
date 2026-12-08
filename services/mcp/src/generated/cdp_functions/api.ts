@@ -1070,7 +1070,9 @@ export const HogFunctionsInvocationsCreateBody = () => zod.object({
                 ),
         })
         .optional()
-        .describe('Full function configuration to test. Omit when use_draft is true.'),
+        .describe(
+            'Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft.'
+        ),
     use_draft: zod
         .boolean()
         .default(hogFunctionsInvocationsCreateBodyUseDraftDefault)

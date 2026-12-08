@@ -1052,9 +1052,21 @@ describe('toolbar toolbarConfigLogic', () => {
         // The 401-first fetch mocks also fail the mounted preflight loader,
         // which kea-loaders would log
         beforeEach(silenceKeaLoadersErrors)
-        afterEach(resumeKeaLoadersErrors)
+        afterEach(() => {
+            resumeKeaLoadersErrors()
+            setItemSpy?.mockRestore()
+        })
+        let setItemSpy: jest.SpyInstance | undefined
 
-        it('retries request with new token after successful refresh', async () => {
+        it.each([
+            ['storage has room', false],
+            ['storage is full', true],
+        ])('retries request with new token after successful refresh when %s', async (_, storageFull) => {
+            if (storageFull) {
+                setItemSpy = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+                    throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+                })
+            }
             const logic = toolbarConfigLogic.build({
                 apiURL: 'http://localhost',
                 accessToken: 'old-access',

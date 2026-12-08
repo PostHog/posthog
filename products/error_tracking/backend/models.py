@@ -92,6 +92,7 @@ class ErrorTrackingIssue(UUIDTModel):
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     state_updated_at = models.DateTimeField(null=True, blank=True)
+    last_received_at = models.DateTimeField(null=True, blank=True)
     status = models.TextField(choices=Status, default=Status.ACTIVE, null=False)
     severity = models.TextField(choices=Severity, null=True, default=None)
     name = models.TextField(null=True, blank=True)
@@ -575,7 +576,8 @@ def _issue_tag_rule_key() -> str:
 
 
 class ErrorTrackingIssueTagRule(TeamScopedRootMixin, UUIDModel):
-    """A team's issue tag. Its label applies to a new issue when `bytecode` matches the issue's first event."""
+    """A team's issue tag. Its label applies to a new issue when `bytecode` matches the issue's first event, and to
+    another issue when the daily sweep finds a matching event of the past day."""
 
     # The unique constraint leads with team, so it serves the per-team rules read without a separate team index.
     team = models.ForeignKey(
@@ -584,6 +586,8 @@ class ErrorTrackingIssueTagRule(TeamScopedRootMixin, UUIDModel):
     key = models.CharField(max_length=64, default=_issue_tag_rule_key)
     label = models.CharField(max_length=128)
     description = models.TextField(blank=True, default="")
+    # A name from contracts.IssueTagColor, which the API validates. Null shows the tag in a color that the frontend picks from its label.
+    color = models.CharField(max_length=16, null=True, blank=True)
     filters = models.JSONField(null=False, blank=False)
     bytecode = models.JSONField(null=False, blank=False)
     # Stored on each answer as question_version, so an edit can tell old answers from new ones.
@@ -978,6 +982,7 @@ class ErrorTrackingSettings(models.Model):
     per_issue_rate_limit_value = models.IntegerField(null=True, blank=True)
     per_issue_rate_limit_bucket_size_minutes = models.IntegerField(null=True, blank=True)
     ai_issue_summaries_enabled = models.BooleanField(default=False, db_default=False)
+    auto_resolve_after_days = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Meta:
         db_table = "posthog_errortrackingsettings"

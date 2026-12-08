@@ -5,9 +5,12 @@ from posthog.test.base import BaseTest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
+from rest_framework.exceptions import ValidationError
+
 from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.user import UserType
 
 from products.access_control.backend.models.access_control import AccessControl
 
@@ -126,6 +129,15 @@ class TestUser(BaseTest):
         # RBAC should pick t2
         self.assertEqual(user.current_team, t2)
 
+    def test_join_refuses_a_level_above_member_for_a_service_account(self):
+        service_account = User.objects.create(email="deploys@example.com", type=UserType.SERVICE_ACCOUNT)
+
+        with self.assertRaises(ValidationError) as raised:
+            service_account.join(organization=self.organization, level=OrganizationMembership.Level.ADMIN)
+
+        self.assertEqual(raised.exception.get_codes(), {"level": "service_account_level"})
+        self.assertFalse(OrganizationMembership.objects.filter(user=service_account).exists())
+
     def test_join_admin_prefers_first_project_even_with_rbac(self):
         # Admins bypass RBAC filtering
         org = Organization.objects.create(name="Admin Org")
@@ -144,6 +156,13 @@ class TestUser(BaseTest):
         # Admin should be set to the first team
         user.refresh_from_db()
         self.assertEqual(user.current_team, t1)
+
+    def test_humans_excludes_service_accounts_and_the_default_manager_does_not(self):
+        service_account = User.objects.create(email="automation@example.com", type=UserType.SERVICE_ACCOUNT)
+
+        self.assertNotIn(service_account, User.objects.humans())
+        self.assertIn(self.user, User.objects.humans())
+        self.assertIn(service_account, User.objects.all())
 
     def test_from_db_sets_original_is_active(self):
         user = User.objects.create(email="from_db@example.com", is_active=True)

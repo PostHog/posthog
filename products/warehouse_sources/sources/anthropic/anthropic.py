@@ -15,6 +15,8 @@ from products.warehouse_sources.sources.anthropic.settings import (
     ANALYTICS_USAGE_PATH,
     ANTHROPIC_ENDPOINTS,
     ENDPOINT_RETIRED_ERROR,
+    PLUGIN_MARKETPLACES_PATH,
+    PLUGINS_BETA,
     RBAC_GROUPS_PATH,
     RBAC_ROLES_PATH,
     SPEND_LIMITS_PATH,
@@ -37,6 +39,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
+    flatten_nested,
     frozen,
     make_tracked_session,
     rest_api_resource,
@@ -101,6 +104,10 @@ SPEND_LIMIT_ACCESS_MISSING = (
 ANALYTICS_USAGE_COST_ACCESS_MISSING = (
     "This table comes from the Claude cost and usage analytics API, which this key can't reach. It needs "
     "an Admin API key, or a key with the read:analytics scope."
+)
+PLUGIN_ACCESS_MISSING = (
+    "This table comes from the Claude Enterprise Plugins API, which this key can't reach. It needs an "
+    "Admin API key with the read:plugins scope, created in claude.ai organization settings."
 )
 
 
@@ -439,6 +446,19 @@ def check_analytics_usage_cost_access(api_key: str, api_version: str) -> Optiona
         f"{ANALYTICS_USAGE_PATH}?limit=1&starting_at={starting_at}",
         ANALYTICS_USAGE_COST_ACCESS_MISSING,
         beta=ANALYTICS_USAGE_COST_BETA,
+    )
+
+
+def check_plugin_access(api_key: str, api_version: str) -> Optional[str]:
+    # Anthropic does not document which status a Claude Console organization gets here, so a 400
+    # counts as denied too, as it does on the spend limit routes.
+    return _check_path_access(
+        api_key,
+        api_version,
+        f"{PLUGIN_MARKETPLACES_PATH}?limit=1",
+        PLUGIN_ACCESS_MISSING,
+        beta=PLUGINS_BETA,
+        denied_statuses=(400, 403, 404),
     )
 
 
@@ -944,10 +964,32 @@ def _flatten_effective_spend_limit(item: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+# Nested objects the newer entity lists can send as null: a pending request has no `resolved_by`, a
+# resolved one no `spend_summary`, an unscanned plugin no `content_scan`.
+_NULLABLE_NESTED_OBJECTS = frozenset({"created_by", "content_scan", "resolved_by", "spend_summary"})
+
+
+def _flatten_entity_objects(item: dict[str, Any]) -> dict[str, Any]:
+    """Nested objects as prefixed columns. Lists such as `limits`, `models` and `components` stay whole.
+
+    A null nested object is dropped, so it leaves no always-null column beside its prefixed ones. A
+    spend summary's own actor is the requester again, so it is dropped rather than repeated.
+    """
+    row = {key: value for key, value in item.items() if not (key in _NULLABLE_NESTED_OBJECTS and value is None)}
+    summary = row.get("spend_summary")
+    if isinstance(summary, dict):
+        row["spend_summary"] = {key: value for key, value in summary.items() if key != "actor"}
+    return flatten_nested(row)
+
+
 # Row mapping for an entity list whose objects need flattening.
 _ENTITY_ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "spend_limits": _flatten_spend_limit,
     "spend_limits_effective": _flatten_effective_spend_limit,
+    "spend_limit_increase_requests": _flatten_entity_objects,
+    "rate_limits": _flatten_entity_objects,
+    "plugins": _flatten_entity_objects,
+    "plugin_marketplaces": _flatten_entity_objects,
 }
 
 
@@ -1471,7 +1513,9 @@ def anthropic_source(
             )
         else:
             entity_params: dict[str, Any] = (
-                {} if config.pagination == PaginationType.SINGLE else {"limit": ENTITY_PAGE_SIZE, **config.extra_params}
+                {}
+                if config.pagination == PaginationType.SINGLE
+                else {"limit": config.limit or ENTITY_PAGE_SIZE, **config.extra_params}
             )
             resource = build_resource(entity_params, _list_paginator(config), initial_paginator_state)
 

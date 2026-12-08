@@ -22,7 +22,7 @@ A deployment that does not mount a path answers 404.
 
 Headers ([`constants.rs`](constants.rs), checked in [`context.rs`](context.rs)):
 
-- `Authorization: Bearer <project token>`. A missing header, a malformed token or a personal API key (`phx_`) is a 401 ([`../token.rs`](../token.rs)). A scheme other than `Bearer` is a 400. A well-formed token that matches no project gets a 200 with `ok` results, and nothing is stored.
+- `Authorization: Bearer <project token>`. A missing header, a malformed token, a personal API key (`phx_`) or another PostHog secret (`phs_`, `pha_`, `phr_`, `phh_`, `phe_`) is a 401 ([`../token.rs`](../token.rs)). A scheme other than `Bearer` is a 400. A well-formed token that matches no project gets a 200 with `ok` results, and nothing is stored.
 - Required: `PostHog-Sdk-Info` (`<lib>/<version>`), `PostHog-Attempt` (integer, 1 or more), `PostHog-Request-Id` (UUID), `PostHog-Request-Timestamp` (RFC 3339), `Content-Type: application/json`, `User-Agent`. Capture reports all missing headers in one 400.
 - Optional `Content-Encoding`: `gzip`, `deflate`, `br` or `zstd`. Another encoding or `Content-Type` is a 415.
 
@@ -88,5 +88,4 @@ Capture reads four keys ([`analytics/types.rs`](analytics/types.rs) `Options`, `
 - Capture writes the parsed options, `session_id`, `window_id` and the `PostHog-Sdk-Info` pair (`req_lib`, `req_lib_version`) to the outer Kafka message as `options` (`OutboundOptions`). This is outside the client-controlled `data`, so consumers can trust it.
 - Consumers apply the outer `options`: Node ingestion in [`parse-kafka-message.ts`](../../../../nodejs/src/ingestion/common/steps/event-preprocessing/parse-kafka-message.ts) (`CAPTURE_OPTION_OVERRIDES`), livestream in [`events/kafka.go`](../../../../livestream/events/kafka.go). Each option, `session_id` and `window_id` overwrites its `$` property, so products and queries read the property as before.
 - `req_lib` and `req_lib_version` only fill: ingestion sets `$lib` and `$lib_version` from them when the event's `$lib` is not a non-empty string, and sets `$lib_version` alone when `$lib` equals `req_lib` and `$lib_version` is not a non-empty string. SDKs set their own `$lib`.
-- A service that reads and re-produces capture messages must keep the outer `options` and the `legacy_property_splice` header (`CapturedEvent` and `CapturedEventHeaders` in [`common/types/src/event.rs`](../../../common/types/src/event.rs)).
-- `CAPTURE_V1_LEGACY_PROPERTY_SPLICE` makes capture also write those `$` properties into `data`. It is off in production; do not depend on it.
+- A service that reads and re-produces capture messages must keep the outer `options` (`CapturedEvent` in [`common/types/src/event.rs`](../../../common/types/src/event.rs)).

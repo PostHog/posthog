@@ -18,7 +18,7 @@ import { DebugTabBar, debugTabKeys } from './DebugTabBar'
 export const FeedDebugSlotContext = createContext<HTMLElement | null>(null)
 
 /** Portals from the player so the tabs keep the player's logics while sitting where the recording list is. */
-export function FeedDebugPanel(): JSX.Element | null {
+export function FeedDebugPanel({ belowList = false }: { belowList?: boolean }): JSX.Element | null {
     const slot = useContext(FeedDebugSlotContext)
     const { setDebugMode } = useActions(playerSettingsLogic)
     const { activeTab } = useValues(playerSidebarLogic)
@@ -40,8 +40,8 @@ export function FeedDebugPanel(): JSX.Element | null {
                 <Button
                     size="icon"
                     onClick={() => setDebugMode(false)}
-                    tooltip="Close and show the recording list"
-                    aria-label="Close and show the recording list"
+                    tooltip={belowList ? 'Close' : 'Close and show the recording list'}
+                    aria-label={belowList ? 'Close' : 'Close and show the recording list'}
                     className="rounded-none"
                     data-attr="feed-debug-close"
                 >

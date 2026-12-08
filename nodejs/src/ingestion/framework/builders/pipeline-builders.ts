@@ -20,6 +20,10 @@ export class StartPipelineBuilder<T, C> {
         return new PipelineBuilder(new StepPipeline(wrappedStep, new StartPipeline<T, C>()))
     }
 
+    timeoutBarrier(): PipelineBuilder<T, T, C> {
+        return new PipelineBuilder(new TimeoutBarrierPipeline(new StartPipeline<T, C>()))
+    }
+
     branching<TBranch extends string, U, RBranch extends string = never>(
         decisionFn: BranchDecisionFn<T, TBranch>,
         callback: (
@@ -98,11 +102,18 @@ export class BranchingPipelineBuilder<
     RPrev extends string = never,
     RBranch extends string = never,
 > {
+    // Method syntax makes this field bivariant in TIntermediate. A function type field is
+    // contravariant, which makes every builder invariant in its value type, and tsgo then accepts
+    // a builder whose value type is wider than declared only in some checker orders.
+    private decisionFn: { bivarianceHack(value: TIntermediate): TBranch }['bivarianceHack']
+
     constructor(
-        private decisionFn: BranchDecisionFn<TIntermediate, TBranch>,
+        decisionFn: BranchDecisionFn<TIntermediate, TBranch>,
         private previousPipeline: Pipeline<TInput, TIntermediate, C, RPrev>,
         private branches: Partial<Record<TBranch, Pipeline<TIntermediate, TOutput, C, RBranch>>> = {}
-    ) {}
+    ) {
+        this.decisionFn = decisionFn
+    }
 
     branch<B extends TRemaining, R2 extends string = never>(
         branchName: B,

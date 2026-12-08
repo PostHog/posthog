@@ -202,12 +202,7 @@ class TestHighlightBuilds(BaseTest):
         )
 
         rank = ReplayObservationRank.objects.for_team(self.team.id).get(observation_id=observation.id)
-        assert (again, rank.contrast, rank.category, rank.feed_group_id is None) == (
-            written,
-            contrast,
-            category,
-            written == 1,
-        )
+        assert (again, rank.contrast, rank.category, rank.feed_group_id is None) == (written, contrast, category, False)
 
     def test_a_child_environments_ranks_reach_its_projects_builds(self) -> None:
         child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)

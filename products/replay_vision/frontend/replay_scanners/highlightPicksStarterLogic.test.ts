@@ -9,6 +9,33 @@ import { highlightPicksLogic } from './highlightPicksLogic'
 import { highlightPicksStarterLogic } from './highlightPicksStarterLogic'
 
 describe('highlightPicksStarterLogic', () => {
+    afterEach(() => {
+        jest.useRealTimers()
+    })
+
+    it('stops the settled refresh once the feed window elapses', () => {
+        useMocks({
+            get: {
+                '/api/projects/:team/vision/scanners/highlight_feed/': () => [200, { results: [] }],
+            },
+        })
+        initKeaTests()
+        const playlistLogicProps = { logicKey: 'settled-test' }
+        sessionRecordingsPlaylistLogic(playlistLogicProps).mount()
+        const picks = highlightPicksLogic({ logicKey: 'settled-test', playlistLogicProps })
+        picks.mount()
+        const logic = highlightPicksStarterLogic(picks.props)
+        logic.mount()
+
+        jest.useFakeTimers()
+        const timersBefore = jest.getTimerCount()
+        logic.actions.burstSettled(false)
+        expect(jest.getTimerCount()).toBe(timersBefore + 1)
+
+        jest.advanceTimersByTime(60_000 * 10)
+        expect(jest.getTimerCount()).toBe(timersBefore)
+    })
+
     it('plans the burst from the loaded recordings and starts on free credits', () => {
         useMocks({
             get: {

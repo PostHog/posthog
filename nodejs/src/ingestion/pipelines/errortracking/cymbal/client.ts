@@ -4,10 +4,17 @@ import { z } from 'zod'
 
 import { logger } from '~/common/utils/logger'
 import { FetchResponse, internalFetch } from '~/common/utils/request'
+import {
+    ItemResult,
+    SERVICE_RESPONSE_HEADER,
+    SERVICE_RESPONSE_VERSION,
+    ServiceResponseError,
+    parseItemResults,
+    respondedWithItemResults,
+} from '~/ingestion/common/service-response'
 
 import { CymbalRequest, CymbalResponse } from './types'
 
-/** Zod schema for validating Cymbal API responses */
 const CymbalResponseSchema = z.object({
     uuid: z.string(),
     event: z.string(),
@@ -16,7 +23,34 @@ const CymbalResponseSchema = z.object({
     properties: z.record(z.string(), z.unknown()),
 })
 
-const CymbalResponseArraySchema = z.array(CymbalResponseSchema.nullable())
+const LegacyResponseSchema = z.array(CymbalResponseSchema.nullable())
+
+export type CymbalResult = ItemResult<CymbalResponse>
+
+/**
+ * A Cymbal pod that does not know the item results header answers with an array that holds the
+ * event, or `null` for an event it suppressed, and reports processing errors only in `$cymbal_errors`.
+ */
+function fromLegacyResult(response: CymbalResponse | null): CymbalResult {
+    if (response === null) {
+        return { result: 'drop', reason: 'suppressed' }
+    }
+    const errors = response.properties.$cymbal_errors
+    if (!Array.isArray(errors) || errors.length === 0) {
+        return { result: 'ok', value: response }
+    }
+    return {
+        result: 'ok',
+        value: response,
+        warnings: [
+            {
+                type: 'error_tracking_exception_processing_errors',
+                details: { eventUuid: response.uuid, errors },
+                key: response.uuid,
+            },
+        ],
+    }
+}
 
 const cymbalRequestDuration = new Histogram({
     name: 'error_tracking_cymbal_request_duration_ms',
@@ -77,16 +111,53 @@ export interface CymbalClientConfig {
 /**
  * Error class that indicates whether the error is retriable.
  */
-class CymbalError extends Error {
+export class CymbalError extends Error {
     isRetriable: boolean
     isTimeout: boolean
+    status?: number
 
-    constructor(message: string, isRetriable: boolean, isTimeout: boolean = false) {
+    constructor(message: string, isRetriable: boolean, isTimeout: boolean = false, status?: number) {
         super(message)
         this.name = 'CymbalError'
         this.isRetriable = isRetriable
         this.isTimeout = isTimeout
+        this.status = status
     }
+}
+
+/** The code of the `retry` result an event gets when Cymbal could not take its own request. */
+export const CYMBAL_UNAVAILABLE_CODE = 'unavailable'
+
+/** A timeout is kept apart from a network error because one slow event can cause it. */
+function toCymbalError(error: unknown): CymbalError {
+    const isTimeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+    return new CymbalError(error instanceof Error ? error.message : String(error), true, isTimeout)
+}
+
+/**
+ * Cymbal answers 500 when no event of the request resolved, so a 500 can come from the events and
+ * gives each of them a `retry`.
+ *
+ * @throws the error when Cymbal could not take the request (a network error, 429 or 503), or when
+ * it is not a request failure.
+ */
+function resultForFailedRequest(error: unknown): CymbalResult {
+    if (error instanceof ServiceResponseError) {
+        return { result: 'fail', error: { code: 'invalid_response', message: error.message } }
+    }
+    if (!(error instanceof CymbalError)) {
+        throw error
+    }
+    if (error.isTimeout) {
+        return { result: 'retry', error: { code: 'deadline_exceeded', message: error.message } }
+    }
+    if (!error.isRetriable) {
+        return { result: 'fail', error: { code: 'invalid_request', message: error.message } }
+    }
+    if (error.status !== undefined && error.status >= 500 && error.status !== 503) {
+        return { result: 'retry', error: { code: 'server_error', message: error.message } }
+    }
+    throw error
 }
 
 /**
@@ -127,9 +198,9 @@ function jumpConsistentHash(key: number, numBuckets: number): number {
  * When DNS returns a single IP (e.g., local dev or ClusterIP service),
  * all events are sent to that address — no grouping overhead.
  *
- * Note: This client does not implement retry logic. Retries are handled at
- * the pipeline level using pipeChunk()'s retry option. The client throws
- * CymbalError with isRetriable flag to indicate whether errors should be retried.
+ * The client does not retry. Each event of a failed request gets a `retry` or
+ * `fail` result, except when Cymbal could not take the request (a network
+ * error, 429 or 503), which throws a retriable CymbalError.
  */
 export class CymbalClient {
     private hostname: string
@@ -172,14 +243,10 @@ export class CymbalClient {
      *
      * @param items - Array of requests paired with their estimated byte size
      *        (e.g. from Kafka message.value.length).
-     * @returns Array of processed events with symbolicated stack traces and fingerprints.
-     *          Null entries indicate events that should be dropped (e.g., suppressed issues).
-     *          Maintains 1:1 position correspondence with input array.
-     * @throws CymbalError with isRetriable flag indicating whether the error should be retried
+     * @returns One result per input event, in input order.
+     * @throws a retriable error when DNS resolution fails, or when Cymbal cannot take a request
      */
-    async processExceptions(
-        items: { request: CymbalRequest; estimatedSize: number }[]
-    ): Promise<(CymbalResponse | null)[]> {
+    async processExceptions(items: { request: CymbalRequest; estimatedSize: number }[]): Promise<CymbalResult[]> {
         if (items.length === 0) {
             return []
         }
@@ -209,7 +276,7 @@ export class CymbalClient {
         cymbalRoutingGroupsHistogram.observe(podGroups.size)
 
         // Send each pod's batch in parallel
-        const results = new Array<CymbalResponse | null>(items.length)
+        const results = new Array<CymbalResult>(items.length)
         await Promise.all(
             Array.from(podGroups.entries()).map(async ([podIndex, group]) => {
                 const url = `http://${endpoints[podIndex]}:${this.port}`
@@ -225,60 +292,113 @@ export class CymbalClient {
     }
 
     /**
+     * Sends each event in its own request, so that one slow or failing event cannot hold back the
+     * others. No request starts at or after `startBefore`, a `Date.now()` time. A request that
+     * Cymbal could not take gives its event a `retry` with CYMBAL_UNAVAILABLE_CODE.
+     *
+     * @returns One result per input event, in input order, or `undefined` for an event not sent.
+     * @throws a retriable error when DNS resolution fails
+     */
+    async processEachException(
+        items: { request: CymbalRequest; estimatedSize: number }[],
+        { concurrency, startBefore }: { concurrency: number; startBefore: number }
+    ): Promise<(CymbalResult | undefined)[]> {
+        if (items.length === 0) {
+            return []
+        }
+
+        const endpoints = await this.resolveEndpoints()
+        const results: (CymbalResult | undefined)[] = items.map(() => undefined)
+        let next = 0
+        const sendNext = async (): Promise<void> => {
+            while (next < items.length && Date.now() < startBefore) {
+                const index = next++
+                results[index] = await this.processAlone(items[index], endpoints)
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, sendNext))
+        return results
+    }
+
+    private async processAlone(
+        item: { request: CymbalRequest; estimatedSize: number },
+        endpoints: string[]
+    ): Promise<CymbalResult> {
+        const endpoint = endpoints[jumpConsistentHash(item.request.team_id, endpoints.length)]
+        try {
+            const [result] = await this.processChunkOrFanOut(`http://${endpoint}:${this.port}`, [item])
+            return result
+        } catch (error) {
+            if (error instanceof CymbalError && error.isRetriable) {
+                return { result: 'retry', error: { code: CYMBAL_UNAVAILABLE_CODE, message: error.message } }
+            }
+            throw error
+        }
+    }
+
+    /**
      * Process items against a specific Cymbal URL, with size-based chunking.
      */
     private async processExceptionsToUrl(
         url: string,
         items: { request: CymbalRequest; estimatedSize: number }[]
-    ): Promise<(CymbalResponse | null)[]> {
+    ): Promise<CymbalResult[]> {
         const chunks = this.chunkByEstimatedSize(items)
         cymbalChunksPerGroupHistogram.observe(chunks.length)
-        const allResults: (CymbalResponse | null)[] = []
+        const allResults: CymbalResult[] = []
 
         for (const chunk of chunks) {
-            try {
-                const results = await this.processChunk(
-                    url,
-                    chunk.map((item) => item.request)
-                )
-                allResults.push(...results)
-            } catch (error) {
-                if (!(error instanceof CymbalError) || !error.isTimeout || chunk.length <= 1) {
-                    throw error
-                }
-                // Timeout on a multi-event chunk — fan out to individual events
-                // to isolate the poison pill. Non-timeout errors on individual
-                // events are thrown to let the retry wrapper handle them.
-                logger.warn('⚠️', 'cymbal_timeout_fan_out', {
-                    url,
-                    chunkSize: chunk.length,
-                })
-                const results = await this.fanOutOnTimeout(url, chunk)
-                allResults.push(...results)
-            }
+            allResults.push(...(await this.processChunkOrFanOut(url, chunk)))
         }
 
         return allResults
     }
 
+    private async processChunkOrFanOut(
+        url: string,
+        chunk: { request: CymbalRequest; estimatedSize: number }[]
+    ): Promise<CymbalResult[]> {
+        try {
+            return await this.processChunk(
+                url,
+                chunk.map((item) => item.request)
+            )
+        } catch (error) {
+            if (error instanceof CymbalError && error.isTimeout && chunk.length > 1) {
+                // A timeout can come from one slow event, so fan out to find it and keep the others.
+                logger.warn('⚠️', 'cymbal_timeout_fan_out', {
+                    url,
+                    chunkSize: chunk.length,
+                })
+                return await this.fanOutOnTimeout(url, chunk)
+            }
+            const result = resultForFailedRequest(error)
+            logger.warn('⚠️', 'cymbal_request_failed', {
+                url,
+                chunkSize: chunk.length,
+                result: result.result,
+                error: error instanceof Error ? error.message : String(error),
+            })
+            return chunk.map(() => result)
+        }
+    }
+
     /**
      * Fan out a timed-out chunk to individual events. Each event gets a single
-     * attempt through processChunk. Events that succeed return their response.
-     * Events that timeout are confirmed poison pills and return null (dropped).
-     * Non-timeout errors (5xx, network) are thrown to abort the fan-out and let
-     * the retry wrapper handle them.
+     * attempt through processChunk. An event whose own request fails gets the
+     * result of that failure, so a timeout comes back as a `retry`.
      */
     private async fanOutOnTimeout(
         url: string,
         items: { request: CymbalRequest; estimatedSize: number }[]
-    ): Promise<(CymbalResponse | null)[]> {
-        const results: (CymbalResponse | null)[] = []
+    ): Promise<CymbalResult[]> {
+        const results: CymbalResult[] = []
         const concurrency = 10
 
         for (let i = 0; i < items.length; i += concurrency) {
             const batch = items.slice(i, i + concurrency)
             const batchResults = await Promise.all(
-                batch.map(async (item): Promise<CymbalResponse | null> => {
+                batch.map(async (item): Promise<CymbalResult> => {
                     try {
                         const [result] = await this.processChunk(url, [item.request])
                         return result
@@ -289,9 +409,8 @@ export class CymbalClient {
                                 uuid: item.request.uuid,
                                 teamId: item.request.team_id,
                             })
-                            return null
                         }
-                        throw error
+                        return resultForFailedRequest(error)
                     }
                 })
             )
@@ -304,7 +423,7 @@ export class CymbalClient {
     /**
      * Process a single chunk of requests through Cymbal's HTTP API.
      */
-    private async processChunk(url: string, requests: CymbalRequest[]): Promise<(CymbalResponse | null)[]> {
+    private async processChunk(url: string, requests: CymbalRequest[]): Promise<CymbalResult[]> {
         const { response, durationMs } = await this.makeRequest(url, requests)
 
         if (response.status >= 400) {
@@ -317,31 +436,49 @@ export class CymbalClient {
 
             // 5xx errors and 429 are retriable
             const isRetriable = response.status >= 500 || response.status === 429
-            throw new CymbalError(`Cymbal returned ${response.status}`, isRetriable)
+            throw new CymbalError(`Cymbal returned ${response.status}`, isRetriable, false, response.status)
         }
 
-        const rawResults = await response.json()
-
-        // Validate response structure using Zod schema
-        const parseResult = CymbalResponseArraySchema.safeParse(rawResults)
-        if (!parseResult.success) {
-            this.recordMetrics('error_invalid_response', durationMs, requests.length)
-            throw new CymbalError(`Invalid Cymbal response: ${parseResult.error.message}`, false)
+        let rawResults: unknown
+        try {
+            rawResults = await response.json()
+        } catch (error) {
+            if (error instanceof SyntaxError) {
+                this.recordMetrics('error_invalid_response', durationMs, requests.length)
+                throw new ServiceResponseError(`Invalid Cymbal response body: ${error.message}`, false)
+            }
+            this.recordMetrics('error', durationMs, requests.length)
+            throw toCymbalError(error)
         }
 
-        const results = parseResult.data
-
-        // Validate response array length matches request
-        if (results.length !== requests.length) {
-            this.recordMetrics('error_length_mismatch', durationMs, requests.length)
-            throw new CymbalError(
-                `Cymbal response length mismatch: got ${results.length}, expected ${requests.length}`,
-                false
-            )
+        let results: CymbalResult[]
+        try {
+            results = respondedWithItemResults(response.headers)
+                ? parseItemResults(rawResults, CymbalResponseSchema, requests.length)
+                : this.parseLegacyResults(rawResults, requests.length)
+        } catch (error) {
+            if (error instanceof ServiceResponseError) {
+                this.recordMetrics('error_invalid_response', durationMs, requests.length)
+            }
+            throw error
         }
 
         this.recordMetrics('success', durationMs, requests.length)
-        return results as (CymbalResponse | null)[]
+        return results
+    }
+
+    private parseLegacyResults(body: unknown, expectedLength: number): CymbalResult[] {
+        const parsed = LegacyResponseSchema.safeParse(body)
+        if (!parsed.success) {
+            throw new ServiceResponseError(`Invalid Cymbal response: ${parsed.error.message}`, false)
+        }
+        if (parsed.data.length !== expectedLength) {
+            throw new ServiceResponseError(
+                `Cymbal response length mismatch: got ${parsed.data.length}, expected ${expectedLength}`,
+                false
+            )
+        }
+        return parsed.data.map((response) => fromLegacyResult(response as CymbalResponse | null))
     }
 
     /**
@@ -385,7 +522,10 @@ export class CymbalClient {
         try {
             const response = await this.fetch(`${url}/process`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    [SERVICE_RESPONSE_HEADER]: SERVICE_RESPONSE_VERSION,
+                },
                 body: JSON.stringify(requests),
                 timeoutMs: this.timeoutMs,
             })
@@ -393,11 +533,7 @@ export class CymbalClient {
         } catch (error) {
             const durationMs = performance.now() - startTime
             this.recordMetrics('error', durationMs, requests.length)
-            // Network/timeout errors are retriable. Preserve whether the
-            // original error was a timeout so the retry wrapper can distinguish
-            // "Cymbal is hanging on this data" from "Cymbal is down."
-            const isTimeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-            throw new CymbalError(error instanceof Error ? error.message : String(error), true, isTimeout)
+            throw toCymbalError(error)
         }
     }
 

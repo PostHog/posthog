@@ -144,12 +144,11 @@ describe('anomaliesTabLogic', () => {
         jest.useRealTimers()
     })
 
-    it('appends the next page and groups its series under the insights already shown', async () => {
+    it('appends the next page after the series already shown', async () => {
         logic = anomaliesTabLogic()
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.series).toHaveLength(ANOMALIES_PAGE_SIZE)
-        expect(logic.values.insightGroups).toHaveLength(ANOMALIES_PAGE_SIZE)
         expect(logic.values.hasMore).toBe(true)
 
         logic.actions.loadMoreAnomalies()
@@ -158,13 +157,6 @@ describe('anomaliesTabLogic', () => {
         expect(logic.values.series.map((row) => row.series_key)).toEqual(
             Array.from({ length: TOTAL_ROWS }, (_, index) => `series-${index}`)
         )
-        expect(logic.values.insightGroups.map((group) => group.insightId)).toEqual(
-            Array.from({ length: ANOMALIES_PAGE_SIZE }, (_, index) => index)
-        )
-        expect(logic.values.insightGroups[0].series.map((row) => row.series_key)).toEqual([
-            'series-0',
-            `series-${ANOMALIES_PAGE_SIZE}`,
-        ])
         expect(logic.values.hasMore).toBe(false)
     })
 
@@ -262,19 +254,6 @@ describe('anomaliesTabLogic', () => {
         picker.unmount()
     })
 
-    it('collapses expanded insights when the filters change', async () => {
-        logic = anomaliesTabLogic()
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-
-        logic.actions.toggleInsightExpanded(0, 0)
-        expect(logic.values.expandedInsightIds).toEqual({ 0: true })
-
-        logic.actions.setFilters({ dateFrom: '-30d' })
-        await expectLogic(logic).toFinishAllListeners()
-        expect(logic.values.expandedInsightIds).toEqual({})
-    })
-
     it('captures a rating once per change and keeps it for the flagged bucket it judged', async () => {
         const capture = jest.spyOn(posthog, 'capture')
         logic = anomaliesTabLogic()
@@ -304,7 +283,7 @@ describe('anomaliesTabLogic', () => {
 
     it.each([
         ['the 30-day scope without a scope in the URL', undefined, '30'],
-        ['the scope in the URL', '7', '7'],
+        ['the 30-day scope for an older view window in the URL', '7', '30'],
         ['the whole project', 'project', null],
         ['the 30-day scope for an unknown value', '8', '30'],
     ])('opens on %s', async (_name, param, expected) => {

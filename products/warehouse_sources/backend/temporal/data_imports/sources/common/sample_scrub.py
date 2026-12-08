@@ -68,6 +68,8 @@ REDACT_FIELD_NAMES: frozenset[str] = frozenset(
         # Together AI's GPU cluster list returns each cluster's kubeconfig, which grants access to
         # the cluster; the source's `data_map` drops it from rows, but that runs after sample capture.
         "kube_config",
+        # Descope's SSO application list returns OIDC client secrets; its `data_map` runs after sample capture.
+        "clientsecret",
     }
 )
 

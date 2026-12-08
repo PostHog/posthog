@@ -1,5 +1,6 @@
 ---
 name: signals-scout-apm
+disable-model-invocation: true
 scout-display-name: APM
 description: >
   Signals scout for PostHog distributed tracing (APM / OpenTelemetry spans). Watches per-service
@@ -16,6 +17,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: apm
 scout-precheck-query: |

@@ -1,7 +1,9 @@
+import json
 import asyncio
 from contextlib import nullcontext
 from datetime import datetime, timedelta
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
+from urllib.parse import urlencode
 
 import pytest
 import time_machine
@@ -54,6 +56,15 @@ from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
 
 TEST_ROOT_BUCKET = "test_exports"
+
+HOGQL_EXPORT_SOURCE = {"kind": "HogQLQuery", "query": "select 1"}
+LOGS_EXPORT_SOURCE = {
+    "kind": "LogsQuery",
+    "dateRange": {"date_from": "-1h"},
+    "filterGroup": {"type": "AND", "values": []},
+    "severityLevels": [],
+    "serviceNames": [],
+}
 
 
 def get_counter_value(counter: Counter, labels: dict) -> float:
@@ -166,13 +177,56 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("missing_query_scope", ["export:write"], status.HTTP_403_FORBIDDEN),
-            ("query_scope", ["export:write", "query:read"], status.HTTP_201_CREATED),
+            ("form_missing_query_scope", HOGQL_EXPORT_SOURCE, ["export:write"], status.HTTP_403_FORBIDDEN, "multipart"),
+            (
+                "form_logs_missing_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read"],
+                status.HTTP_403_FORBIDDEN,
+                "multipart",
+            ),
+            (
+                "form_logs_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read", "logs:read"],
+                status.HTTP_201_CREATED,
+                "multipart",
+            ),
+            (
+                "urlencoded_missing_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read"],
+                status.HTTP_403_FORBIDDEN,
+                "urlencoded",
+            ),
+            (
+                "urlencoded_logs_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read", "logs:read"],
+                status.HTTP_201_CREATED,
+                "urlencoded",
+            ),
+            ("missing_query_scope", HOGQL_EXPORT_SOURCE, ["export:write"], status.HTTP_403_FORBIDDEN, "json"),
+            ("query_scope", HOGQL_EXPORT_SOURCE, ["export:write", "query:read"], status.HTTP_201_CREATED, "json"),
+            (
+                "logs_missing_logs_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read"],
+                status.HTTP_403_FORBIDDEN,
+                "json",
+            ),
+            (
+                "logs_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read", "logs:read"],
+                status.HTTP_201_CREATED,
+                "json",
+            ),
         ]
     )
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
     def test_query_export_requires_query_scope(
-        self, _name: str, scopes: list[str], expected_status: int, mock_exporter_task
+        self, _name: str, source: dict, scopes: list[str], expected_status: int, request_format: str, mock_exporter_task
     ) -> None:
         token = generate_random_token_personal()
         personal_api_key = PersonalAPIKey.objects.create(
@@ -183,14 +237,24 @@ class TestExports(APIBaseTest):
             scoped_teams=[self.team.id],
         )
 
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/exports/",
-            {
-                "export_format": "text/csv",
-                "export_context": {"source": {"kind": "HogQLQuery", "query": "select 1"}},
-            },
-            HTTP_AUTHORIZATION=f"Bearer {token}",
-        )
+        payload = {
+            "export_format": "text/csv",
+            "export_context": {"source": source} if request_format == "json" else json.dumps({"source": source}),
+        }
+        if request_format == "urlencoded":
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/exports/",
+                urlencode(payload),
+                content_type="application/x-www-form-urlencoded",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+        else:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/exports/",
+                payload,
+                format=request_format,
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
 
         assert response.status_code == expected_status
         if expected_status == status.HTTP_201_CREATED:
@@ -200,6 +264,45 @@ class TestExports(APIBaseTest):
             mock_exporter_task.assert_called_once()
         else:
             mock_exporter_task.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("allowed", ["export:read", "logs:read"], "viewer", 200),
+            ("missing_scope", ["export:read"], "viewer", 403),
+            ("revoked_access", None, "none", 404),
+        ]
+    )
+    def test_logs_export_content_requires_current_access(
+        self, _name: str, scopes: list[str] | None, access_level: str, expected_status: int
+    ) -> None:
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        AccessControl.objects.create(resource="logs", team=self.team, access_level=access_level)
+        member = User.objects.create_and_join(self.organization, "export-member@example.com", "password")
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            created_by=member,
+            export_format="text/csv",
+            export_context={"source": {"kind": "DataTableNode", "source": LOGS_EXPORT_SOURCE}},
+            content=b"message\nexample\n",
+        )
+        headers: dict[str, Any] = {}
+        if scopes is None:
+            self.client.force_login(member)
+        else:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=member,
+                label="export read",
+                secure_value=hash_key_value(token),
+                scopes=scopes,
+                scoped_teams=[self.team.id],
+            )
+            headers["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        response = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content/", **headers)
+        assert response.status_code == expected_status
+        if expected_status == 200:
+            assert response.content == b"message\nexample\n"
 
     @parameterized.expand(
         [
@@ -430,7 +533,7 @@ class TestExports(APIBaseTest):
             # Should warm up the cache
             export_image(exported_asset)
             mock_export_rendered_asset.assert_called_once_with(
-                exported_asset, max_height_pixels=None, insight_cache_keys=ANY
+                exported_asset, max_height_pixels=None, insight_cache_keys=ANY, session=None
             )
 
             mock_calculate.assert_called_once()
@@ -1217,27 +1320,34 @@ class TestExports(APIBaseTest):
         response = self.client.get(url_template.format(team_id=self.team.id, export_id=export.id))
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_cannot_create_session_recording_export_without_recording_access(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "session_recording",
+                {"export_format": "image/png", "export_context": {"session_recording_id": "some-session-id"}},
+            ),
+            ("logs", {"export_format": "text/csv", "export_context": {"source": LOGS_EXPORT_SOURCE}}),
+        ]
+    )
+    @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
+    def test_cannot_create_export_without_resource_access(
+        self, resource: str, payload: dict, mock_exporter_task
+    ) -> None:
         self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
         self.organization.save()
 
         AccessControl.objects.create(
-            resource="session_recording",
+            resource=resource,
             team=self.team,
             access_level="none",
         )
 
-        member = User.objects.create_and_join(self.organization, "rbac-no-replay@posthog.com", "password")
+        member = User.objects.create_and_join(self.organization, f"rbac-no-{resource}@posthog.com", "password")
         self.client.force_login(member)
 
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/exports",
-            {
-                "export_format": "image/png",
-                "export_context": {"session_recording_id": "some-session-id"},
-            },
-        )
+        response = self.client.post(f"/api/projects/{self.team.id}/exports", payload, format="json")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        mock_exporter_task.assert_not_called()
 
     @parameterized.expand(
         [

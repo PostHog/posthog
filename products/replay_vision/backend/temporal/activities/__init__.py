@@ -15,15 +15,6 @@ from products.replay_vision.backend.temporal.activities.complete_observation_req
     complete_observation_requests_activity,
 )
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
-from products.replay_vision.backend.temporal.activities.embed_observation import embed_observation_activity
-from products.replay_vision.backend.temporal.activities.emit_classifier_tags import emit_classifier_tags_activity
-from products.replay_vision.backend.temporal.activities.emit_observation_event import emit_observation_event_activity
-from products.replay_vision.backend.temporal.activities.emit_observation_signal import (
-    emit_observation_signal_summaries_activity,
-)
-from products.replay_vision.backend.temporal.activities.ensure_session_asset import ensure_session_asset_activity
-from products.replay_vision.backend.temporal.activities.fetch_session_events import fetch_session_events_activity
-from products.replay_vision.backend.temporal.activities.fetch_session_network import fetch_session_network_activity
 from products.replay_vision.backend.temporal.activities.list_stale_scanner_estimates import (
     list_stale_scanner_estimates_activity,
 )
@@ -35,8 +26,6 @@ from products.replay_vision.backend.temporal.activities.observation_media import
 from products.replay_vision.backend.temporal.activities.observation_state import (
     mark_observation_failed_activity,
     mark_observation_ineligible_activity,
-    mark_observation_running_activity,
-    mark_observation_succeeded_activity,
 )
 from products.replay_vision.backend.temporal.activities.observation_steps import (
     finalize_observation_activity,
@@ -57,9 +46,6 @@ from products.replay_vision.backend.temporal.activities.reconciler_activities im
 from products.replay_vision.backend.temporal.activities.refresh_scanner_estimate import (
     refresh_scanner_estimate_activity,
 )
-from products.replay_vision.backend.temporal.activities.resolve_experiment_variant import (
-    resolve_experiment_variant_activity,
-)
 from products.replay_vision.backend.temporal.activities.start_launched_scanners import start_launched_scanners_activity
 from products.replay_vision.backend.temporal.activities.sweep_scanner_tick import sweep_scanner_tick_activity
 from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import upload_video_to_gemini_activity
@@ -72,13 +58,6 @@ __all__ = [
     "create_observation_activity",
     "delete_backfill_schedule_activity",
     "delete_scanner_schedule_activity",
-    "embed_observation_activity",
-    "emit_classifier_tags_activity",
-    "emit_observation_event_activity",
-    "emit_observation_signal_summaries_activity",
-    "ensure_session_asset_activity",
-    "fetch_session_events_activity",
-    "fetch_session_network_activity",
     "finalize_observation_media_activity",
     "find_backfill_candidates_activity",
     "list_enabled_scanners_activity",
@@ -86,8 +65,6 @@ __all__ = [
     "list_stale_scanner_estimates_activity",
     "mark_observation_failed_activity",
     "mark_observation_ineligible_activity",
-    "mark_observation_running_activity",
-    "mark_observation_succeeded_activity",
     "meter_scanner_read_bytes_activity",
     "pause_backfill_schedule_activity",
     "prepare_backfill_tick_activity",
@@ -95,7 +72,6 @@ __all__ = [
     "reap_backfill_schedules_activity",
     "reap_childless_inline_scanners_activity",
     "reap_orphaned_observations_activity",
-    "resolve_experiment_variant_activity",
     "start_launched_scanners_activity",
     "sweep_scanner_tick_activity",
     "finalize_observation_activity",
