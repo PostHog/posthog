@@ -11,5 +11,5 @@ from posthog.settings import *  # noqa: F403
 CONNECTOR_GATEWAY_WORKER = True
 
 DATABASES = {alias: {"ENGINE": "django.db.backends.dummy"} for alias in DATABASES}  # noqa: F405
-DATABASE_ROUTERS: list[str] = []
+DATABASE_ROUTERS = []
 CACHES = {alias: {"BACKEND": "django.core.cache.backends.dummy.DummyCache"} for alias in CACHES}  # noqa: F405

@@ -1,4 +1,11 @@
 import threading
+from enum import StrEnum
+
+
+class Admission(StrEnum):
+    ADMITTED = "admitted"
+    BUSY = "busy"
+    DRAINING = "draining"
 
 
 class WorkerState:
@@ -33,12 +40,16 @@ class WorkerState:
         with self._condition:
             self._draining = True
 
-    def try_acquire(self) -> bool:
+    def try_acquire(self) -> Admission:
+        # Draining is checked under the same lock as the slot count, so once `begin_drain` returns no call can
+        # take a slot, and `wait_idle` cannot report an idle worker that later starts a call.
         with self._condition:
+            if self._draining:
+                return Admission.DRAINING
             if self._in_flight >= self.capacity:
-                return False
+                return Admission.BUSY
             self._in_flight += 1
-            return True
+            return Admission.ADMITTED
 
     def release(self) -> None:
         with self._condition:
