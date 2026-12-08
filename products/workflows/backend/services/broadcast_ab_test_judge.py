@@ -6,7 +6,6 @@ from typing import Any, Final, cast
 from django.db.models import Q
 from django.utils import timezone
 
-import requests
 import structlog
 import posthoganalytics
 
@@ -148,7 +147,9 @@ def _step(job: HogFlowBatchJob, now: datetime) -> None:
     ab_test = job.ab_test or {}
     decision = job.ab_test_decision
     unreleased = not (decision or {}).get("released_at")
-    if unreleased and (decision or {}).get("reason") != "tests_off" and _switched_off(job.team):
+    # Once a release was asked for, CDP may hold that arm, so a rollback would record one it never sends.
+    rollback_open = unreleased and not (decision or {}).get("release_requested_at")
+    if rollback_open and (decision or {}).get("reason") != "tests_off" and _switched_off(job.team):
         # Turning the flag off is the rollback, so a parked send releases control rather than waiting or a verdict.
         unchanged = Q(ab_test_decision=decision) if decision else Q(ab_test_decision__isnull=True)
         rollback = {"arm": "control", "reason": "tests_off", "decided_at": now.isoformat()}
@@ -177,12 +178,18 @@ def _step(job: HogFlowBatchJob, now: datetime) -> None:
             )
         return
     if unreleased:
+        if not decision.get("release_requested_at"):
+            requested = {**decision, "release_requested_at": now.isoformat()}
+            if not _write_once(job, Q(ab_test_decision=decision), ab_test_decision=requested):
+                return
+            decision = requested
         try:
             response = resume_hog_flow_batch_job(
                 job.team_id, str(job.hog_flow_id), str(job.id), release_arm=decision["arm"]
             )
             response.raise_for_status()
-        except requests.HTTPError:
+        except Exception:
+            # A refusal, a timeout or a missing key all leave the held members parked, so each ends at the limit.
             decided_at = datetime.fromisoformat(decision["decided_at"]) if decision.get("decided_at") else now
             if now < decided_at + PILOT_SETTLE_LIMIT:
                 raise
@@ -252,6 +259,6 @@ def _end_experiment(job: HogFlowBatchJob, conclusion: str) -> None:
         capture_exception(error, {"team_id": job.team_id, "batch_job_id": str(job.id)})
 
 
-def _write_once(job: HogFlowBatchJob, unchanged: Q, **fields: Any) -> None:
+def _write_once(job: HogFlowBatchJob, unchanged: Q, **fields: Any) -> bool:
     # A cancel or a second sweep may have written first, and must win.
-    HogFlowBatchJob.objects.filter(unchanged, pk=job.pk, status__in=_OPEN_STATES).update(**fields)
+    return bool(HogFlowBatchJob.objects.filter(unchanged, pk=job.pk, status__in=_OPEN_STATES).update(**fields))

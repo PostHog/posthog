@@ -5,6 +5,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
+from django.test import SimpleTestCase
 
 import requests
 from parameterized import parameterized
@@ -86,6 +87,22 @@ class TestBroadcastABTestSweep(BaseTest):
                 None,
                 {"ended": True, "arm": "control", "reason": "tests_off"},
                 None,
+            ),
+            (
+                # The release may already hold the test arm, so switching off can't record control for it.
+                "tests_off_after_a_release_request",
+                {
+                    "ab_test_pilot_ended_at": NOW - timedelta(hours=5),
+                    "ab_test_decision": {
+                        "arm": "test",
+                        "decided_at": (NOW - timedelta(minutes=10)).isoformat(),
+                        "release_requested_at": (NOW - timedelta(minutes=5)).isoformat(),
+                    },
+                },
+                True,
+                None,
+                {"ended": True, "arm": "test", "released": True},
+                "test",
             ),
             (
                 "release_refused_for_a_day",
@@ -192,15 +209,17 @@ class TestBroadcastABTestSweep(BaseTest):
         counts = BatchRunSendCounts(started=10, finished=10 if settled else 5, errored=0)
         resumed = MagicMock(status_code=200)
         resumed.json.return_value = {"outcome": "job_missing" if _name == "resolver_gone" else "resumed"}
-        if _name == "release_refused_for_a_day":
-            resumed.raise_for_status.side_effect = requests.HTTPError()
         self._switched_off.return_value = _name.startswith("tests_off")
         with (
             patch(
                 f"{JUDGE}.fetch_batch_run_send_counts", side_effect=[counts] if settled is not None else RuntimeError()
             ),
             patch(f"{JUDGE}.read_ab_test", side_effect=[read] if not isinstance(read, Exception) else read),
-            patch(f"{JUDGE}.resume_hog_flow_batch_job", return_value=resumed) as resume,
+            patch(
+                f"{JUDGE}.resume_hog_flow_batch_job",
+                return_value=resumed,
+                side_effect=requests.ConnectTimeout() if _name == "release_refused_for_a_day" else None,
+            ) as resume,
             patch(f"{JUDGE}._end_experiment") as end_experiment,
         ):
             sweep_broadcast_ab_tests(NOW)
@@ -258,7 +277,7 @@ class TestReadABTest(BaseTest):
         assert read.leader == leader
 
 
-class TestBroadcastABTestSweepTask(BaseTest):
+class TestBroadcastABTestSweepTask(SimpleTestCase):
     def test_a_sweep_still_running_keeps_the_next_from_starting(self) -> None:
         cache.add(BROADCAST_SWEEP_LOCK_KEY, True)
         self.addCleanup(cache.delete, BROADCAST_SWEEP_LOCK_KEY)
