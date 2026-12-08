@@ -33,11 +33,12 @@
         ["Cookie: sid=fake-session; password\n=fake-secret", "Cookie: [REDACTED]"],
         ["Set-Cookie: sid=fake-session; auth=Basic \nfake-secret", "Set-Cookie: [REDACTED]"],
         ["Cookie: sid=fake-session; password%3D\nfake-secret", "Cookie: [REDACTED]"],
+        ["Cookie: sid=fake-session; password:\n\nfake-secret", "Cookie: [REDACTED]"],
+        ["{\"cookie\":\"sid=fake-session\",\"password\":\r\n \r\n\"fake-secret\"}", "{\"cookie\":\"[REDACTED]"],
+        ["Cookie: sid=fake-session; password      :\nfake-secret", "Cookie: [REDACTED]"],
+        ["Set-Cookie: theme=dark; Cookie\n\n: sid=fake-session", "Set-Cookie: [REDACTED]"],
         ["Cookie:\nsid=fake-1; JSESSIONID=fake-2\nHost: example.com", "Cookie:\n[REDACTED]\nHost: example.com"],
-        [
-            "Cookie:\r\n\r\n<credentials password=\r\n\"fake-secret\"/>",
-            "Cookie:\r\n\r\n[REDACTED]"
-        ],
+        ["Cookie:\r\n\r\n<credentials password=\r\n\"fake-secret\"/>", "Cookie:\r\n\r\n[REDACTED]"],
         [
             "https://example.com/?cookie=\" _access_token=fake-opaque\"&page=2",
             "https://example.com/?cookie=\" [REDACTED]\"&page=2"

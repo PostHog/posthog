@@ -310,8 +310,7 @@ fn name_at_line_end(text: &str, start: usize, end: usize) -> &str {
         }
     };
     let skip_blanks = |mut i: usize| {
-        let stop = i.saturating_sub(4).max(start);
-        while i > stop && matches!(bytes[i - 1], b' ' | b'\t') {
+        while i > start && matches!(bytes[i - 1], b' ' | b'\t') {
             i -= 1;
         }
         i
@@ -344,15 +343,36 @@ fn cookie_end(text: &str, name_end: usize, value_start: usize) -> Option<usize> 
         end = header_end(text, value_start);
     }
     while end < text.len() {
-        let tail = value_start + text[value_start..end].trim_end_matches([' ', '\t']).len();
+        let tail = value_start
+            + text[value_start..end]
+                .trim_end_matches([' ', '\t', '\r', '\n'])
+                .len();
         let name = name_at_line_end(text, value_start, tail);
-        if !(is_credential_name(name) || AUTH_SCHEMES.iter().any(|s| name.eq_ignore_ascii_case(s)))
+        let lower = name.to_ascii_lowercase();
+        if !(is_credential_name(name)
+            || AUTH_SCHEMES.contains(&lower.as_str())
+            || matches!(lower.as_str(), "cookie" | "set-cookie"))
         {
             break;
         }
-        end = header_end(text, next_line(text, end));
+        end = header_end(text, next_filled_line(text, end));
     }
     Some(end)
+}
+
+fn next_filled_line(text: &str, line_end: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut start = next_line(text, line_end);
+    loop {
+        let mut i = start;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i == bytes.len() || !matches!(bytes[i], b'\r' | b'\n') {
+            return start;
+        }
+        start = next_line(text, i);
+    }
 }
 
 fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {

@@ -175,8 +175,7 @@ const nextLine = (text: string, lineEnd: number): number => lineEnd + (text.star
 const nameAtLineEnd = (text: string, start: number, end: number): string => {
     const skipQuote = (i: number): number => (i > start && (text[i - 1] === '"' || text[i - 1] === "'") ? i - 1 : i)
     const skipBlanks = (i: number): number => {
-        const stop = Math.max(start, i - 4)
-        while (i > stop && (text[i - 1] === ' ' || text[i - 1] === '\t')) {
+        while (i > start && (text[i - 1] === ' ' || text[i - 1] === '\t')) {
             i--
         }
         return i
@@ -205,16 +204,30 @@ const cookieEnd = (text: string, nameEnd: number, valueStart: number): number =>
     }
     while (end < text.length) {
         let tail = end
-        while (tail > valueStart && (text[tail - 1] === ' ' || text[tail - 1] === '\t')) {
+        while (tail > valueStart && ' \t\r\n'.includes(text[tail - 1])) {
             tail--
         }
         const name = nameAtLineEnd(text, valueStart, tail)
-        if (!(isCredentialName(name) || SCHEME_WORD.test(name))) {
+        if (!(isCredentialName(name) || SCHEME_WORD.test(name) || COOKIE_NAME.test(name.toLowerCase()))) {
             break
         }
-        end = headerEnd(text, nextLine(text, end))
+        end = headerEnd(text, nextFilledLine(text, end))
     }
     return end
+}
+
+const nextFilledLine = (text: string, lineEnd: number): number => {
+    let start = nextLine(text, lineEnd)
+    for (;;) {
+        let i = start
+        while (i < text.length && (text[i] === ' ' || text[i] === '\t')) {
+            i++
+        }
+        if (i === text.length || (text[i] !== '\r' && text[i] !== '\n')) {
+            return start
+        }
+        start = nextLine(text, i)
+    }
 }
 
 const redactAssignments = (text: string): string => {

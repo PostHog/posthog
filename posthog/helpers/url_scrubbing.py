@@ -152,13 +152,24 @@ def _cookie_end(text: str, name_end: int, value_start: int) -> int | None:
         end = _header_end(text, value_start)
     while end < len(text):
         tail = end
-        while tail > value_start and text[tail - 1] in " \t":
+        while tail > value_start and text[tail - 1] in " \t\r\n":
             tail -= 1
         name = _name_at_line_end(text, value_start, tail)
-        if not (is_credential_name(name) or _SCHEME_WORD.match(name)):
+        if not (is_credential_name(name) or _SCHEME_WORD.match(name) or name.lower() in _COOKIE_NAMES):
             break
-        end = _header_end(text, _next_line(text, end))
+        end = _header_end(text, _next_filled_line(text, end))
     return end
+
+
+def _next_filled_line(text: str, line_end: int) -> int:
+    start = _next_line(text, line_end)
+    while True:
+        i = start
+        while i < len(text) and text[i] in " \t":
+            i += 1
+        if i == len(text) or text[i] not in "\r\n":
+            return start
+        start = _next_line(text, i)
 
 
 def _name_at_line_end(text: str, start: int, end: int) -> str:
@@ -166,8 +177,7 @@ def _name_at_line_end(text: str, start: int, end: int) -> str:
         return i - 1 if i > start and text[i - 1] in "\"'" else i
 
     def skip_blanks(i: int) -> int:
-        stop = max(start, i - 4)
-        while i > stop and text[i - 1] in " \t":
+        while i > start and text[i - 1] in " \t":
             i -= 1
         return i
 
