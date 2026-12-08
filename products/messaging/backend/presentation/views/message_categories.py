@@ -49,6 +49,8 @@ from products.messaging.backend.presentation.provider_key_budget import (
     spend_person_key_check,
 )
 
+MAX_APP_API_KEY_LENGTH = 512
+
 
 class MessageCategorySerializer(serializers.Serializer):
     id = serializers.UUIDField(
@@ -208,6 +210,14 @@ class MessageCategoryViewSet(
         app_api_key = request.data.get("app_api_key")
         if app_api_key is not None and not isinstance(app_api_key, str):
             return Response({"error": "app_api_key must be a string."}, status=status.HTTP_400_BAD_REQUEST)
+        if app_api_key and len(app_api_key) > MAX_APP_API_KEY_LENGTH:
+            return Response({"error": "The App API key is too long."}, status=status.HTTP_400_BAD_REQUEST)
+        if app_api_key and not isinstance(request.successful_authenticator, SessionAuthentication):
+            # This older import has only ever been started from the opt-outs page, so only a signed-in person sends a key.
+            return Response(
+                {"error": "Paste the App API key in PostHog under Workflows, Opt-outs."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         app_api_key = app_api_key.strip() if app_api_key else None
         if app_api_key and not is_sendable_key(app_api_key):
             return Response(

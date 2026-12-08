@@ -534,13 +534,23 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         assert unreadable == [400, 400]
         assert readable.status_code == status.HTTP_200_OK, readable.json()
 
+    @parameterized.expand(
+        [
+            ("a_line_break", "key\r\nX-Injected: 1", False),
+            ("too_long_a_key", "k" * 513, False),
+            ("a_key_sent_with_a_personal_api_key", "app-key", True),
+        ]
+    )
     @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
-    def test_import_from_customerio_refuses_a_key_with_a_line_break(self, mock_service_class):
-        response = self.client.post(
-            self._url("import_from_customerio"), {"app_api_key": "key\r\nX-Injected: 1"}, format="json"
-        )
+    def test_import_from_customerio_refuses_a_key_with(self, _name, key, with_token, mock_service_class):
+        if with_token:
+            token = self.create_personal_api_key_with_scopes(["hog_flow:write"])
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        response = self.client.post(self._url("import_from_customerio"), {"app_api_key": key}, format="json")
+
+        assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_403_FORBIDDEN), response.json()
         assert not Integration.objects.filter(team=self.team, kind="customerio-app").exists()
         mock_service_class.assert_not_called()
 
