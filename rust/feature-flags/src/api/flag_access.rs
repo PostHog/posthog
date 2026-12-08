@@ -1,11 +1,15 @@
-//! Port of the checks that Django's `AccessControlPermission` runs on the `remote_config` action
-//! for a personal-API-key user. The rules live in
-//! `products/access_control/backend/facade/user_access_control.py`. Both resolution orders are
-//! ported: `uses_most_specific_access_resolution` lets the most specific subject decide, and the
-//! legacy order lets member and role rules compete on level.
+//! Port of the checks that Django's `AccessControlPermission` runs for a personal-API-key user on
+//! the `remote_config` action and on `/flags/definitions`. The rules live in
+//! `products/access_control/backend/facade/user_access_control.py`. Django resolves every
+//! organization most-specific-first and ignores `uses_most_specific_access_resolution`, so this
+//! port does too.
 
-use crate::{api::errors::FlagError, database::get_connection_with_metrics, router::State};
+use crate::{
+    api::errors::FlagError, database::get_connection_with_metrics, router::State,
+    team::team_models::Team,
+};
 use sqlx::FromRow;
+use std::time::Duration;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -78,10 +82,6 @@ struct Rule<L> {
     level: L,
 }
 
-fn highest<L: Level>(rules: &[Rule<L>]) -> Option<L> {
-    rules.iter().map(|rule| rule.level).max()
-}
-
 fn most_specific<L: Level>(rules: &[Rule<L>]) -> Option<Rule<L>> {
     let subject = rules.iter().map(|rule| rule.subject).max()?;
     let level = rules
@@ -92,47 +92,25 @@ fn most_specific<L: Level>(rules: &[Rule<L>]) -> Option<Rule<L>> {
     Some(Rule { subject, level })
 }
 
-fn resource_level<L: Level>(rules: &[Rule<L>], most_specific_order: bool) -> Option<L> {
-    if most_specific_order {
-        most_specific(rules).map(|rule| rule.level)
-    } else {
-        highest(rules)
-    }
+fn resource_level<L: Level>(rules: &[Rule<L>]) -> Option<L> {
+    most_specific(rules).map(|rule| rule.level)
 }
 
-fn object_level<L: Level>(object: &[Rule<L>], resource: Option<L>, most_specific_order: bool) -> L {
-    if most_specific_order {
-        let inherited = resource.unwrap_or(L::DEFAULT);
-        return match most_specific(object) {
-            // A rule for everyone on the object cannot open an object that the resource closes.
-            // A rule for the member or one of their roles can.
-            Some(rule)
-                if rule.subject == Subject::Everyone
-                    && rule.level != L::NONE
-                    && inherited == L::NONE =>
-            {
-                L::NONE
-            }
-            Some(rule) => rule.level,
-            None => inherited,
-        };
+fn object_level<L: Level>(object: &[Rule<L>], resource: Option<L>) -> L {
+    let inherited = resource.unwrap_or(L::DEFAULT);
+    match most_specific(object) {
+        // A rule for everyone on the object cannot open an object that the resource closes.
+        // A rule for the member or one of their roles can.
+        Some(rule)
+            if rule.subject == Subject::Everyone
+                && rule.level != L::NONE
+                && inherited == L::NONE =>
+        {
+            L::NONE
+        }
+        Some(rule) => rule.level,
+        None => inherited,
     }
-
-    let explicit: Vec<Rule<L>> = object
-        .iter()
-        .copied()
-        .filter(|rule| rule.subject != Subject::Everyone)
-        .collect();
-    if let Some(level) = highest(&explicit) {
-        return level;
-    }
-    // Only rules for everyone are left. A private object stays private even when the resource
-    // gives more.
-    let object_default = highest(object);
-    if object_default == Some(L::NONE) {
-        return L::NONE;
-    }
-    resource.or(object_default).unwrap_or(L::DEFAULT)
 }
 
 #[derive(Debug)]
@@ -147,7 +125,6 @@ pub enum FlagAccess {
 #[derive(Debug, Default)]
 pub struct AccessRules {
     user_id: i32,
-    most_specific_order: bool,
     project: Vec<Rule<ProjectLevel>>,
     flags: Vec<Rule<FlagLevel>>,
     flag_objects: Vec<(String, Rule<FlagLevel>)>,
@@ -163,6 +140,17 @@ impl FlagAccess {
         }
     }
 
+    /// Django's `has_permission` for a view with `requires_resource_level_access`: access to the
+    /// project, and viewer access to the feature flag resource itself. A grant on single flags
+    /// does not count, because the caller receives every flag.
+    pub fn allows_all_flags(&self) -> bool {
+        match self {
+            Self::NoMembership => false,
+            Self::Unrestricted => true,
+            Self::Rules(rules) => rules.allows_project() && rules.allows_flag_resource_level(),
+        }
+    }
+
     /// Django's `has_object_permission` for one flag.
     pub fn allows_flag(&self, flag_id: i32, created_by_id: Option<i32>) -> bool {
         match self {
@@ -172,16 +160,21 @@ impl FlagAccess {
         }
     }
 
-    pub async fn load(state: &State, team_id: i32, user_id: i32) -> Result<Self, FlagError> {
+    /// `endpoint` names the caller in the connection metric and the warnings.
+    pub async fn load(
+        state: &State,
+        team_id: i32,
+        user_id: i32,
+        endpoint: &'static str,
+    ) -> Result<Self, FlagError> {
         let client: common_database::PostgresReader =
             state.database_pools.non_persons_reader.clone();
-        let mut conn =
-            get_connection_with_metrics(&client, "non_persons_reader", "remote_config_access")
-                .await
-                .map_err(|e| {
-                    warn!("remote_config access: failed to get db connection: {e}");
-                    FlagError::DatabaseUnavailable
-                })?;
+        let mut conn = get_connection_with_metrics(&client, "non_persons_reader", endpoint)
+            .await
+            .map_err(|e| {
+                warn!("{endpoint}: failed to get db connection: {e}");
+                FlagError::DatabaseUnavailable
+            })?;
 
         let membership: Option<MembershipRow> = sqlx::query_as(
             r#"SELECT
@@ -195,8 +188,7 @@ impl FlagAccess {
                 EXISTS (
                     SELECT 1 FROM unnest(o.available_product_features) feature
                     WHERE feature->>'key' = 'role_based_access'
-                ) AS role_based_access,
-                COALESCE(o.uses_most_specific_access_resolution, false) AS most_specific_order
+                ) AS role_based_access
             FROM posthog_team t
             JOIN posthog_organization o ON o.id = t.organization_id
             JOIN posthog_organizationmembership om
@@ -208,7 +200,7 @@ impl FlagAccess {
         .fetch_optional(&mut *conn)
         .await
         .map_err(|e| {
-            warn!("remote_config access: membership query failed: {e}");
+            warn!("{endpoint}: membership query failed: {e}");
             FlagError::DatabaseUnavailable
         })?;
 
@@ -265,13 +257,12 @@ impl FlagAccess {
         .fetch_all(&mut *conn)
         .await
         .map_err(|e| {
-            warn!("remote_config access: rules query failed: {e}");
+            warn!("{endpoint}: rules query failed: {e}");
             FlagError::DatabaseUnavailable
         })?;
 
         let mut rules = AccessRules {
             user_id,
-            most_specific_order: membership.most_specific_order,
             ..AccessRules::default()
         };
         for row in rows {
@@ -307,13 +298,15 @@ impl FlagAccess {
 impl AccessRules {
     fn allows_project(&self) -> bool {
         // A project has no resource-wide rules, so only its own rules and the default apply.
-        object_level(&self.project, None, self.most_specific_order) >= ProjectLevel::Member
+        object_level(&self.project, None) >= ProjectLevel::Member
+    }
+
+    fn allows_flag_resource_level(&self) -> bool {
+        resource_level(&self.flags).unwrap_or(FlagLevel::DEFAULT) >= FlagLevel::Viewer
     }
 
     fn allows_flag_resource(&self) -> bool {
-        let level =
-            resource_level(&self.flags, self.most_specific_order).unwrap_or(FlagLevel::DEFAULT);
-        level >= FlagLevel::Viewer
+        self.allows_flag_resource_level()
             || self.flag_objects.iter().any(|(_, rule)| {
                 rule.subject != Subject::Everyone && rule.level >= FlagLevel::Viewer
             })
@@ -330,8 +323,86 @@ impl AccessRules {
             .filter(|(id, _)| *id == flag_id)
             .map(|(_, rule)| *rule)
             .collect();
-        let resource = resource_level(&self.flags, self.most_specific_order);
-        object_level(&object, resource, self.most_specific_order) >= FlagLevel::Viewer
+        let resource = resource_level(&self.flags);
+        object_level(&object, resource) >= FlagLevel::Viewer
+    }
+}
+
+/// Resolves a team's `project_id`, from the cached team when it carries one and from Postgres
+/// otherwise. Returns `None` when no such team exists (stale cache: team deleted from Postgres).
+/// A validated constraint keeps `project_id` non-null. `endpoint` names the caller in the
+/// connection metric and the warnings.
+pub(crate) async fn project_id_for_team(
+    state: &State,
+    team: &Team,
+    endpoint: &'static str,
+) -> Result<Option<i64>, FlagError> {
+    if let Some(project_id) = team.project_id {
+        return Ok(Some(project_id));
+    }
+    let client: common_database::PostgresReader = state.database_pools.non_persons_reader.clone();
+    let mut conn = get_connection_with_metrics(&client, "non_persons_reader", endpoint)
+        .await
+        .map_err(|e| {
+            warn!("{endpoint}: failed to get db connection: {e}");
+            FlagError::DatabaseUnavailable
+        })?;
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT project_id::bigint FROM posthog_team WHERE id = $1")
+            .bind(team.id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| {
+                warn!("{endpoint}: project lookup failed: {e}");
+                FlagError::DatabaseUnavailable
+            })?;
+    Ok(row.map(|r| r.0))
+}
+
+/// Remembers, per team and user, whether a personal-key user may read the team's feature flags.
+/// SDKs poll `/flags/definitions` often. A cached answer keeps those polls off Postgres. A
+/// changed access rule takes effect when the entry expires.
+#[derive(Clone)]
+pub struct FlagDefinitionsAccessCache {
+    entries: moka::future::Cache<(i32, i32), bool>,
+}
+
+impl FlagDefinitionsAccessCache {
+    pub fn new(max_capacity: u64, ttl: Duration) -> Self {
+        Self {
+            entries: moka::future::Cache::builder()
+                .max_capacity(max_capacity)
+                .time_to_live(ttl)
+                .build(),
+        }
+    }
+
+    /// Django's `has_permission` for the user on the team's project. A database failure is not
+    /// cached, so the next request asks again.
+    pub async fn allows_all_flags(
+        &self,
+        state: &State,
+        team: &Team,
+        user_id: i32,
+    ) -> Result<bool, FlagError> {
+        self.entries
+            .try_get_with((team.id, user_id), async {
+                const ENDPOINT: &str = "flag_definitions_access";
+                // Django reads the rules of the project's root team (`id == project_id`).
+                let rules_team_id = project_id_for_team(state, team, ENDPOINT)
+                    .await?
+                    .and_then(|project_id| i32::try_from(project_id).ok());
+                let Some(rules_team_id) = rules_team_id else {
+                    return Ok(false);
+                };
+                Ok::<_, FlagError>(
+                    FlagAccess::load(state, rules_team_id, user_id, ENDPOINT)
+                        .await?
+                        .allows_all_flags(),
+                )
+            })
+            .await
+            .map_err(|_| FlagError::DatabaseUnavailable)
     }
 }
 
@@ -342,7 +413,6 @@ struct MembershipRow {
     level: i16,
     access_control: bool,
     role_based_access: bool,
-    most_specific_order: bool,
 }
 
 #[derive(FromRow)]
@@ -365,14 +435,12 @@ mod tests {
     const OTHER_FLAG_ID: i32 = 43;
 
     fn rules(
-        most_specific_order: bool,
         project: &[(Subject, &str)],
         flags: &[(Subject, &str)],
         flag_objects: &[(i32, Subject, &str)],
     ) -> AccessRules {
         AccessRules {
             user_id: USER_ID,
-            most_specific_order,
             project: project
                 .iter()
                 .map(|&(subject, level)| Rule {
@@ -403,58 +471,61 @@ mod tests {
     }
 
     #[rstest]
-    #[case::no_rules(false, &[], true)]
-    #[case::private_project(false, &[(Everyone, "none")], false)]
-    #[case::private_project_member_added(false, &[(Everyone, "none"), (Member, "member")], true)]
-    #[case::legacy_role_beats_member_none(false, &[(Member, "none"), (Role, "member")], true)]
-    #[case::most_specific_member_none_beats_role(true, &[(Member, "none"), (Role, "member")], false)]
-    #[case::unknown_level_denies(false, &[(Everyone, "owner")], false)]
-    fn test_project_access(
-        #[case] most_specific_order: bool,
-        #[case] project: &[(Subject, &str)],
-        #[case] expected: bool,
-    ) {
-        let access = FlagAccess::Rules(rules(most_specific_order, project, &[], &[]));
+    #[case::no_rules(&[], true)]
+    #[case::private_project(&[(Everyone, "none")], false)]
+    #[case::private_project_member_added(&[(Everyone, "none"), (Member, "member")], true)]
+    #[case::member_none_beats_role(&[(Member, "none"), (Role, "member")], false)]
+    #[case::unknown_level_denies(&[(Everyone, "owner")], false)]
+    fn test_project_access(#[case] project: &[(Subject, &str)], #[case] expected: bool) {
+        let access = FlagAccess::Rules(rules(project, &[], &[]));
         assert_eq!(access.allows_flags(), expected);
     }
 
     #[rstest]
-    #[case::no_rules(false, &[], &[], true)]
-    #[case::resource_none(false, &[(Everyone, "none")], &[], false)]
-    #[case::resource_none_with_grant_on_one_flag(false, &[(Everyone, "none")], &[(OTHER_FLAG_ID, Member, "viewer")], true)]
-    #[case::resource_none_everyone_rule_on_one_flag(false, &[(Everyone, "none")], &[(OTHER_FLAG_ID, Everyone, "viewer")], false)]
-    #[case::legacy_highest_rule_wins(false, &[(Everyone, "editor"), (Member, "none")], &[], true)]
-    #[case::most_specific_member_rule_wins(true, &[(Everyone, "editor"), (Member, "none")], &[], false)]
+    #[case::no_rules(&[], &[], true)]
+    #[case::resource_none(&[(Everyone, "none")], &[], false)]
+    #[case::resource_none_with_grant_on_one_flag(&[(Everyone, "none")], &[(OTHER_FLAG_ID, Member, "viewer")], true)]
+    #[case::resource_none_everyone_rule_on_one_flag(&[(Everyone, "none")], &[(OTHER_FLAG_ID, Everyone, "viewer")], false)]
+    #[case::member_rule_beats_everyone(&[(Everyone, "editor"), (Member, "none")], &[], false)]
     fn test_flag_resource_access(
-        #[case] most_specific_order: bool,
         #[case] flags: &[(Subject, &str)],
         #[case] flag_objects: &[(i32, Subject, &str)],
         #[case] expected: bool,
     ) {
-        let access = FlagAccess::Rules(rules(most_specific_order, &[], flags, flag_objects));
+        let access = FlagAccess::Rules(rules(&[], flags, flag_objects));
         assert_eq!(access.allows_flags(), expected);
     }
 
     #[rstest]
-    #[case::no_rules(false, &[], &[], None, true)]
-    #[case::private_flag(false, &[], &[(FLAG_ID, Everyone, "none")], None, false)]
-    #[case::private_flag_most_specific(true, &[], &[(FLAG_ID, Everyone, "none")], None, false)]
-    #[case::private_flag_shared_with_member(false, &[], &[(FLAG_ID, Everyone, "none"), (FLAG_ID, Member, "viewer")], None, true)]
-    #[case::private_flag_creator(false, &[], &[(FLAG_ID, Everyone, "none")], Some(USER_ID), true)]
-    #[case::private_other_flag(false, &[], &[(OTHER_FLAG_ID, Everyone, "none")], None, true)]
-    #[case::legacy_resource_none_closes_everyone_rule(false, &[(Everyone, "none")], &[(FLAG_ID, Everyone, "viewer")], None, false)]
-    #[case::most_specific_resource_none_closes_everyone_rule(true, &[(Everyone, "none")], &[(FLAG_ID, Everyone, "viewer")], None, false)]
-    #[case::resource_none_member_rule_opens(true, &[(Everyone, "none")], &[(FLAG_ID, Member, "viewer")], None, true)]
-    #[case::legacy_role_beats_member_none(false, &[], &[(FLAG_ID, Member, "none"), (FLAG_ID, Role, "viewer")], None, true)]
-    #[case::most_specific_member_none_beats_role(true, &[], &[(FLAG_ID, Member, "none"), (FLAG_ID, Role, "viewer")], None, false)]
+    #[case::no_rules(&[], &[], true)]
+    #[case::resource_none(&[(Everyone, "none")], &[], false)]
+    #[case::resource_none_with_grant_on_one_flag(&[(Everyone, "none")], &[(OTHER_FLAG_ID, Member, "viewer")], false)]
+    #[case::resource_viewer_with_none_on_one_flag(&[(Everyone, "viewer")], &[(FLAG_ID, Member, "none")], true)]
+    fn test_all_flags_access(
+        #[case] flags: &[(Subject, &str)],
+        #[case] flag_objects: &[(i32, Subject, &str)],
+        #[case] expected: bool,
+    ) {
+        let access = FlagAccess::Rules(rules(&[], flags, flag_objects));
+        assert_eq!(access.allows_all_flags(), expected);
+    }
+
+    #[rstest]
+    #[case::no_rules(&[], &[], None, true)]
+    #[case::private_flag(&[], &[(FLAG_ID, Everyone, "none")], None, false)]
+    #[case::private_flag_shared_with_member(&[], &[(FLAG_ID, Everyone, "none"), (FLAG_ID, Member, "viewer")], None, true)]
+    #[case::private_flag_creator(&[], &[(FLAG_ID, Everyone, "none")], Some(USER_ID), true)]
+    #[case::private_other_flag(&[], &[(OTHER_FLAG_ID, Everyone, "none")], None, true)]
+    #[case::resource_none_closes_everyone_rule(&[(Everyone, "none")], &[(FLAG_ID, Everyone, "viewer")], None, false)]
+    #[case::resource_none_member_rule_opens(&[(Everyone, "none")], &[(FLAG_ID, Member, "viewer")], None, true)]
+    #[case::member_none_beats_role(&[], &[(FLAG_ID, Member, "none"), (FLAG_ID, Role, "viewer")], None, false)]
     fn test_flag_access(
-        #[case] most_specific_order: bool,
         #[case] flags: &[(Subject, &str)],
         #[case] flag_objects: &[(i32, Subject, &str)],
         #[case] created_by_id: Option<i32>,
         #[case] expected: bool,
     ) {
-        let access = FlagAccess::Rules(rules(most_specific_order, &[], flags, flag_objects));
+        let access = FlagAccess::Rules(rules(&[], flags, flag_objects));
         assert_eq!(access.allows_flag(FLAG_ID, created_by_id), expected);
     }
 

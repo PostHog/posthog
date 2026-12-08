@@ -93,18 +93,18 @@ Routing config lives in the `charts` repo: `argocd/contour-ingress/values/values
 
 All routes are defined in `rust/feature-flags/src/router.rs`.
 
-| Route                                | Method | Handler                               | Purpose                                                                                   |
-| ------------------------------------ | ------ | ------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `/flags`                             | POST   | `endpoint::flags`                     | Feature flag evaluation (primary endpoint)                                                |
-| `/flags`                             | GET    | `endpoint::flags`                     | Returns minimal response with empty flags                                                 |
-| `/decide`                            | POST   | `endpoint::flags`                     | Same handler as `/flags`, response format varies via `X-Original-Endpoint: decide` header |
-| `/flags/definitions`                 | GET    | `flag_definitions::flags_definitions` | Flag definitions for local SDK evaluation (requires secret token or personal API key)     |
-| `/api/feature_flag/local_evaluation` | GET    | `flag_definitions::flags_definitions` | Legacy alias for `/flags/definitions` (backward compat with old SDK versions)             |
-| `/`                                  | GET    | `index`                               | Returns `"feature flags"` (basic health check)                                            |
-| `/_readiness`                        | GET    | `readiness`                           | Kubernetes readiness probe, tests all 4 DB pool connections                               |
-| `/_liveness`                         | GET    | `liveness`                            | Kubernetes liveness probe, heartbeat-based                                                |
-| `/_startup`                          | GET    | `startup`                             | Kubernetes startup probe, warms DB pools                                                  |
-| `/metrics`                           | GET    | Prometheus                            | Metrics scrape endpoint (when `ENABLE_METRICS=true`)                                      |
+| Route                                | Method | Handler                               | Purpose                                                                                                                                                            |
+| ------------------------------------ | ------ | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/flags`                             | POST   | `endpoint::flags`                     | Feature flag evaluation (primary endpoint)                                                                                                                         |
+| `/flags`                             | GET    | `endpoint::flags`                     | Returns minimal response with empty flags                                                                                                                          |
+| `/decide`                            | POST   | `endpoint::flags`                     | Same handler as `/flags`, response format varies via `X-Original-Endpoint: decide` header                                                                          |
+| `/flags/definitions`                 | GET    | `flag_definitions::flags_definitions` | Flag definitions for local SDK evaluation (requires secret token or personal API key; a personal key's user also needs access to the project and to feature flags) |
+| `/api/feature_flag/local_evaluation` | GET    | `flag_definitions::flags_definitions` | Legacy alias for `/flags/definitions` (backward compat with old SDK versions)                                                                                      |
+| `/`                                  | GET    | `index`                               | Returns `"feature flags"` (basic health check)                                                                                                                     |
+| `/_readiness`                        | GET    | `readiness`                           | Kubernetes readiness probe, tests all 4 DB pool connections                                                                                                        |
+| `/_liveness`                         | GET    | `liveness`                            | Kubernetes liveness probe, heartbeat-based                                                                                                                         |
+| `/_startup`                          | GET    | `startup`                             | Kubernetes startup probe, warms DB pools                                                                                                                           |
+| `/metrics`                           | GET    | Prometheus                            | Metrics scrape endpoint (when `ENABLE_METRICS=true`)                                                                                                               |
 
 All flag routes accept trailing slashes.
 
@@ -140,7 +140,9 @@ This endpoint serves flag definitions for server-side SDKs that evaluate flags l
 Authenticated via:
 
 - Project secret API key (`Authorization: Bearer phs_...`), or
-- Personal API key with `feature_flag:read` scope
+- Personal API key with `feature_flag:read` scope. The key's user also needs at least member access to the project and viewer access to feature flags under the project's access control rules, as Django's `has_permission` checks them. Organization admins, and organizations without the `access_control` feature, skip these rules. Per-flag rules do not apply, because every caller gets the same cached payload: a grant on single flags does not open the endpoint, and a denial on one flag does not hide it.
+
+A personal-key caller who fails the access check gets 403 with an empty body, also when its `If-None-Match` ETag is current. Each pod caches the answer per team and user for `AUTH_TOKEN_CACHE_TTL_SECONDS` (default 300s), so a rule change takes effect within that window. Database errors are not cached. `flags_flag_definitions_access_denied_total` counts the denials.
 
 Current implementation returns flag definitions with cohort data from HyperCache (Redis, then S3). There is no PostgreSQL fallback: a miss in both tiers returns 503. Supports ETag-based conditional requests (`If-None-Match` header) to avoid re-transferring unchanged definitions. Rate limited per team (default 600/minute).
 

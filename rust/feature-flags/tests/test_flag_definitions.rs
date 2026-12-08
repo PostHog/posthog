@@ -4318,3 +4318,124 @@ async fn test_dedicated_redis_serves_the_v2_entry() {
         v2_definitions()
     );
 }
+
+/// An access control rule as (resource, access level, whether it names the member instead of
+/// everyone). A "project" rule targets the test team's project, a "feature_flag" rule covers
+/// every flag, and a "one_flag" rule covers a single feature flag.
+type Rule = (&'static str, &'static str, bool);
+
+#[rstest::rstest]
+#[case::no_rules(&["access_control"], 1, &[], true)]
+#[case::private_project(&["access_control"], 1, &[("project", "none", false)], false)]
+#[case::private_project_with_member_grant(&["access_control"], 1, &[("project", "none", false), ("project", "member", true)], true)]
+#[case::flags_resource_none(&["access_control"], 1, &[("feature_flag", "none", false)], false)]
+#[case::flags_resource_none_with_grant_on_one_flag(&["access_control"], 1, &[("feature_flag", "none", false), ("one_flag", "viewer", true)], false)]
+#[case::member_rule_beats_everyone_rule(&["access_control"], 1, &[("feature_flag", "editor", false), ("feature_flag", "none", true)], false)]
+#[case::rules_ignored_without_access_control_feature(&[], 1, &[("project", "none", false)], true)]
+#[case::org_admin_skips_rules(&["access_control"], 8, &[("project", "none", false)], true)]
+#[tokio::test]
+async fn test_personal_api_key_access_control(
+    #[case] features: &[&str],
+    #[case] membership_level: i16,
+    #[case] rules: &[Rule],
+    #[case] allowed: bool,
+) {
+    use feature_flags::{config::Config, utils::test_utils::TestContext};
+
+    let config = Config::default_test_config();
+    let context = TestContext::new(Some(&config)).await;
+    let (team, _user_id, membership_id, api_key) =
+        common::member_with_personal_key(&context, features, membership_level).await;
+
+    let project_id = team.id.to_string();
+    for &(resource, access_level, for_member) in rules {
+        let (resource, resource_id) = match resource {
+            "project" => ("project", Some(project_id.as_str())),
+            "one_flag" => ("feature_flag", Some("1")),
+            _ => (resource, None),
+        };
+        common::insert_access_control(
+            &context,
+            team.id,
+            resource,
+            resource_id,
+            access_level,
+            for_member.then_some(membership_id),
+            None,
+        )
+        .await;
+    }
+
+    let etag = "access-control-etag";
+    context
+        .populate_cache_for_team_with_etag(team.id, etag)
+        .await
+        .unwrap();
+    let server = common::ServerHandle::for_config(config.clone()).await;
+    let client = reqwest::Client::new();
+    let url = format!(
+        "http://{}/api/feature_flag/local_evaluation?token={}",
+        server.addr, team.api_token
+    );
+
+    let weak_etag = format!("W/\"{etag}\"");
+    for (if_none_match, allowed_status) in [(None, 200), (Some(weak_etag.as_str()), 304)] {
+        let response = get_definitions(&client, &url, &api_key, if_none_match).await;
+        let expected = if allowed { allowed_status } else { 403 };
+        assert_eq!(
+            response.status(),
+            expected,
+            "If-None-Match {if_none_match:?}, body: {}",
+            response.text().await.unwrap_or_default()
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_personal_api_key_access_is_cached_per_user() {
+    use feature_flags::{config::Config, utils::test_utils::TestContext};
+
+    let config = Config::default_test_config();
+    let context = TestContext::new(Some(&config)).await;
+    let (team, _user_id, membership_id, allowed_key) =
+        common::member_with_personal_key(&context, &["access_control"], 1).await;
+    let org_id = context.get_organization_id_for_team(&team).await.unwrap();
+    let (_denied_user_id, _denied_membership_id, denied_key) =
+        common::add_member_with_personal_key(&context, &org_id, team.id, 1).await;
+
+    let project_id = team.id.to_string();
+    for member in [None, Some(membership_id)] {
+        let access_level = if member.is_some() { "member" } else { "none" };
+        common::insert_access_control(
+            &context,
+            team.id,
+            "project",
+            Some(&project_id),
+            access_level,
+            member,
+            None,
+        )
+        .await;
+    }
+
+    context
+        .populate_cache_for_team_with_etag(team.id, "per-user-etag")
+        .await
+        .unwrap();
+    let server = common::ServerHandle::for_config(config.clone()).await;
+    let client = reqwest::Client::new();
+    let url = format!(
+        "http://{}/api/feature_flag/local_evaluation?token={}",
+        server.addr, team.api_token
+    );
+
+    for (key, expected) in [
+        (&allowed_key, 200),
+        (&denied_key, 403),
+        (&allowed_key, 200),
+        (&denied_key, 403),
+    ] {
+        let response = get_definitions(&client, &url, key, None).await;
+        assert_eq!(response.status(), expected);
+    }
+}

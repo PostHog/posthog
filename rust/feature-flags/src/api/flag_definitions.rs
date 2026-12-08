@@ -9,10 +9,10 @@ use crate::{
     flags::{flag_analytics::is_billable_flag_key, flag_request::FlagRequestType},
     handler::{canonical_log::truncate_chars, types::Library},
     metrics::consts::{
-        FLAG_DEFINITIONS_AUTH_COUNTER, FLAG_DEFINITIONS_CACHE_HIT_COUNTER,
-        FLAG_DEFINITIONS_CACHE_MISS_COUNTER, FLAG_DEFINITIONS_ETAG_COUNTER,
-        FLAG_DEFINITIONS_FEED_COUNTER, FLAG_DEFINITIONS_NOT_MODIFIED_BILLING_COUNTER,
-        FLAG_DEFINITIONS_REBUILD_REQUESTED_COUNTER,
+        FLAG_DEFINITIONS_ACCESS_DENIED_COUNTER, FLAG_DEFINITIONS_AUTH_COUNTER,
+        FLAG_DEFINITIONS_CACHE_HIT_COUNTER, FLAG_DEFINITIONS_CACHE_MISS_COUNTER,
+        FLAG_DEFINITIONS_ETAG_COUNTER, FLAG_DEFINITIONS_FEED_COUNTER,
+        FLAG_DEFINITIONS_NOT_MODIFIED_BILLING_COUNTER, FLAG_DEFINITIONS_REBUILD_REQUESTED_COUNTER,
     },
     router::State as AppState,
     team::team_models::Team,
@@ -293,12 +293,12 @@ pub async fn flags_definitions(
     // 1. Token provided: look up team by token, then authenticate against it (standard SDK flow)
     // 2. Token absent: authenticate with phs_ secret token first, derive team_id from it
     //    (supports direct API callers who authenticate with Bearer phs_<key> only)
-    let team = if let Some(ref token) = params.token {
+    let (team, personal_key_user_id) = if let Some(ref token) = params.token {
         let team = fetch_team_by_token(&state, token).await?;
-        authenticate_flag_definitions(&state, &team, &headers).await?;
-        team
+        let user_id = authenticate_flag_definitions(&state, &team, &headers).await?;
+        (team, user_id)
     } else {
-        resolve_team_from_auth(&state, &headers).await?
+        (resolve_team_from_auth(&state, &headers).await?, None)
     };
 
     // Refresh the rate limit allowlist from the database if stale (every ~60s)
@@ -316,6 +316,19 @@ pub async fn flags_definitions(
         state
             .flag_definitions_full_limiter
             .check_rate_limit(team.id)?;
+    }
+
+    // Runs after the rate limit so that a throttled caller cannot drive access lookups into
+    // Postgres. It runs before the ETag read so that a denied caller gets no 304 either.
+    if let Some(user_id) = personal_key_user_id {
+        if !state
+            .flag_definitions_access_cache
+            .allows_all_flags(&state, &team, user_id)
+            .await?
+        {
+            inc(FLAG_DEFINITIONS_ACCESS_DENIED_COUNTER, &[], 1);
+            return Ok(StatusCode::FORBIDDEN.into_response());
+        }
     }
 
     // Check billing quota — matches Django's DECIDE_FEATURE_FLAG_QUOTA_CHECK behavior.
@@ -959,12 +972,13 @@ async fn write_rebuild_request(
 ///
 /// Priority: Secret API tokens take precedence over personal API keys when both are provided.
 ///
-/// Returns Ok(()) if authentication succeeds, Err otherwise
+/// Returns the user id for a personal API key, which access control still has to check, and
+/// None for a project secret key.
 async fn authenticate_flag_definitions(
     state: &AppState,
     team: &Team,
     headers: &HeaderMap,
-) -> Result<(), FlagError> {
+) -> Result<Option<i32>, FlagError> {
     // Try team secret token or project secret API key (from Authorization header only)
     // Both use phs_ prefix and share the same cache; the unified loader handles both.
     if let Some(token) = auth::extract_team_secret_token(headers) {
@@ -977,14 +991,13 @@ async fn authenticate_flag_definitions(
         state
             .record_project_secret_key_usage(secret.project_secret_key_id)
             .await;
-        return Ok(());
+        return Ok(None);
     }
 
     // Try personal API key (with scope validation)
     if let Some(key) = auth::extract_personal_api_key(headers)? {
-        let pak_id = auth::validate_personal_api_key_with_scopes_for_team(state, &key, team)
-            .await?
-            .key_id;
+        let validated =
+            auth::validate_personal_api_key_with_scopes_for_team(state, &key, team).await?;
         inc(
             FLAG_DEFINITIONS_AUTH_COUNTER,
             &[("method".to_string(), "personal_api_key".to_string())],
@@ -993,10 +1006,10 @@ async fn authenticate_flag_definitions(
 
         // PAK last_used_at tracking is advisory; shared with remote_config via the State helper.
         state
-            .record_api_key_last_used(ApiKeyKind::Personal, pak_id)
+            .record_api_key_last_used(ApiKeyKind::Personal, validated.key_id)
             .await;
 
-        return Ok(());
+        return Ok(Some(validated.user_id));
     }
 
     Err(FlagError::NoAuthenticationProvided)

@@ -29,7 +29,12 @@
 
 use crate::api::api_key_usage::ApiKeyKind;
 use crate::{
-    api::{auth, errors::FlagError, flag_access::FlagAccess, flag_definitions},
+    api::{
+        auth,
+        errors::FlagError,
+        flag_access::{project_id_for_team, FlagAccess},
+        flag_definitions,
+    },
     database::get_connection_with_metrics,
     flags::flag_payload_decryptor::REDACTED_PAYLOAD_VALUE,
     metrics::consts::{
@@ -176,12 +181,9 @@ pub async fn remote_config(
     // -> 401 (as Django resolves the token against PG), not a 5xx. On the numeric path the segment
     // is itself the project id.
     let scope_project_id: i64 = match &resolved_team {
-        Some(team) => match team.project_id {
+        Some(team) => match project_id_for_team(&state, team, "remote_config").await? {
             Some(pid) => pid,
-            None => match project_id_for_team(&state, team.id).await? {
-                Some(pid) => pid,
-                None => return Ok(StatusCode::UNAUTHORIZED.into_response()),
-            },
+            None => return Ok(StatusCode::UNAUTHORIZED.into_response()),
         },
         None => i64::from(scope_team_id),
     };
@@ -195,7 +197,8 @@ pub async fn remote_config(
             let Ok(rules_team_id) = i32::try_from(scope_project_id) else {
                 return Ok(StatusCode::NOT_FOUND.into_response());
             };
-            let access = FlagAccess::load(&state, rules_team_id, user_id).await?;
+            let access =
+                FlagAccess::load(&state, rules_team_id, user_id, "remote_config_access").await?;
             if !access.allows_flags() {
                 return Ok(access_denied("flags"));
             }
@@ -504,30 +507,6 @@ async fn resolve_current_team(
         };
     }
     Err(FlagError::NoAuthenticationProvided)
-}
-
-/// Resolves a team's `project_id`. Used on the `?token=` path only for cache entries that predate
-/// the cached `project_id`, where the flag is scoped to the token team's project, not its team id.
-/// Returns `None` when no such team exists (stale cache: team deleted from Postgres). `project_id`
-/// is non-null (validated constraint), matching the flag-lookup JOINs that compare it directly.
-async fn project_id_for_team(state: &AppState, team_id: i32) -> Result<Option<i64>, FlagError> {
-    let client: common_database::PostgresReader = state.database_pools.non_persons_reader.clone();
-    let mut conn = get_connection_with_metrics(&client, "non_persons_reader", "remote_config")
-        .await
-        .map_err(|e| {
-            warn!("remote_config: failed to get db connection: {e}");
-            FlagError::DatabaseUnavailable
-        })?;
-    let row: Option<(i64,)> =
-        sqlx::query_as("SELECT project_id::bigint FROM posthog_team WHERE id = $1")
-            .bind(team_id)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(|e| {
-                warn!("remote_config project lookup failed: {e}");
-                FlagError::DatabaseUnavailable
-            })?;
-    Ok(row.map(|r| r.0))
 }
 
 #[derive(sqlx::FromRow)]

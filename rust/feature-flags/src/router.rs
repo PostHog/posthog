@@ -41,7 +41,9 @@ use crate::{
         batch_flag_evaluation,
         body_read_metrics::{record_body_read, MAX_FLAGS_BODY_BYTES},
         concurrency_metrics::{record_concurrency_enter, record_concurrency_wait},
-        endpoint, flag_definitions,
+        endpoint,
+        flag_access::FlagDefinitionsAccessCache,
+        flag_definitions,
         flag_definitions::DefinitionsBillableCache,
         flag_definitions_rate_limiter::{FlagDefinitionsRateLimiter, RemoteConfigRateLimiter},
         flags_rate_limiter::{FlagsRateLimiter, IpRateLimiter},
@@ -70,6 +72,8 @@ use crate::{
     rayon_dispatcher::RayonDispatcher,
     utils::bot_detection,
 };
+
+const FLAG_DEFINITIONS_ACCESS_CACHE_CAPACITY: u64 = 100_000;
 
 /// `/flags` and its legacy `/decide` alias, with and without a trailing slash.
 pub(crate) const FLAGS_ROUTES: [&str; 4] = ["/flags", "/flags/", "/decide", "/decide/"];
@@ -122,6 +126,8 @@ pub struct State {
     /// /flags/definitions for survey-only or product-tour-only definitions goes unbilled
     /// without a payload read on every poll
     pub definitions_billable_cache: DefinitionsBillableCache,
+    /// Whether a personal-key user may read a team's feature flags on /flags/definitions
+    pub flag_definitions_access_cache: FlagDefinitionsAccessCache,
     /// Pre-initialized HyperCacheReader for team metadata (full_metadata.json)
     /// Uses token-based lookup instead of team_id
     pub team_hypercache_reader: Arc<HyperCacheReader>,
@@ -445,6 +451,10 @@ where
         definitions_billable_cache: DefinitionsBillableCache::new(
             config.definitions_billable_cache_capacity,
             std::time::Duration::from_secs(config.definitions_billable_cache_ttl_seconds),
+        ),
+        flag_definitions_access_cache: FlagDefinitionsAccessCache::new(
+            FLAG_DEFINITIONS_ACCESS_CACHE_CAPACITY,
+            std::time::Duration::from_secs(config.auth_token_cache_ttl_seconds),
         ),
         cohort_membership_provider,
         auth_token_cache,

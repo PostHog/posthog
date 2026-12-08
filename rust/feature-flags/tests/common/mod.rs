@@ -637,3 +637,110 @@ pub async fn poll_for_psak_last_used_at(
     }
     panic!("{message}");
 }
+
+/// A user with a feature-flag-scoped personal key and the given membership level in a new
+/// organization. Pass 1 for a plain member, because org admins skip access control.
+#[allow(dead_code)]
+pub async fn member_with_personal_key(
+    context: &feature_flags::utils::test_utils::TestContext,
+    features: &[&str],
+    level: i16,
+) -> (
+    feature_flags::team::team_models::Team,
+    i32,
+    uuid::Uuid,
+    String,
+) {
+    let org_id = uuid::Uuid::new_v4();
+    let team = context
+        .insert_new_team_with_org(None, &org_id.to_string())
+        .await
+        .unwrap();
+    let mut conn = context.get_non_persons_connection().await.unwrap();
+    sqlx::query(
+        "UPDATE posthog_organization SET available_product_features = \
+         ARRAY(SELECT jsonb_build_object('key', k, 'name', k) FROM unnest($2::text[]) k) \
+         WHERE id = $1",
+    )
+    .bind(org_id)
+    .bind(features)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+
+    let (user_id, membership_id, api_key) =
+        add_member_with_personal_key(context, &org_id, team.id, level).await;
+    (team, user_id, membership_id, api_key)
+}
+
+/// Adds a user with a feature-flag-scoped personal key and the given membership level to an
+/// existing organization. Returns the user id, the membership id and the key.
+#[allow(dead_code)]
+pub async fn add_member_with_personal_key(
+    context: &feature_flags::utils::test_utils::TestContext,
+    org_id: &uuid::Uuid,
+    team_id: i32,
+    level: i16,
+) -> (i32, uuid::Uuid, String) {
+    let user_id = context
+        .create_user(
+            &feature_flags::utils::test_utils::TestContext::generate_test_email("access_control"),
+            org_id,
+            team_id,
+        )
+        .await
+        .unwrap();
+    context
+        .add_user_to_organization(user_id, org_id, level)
+        .await
+        .unwrap();
+    let mut conn = context.get_non_persons_connection().await.unwrap();
+    let membership_id: uuid::Uuid = sqlx::query_scalar(
+        "SELECT id FROM posthog_organizationmembership WHERE user_id = $1 AND organization_id = $2",
+    )
+    .bind(user_id)
+    .bind(org_id)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    let (_pak_id, api_key) = context
+        .create_personal_api_key(
+            user_id,
+            "Access control",
+            vec!["feature_flag:read"],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    (user_id, membership_id, api_key)
+}
+
+#[allow(dead_code)]
+pub async fn insert_access_control(
+    context: &feature_flags::utils::test_utils::TestContext,
+    team_id: i32,
+    resource: &str,
+    resource_id: Option<&str>,
+    access_level: &str,
+    organization_member_id: Option<uuid::Uuid>,
+    role_id: Option<uuid::Uuid>,
+) {
+    let mut conn = context.get_non_persons_connection().await.unwrap();
+    sqlx::query(
+        "INSERT INTO ee_accesscontrol \
+         (id, team_id, resource, resource_id, access_level, organization_member_id, role_id, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(team_id)
+    .bind(resource)
+    .bind(resource_id)
+    .bind(access_level)
+    .bind(organization_member_id)
+    .bind(role_id)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+}

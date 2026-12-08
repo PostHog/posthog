@@ -424,6 +424,11 @@ pub const FLAG_DEFINITIONS_REBUILD_REQUESTED_COUNTER: &str =
 // Labels: method (project_secret_api_key, personal_api_key) — Rust only supports these two; Python also tracks oauth, jwt, session, other
 pub const FLAG_DEFINITIONS_AUTH_COUNTER: &str = "flags_flag_definitions_auth_total";
 
+// Flag definitions requests refused because access control denies the personal-key user the
+// project or feature flags
+pub const FLAG_DEFINITIONS_ACCESS_DENIED_COUNTER: &str =
+    "flags_flag_definitions_access_denied_total";
+
 // Counter for /flags requests classified as bot traffic. Fires regardless
 // of whether the request was actually short-circuited, so dashboards can
 // plot the "would-have-rejected" rate during the log-only rollout phase
