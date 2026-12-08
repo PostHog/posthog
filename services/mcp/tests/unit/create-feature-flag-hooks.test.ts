@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { isFeatureFlagEnabled, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
+import { evaluateFeatureFlags, type FlagEvaluation, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
 import createFeatureFlagHooks, {
     AUTO_RELEASE_NOTE,
     CLIENT_CHECK_NOTE,
@@ -20,9 +20,19 @@ import { FEATURE_FLAGS_LAUNCH_FLAG, LAUNCH_FLAG_TIMEOUT_MS } from '@/tools/featu
 import type { Context } from '@/tools/types'
 
 vi.mock('@/lib/posthog/flags', () => ({
-    isFeatureFlagEnabled: vi.fn(async () => false),
+    evaluateFeatureFlags: vi.fn(async () => ({ flags: {}, payloads: {} })),
     resolveFeatureFlagOverrides: vi.fn(() => ({})),
 }))
+
+const reportExposure = vi.fn()
+
+function launchFlagEvaluatesTo(value: boolean): void {
+    vi.mocked(evaluateFeatureFlags).mockResolvedValue({
+        flags: { [FEATURE_FLAGS_LAUNCH_FLAG]: value },
+        payloads: {},
+        reportExposure,
+    })
+}
 
 const FLAG = { id: 42, key: 'checkout-redesign', filters: { groups: [{ properties: [], rollout_percentage: 100 }] } }
 const SUGGESTION = { id: 'release-1', name: 'Checkout redesign', matched_terms: ['checkout', 'redesign'] }
@@ -134,8 +144,9 @@ describe('createFeatureFlagHooks next-step note', () => {
 
     afterEach(() => {
         vi.useRealTimers()
-        vi.mocked(isFeatureFlagEnabled).mockReset().mockResolvedValue(false)
+        vi.mocked(evaluateFeatureFlags).mockReset().mockResolvedValue({ flags: {}, payloads: {} })
         vi.mocked(resolveFeatureFlagOverrides).mockReset().mockReturnValue({})
+        reportExposure.mockReset()
     })
 
     it.each([
@@ -176,7 +187,7 @@ describe('createFeatureFlagHooks next-step note', () => {
             note: FULL_ROLLOUT_NOTE + CLIENT_CHECK_NOTE + NEXT_STEP_TAIL,
         },
     ])('adds the next step for a flag that is $name when the launch flag is on', async ({ flag, note }) => {
-        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+        launchFlagEvaluatesTo(true)
 
         const result = (await createFeatureFlagHooks.afterResponse(launchContext(), {}, flag)) as Record<
             string,
@@ -184,10 +195,22 @@ describe('createFeatureFlagHooks next-step note', () => {
         >
 
         expect(result._agentNote).toBe(note)
-        expect(isFeatureFlagEnabled).toHaveBeenCalledWith(FEATURE_FLAGS_LAUNCH_FLAG, 'user-1', {
+        expect(evaluateFeatureFlags).toHaveBeenCalledWith([FEATURE_FLAGS_LAUNCH_FLAG], 'user-1', {
             organization: 'org-1',
             project: 'project-1',
         })
+    })
+
+    it('checks the launch flag without reporting an exposure', async () => {
+        launchFlagEvaluatesTo(true)
+
+        const result = (await createFeatureFlagHooks.afterResponse(launchContext(), {}, FLAG)) as Record<
+            string,
+            unknown
+        >
+
+        expect(result._agentNote).toBe(FULL_ROLLOUT_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL)
+        expect(reportExposure).not.toHaveBeenCalled()
     })
 
     it('adds no note when the launch flag is off', async () => {
@@ -201,7 +224,7 @@ describe('createFeatureFlagHooks next-step note', () => {
     })
 
     it('returns the created flag with no note when the flag check fails', async () => {
-        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+        launchFlagEvaluatesTo(true)
         const context = {
             ...launchContext(),
             getDistinctId: async () => {
@@ -217,7 +240,7 @@ describe('createFeatureFlagHooks next-step note', () => {
 
     it('adds no note when the flag check outlasts the timeout', async () => {
         vi.useFakeTimers()
-        vi.mocked(isFeatureFlagEnabled).mockReturnValue(new Promise<boolean>(() => {}))
+        vi.mocked(evaluateFeatureFlags).mockReturnValue(new Promise<FlagEvaluation>(() => {}))
 
         const pending = createFeatureFlagHooks.afterResponse(launchContext(), {}, { ...FLAG, active: false })
         await vi.advanceTimersByTimeAsync(LAUNCH_FLAG_TIMEOUT_MS)
@@ -232,7 +255,7 @@ describe('createFeatureFlagHooks next-step note', () => {
         { override: false, note: undefined },
     ])('follows a flag override of $override without evaluating the flag', async ({ override, note }) => {
         vi.mocked(resolveFeatureFlagOverrides).mockReturnValue({ [FEATURE_FLAGS_LAUNCH_FLAG]: override })
-        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+        launchFlagEvaluatesTo(true)
 
         const result = (await createFeatureFlagHooks.afterResponse(
             launchContext(),
@@ -241,11 +264,11 @@ describe('createFeatureFlagHooks next-step note', () => {
         )) as Record<string, unknown>
 
         expect(result._agentNote).toBe(note)
-        expect(isFeatureFlagEnabled).not.toHaveBeenCalled()
+        expect(evaluateFeatureFlags).not.toHaveBeenCalled()
     })
 
     it('keeps the release suggestions next to the next-step note', async () => {
-        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+        launchFlagEvaluatesTo(true)
 
         const result = (await createFeatureFlagHooks.afterResponse(launchContext([SUGGESTION]), {}, FLAG)) as Record<
             string,
