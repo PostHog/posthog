@@ -1704,7 +1704,10 @@ class MessageTemplatesViewSet(
         serializer = self.get_serializer(self._with_creators([template])[0], data=request.data, partial=partial)
         # Content can render a document, so a caller the locked check below would refuse never starts a render. The
         # field reads content the way validation will, including form fields such as `content.email.design`.
-        if template.transactional_hog_flow_id and serializer.fields["content"].get_value(request.data) is not empty:
+        if (
+            template.transactional_hog_flow_id
+            and cast(serializers.Serializer, serializer).fields["content"].get_value(request.data) is not empty
+        ):
             self._require_workflow_editor(template.transactional_hog_flow_id)
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
