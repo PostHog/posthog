@@ -142,28 +142,47 @@ describe('queryDatabaseLogic', () => {
         logic.unmount()
     })
 
-    test.each(['events', 'posthog.events'])(
-        'finds a join saved on %s under both names the tree shows the table by',
-        (sourceTableName) => {
-            initKeaTests()
-            const logic = queryDatabaseLogic()
-            logic.mount()
-            const join: DataWarehouseViewLink = {
-                id: 'join-1',
-                source_table_name: sourceTableName,
-                source_table_key: 'distinct_id',
-                joining_table_name: 'orders_by_day',
-                joining_table_key: 'distinct_id',
-                field_name: 'orders',
-            }
-            joinsDataLogic.actions.loadJoinsSuccess([join])
+    test.each([
+        {
+            name: 'a join on events shows under both PostHog names',
+            sourceTables: ['events'],
+            expected: { 'events.orders': 'events', 'posthog.events.orders': 'events' },
+        },
+        {
+            name: 'a join on posthog.events shows under both PostHog names',
+            sourceTables: ['posthog.events'],
+            expected: { 'events.orders': 'posthog.events', 'posthog.events.orders': 'posthog.events' },
+        },
+        {
+            name: 'saved views differing only by the posthog prefix keep their own joins',
+            sourceTables: ['customers', 'posthog.customers'],
+            expected: { 'customers.orders': 'customers', 'posthog.customers.orders': 'posthog.customers' },
+        },
+    ])('$name', ({ sourceTables, expected }) => {
+        initKeaTests()
+        const logic = queryDatabaseLogic()
+        logic.mount()
+        databaseTableListLogic.findMounted()?.actions.loadDatabaseSuccess({
+            tables: { events: { id: 'events', name: 'events', type: 'posthog', fields: {} } },
+            joins: [],
+        })
+        const joins: DataWarehouseViewLink[] = sourceTables.map((sourceTableName) => ({
+            id: `join-on-${sourceTableName}`,
+            source_table_name: sourceTableName,
+            source_table_key: 'distinct_id',
+            joining_table_name: 'orders_by_day',
+            joining_table_key: 'distinct_id',
+            field_name: 'orders',
+        }))
+        joinsDataLogic.actions.loadJoinsSuccess(joins)
 
-            expect(logic.values.joinsByFieldName['events.orders']).toEqual(join)
-            expect(logic.values.joinsByFieldName['posthog.events.orders']).toEqual(join)
+        const sourceTableByKey = Object.fromEntries(
+            Object.entries(logic.values.joinsByFieldName).map(([key, join]) => [key, join.source_table_name])
+        )
+        expect(sourceTableByKey).toEqual(expected)
 
-            logic.unmount()
-        }
-    )
+        logic.unmount()
+    })
 
     it('rejects a rename that matches a warehouse table', () => {
         initKeaTests()

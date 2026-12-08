@@ -2332,7 +2332,10 @@ export interface queryDatabaseLogicMeta {
         ) => string[]
         defaultExpandedRootIds: (connectionId: string | null, displayedTreeData: TreeDataItem[]) => string[]
         expandedItemIds: (activeExpandedFolderIds: string[], defaultExpandedRootIds: string[]) => string[]
-        joinsByFieldName: (joins: DataWarehouseViewLink[]) => Record<string, DataWarehouseViewLink>
+        joinsByFieldName: (
+            joins: DataWarehouseViewLink[],
+            allPosthogTables: DatabaseSchemaTable[]
+        ) => Record<string, DataWarehouseViewLink>
         sidebarOverlayTreeItems: (
             selectedSchema: DatabaseSchemaTable | DataWarehouseSavedQuerySummary | null,
             systemTablesMap: Record<string, DatabaseSchemaTable>,
@@ -3904,21 +3907,31 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
             },
         ],
         joinsByFieldName: [
-            (s) => [s.joins],
-            (joins: DataWarehouseViewLink[]): Record<string, DataWarehouseViewLink> => {
-                const byFieldName: Record<string, DataWarehouseViewLink> = {}
+            (s) => [s.joins, s.allPosthogTables],
+            (
+                joins: DataWarehouseViewLink[],
+                allPosthogTables: DatabaseSchemaTable[]
+            ): Record<string, DataWarehouseViewLink> => {
+                const unqualify = (name: string): string => name.replace(/^posthog\./, '')
+                const posthogTableNames = new Set(allPosthogTables.map((table) => unqualify(table.name)))
+                const byExactName: Record<string, DataWarehouseViewLink> = {}
+                const byAlias: Record<string, DataWarehouseViewLink> = {}
                 for (const join of joins) {
                     if (!join.field_name || !join.source_table_name) {
                         continue
                     }
-                    // The tree shows a PostHog table both as `events` and as `posthog.events`, and a join
-                    // can be saved under either name. Index both so the join's menu appears in both places.
-                    const unqualifiedName = join.source_table_name.replace(/^posthog\./, '')
-                    for (const tableName of [unqualifiedName, `posthog.${unqualifiedName}`]) {
-                        byFieldName[`${tableName}.${join.field_name}`] = join
+                    byExactName[`${join.source_table_name}.${join.field_name}`] = join
+                    // The tree shows a PostHog table both as `events` and as `posthog.events`, so a join saved
+                    // under one name also needs its menu under the other. Saved views can't be aliased this way:
+                    // `orders` and `posthog.orders` may be two different views with their own joins.
+                    const unqualifiedName = unqualify(join.source_table_name)
+                    if (posthogTableNames.has(unqualifiedName)) {
+                        const aliasName =
+                            join.source_table_name === unqualifiedName ? `posthog.${unqualifiedName}` : unqualifiedName
+                        byAlias[`${aliasName}.${join.field_name}`] = join
                     }
                 }
-                return byFieldName
+                return { ...byAlias, ...byExactName }
             },
         ],
         sidebarOverlayTreeItems: [
