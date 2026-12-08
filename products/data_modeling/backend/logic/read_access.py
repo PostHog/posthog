@@ -10,7 +10,7 @@ from posthog.rbac.query_access import assert_user_can_read_sql
 
 from ..facade.contracts import MaterializationForbiddenError, MaterializationRefusedError
 from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
-from .connection_models import assert_user_can_build_on_connection, compile_connection_view
+from .connection_models import assert_user_can_build_on_connection, assert_user_can_read_connection_build
 
 
 def assert_user_can_read_saved_query(
@@ -36,8 +36,8 @@ def _assert_user_can_read_on_connection(
     saved_query: DataWarehouseSavedQuery, connection_id: str, user: User, database: Database | None
 ) -> None:
     try:
-        compile_connection_view(saved_query.team, saved_query.sql, connection_id, user=user, database=database)
-    except TableAccessDeniedError as err:
+        assert_user_can_read_connection_build(saved_query.team, saved_query.sql, connection_id, user, database=database)
+    except (TableAccessDeniedError, MaterializationForbiddenError) as err:
         raise exceptions.PermissionDenied(str(err))
     except (ExposedHogQLError, ResolutionError) as err:
         raise exceptions.ValidationError(str(err))

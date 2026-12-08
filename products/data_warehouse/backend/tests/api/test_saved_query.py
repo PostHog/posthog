@@ -82,7 +82,7 @@ from products.data_modeling.backend.facade.models import (
     ViewEngineTarget,
 )
 from products.data_modeling.backend.facade.tasks import refresh_downstream_view_columns
-from products.data_tools.backend.facade.models import DataWarehouseJoin
+from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
 from products.data_warehouse.backend.presentation.views.saved_query.editing import (
     BREAKING_COLUMN_CHANGE_CODE,
@@ -540,6 +540,46 @@ class TestSavedQuery(APIBaseTest):
             response = self._update_view_on_connection(edited, changes[change])
 
         self.assertEqual(response.status_code, expected_status, response.content)
+
+    @parameterized.expand([("materializing_a_star_view", False), ("editing_a_materialized_view_to_a_star", True)])
+    def test_an_editor_denied_a_saved_expression_cannot_build_it_through_a_star(
+        self, _name: str, materialized: bool
+    ) -> None:
+        source = self._direct_postgres_source_with_orders(view_materialization_enabled=True)
+        with team_scope(self.team.id):
+            expression = DataWarehouseExpression.objects.create(
+                team=self.team,
+                table_name="orders",
+                field_name="doubled",
+                expression="amount * 2",
+                connection_id=source.pk,
+            )
+        star = {"kind": "HogQLQuery", "query": "SELECT * FROM orders", "connectionId": str(source.pk)}
+        enabled_flags = {CONNECTION_MODELS_FEATURE_FLAG, "hogql-warehouse-access-control"}
+
+        with (
+            patch("posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key in enabled_flags),
+            patch.object(DataWarehouseSavedQuery, "schedule_materialization") as schedule_materialization,
+        ):
+            saved = self._save_view_on_connection(source, "SELECT id FROM orders" if materialized else star["query"])
+            DataWarehouseSavedQuery.objects.filter(id=saved.json()["id"]).update(is_materialized=materialized)
+            log_in_with_access_to_source(self, source, "editor")
+            AccessControl.objects.create(
+                team=self.team,
+                resource="warehouse_view",
+                resource_id=str(expression.id),
+                organization_member=OrganizationMembership.objects.get(user__email="member@example.com"),
+                access_level="none",
+            )
+            if materialized:
+                response = self._update_view_on_connection(saved, {"query": star, "types": [["id", "Int64"]]})
+            else:
+                response = self.client.post(
+                    f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved.json()['id']}/materialize"
+                )
+
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertFalse(schedule_materialization.called)
 
     @parameterized.expand(
         [

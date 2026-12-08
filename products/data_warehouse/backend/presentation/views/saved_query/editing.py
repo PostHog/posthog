@@ -510,10 +510,14 @@ class DataWarehouseSavedQuerySerializer(
             raise serializers.ValidationError(CONNECTION_COLUMN_SIZE_ERROR)
         return _columns_from_client_types(client_types)
 
-    def _require_connection_source_edit_access(self, view: DataWarehouseSavedQuery) -> None:
+    def _require_connection_build_access(self, view: DataWarehouseSavedQuery, query: dict[str, Any]) -> None:
         try:
             modeling_api.assert_user_can_change_connection_build(
-                view.team_id, view.id, cast(User, self.context["request"].user)
+                view.team_id,
+                view.id,
+                cast(User, self.context["request"].user),
+                hogql=query["query"],
+                connection_id=ViewEngine.from_query(query).connection_id,
             )
         except modeling_api.MaterializationForbiddenError as e:
             raise exceptions.PermissionDenied(str(e))
@@ -935,7 +939,9 @@ class DataWarehouseSavedQuerySerializer(
             if "name" in validated_data and locked_instance.name != instance.name:
                 raise serializers.ValidationError({"name": RENAMED_BY_SOMEONE_ELSE_DETAIL})
             if _changes_connection_build_inputs(locked_instance, validated_data):
-                self._require_connection_source_edit_access(locked_instance)
+                self._require_connection_build_access(
+                    locked_instance, validated_data.get("query", locked_instance.query)
+                )
             before_update = copy.copy(locked_instance)
 
             query_changed = "query" in validated_data and validated_data["query"] != locked_instance.query

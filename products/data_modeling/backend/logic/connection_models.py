@@ -96,6 +96,9 @@ UNTRACKABLE_WATERMARK_ERROR = (
 BUILD_CANCELLED_ERROR = "The build was cancelled."
 NOT_MATERIALIZED_ERROR = "Materialize this view before you run it on its connection."
 SOURCE_EDIT_ACCESS_REFUSAL = "You need edit access to the source this view runs on to materialize it."
+DENIED_COLUMNS_REFUSAL = (
+    "This view would build columns you don't have access to. Select the columns you need by name instead of using *."
+)
 VIEW_MATERIALIZATION_DISABLED_ERROR = (
     "This connection does not let PostHog materialize views. "
     'Turn on "Let PostHog materialize views in this database" in the source\'s configuration.'
@@ -228,10 +231,23 @@ def assert_user_can_build_on_connection(saved_query: DataWarehouseSavedQuery, us
         raise MaterializationRefusedError(VIEW_MATERIALIZATION_DISABLED_ERROR)
 
 
-def assert_user_can_change_connection_build(team_id: int, saved_query_id: "UUID", user: "User") -> None:
+def assert_user_can_read_connection_build(
+    team: "Team", hogql: str, connection_id: str, user: "User", *, database: "Database | None" = None
+) -> None:
+    readable = compile_connection_view(team, hogql, connection_id, user=user, database=database)
+    if compile_connection_view(team, hogql, connection_id) != readable:
+        raise MaterializationForbiddenError(DENIED_COLUMNS_REFUSAL)
+
+
+def assert_user_can_change_connection_build(
+    team_id: int, saved_query_id: "UUID", user: "User", *, hogql: str | None = None, connection_id: str | None = None
+) -> None:
     saved_query = DataWarehouseSavedQuery.objects.select_related("team").get(team_id=team_id, id=saved_query_id)
-    if _feeds_a_connection_build(saved_query):
-        _connection_source_the_user_can_edit(saved_query, user)
+    if not _feeds_a_connection_build(saved_query):
+        return
+    _connection_source_the_user_can_edit(saved_query, user)
+    if hogql is not None and connection_id is not None:
+        assert_user_can_read_connection_build(saved_query.team, hogql, connection_id, user)
 
 
 def _feeds_a_connection_build(saved_query: DataWarehouseSavedQuery) -> bool:
