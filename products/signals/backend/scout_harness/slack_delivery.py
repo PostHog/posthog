@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -40,6 +41,7 @@ from products.signals.backend.scout_harness.message_routes import (
     find_message_route,
     scout_send_message_enabled,
 )
+from products.signals.backend.scout_harness.prompt import is_self_improvement_title, strip_self_improvement_prefix
 from products.signals.backend.scout_harness.scout_naming import scout_display_name
 from products.signals.backend.scout_harness.slack_charts import (
     ChartRenderBudget,
@@ -386,9 +388,42 @@ def _scout_post_context_block(kind: str, scout_name: str, *details: str) -> dict
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(parts)}]}
 
 
-def _report_header(report: SignalReport) -> str:
-    title = " ".join((report.title or "").split()) or "New scout report"
-    return title if len(title) <= 150 else title[:147].rstrip() + "..."
+# A scout files a suggestion about its own skill as a report titled
+# `Scout self-improvement: <skill-name> – <topic>`. Slack labels it by kind and heads it with the
+# topic alone, so a reader can tell it from a finding without reading the whole title.
+_SELF_IMPROVEMENT_POST_KIND = "Suggestion for this scout"
+# What separates the skill name from the topic. A bare hyphen counts only between spaces, because
+# skill names are hyphenated and one name can be the start of another.
+_SKILL_SEGMENT_SEPARATOR = re.compile(r"\s+-\s+|\s*[–—:]\s*")
+
+
+def _self_improvement_topic(title: str, skill_name: str) -> str:
+    """The topic of a self-improvement title. The skill segment is dropped only when it names this
+    run's scout, since some titles have no skill segment and their topic must stay whole."""
+    rest = strip_self_improvement_prefix(title)
+    if skill_name and rest.startswith(skill_name):
+        separator = _SKILL_SEGMENT_SEPARATOR.match(rest, len(skill_name))
+        if separator and rest[separator.end() :]:
+            return rest[separator.end() :]
+    return rest
+
+
+def _report_post_heading(
+    report: SignalReport, run: SignalScoutRun, scout_name: str, *, kind: str, fallback_lead: str
+) -> tuple[list[dict], str]:
+    """The context line and header that open a report post, and the post's notification text."""
+    title = " ".join((report.title or "").split())
+    if is_self_improvement_title(title):
+        kind = _SELF_IMPROVEMENT_POST_KIND
+        fallback_lead = f"Suggestion for {escape_slack_mrkdwn(scout_name)}"
+        title = _self_improvement_topic(title, run.skill_name)
+    title = title or "New scout report"
+    header = title if len(title) <= 150 else title[:147].rstrip() + "..."
+    blocks: list[dict] = [
+        _scout_post_context_block(kind, scout_name),
+        {"type": "header", "text": {"type": "plain_text", "text": header}},
+    ]
+    return blocks, f"{fallback_lead}: {escape_slack_mrkdwn(header[:200])}"
 
 
 def _report_link_block(report: SignalReport) -> dict:
@@ -413,11 +448,9 @@ def build_scout_report_slack_message(
     render_budget: ChartRenderBudget | None = None,
 ) -> tuple[list[dict], str]:
     scout_name = _scout_name(run)
-    header = _report_header(report)
-    blocks: list[dict] = [
-        _scout_post_context_block("New report", scout_name),
-        {"type": "header", "text": {"type": "plain_text", "text": header}},
-    ]
+    blocks, fallback = _report_post_heading(
+        report, run, scout_name, kind="New report", fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)}"
+    )
 
     # Chart links in the prose still reduce to their label; the charts themselves follow the prose
     # as image blocks, the way the inbox places charts the summary doesn't reference inline.
@@ -429,7 +462,6 @@ def build_scout_report_slack_message(
     # `render_budget` shares one render allowance across a delivery's initial build and any rebuild.
     blocks.extend(build_scout_report_chart_blocks(report, run, delivery_id=delivery_id, budget=render_budget))
     blocks.append(_report_link_block(report))
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(header[:200])}"
     return blocks, fallback
 
 
@@ -542,11 +574,9 @@ def build_scout_report_thread_slack_messages(
     summary that opens with a heading puts that first section in the lead, so the channel never
     shows a title-only stub."""
     scout_name = _scout_name(run)
-    header = _report_header(report)
-    lead_blocks: list[dict] = [
-        _scout_post_context_block("New report", scout_name),
-        {"type": "header", "text": {"type": "plain_text", "text": header}},
-    ]
+    lead_blocks, fallback = _report_post_heading(
+        report, run, scout_name, kind="New report", fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)}"
+    )
 
     chunks = _report_summary_chunks(report)
     if chunks:
@@ -557,7 +587,6 @@ def build_scout_report_thread_slack_messages(
     lead_blocks.append(_report_link_block(report))
 
     reply_blocks = [[slack_markdown_block(chunk)] for chunk in chunks[1:]]
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(header[:200])}"
     return ScoutReportThreadMessages(lead_blocks=lead_blocks, fallback=fallback, reply_blocks=reply_blocks)
 
 
@@ -570,11 +599,13 @@ def build_scout_report_note_slack_message(
     `build_scout_report_slack_message` would post a message identical to the one already in the
     channel. The addition is what's new, so that's what gets delivered."""
     scout_name = _scout_name(run)
-    header = _report_header(report)
-    blocks: list[dict] = [
-        _scout_post_context_block("Update to a report", scout_name),
-        {"type": "header", "text": {"type": "plain_text", "text": header}},
-    ]
+    blocks, fallback = _report_post_heading(
+        report,
+        run,
+        scout_name,
+        kind="Update to a report",
+        fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)} posted an update on",
+    )
 
     note_text = strip_chart_references(note.strip())
     rendered_note = prepare_slack_markdown(note_text)
@@ -582,7 +613,6 @@ def build_scout_report_note_slack_message(
         blocks.append(slack_markdown_block(rendered_note))
 
     blocks.append(_report_link_block(report))
-    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)} posted an update on: {escape_slack_mrkdwn(header[:200])}"
     return blocks, fallback
 
 

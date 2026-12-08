@@ -1066,6 +1066,30 @@ This scout's skill was authored by your team, and you are the only one who sees 
 # definition and can't silently drift apart.
 SELF_IMPROVEMENT_REPORT_TITLE_PREFIX = "Scout self-improvement:"
 
+# Tolerant matcher for `SELF_IMPROVEMENT_REPORT_TITLE_PREFIX`: anchored at the start of the title, but
+# forgiving of the case, spacing, and hyphen drift LLM-authored titles show ("scout self improvement :",
+# "  Scout Self-Improvement:"). A missed match silently undercounts the self-improvement funnel, so
+# lenient-but-anchored beats exact. Lives next to the prefix so modules that `tools/report.py` imports
+# (the Slack delivery path among them) can classify a title without an import cycle.
+_SELF_IMPROVEMENT_TITLE_RE = re.compile(r"^\s*scout\s+self[\s-]?improvement\s*:", re.IGNORECASE)
+# Import-time guard: if the mandated prefix ever changes shape, classification must be updated with
+# it — fail loudly here rather than silently undercounting.
+assert _SELF_IMPROVEMENT_TITLE_RE.match(SELF_IMPROVEMENT_REPORT_TITLE_PREFIX)
+
+
+def is_self_improvement_title(title: str | None) -> bool:
+    """Whether a report title marks it as a scout self-improvement report.
+
+    The lifecycle events, the run row's derived metadata, and the Slack delivery all classify
+    reports through this one predicate, so they can never disagree."""
+    return _SELF_IMPROVEMENT_TITLE_RE.match(title or "") is not None
+
+
+def strip_self_improvement_prefix(title: str) -> str:
+    """The title with its self-improvement prefix removed, or the title unchanged when it has none."""
+    return _SELF_IMPROVEMENT_TITLE_RE.sub("", title, count=1).strip()
+
+
 # Report-channel custom scouts additionally escalate strong suggestions to the inbox with the report
 # tools they already hold. Two variants because an emit-only scout must never be pointed at
 # `edit_report` (the endpoint fails closed on the exact tool); a signal-channel custom scout gets

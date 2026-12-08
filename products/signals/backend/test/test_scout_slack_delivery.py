@@ -30,6 +30,7 @@ from products.signals.backend.scout_harness.slack_delivery import (
     ScoutSlackDestination,
     ScoutSlackPermanentDeliveryError,
     _latest_report_delivery_key,
+    _self_improvement_topic,
     _slack_retry_after_seconds,
     find_project_slack_integration,
     get_scout_slack_destination,
@@ -101,6 +102,37 @@ class TestGetScoutSlackDestination(SimpleTestCase):
 
         assert destination is not None
         assert destination.thread_reports is expected
+
+
+class TestSelfImprovementTopic(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("skill_segment", "Scout self-improvement: signals-scout-apm – Skip idle services", "Skip idle services"),
+            (
+                "hyphen_separator",
+                "Scout self-improvement: signals-scout-apm - Skip idle services",
+                "Skip idle services",
+            ),
+            ("colon_separator", "Scout self-improvement: signals-scout-apm: Skip idle services", "Skip idle services"),
+            ("no_skill_segment", "Scout self-improvement: Skip idle services", "Skip idle services"),
+            ("lenient_prefix", "scout self improvement : signals-scout-apm – Skip idle services", "Skip idle services"),
+            # Another scout's name is part of the topic, not this scout's skill segment.
+            (
+                "other_skill",
+                "Scout self-improvement: signals-scout-web – Skip idle services",
+                "signals-scout-web – Skip idle services",
+            ),
+            # A longer skill name that starts with this one is not this scout's segment.
+            (
+                "longer_skill_name",
+                "Scout self-improvement: signals-scout-apm-traces – Skip idle services",
+                "signals-scout-apm-traces – Skip idle services",
+            ),
+            ("skill_segment_only", "Scout self-improvement: signals-scout-apm", "signals-scout-apm"),
+        ]
+    )
+    def test_extracts_topic(self, _name: str, title: str, expected: str) -> None:
+        assert _self_improvement_topic(title, "signals-scout-apm") == expected
 
 
 class TestScoutSlackDelivery(BaseTest):
@@ -460,6 +492,52 @@ class TestScoutSlackDelivery(BaseTest):
         assert actions_block["elements"][0]["url"] == (
             f"{settings.SITE_URL}/project/{self.team.id}/inbox/reports/{report.id}?link_source=slack_scout"
         )
+
+    @parameterized.expand(
+        [
+            ("new_report", False, None, "New report"),
+            ("threaded_report", True, None, "New report"),
+            ("update", False, "Seen again today", "Update to a report"),
+        ]
+    )
+    def test_self_improvement_report_is_labelled_with_its_topic(
+        self, _name: str, thread_reports: bool, edit_note: str | None, finding_kind: str
+    ) -> None:
+        emission = self._make_emission()
+        integration = Integration.objects.create(team=self.team, kind=Integration.IntegrationKind.SLACK)
+        finding_title = "Checkout failures"
+        suggestion_title = "Scout self-improvement: signals-scout-error-tracking – Skip retried checkout errors"
+        posted: dict[str, dict] = {}
+        for title in (finding_title, suggestion_title):
+            report = SignalReport.objects.create(
+                team=self.team, status=SignalReport.Status.READY, title=title, summary="Lead line."
+            )
+            fake_client = MagicMock()
+            fake_client.chat_postMessage.return_value = {"ts": "1785418710.000300"}
+            with patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack_integration:
+                slack_integration.return_value.client = fake_client
+                deliver_scout_slack_output.run(
+                    self.team.id,
+                    "report",
+                    str(report.id),
+                    str(emission.scout_run_id),
+                    str(uuid.uuid4()),
+                    integration.id,
+                    "CSCOUTS|#scout-findings",
+                    edit_note,
+                    thread_reports=thread_reports,
+                )
+            posted[title] = fake_client.chat_postMessage.call_args_list[0].kwargs
+
+        finding = posted[finding_title]
+        assert finding["blocks"][0]["elements"][0]["text"].startswith(f"*{finding_kind}* · Scout · ")
+        assert finding["blocks"][1]["text"]["text"] == finding_title
+
+        suggestion = posted[suggestion_title]
+        assert suggestion["blocks"][0]["elements"][0]["text"].startswith("*Suggestion for this scout* · Scout · ")
+        assert suggestion["blocks"][1]["text"]["text"] == "Skip retried checkout errors"
+        assert suggestion["text"].startswith("Suggestion for ")
+        assert suggestion["text"].endswith(": Skip retried checkout errors")
 
     def test_enqueue_omits_edit_note_kwarg_when_unset(self) -> None:
         # A worker still running the previous task signature rejects an unknown kwarg, so every

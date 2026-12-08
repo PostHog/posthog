@@ -24,7 +24,6 @@ idempotent — a retried edit appends a second note.
 
 from __future__ import annotations
 
-import re
 import json
 import uuid
 import asyncio
@@ -108,7 +107,7 @@ from products.signals.backend.reviewer_rules import (
     StaleReviewerProposal,
     contains_reviewer,
 )
-from products.signals.backend.scout_harness.prompt import SELF_IMPROVEMENT_REPORT_TITLE_PREFIX
+from products.signals.backend.scout_harness.prompt import is_self_improvement_title
 from products.signals.backend.scout_harness.scout_naming import scout_display_name
 from products.signals.backend.scout_harness.skill_loader import resolve_skill_owner_user_uuids
 from products.signals.backend.scout_harness.slack_delivery_queue import queue_configured_scout_slack_delivery
@@ -1934,30 +1933,12 @@ def _forwarded_summary(summary: str | None) -> str | None:
 REPORT_KIND_SELF_IMPROVEMENT = "self_improvement"
 REPORT_KIND_FINDING = "finding"
 
-# Tolerant matcher for `SELF_IMPROVEMENT_REPORT_TITLE_PREFIX` ("Scout self-improvement:"): anchored at
-# the start of the title, but forgiving of the case, spacing, and hyphen drift LLM-authored titles show
-# ("scout self improvement :", "  Scout Self-Improvement:"). A missed match silently undercounts the
-# self-improvement funnel, so lenient-but-anchored beats exact. Keep in sync with the prompt constant.
-_SELF_IMPROVEMENT_TITLE_RE = re.compile(r"^\s*scout\s+self[\s-]?improvement\s*:", re.IGNORECASE)
-# Import-time guard: if the prompt's mandated prefix ever changes shape, classification must be
-# updated with it — fail loudly here rather than silently undercounting.
-assert _SELF_IMPROVEMENT_TITLE_RE.match(SELF_IMPROVEMENT_REPORT_TITLE_PREFIX)
-
-
-def is_self_improvement_title(title: str | None) -> bool:
-    """Whether a report title marks it as a scout self-improvement report.
-
-    Public because the run row's derived metadata classifies authored reports the same way the
-    lifecycle events do (see `derived_metadata.build_derived_flags`), and the two must agree.
-    """
-    return _SELF_IMPROVEMENT_TITLE_RE.match(title or "") is not None
-
 
 def _report_classification_props(effective_title: str | None, effective_brief: str | None = None) -> dict[str, Any]:
     """Derived classification dimensions stamped on both report-channel lifecycle events (and their
     customer-facing copies): `report_kind` (enum, breakdown-friendly) + `is_self_improvement_report`
     (bool, filter-friendly) + `has_brief` (whether the report holds a brief after the call). Classified server-side off the title contract the prompt mandates
-    (`SELF_IMPROVEMENT_REPORT_TITLE_PREFIX`, matched leniently via `_SELF_IMPROVEMENT_TITLE_RE`) rather
+    (`SELF_IMPROVEMENT_REPORT_TITLE_PREFIX`, matched leniently via `prompt.is_self_improvement_title`) rather
     than scout-declared, so the flag can't be omitted by the model and needs no tool-schema change.
     This helper is the single extension point for future derived telemetry dimensions — add them here
     so the emit and edit events never drift apart."""
