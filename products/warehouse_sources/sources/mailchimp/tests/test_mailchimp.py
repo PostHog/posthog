@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.mailchimp.mailchimp import (
     EVENT_TABLE_APPEND_ERROR,
     INVALID_API_KEY_FORMAT_ERROR,
     INVALID_DATA_CENTER_ERROR,
+    MAILCHIMP_CONNECTION_DROPPED_ERROR,
     MAILCHIMP_UNREACHABLE_ERROR,
     MAX_RETRY_ATTEMPTS,
     MailchimpResumeConfig,
@@ -277,6 +278,26 @@ class TestGetWithRetry:
 
         assert str(excinfo.value).startswith(expected_prefix)
         assert url in str(excinfo.value)
+
+    def test_chunked_encoding_error_is_retried(self):
+        # `session.get` reads the whole body before returning (no `stream=True`), so a
+        # connection dropped mid-chunk raises here rather than as an HTTP status. It's a bare
+        # `RequestException`, not a `ConnectionError` subclass, so it must be caught on its own.
+        # The raw message can carry bytes read off the wire (Mailchimp responses hold subscriber
+        # PII and campaign content), so the case below pins a message with such bytes and checks
+        # none of them survive into the raised error or its chain.
+        session = MagicMock()
+        session.get.side_effect = ChunkedEncodingError(
+            "Connection broken: InvalidChunkLength(got length b'jane@example.com', 0 bytes read)"
+        )
+
+        with pytest.raises(MailchimpRetryableError) as excinfo:
+            _get_with_retry(session, "https://us6.api.mailchimp.com/3.0/automations")
+
+        assert session.get.call_count == MAX_RETRY_ATTEMPTS
+        assert str(excinfo.value) == f"{MAILCHIMP_CONNECTION_DROPPED_ERROR} (ChunkedEncodingError)"
+        assert excinfo.value.__cause__ is None
+        assert excinfo.value.__suppress_context__ is True
 
 
 def _driver() -> SourceDriver:
@@ -922,6 +943,10 @@ class TestMailchimpRetryableErrors:
                 "HTTPSConnectionPool(host='us15.api.mailchimp.com', port=443): Max retries exceeded with url: "
                 '/3.0/campaigns?count=1000&offset=0 (Caused by ReadTimeoutError("HTTPSConnectionPool('
                 "host='us15.api.mailchimp.com', port=443): Read timed out. (read timeout=120)\"))",
+            ),
+            (
+                "chunked_encoding_exhausted",
+                f"{MAILCHIMP_CONNECTION_DROPPED_ERROR} (ChunkedEncodingError)",
             ),
         ],
     )
