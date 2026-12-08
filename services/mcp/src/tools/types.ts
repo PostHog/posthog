@@ -63,6 +63,11 @@ export type MetricCatalogContent = {
 
 export type OrgDataFreshness = Pick<Schemas.DataFreshnessProject, 'team_id' | 'freshness'>[]
 
+export type FlagCreateBatch = {
+    startedAt: number
+    createdAt: number[]
+}
+
 export type State = {
     projectId: string | undefined
     orgId: string | undefined
@@ -104,7 +109,8 @@ export type State = {
     Record<PrefixedString<'orgDataFreshnessFetchedAt'>, number | undefined> &
     Record<PrefixedString<'inboxForYouCount'>, number | undefined> &
     Record<PrefixedString<'inboxForYouCountFetchedAt'>, number | undefined> &
-    Record<PrefixedString<'flagCreates'>, number[] | undefined>
+    Record<PrefixedString<'flagBatch'>, FlagCreateBatch | undefined> &
+    Record<PrefixedString<'flagBatchNoted'>, boolean | undefined>
 
 export type Env = {
     /**

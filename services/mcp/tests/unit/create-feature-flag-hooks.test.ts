@@ -332,6 +332,7 @@ describe('createFeatureFlagHooks batch check', () => {
     const OFF_FLAG = { ...FLAG, active: false }
     const NO_RELEASES = { feature_flag_id: 42, auto_release: false, current: [], suggestions: [] }
     const NOW = Date.parse('2026-12-07T12:00:00Z')
+    const MINUTE = 60 * 1000
     let scopes = 0
 
     function batchContext(earlierCreates: number[]): {
@@ -340,13 +341,28 @@ describe('createFeatureFlagHooks batch check', () => {
         cache: MemoryCache<State>
     } {
         const cache = new MemoryCache<State>(`batch-${++scopes}`)
-        void cache.set('flagCreates:7', earlierCreates)
+        if (earlierCreates.length > 0) {
+            void cache.set('flagBatch:7', { startedAt: Math.min(...earlierCreates), createdAt: earlierCreates })
+        }
         const { context, request } = contextWith(async () => NO_RELEASES)
         return { context: { ...context, cache } as Context, request, cache }
     }
 
     function minutesAgo(...minutes: number[]): number[] {
-        return minutes.map((minute) => NOW - minute * 60 * 1000)
+        return minutes.map((minute) => NOW - minute * MINUTE)
+    }
+
+    async function batchNotesForCreatesAt(context: Context, minutes: number[]): Promise<boolean[]> {
+        const notes: boolean[] = []
+        for (const minute of minutes) {
+            vi.setSystemTime(NOW + minute * MINUTE)
+            const result = (await createFeatureFlagHooks.afterResponse(context, {}, OFF_FLAG)) as Record<
+                string,
+                unknown
+            >
+            notes.push(result._agentNote === `${BATCH_NOTE} ${OFF_NOTE}`)
+        }
+        return notes
     }
 
     afterEach(() => {
@@ -356,7 +372,6 @@ describe('createFeatureFlagHooks batch check', () => {
 
     it.each([
         { name: 'the fifth flag in 10 minutes', earlier: minutesAgo(1, 2, 3, 4), batch: true },
-        { name: 'a sixth flag in 10 minutes', earlier: minutesAgo(1, 2, 3, 4, 5), batch: false },
         { name: 'a fourth flag in 10 minutes', earlier: minutesAgo(1, 2, 3), batch: false },
         { name: 'a fifth flag when one is older than 10 minutes', earlier: minutesAgo(1, 2, 3, 11), batch: false },
     ])('$name: batch note $batch', async ({ earlier, batch }) => {
@@ -372,14 +387,52 @@ describe('createFeatureFlagHooks batch check', () => {
         ])
     })
 
+    it('shows the note once while creates keep coming two minutes apart', async () => {
+        vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+        launchFlagEvaluatesTo(true)
+        const { context } = batchContext([])
+
+        const notes = await batchNotesForCreatesAt(context, [0, 2, 4, 6, 8, 10, 12, 14])
+
+        expect(notes).toEqual([false, false, false, false, true, false, false, false])
+    })
+
+    it('shows the note again for a batch that starts after 10 minutes without creates', async () => {
+        vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+        launchFlagEvaluatesTo(true)
+        const { context } = batchContext([])
+
+        const notes = await batchNotesForCreatesAt(context, [0, 1, 2, 3, 4, 14, 15, 16, 17, 18])
+
+        expect(notes).toEqual([false, false, false, false, true, false, false, false, false, true])
+    })
+
+    it('shows the note once when two creates reach the batch size together', async () => {
+        vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+        launchFlagEvaluatesTo(true)
+        const { context } = batchContext(minutesAgo(1, 2, 3, 4))
+
+        const results = (await Promise.all([
+            createFeatureFlagHooks.afterResponse(context, {}, OFF_FLAG),
+            createFeatureFlagHooks.afterResponse(context, {}, OFF_FLAG),
+        ])) as Record<string, unknown>[]
+
+        expect(results.map((result) => result._agentNote).sort()).toEqual(
+            [`${BATCH_NOTE} ${OFF_NOTE}`, OFF_NOTE].sort()
+        )
+    })
+
     it('keeps only the creates inside the window, plus this one', async () => {
         vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
         launchFlagEvaluatesTo(true)
-        const { context, cache } = batchContext(minutesAgo(2, 12))
+        const { context, cache } = batchContext(minutesAgo(12, 2))
 
         await createFeatureFlagHooks.afterResponse(context, {}, OFF_FLAG)
 
-        expect(await cache.get('flagCreates:7')).toEqual([NOW - 2 * 60 * 1000, NOW])
+        expect(await cache.get('flagBatch:7')).toEqual({
+            startedAt: NOW - 12 * MINUTE,
+            createdAt: [NOW - 2 * MINUTE, NOW],
+        })
     })
 
     it('adds no batch note when the cache fails', async () => {
@@ -400,6 +453,6 @@ describe('createFeatureFlagHooks batch check', () => {
 
         await createFeatureFlagHooks.afterResponse(context, {}, OFF_FLAG)
 
-        expect(await cache.get('flagCreates:7')).toHaveLength(4)
+        expect((await cache.get('flagBatch:7'))?.createdAt).toHaveLength(4)
     })
 })

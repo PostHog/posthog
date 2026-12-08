@@ -94,12 +94,18 @@ export const BATCH_NOTE =
 async function isNewBatch(context: Context): Promise<boolean> {
     try {
         const projectId = await context.stateManager.getProjectId()
-        const key = `flagCreates:${projectId}` as const
+        const key = `flagBatch:${projectId}` as const
         const now = Date.now()
-        const recent = ((await context.cache.get(key)) ?? []).filter((createdAt) => now - createdAt < BATCH_WINDOW_MS)
-        recent.push(now)
-        await context.cache.set(key, recent)
-        return recent.length === BATCH_SIZE
+        const saved = await context.cache.get(key)
+        const recent = (saved?.createdAt ?? []).filter((createdAt) => now - createdAt < BATCH_WINDOW_MS)
+        const startedAt = saved && recent.length > 0 ? saved.startedAt : now
+        const createdAt = [...recent, now]
+        await context.cache.set(key, { startedAt, createdAt })
+        if (createdAt.length < BATCH_SIZE) {
+            return false
+        }
+        const batchId = `${projectId}:${startedAt}`
+        return await context.cache.setIfAbsent(`flagBatchNoted:${batchId}` as const, true)
     } catch {
         return false
     }
