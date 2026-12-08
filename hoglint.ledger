@@ -4249,7 +4249,6 @@ facade-signature	products.warehouse_sources.backend.facade.hogql	get_view_or_tab
 facade-signature	products.warehouse_sources.backend.facade.hogql	get_view_or_table_by_name	return	products.warehouse_sources.backend.models.table.DataWarehouseTable	1
 facade-signature	products.warehouse_sources.backend.facade.hogql	reconstruct_ordered_columns	param:columns	products.warehouse_sources.backend.models.util._ColumnT	1
 facade-signature	products.warehouse_sources.backend.facade.hogql	reconstruct_ordered_columns	return	products.warehouse_sources.backend.models.util._ColumnT	1
-facade-signature	products.warehouse_sources.backend.facade.hogql	remove_named_tuples	param:type	?	1
 facade-signature	products.warehouse_sources.backend.facade.hooks	register_engineering_analytics_view_sync	param:fn	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	1
 facade-signature	products.warehouse_sources.backend.facade.hooks	register_engineering_analytics_view_sync	param:fn	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	1
 facade-signature	products.warehouse_sources.backend.facade.live_queries	is_live_query_eligible	param:schema_row	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	1
@@ -4279,7 +4278,6 @@ facade-signature	products.warehouse_sources.backend.facade.models	mysql_columns_
 facade-signature	products.warehouse_sources.backend.facade.models	persist_schema_metadata	param:schema	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	1
 facade-signature	products.warehouse_sources.backend.facade.models	postgres_column_to_dwh_column	return	typing.Any	1
 facade-signature	products.warehouse_sources.backend.facade.models	postgres_columns_to_dwh_columns	return	typing.Any	1
-facade-signature	products.warehouse_sources.backend.facade.models	remove_named_tuples	param:type	?	1
 facade-signature	products.warehouse_sources.backend.facade.models	resolve_destinations	param:schema	products.warehouse_sources.backend.models.external_data_destination.ExternalDataSchema	1
 facade-signature	products.warehouse_sources.backend.facade.models	resolve_destinations	return	products.warehouse_sources.backend.models.external_data_destination.ExternalDataDestination	1
 facade-signature	products.warehouse_sources.backend.facade.models	self_managed_table_ref	param:schema	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	1
