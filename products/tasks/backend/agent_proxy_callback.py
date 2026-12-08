@@ -115,8 +115,8 @@ class CallbackRequest:
             if secret
         ]
         if accepted_secrets:
-            provided_secret = request.headers.get("X-Agent-Proxy-Secret", "")
-            if not any(hmac.compare_digest(provided_secret, secret) for secret in accepted_secrets):
+            provided_secret = request.headers.get("X-Agent-Proxy-Secret", "").encode()
+            if not any(hmac.compare_digest(provided_secret, secret.encode()) for secret in accepted_secrets):
                 raise CallbackRejected(403, "Invalid agent-proxy callback secret")
         elif not (settings.DEBUG or settings.TEST):
             raise CallbackRejected(403, "Agent-proxy callback secret is not configured")

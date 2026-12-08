@@ -92,12 +92,14 @@ class TestAgentProxyCallback(TestCase):
         [
             ("primary", "new,secret", 400),
             ("primary_fragment", "new", 403),
-            ("fallback", "old-secret", 400),
+            ("fallback_after_non_ascii_fallback", "old-secret", 400),
             ("empty_fallback_without_header", None, 403),
+            ("non_ascii_secret", "sécret", 403),
         ]
     )
     @override_settings(
-        AGENT_PROXY_CALLBACK_SECRET="new,secret", AGENT_PROXY_CALLBACK_SECRET_FALLBACKS=["old-secret", ""]
+        AGENT_PROXY_CALLBACK_SECRET="new,secret",
+        AGENT_PROXY_CALLBACK_SECRET_FALLBACKS=["öld-secret", "old-secret", ""],
     )
     def test_callback_secret_with_fallbacks(self, _name: str, sent: str | None, expected_status: int) -> None:
         response = self._post({}, token=self._token(), secret=sent)
