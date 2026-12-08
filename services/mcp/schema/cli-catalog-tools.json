@@ -4640,7 +4640,11 @@
         },
         "response": {
             "list": false,
-            "filter": null,
+            "filter": {
+                "kind": "omit",
+                "fields": ["slack_channel_name"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": null,
             "agentNote": null,
