@@ -274,9 +274,11 @@ tools:
             Note: destinations are not part of this update. List them with alert-destinations-list, add one with
             alert-destinations-create (Slack), alert-destinations-webhook-create (webhook, Discord, Microsoft Teams), or
             alert-destinations-pagerduty-create, and remove one with alert-destinations-delete. To change a
-            destination's channel or URL, remove it and add the new one. The new one sends the standard message, so when
-            the list shows message_customized is true, tell the user the custom message will be lost first. Do not
-            create a HogFunction (cdp-functions-create) for alert delivery.
+            destination's channel or URL, add the new one first and remove the old one only once the add succeeds: the
+            list hides webhook URLs and PagerDuty keys, so a removed destination cannot be restored from it. When the
+            alert already has 5 destinations, ask the user before removing the old one first. The new one sends the
+            standard message, so when the list shows message_customized is true, tell the user the custom message will
+            be lost first. Do not create a HogFunction (cdp-functions-create) for alert delivery.
         exclude_params:
             - state
             - last_notified_at
