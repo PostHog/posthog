@@ -152,15 +152,17 @@ The key starts with `sk_`.
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Only `events` has a server-side timestamp filter, so the other tables sync as a full
-        # refresh. The tables in WEBHOOK_SCHEMA_NAMES can switch to webhook sync after the initial
+        # Only `events` has a server-side timestamp filter. `users` offers append only, because a
+        # newest-first read that stops at the watermark finds new users but never updates. The other
+        # tables sync as a full refresh. The tables in WEBHOOK_SCHEMA_NAMES can switch to webhook sync after the initial
         # backfill. A `range_start` read can repeat the event at the watermark, so `events` merges on
         # `id` and does not offer append.
         schemas = [
             SourceSchema(
                 name=endpoint,
-                supports_incremental=bool(WORKOS_ENDPOINTS[endpoint].incremental_fields),
-                supports_append=False,
+                supports_incremental=bool(WORKOS_ENDPOINTS[endpoint].incremental_fields)
+                and not WORKOS_ENDPOINTS[endpoint].append_on_created_at,
+                supports_append=WORKOS_ENDPOINTS[endpoint].append_on_created_at,
                 supports_webhooks=endpoint in WEBHOOK_SCHEMA_NAMES,
                 incremental_fields=WORKOS_ENDPOINTS[endpoint].incremental_fields,
             )
