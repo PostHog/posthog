@@ -218,38 +218,42 @@ export function convertClickhouseRawEventToFilterGlobals(event: RawClickHouseEve
         }
     }
 
-    // Handle elements_chain processing with lazy evaluation
     if (elementsChain) {
-        const cache: Record<string, any> = {}
-        Object.defineProperties(response, {
-            elements_chain_href: {
-                get: () => {
-                    cache.elements_chain_href ??= getElementsChainHref(elementsChain)
-                    return cache.elements_chain_href
-                },
-            },
-            elements_chain_texts: {
-                get: () => {
-                    cache.elements_chain_texts ??= getElementsChainTexts(elementsChain)
-                    return cache.elements_chain_texts
-                },
-            },
-            elements_chain_ids: {
-                get: () => {
-                    cache.elements_chain_ids ??= getElementsChainIds(elementsChain)
-                    return cache.elements_chain_ids
-                },
-            },
-            elements_chain_elements: {
-                get: () => {
-                    cache.elements_chain_elements ??= getElementsChainElements(elementsChain)
-                    return cache.elements_chain_elements
-                },
-            },
-        })
+        defineElementsChainFields(response, elementsChain)
     }
 
     return response
+}
+
+/** Fills the elements_chain_* fields from the chain on first read, so a filter that never reads them never parses it. */
+function defineElementsChainFields(response: HogFunctionFilterGlobals, elementsChain: string): void {
+    const cache: Record<string, any> = {}
+    Object.defineProperties(response, {
+        elements_chain_href: {
+            get: () => {
+                cache.elements_chain_href ??= getElementsChainHref(elementsChain)
+                return cache.elements_chain_href
+            },
+        },
+        elements_chain_texts: {
+            get: () => {
+                cache.elements_chain_texts ??= getElementsChainTexts(elementsChain)
+                return cache.elements_chain_texts
+            },
+        },
+        elements_chain_ids: {
+            get: () => {
+                cache.elements_chain_ids ??= getElementsChainIds(elementsChain)
+                return cache.elements_chain_ids
+            },
+        },
+        elements_chain_elements: {
+            get: () => {
+                cache.elements_chain_elements ??= getElementsChainElements(elementsChain)
+                return cache.elements_chain_elements
+            },
+        },
+    })
 }
 
 export function convertToHogFunctionFilterGlobal(
@@ -323,33 +327,7 @@ export function convertToHogFunctionFilterGlobal(
     // The elements_chain_* fields are stored as materialized columns in ClickHouse.
     // We use the same formula to calculate them here.
     if (elementsChain) {
-        const cache: Record<string, any> = {}
-        Object.defineProperties(response, {
-            elements_chain_href: {
-                get: () => {
-                    cache.elements_chain_href ??= getElementsChainHref(elementsChain)
-                    return cache.elements_chain_href
-                },
-            },
-            elements_chain_texts: {
-                get: () => {
-                    cache.elements_chain_texts ??= getElementsChainTexts(elementsChain)
-                    return cache.elements_chain_texts
-                },
-            },
-            elements_chain_ids: {
-                get: () => {
-                    cache.elements_chain_ids ??= getElementsChainIds(elementsChain)
-                    return cache.elements_chain_ids
-                },
-            },
-            elements_chain_elements: {
-                get: () => {
-                    cache.elements_chain_elements ??= getElementsChainElements(elementsChain)
-                    return cache.elements_chain_elements
-                },
-            },
-        })
+        defineElementsChainFields(response, elementsChain)
     }
 
     linkFilterGlobalsToEvent(response, globals.event)
