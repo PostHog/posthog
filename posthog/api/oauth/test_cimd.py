@@ -389,12 +389,14 @@ class TestFetchCimdMetadata(SimpleTestCase):
             ("sibling_subdomain", "https://auth.example.com/callback", True),
             ("loopback_http", "http://localhost:8080/callback", True),
             ("private_use_scheme", "com.example.app:/oauth", True),
+            ("private_use_scheme_with_dotted_path", "com.example.app:/callback.com", True),
+            ("private_use_scheme_of_other_domain", "net.example.other:/oauth", False),
             ("chrome_extension", "https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/", True),
             ("other_domain", "https://other.example.net/callback", False),
             ("lookalike_suffix", "https://example.com.other.example.net/callback", False),
             ("http_other_domain", "http://other.example.net/callback", False),
             ("control_character_prefix", "\x01https://other.example.net/callback", False),
-            ("native_app_scheme", "vscode://anthropic.claude-code/callback", True),
+            ("non_domain_scheme", "vscode://anthropic.claude-code/callback", False),
             ("browser_launch_scheme", "googlechromes://other.example.net/callback", False),
             ("browser_launch_scheme_with_url", "microsoft-edge:https://other.example.net/callback", False),
             (
@@ -405,7 +407,7 @@ class TestFetchCimdMetadata(SimpleTestCase):
             ("browser_launch_scheme_with_bare_host", "microsoft-edge:other.example.net/callback", False),
             ("browser_launch_scheme_with_ip", "googlechrome://203.0.113.7/callback", False),
             ("browser_launch_scheme_with_public_suffix", "googlechrome://github.io/callback", False),
-            ("native_scheme_on_client_domain", "myapp://auth.example.com/callback", True),
+            ("browser_launch_scheme_with_ipv4_number", "googlechrome://3405803783/callback", False),
             ("backslash_authority", "https://other.example.net\\@app.example.com/callback", False),
         ]
     )
@@ -956,6 +958,25 @@ class TestGetOrCreateCimdApplication(APIBaseTest):
 
         app.refresh_from_db()
         self.assertEqual(app.name, "Renamed")
+
+    @patch("posthog.api.oauth.cimd.requests.Session.get")
+    def test_a_refresh_is_dropped_when_the_redirect_uris_change_during_the_fetch(self, mock_get, _url_mock):
+        mock_get.return_value = _mock_response(_make_metadata(), headers={})
+        app = fetch_and_upsert_cimd_application(VALID_CIMD_URL)
+        assert app is not None
+        OAuthApplication.objects.filter(pk=app.pk).update(redirect_uris="https://other.example.net/callback")
+        refreshed = _make_metadata(client_name="Renamed", redirect_uris=["https://other.example.net/callback"])
+
+        def edit_row_then_respond(*args, **kwargs):
+            OAuthApplication.objects.filter(pk=app.pk).update(redirect_uris="http://127.0.0.1:3000/callback")
+            return _mock_response(refreshed, headers={})
+
+        mock_get.side_effect = edit_row_then_respond
+
+        refresh_cimd_metadata_task(VALID_CIMD_URL)
+
+        app.refresh_from_db()
+        self.assertEqual((app.name, app.redirect_uris), ("Test MCP Client", "http://127.0.0.1:3000/callback"))
 
     @patch("posthog.api.oauth.cimd.requests.Session.get")
     def test_refresh_task_updates_metadata(self, mock_get, _url_mock):

@@ -11,10 +11,9 @@ import re
 import json
 import time
 import hashlib
-import ipaddress
 from collections.abc import Callable
 from typing import TYPE_CHECKING, TypedDict, cast
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.cache import cache
@@ -385,44 +384,21 @@ def jwks_domain_mismatch_message(client_id: str) -> str:
     )
 
 
-def _launch_target_host(rest: str) -> str:
-    """The host a launch URI names after its scheme, with or without the // that marks an authority."""
-    authority = re.split(r"[/?#\\]", rest.lstrip("/"), maxsplit=1)[0].rsplit("@", 1)[-1]
-    if authority.startswith("["):
-        return authority.split("]", 1)[0][1:]
-    return authority.split(":", 1)[0].rstrip(".").lower()
-
-
-def _is_internet_host(host: str) -> bool:
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        return bool(_DOMAIN_PARTS(host).suffix)
-
-
 def redirect_uri_shares_client_domain(client_id: str, redirect_uri: str) -> bool:
-    """A redirect to an internet host must land on the domain that the client_id names, so editing
-    the document alone cannot send authorization codes to another site. That covers any scheme
-    whose host is an IP or a public domain, because browser launch schemes such as googlechromes://
-    open it. Loopback, Chrome extension (<extension id>.chromiumapp.org, which Chrome hands to that
-    extension without loading it) and private-use scheme redirects without an internet host return
-    to an app on the user's own device."""
-    scheme, _, rest = redirect_uri.partition(":")
-    if scheme.lower() in ("http", "https"):
-        host = _url_host(redirect_uri)
-    else:
-        # A launch scheme may carry the web address it opens, plain or percent-encoded.
-        rest = unquote(rest)
-        if re.search(r"https?:", rest, re.IGNORECASE):
-            return False
-        host = _launch_target_host(rest)
-        if not _is_internet_host(host):
-            return True
+    """A redirect must land on the domain that the client_id names, so editing the document alone
+    cannot send authorization codes to another site. A private-use scheme must be that domain
+    reversed (com.example.app for example.com), as RFC 8252 section 7.1 requires, because
+    browser launch schemes such as googlechromes: open whatever address follows them. Loopback and
+    Chrome extension (<extension id>.chromiumapp.org, which Chrome hands to that extension without
+    loading it) redirects return to the user's own device."""
+    domain = registrable_domain(client_id)
+    scheme = redirect_uri.partition(":")[0].lower()
+    if scheme not in ("http", "https"):
+        return bool(domain) and domain == registrable_domain(f"https://{'.'.join(reversed(scheme.split('.')))}")
+    host = _url_host(redirect_uri)
     if is_loopback_host(host) or host.endswith(".chromiumapp.org"):
         return True
-    domain = registrable_domain(client_id)
-    return bool(domain) and domain == registrable_domain(f"https://{host}")
+    return bool(domain) and domain == registrable_domain(redirect_uri)
 
 
 def is_throwaway_host(url: str) -> bool:
@@ -1248,10 +1224,12 @@ def fetch_and_upsert_cimd_application(
             OAuthApplication.objects.filter(client_id=url).values_list("redirect_uris", flat=True).first()
         )
         metadata, cache_ttl = fetch_cimd_metadata(url, frozenset((stored_redirect_uris or "").split()))
-        cache.set(_cache_key(url), True, timeout=cache_ttl)
-
         # Read after the fetch, so the update compares against what a concurrent refresh wrote.
         app = OAuthApplication.objects.filter(client_id=url).first()
+        if app and app.redirect_uris != stored_redirect_uris:
+            # The redirect URIs exempted above came from a row that another writer has since changed.
+            raise CIMDFetchError("The application changed while its metadata was fetched. Please try again.")
+        cache.set(_cache_key(url), True, timeout=cache_ttl)
         if app:
             updated = _update_cimd_application(
                 app,
