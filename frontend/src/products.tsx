@@ -3572,7 +3572,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         href: urls.tracing(),
         searchKeywords: ['traces', 'distributed tracing', 'apm', 'spans', 'latency'],
         searchTabs: [{ name: 'SQL', href: urls.tracing('sql'), flag: FEATURE_FLAGS.TRACING_SCENE_TABS }],
-        flag: FEATURE_FLAGS.TRACING,
         sceneKey: 'Tracing',
         sceneKeys: ['Tracing', 'TracingOperation', 'TracingRetentionNew', 'TracingRetentionDetail'],
     },
