@@ -325,6 +325,8 @@ class TestBroadcastShapeAPI(APIBaseTest):
 
         assert sent.status_code == expected, sent.json()
         assert HogFlowBatchJob.objects.filter(hog_flow_id=created.json()["id"]).exists() == (expected == 200)
+        # A new broadcast has no clicks yet, so the estimate reads every broadcast's clicks.
+        assert not estimate.call_args.kwargs["series"].get("properties")
 
     def test_create_with_extra_steps_passes_while_the_flag_is_off(self, flag: MagicMock) -> None:
         flag.return_value = False
