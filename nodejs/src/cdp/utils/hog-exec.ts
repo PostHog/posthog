@@ -55,7 +55,7 @@ type HogInputRejection =
 // Stored config and test runs never produce any of these, so one is someone feeding the VM input it did not make.
 const hogVMRejectedInput = new Counter({
     name: 'hog_vm_rejected_input_total',
-    help: 'Hog VM input refused before it ran, such as non-array bytecode or a malformed VM state',
+    help: 'Hog VM input refused as malformed, such as non-array bytecode or a bad VM state. An invalid_upvalue_location refusal can come after the resumed program already ran some steps',
     labelNames: ['reason', 'source'],
 })
 
