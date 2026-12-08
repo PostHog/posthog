@@ -73,12 +73,19 @@ class TestMailgunProvider(SimpleTestCase):
         (delivery,) = provider.deliveries(request, payload, {})
         self.assertEqual(delivery.delivery_id, fields["token"])
 
-    def test_a_signed_form_declaring_a_body_over_the_size_limit_is_refused(self) -> None:
+    @parameterized.expand([("over_the_limit", str(MAX_DELIVERY_BYTES + 1)), ("missing", None)])
+    def test_a_signed_form_without_an_acceptable_content_length_is_refused(
+        self, _name: str, content_length: str | None
+    ) -> None:
         request = RequestFactory().post(
             URL,
-            data={**signed_mailgun_fields(SIGNING_KEY), "body-plain": "hello"},
-            CONTENT_LENGTH=str(MAX_DELIVERY_BYTES + 1),
+            data=urlencode({**signed_mailgun_fields(SIGNING_KEY), "body-plain": "hello"}),
+            content_type=FORM_CONTENT_TYPE,
         )
+        if content_length is None:
+            del request.META["CONTENT_LENGTH"]
+        else:
+            request.META["CONTENT_LENGTH"] = content_length
 
         self.assertEqual(_provider().verify(request).outcome, VerificationOutcome.INVALID)
 

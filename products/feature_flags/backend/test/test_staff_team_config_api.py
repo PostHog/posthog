@@ -356,8 +356,8 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
             SET_URL, {"team_id": self.team.id, "max_feature_flags_override": 5000}, format="multipart"
         )
 
-        # JSONParser refuses the form body before the serializer runs. The surviving setting is the
-        # assertion that pins the harm, so it holds even if DRF changes how it signals the rejection.
+        # JSONParser refuses the form body before the serializer runs. The unchanged setting below
+        # pins the harm that the 415 guards against.
         self.assertEqual(response.status_code, status.HTTP_415_UNSUPPORTED_MEDIA_TYPE)
         config.refresh_from_db()
         self.assertTrue(config.minimal_flag_called_events)

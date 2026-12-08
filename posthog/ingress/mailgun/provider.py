@@ -14,9 +14,13 @@ from django.http import HttpRequest, QueryDict, UnreadablePostError
 from django.http.multipartparser import MultiPartParserError
 from django.utils import timezone
 
+import structlog
+
 from posthog.ingress.contracts import ProviderSpec, WebhookDelivery
 from posthog.ingress.providers import InvalidPayload, WebhookProvider, require_known_app
 from posthog.ingress.verify.schemes import HmacSha256, SignatureScheme, Verification, VerificationOutcome
+
+logger = structlog.get_logger(__name__)
 
 # These go to the HMAC scheme as header names, because the scheme reads a mapping and does not
 # care where the caller found it.
@@ -109,6 +113,11 @@ class MailgunProvider(WebhookProvider):
     def verify(self, request: HttpRequest) -> Verification:
         # The signature sits inside the form, so the size is checked before the form is parsed.
         if not _declared_length_is_accepted(request):
+            logger.warning(
+                "mailgun_delivery_length_refused",
+                app=self.app,
+                content_length=request.META.get("CONTENT_LENGTH"),
+            )
             return Verification(outcome=VerificationOutcome.INVALID)
         form = self._form(request)
         if form is None:
