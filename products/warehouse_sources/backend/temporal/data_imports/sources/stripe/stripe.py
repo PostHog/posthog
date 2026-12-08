@@ -285,6 +285,27 @@ def _retry_after_seconds(headers: Mapping[str, str]) -> Optional[float]:
         return None
 
 
+# How long a polling run uses an OAuth access token before asking the source for it again. The source
+# refreshes the token only once it has expired, so asking costs a database read, not a Stripe call.
+API_KEY_RECHECK_SECONDS = 60
+
+
+def _recheck_api_key_every(api_key_provider: Callable[[], str], seconds: float) -> Callable[[], str]:
+    """Return the provider's key, asking the provider again once `seconds` have passed since it last answered."""
+    api_key = ""
+    fetched_at = 0.0
+
+    def current_api_key() -> str:
+        nonlocal api_key, fetched_at
+        now = time.monotonic()
+        if not api_key or now - fetched_at >= seconds:
+            api_key = api_key_provider()
+            fetched_at = now
+        return api_key
+
+    return current_api_key
+
+
 class _RateLimitRetryingRequestsClient(RequestsClient):
     """Stripe's SDK retries 409/5xx (and whatever ``Stripe-Should-Retry`` advises) but never
     retries 429s on its own — ``_should_retry`` excludes them. A rate limit during a large sync,
@@ -298,7 +319,11 @@ class _RateLimitRetryingRequestsClient(RequestsClient):
     surfaces the latter as a JSON decode failure only after the SDK's retry loop), and a 2xx GET
     whose body parses cleanly but isn't a Stripe list — the SDK builds a plain ``StripeObject`` and
     ``auto_paging_iter`` then crashes on the missing ``is_empty`` property. Our Stripe reads are
-    list/GET calls, so retrying them is idempotent."""
+    list/GET calls, so retrying them is idempotent.
+
+    With ``api_key_provider``, every request carries the provider's current key instead of the one the
+    ``StripeClient`` was built with. A run builds its client once, so an OAuth access token that expires
+    during a long sync would otherwise fail every request after it."""
 
     # Records the method of the in-flight request so `_should_retry` (whose signature omits it) can
     # scope the non-list-body retry to reads, never a single-object write response.
@@ -311,10 +336,12 @@ class _RateLimitRetryingRequestsClient(RequestsClient):
         on_rate_limited: Optional[RateLimitCallback] = None,
         before_request: Optional[Callable[[], None]] = None,
         expects_lists: bool = True,
+        api_key_provider: Optional[Callable[[], str]] = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._on_rate_limited = on_rate_limited
+        self._api_key_provider = api_key_provider
         self._before_request = before_request
         # A client that also retrieves single objects cannot treat a non-list GET body as corrupt.
         self._expects_lists = expects_lists
@@ -330,6 +357,8 @@ class _RateLimitRetryingRequestsClient(RequestsClient):
         self._last_request_is_v2 = urlsplit(url).path.startswith("/v2/")
         if self._before_request is not None:
             self._before_request()
+        if self._api_key_provider is not None:
+            headers = {**(headers or {}), "Authorization": f"Bearer {self._api_key_provider()}"}
         return super().request(method, url, headers, post_data)
 
     def _should_retry(
@@ -375,6 +404,7 @@ def _tracked_stripe_http_client(
     on_rate_limited: Optional[RateLimitCallback] = None,
     before_request: Optional[Callable[[], None]] = None,
     expects_lists: bool = True,
+    api_key_provider: Optional[Callable[[], str]] = None,
 ) -> RequestsClient:
     """Wrap a tracked `requests.Session` in Stripe's `RequestsClient` so every
     Stripe SDK call participates in our HTTP logging, metrics, and sample capture.
@@ -386,6 +416,7 @@ def _tracked_stripe_http_client(
         on_rate_limited=on_rate_limited,
         before_request=before_request,
         expects_lists=expects_lists,
+        api_key_provider=api_key_provider,
     )
 
 
@@ -1137,10 +1168,14 @@ def _build_resources(
 
 
 def _client_factory(
-    api_key: str, account_id: Optional[str], api_version: str
+    api_key: str,
+    account_id: Optional[str],
+    api_version: str,
+    api_key_provider: Optional[Callable[[], str]] = None,
 ) -> Callable[[Optional[RateLimitCallback]], StripeClient]:
     def new_client(on_rate_limited: Optional[RateLimitCallback]) -> StripeClient:
-        return _stripe_client(api_key, account_id, api_version, _tracked_stripe_http_client(on_rate_limited))
+        http_client = _tracked_stripe_http_client(on_rate_limited, api_key_provider=api_key_provider)
+        return _stripe_client(api_key, account_id, api_version, http_client)
 
     return new_client
 
@@ -1238,10 +1273,13 @@ def get_rows(
     use_parent_gated_expand: bool = False,
     on_stopped_early: Optional[Callable[[], None]] = None,
     settle_listings: bool = False,
+    api_key_provider: Optional[Callable[[], str]] = None,
 ) -> Iterator[pa.Table]:
-    new_client = _client_factory(api_key, account_id, api_version)
+    new_client = _client_factory(api_key, account_id, api_version, api_key_provider)
     client = new_client(None)
-    v2_client = _stripe_v2_client(api_key, account_id, api_version, _tracked_stripe_http_client())
+    v2_client = _stripe_v2_client(
+        api_key, account_id, api_version, _tracked_stripe_http_client(api_key_provider=api_key_provider)
+    )
     default_params = {"limit": DEFAULT_LIMIT}
     resources = _build_resources(
         client,
@@ -2088,6 +2126,11 @@ def stripe_source(
             use_parent_gated_expand=use_parent_gated_expand,
             on_stopped_early=webhook_source_manager.record_catch_up_incomplete,
             settle_listings=settle_listings,
+            api_key_provider=(
+                _recheck_api_key_every(api_key_provider, API_KEY_RECHECK_SECONDS)
+                if api_key_provider is not None
+                else None
+            ),
         )
 
     # A few Stripe objects carry no timestamp at all, so there is nothing to partition on — the

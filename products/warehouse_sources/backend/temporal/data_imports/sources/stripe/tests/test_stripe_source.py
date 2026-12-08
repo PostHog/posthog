@@ -1282,6 +1282,27 @@ class TestStripeSource:
             client.request("GET", "https://api.stripe.com/v1/customers", {})
         assert client._last_request_method == "get"
 
+    def test_request_sends_the_providers_current_key_instead_of_the_clients(self):
+        api_keys = iter(["rk_first_token", "rk_refreshed_token"])
+        http_client = _RateLimitRetryingRequestsClient(api_key_provider=lambda: next(api_keys))
+        stripe_client = stripe_lib.StripeClient("rk_expired_token", http_client=http_client)
+
+        with patch.object(
+            stripe_lib.RequestsClient, "request", return_value=(_COMPLETE_LIST_BODY, 200, {})
+        ) as sent_request:
+            stripe_client.customers.list()
+            stripe_client.customers.list()
+
+        sent_authorizations = [call.args[2]["Authorization"] for call in sent_request.call_args_list]
+        assert sent_authorizations == ["Bearer rk_first_token", "Bearer rk_refreshed_token"]
+
+    def test_recheck_api_key_every_asks_the_provider_again_only_after_the_interval(self):
+        api_keys = iter(["rk_first_token", "rk_refreshed_token"])
+        current_api_key = stripe_module._recheck_api_key_every(lambda: next(api_keys), seconds=60)
+
+        with patch.object(stripe_module.time, "monotonic", side_effect=[1000.0, 1059.0, 1060.0]):
+            assert [current_api_key() for _ in range(3)] == ["rk_first_token", "rk_first_token", "rk_refreshed_token"]
+
 
 def _recording_nested_method(missing=()):
     """A nested list method that records the parents it was called for.
