@@ -27,6 +27,21 @@ const cyclotronWorkerPhaseDuration = new Histogram({
     buckets: [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
 })
 
+// The terminal 'failed' row wins the ReplacingMergeTree argMax over the 'running' row, so it must carry the real
+// globals, or the rerun paginator cannot rehydrate the invocation and a re-run silently skips.
+function withLoadedFunction(
+    item: CyclotronJobInvocation,
+    hogFunction: CyclotronJobInvocationHogFunction['hogFunction']
+): CyclotronJobInvocation {
+    return item.state?.globals
+        ? ({
+              ...item,
+              state: item.state as CyclotronJobInvocationHogFunction['state'],
+              hogFunction,
+          } as CyclotronJobInvocationHogFunction)
+        : item
+}
+
 export type CdpCyclotronWorkerDeps = CdpConsumerBaseDeps & {
     // Null when CDP_BATCH_QUARANTINE_MODE is off.
     crashGuardSettings?: CrashGuardSettings | null
@@ -85,6 +100,10 @@ export class CdpCyclotronWorker<
             errorKind: string
             error: string
         }[] = []
+        const organizationActive = await this.organizationAdmission.organizationActiveOf(
+            invocations.map((x) => x.teamId),
+            'hog_function_dispatch'
+        )
 
         await Promise.all(
             invocations.map(async (item) => {
@@ -109,21 +128,24 @@ export class CdpCyclotronWorker<
                     })
 
                     failedInvocations.push({
-                        // Attach the loaded function so the terminal 'failed' row serializes the
-                        // real invocation globals instead of '{}'. The row wins the
-                        // ReplacingMergeTree argMax over the earlier 'running' row, so without
-                        // its globals the rerun paginator can't rehydrate the invocation and a
-                        // re-run after re-enabling would silently skip. Fall back to the raw item
-                        // when state globals are absent (nothing to preserve).
-                        invocation: item.state?.globals
-                            ? { ...item, state: item.state as CyclotronJobInvocationHogFunction['state'], hogFunction }
-                            : item,
+                        invocation: withLoadedFunction(item, hogFunction),
                         errorKind: hogFunction.deleted ? 'function_deleted' : 'function_disabled',
                         error: hogFunction.deleted
                             ? 'The function was deleted, so this invocation was skipped.'
                             : 'The function was disabled, so this invocation was skipped.',
                     })
 
+                    return
+                }
+
+                if (
+                    this.organizationAdmission.skips(organizationActive[String(item.teamId)], 'hog_function_dispatch')
+                ) {
+                    failedInvocations.push({
+                        invocation: withLoadedFunction(item, hogFunction),
+                        errorKind: 'organization_deactivated',
+                        error: 'The organization is deactivated, so this invocation was skipped.',
+                    })
                     return
                 }
 

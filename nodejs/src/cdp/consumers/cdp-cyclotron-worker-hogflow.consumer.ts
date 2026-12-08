@@ -104,6 +104,13 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                     return
                 }
 
+                if (this.organizationAdmission.skips(team.organization_active, 'hog_flow_dispatch')) {
+                    canceledResults.push(
+                        createCanceledInvocationResult(item, 'Run canceled: the organization is deactivated', hogFlow)
+                    )
+                    return
+                }
+
                 // A run waking while its workflow is disabled/archived is canceled rather
                 // than executed. Runs that wake while the workflow is active proceed
                 // normally, so re-enabling before a parked run's wake time releases it.

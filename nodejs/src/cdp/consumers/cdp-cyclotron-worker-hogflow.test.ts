@@ -812,6 +812,8 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             ['shadow', false, 1],
             ['shadow', true, 0],
             ['shadow', null, 0],
+            ['enforce', true, 0],
+            ['enforce', null, 0],
         ])('runs it in %s mode when the organization has is_active %s', async (mode, isActive, counted) => {
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
@@ -835,6 +837,31 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             expect(results).toMatchObject([{ finished: true }])
             expect(results[0].error).toBeUndefined()
             expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
+        })
+
+        it('cancels the run in enforce mode when the organization is deactivated', async () => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce' },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+
+            const results = await worker.processInvocations([
+                createSerializedHogFlowInvocation(hogFlows[0], {
+                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+                }),
+            ])
+
+            expect(results).toMatchObject([{ finished: true, canceled: true }])
+            expect(results[0].logs.map((log) => log.message)).toEqual(['Run canceled: the organization is deactivated'])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
 
         it('cancels a run of an archived workflow in shadow mode as before, and does not count it', async () => {

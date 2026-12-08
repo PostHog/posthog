@@ -314,14 +314,17 @@ describe('CdpEventsConsumer', () => {
                 }
             })
 
-            it.each<[string, boolean | null, number]>([
-                ['off', false, 0],
-                ['shadow', false, 1],
-                ['shadow', true, 0],
-                ['shadow', null, 0],
+            it.each<[string, boolean | null, number, boolean]>([
+                ['off', false, 0, true],
+                ['shadow', false, 1, true],
+                ['shadow', true, 0, true],
+                ['shadow', null, 0, true],
+                ['enforce', false, 1, false],
+                ['enforce', true, 0, true],
+                ['enforce', null, 0, true],
             ])(
-                'in %s mode, for an organization with is_active %s, creates every invocation and counts %s per trigger stage',
-                async (mode, isActive, counted) => {
+                'in %s mode, for an organization with is_active %s, counts %s per trigger stage and creates invocations: %s',
+                async (mode, isActive, counted, createsInvocations) => {
                     const hogFlow = await _insertHogFlow(
                         hub.postgres,
                         new FixtureHogFlowBuilder()
@@ -359,7 +362,7 @@ describe('CdpEventsConsumer', () => {
                     await consumer.organizationAdmission.settled()
 
                     expect(invocations.map((x) => x.functionId).sort()).toEqual(
-                        [fnFetchNoFilters.id, fnPrinterPageviewFilters.id, hogFlow.id].sort()
+                        createsInvocations ? [fnFetchNoFilters.id, fnPrinterPageviewFilters.id, hogFlow.id].sort() : []
                     )
                     const countsAfter = await deactivatedWorkCounts()
                     expect({

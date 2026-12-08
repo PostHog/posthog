@@ -124,4 +124,43 @@ describe('OrganizationAdmission', () => {
         expect(countWhileStalled).toEqual(1)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
     })
+    it('in enforce mode, keeps skipping a team known to be deactivated when its lookup fails, and runs the others', async () => {
+        const deactivatedTeam = (await createTestTeamFixture(hub.postgres)).team
+        const unseenTeam = (await createTestTeamFixture(hub.postgres)).team
+        await hub.postgres.query(
+            PostgresUse.COMMON_WRITE,
+            'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+            [deactivatedTeam.organization_id],
+            'setOrganizationActive'
+        )
+        const metricOf = async (name: string): Promise<number> => {
+            const values = (await register.getSingleMetric(name)?.get())?.values
+            return values?.find((v) => v.labels.stage === 'hog_flow_trigger')?.value ?? 0
+        }
+        const counts = async (): Promise<number[]> => [
+            await metricOf('cdp_deactivated_organization_work_total'),
+            await metricOf('cdp_deactivated_organization_count_skipped_total'),
+        ]
+        const proxy = await startPostgresProxy(hub.DATABASE_URL)
+        const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
+        const admission = createOrganizationAdmission('enforce', router)
+        const [skippedBefore, uncheckedBefore] = await counts()
+        const admit = (teamIds: number[]): Promise<number[]> =>
+            admission.admitted(teamIds, (teamId) => teamId, 'hog_flow_trigger')
+
+        let admittedWhileUp: number[]
+        let admittedWhileDown: number[]
+        try {
+            admittedWhileUp = await admit([deactivatedTeam.id])
+            await proxy.close()
+            admittedWhileDown = await admit([deactivatedTeam.id, unseenTeam.id, unseenTeam.id])
+        } finally {
+            await router.end()
+        }
+
+        const [skippedAfter, uncheckedAfter] = await counts()
+        expect(admittedWhileUp).toEqual([])
+        expect(admittedWhileDown).toEqual([unseenTeam.id, unseenTeam.id])
+        expect([skippedAfter - skippedBefore, uncheckedAfter - uncheckedBefore]).toEqual([2, 2])
+    })
 })

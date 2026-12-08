@@ -665,6 +665,8 @@ describe('CdpCyclotronWorker', () => {
             ['shadow', false, 1],
             ['shadow', true, 0],
             ['shadow', null, 0],
+            ['enforce', true, 0],
+            ['enforce', null, 0],
         ])('runs it in %s mode when the organization has is_active %s', async (mode, isActive, counted) => {
             await setOrganizationActive(isActive)
             const countBefore = await deactivatedWorkCount()
@@ -799,8 +801,49 @@ describe('CdpCyclotronWorker', () => {
             expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
 
-        it.each(['enforce', 'on', ''])('refuses to start in mode "%s"', (mode) => {
-            expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off or shadow')
+        it('skips each invocation of a deactivated organization in enforce mode, ends it as failed, and runs the rest of its batch', async () => {
+            await setOrganizationActive(false)
+            const activeTeam = (await createTestTeamFixture(hub.postgres)).team
+            const activeFn = await insertHogFunction(
+                hub.postgres,
+                activeTeam.id,
+                createHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                })
+            )
+            const queuedFor = (hogFunction: HogFunctionType): CyclotronJobInvocationHogFunction => {
+                const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
+                return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
+            }
+            const skipped = [queuedFor(fn), queuedFor(fn)]
+            const active = queuedFor(activeFn)
+            const countBefore = await deactivatedWorkCount()
+
+            const results = await workerIn('enforce').processInvocations([...skipped, active])
+
+            expect(results.map((x) => [x.invocation.id, x.finished, x.error])).toEqual([[active.id, true, undefined]])
+            expect(mockFetch).toHaveBeenCalledTimes(1)
+            expect(
+                mockProducerObserver
+                    .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
+                    .map((x) => x.value)
+                    .filter((row) => skipped.some((invocation) => invocation.id === row.invocation_id))
+                    .map((row) => [row.invocation_id, row.status, row.error_kind])
+                    .sort()
+            ).toEqual(skipped.map((invocation) => [invocation.id, 'failed', 'organization_deactivated']).sort())
+            expect(
+                jest
+                    .mocked(jobQueue.dequeueInvocations)
+                    .mock.calls.flatMap(([dequeued]) => dequeued.map((x) => x.id))
+                    .sort()
+            ).toEqual(skipped.map((x) => x.id).sort())
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
+        })
+
+        it.each(['on', 'enforcing', ''])('refuses to start in mode "%s"', (mode) => {
+            expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off, shadow or enforce')
         })
 
         it.each(['200ms', 'garbage', '5_000', '50'])('refuses to start with the lookup timeout "%s"', (value) => {
