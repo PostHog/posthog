@@ -473,3 +473,29 @@ a.HogsChatEvent__subject:focus-visible {
 .HogsChatProposal__step {
     color: var(--foreground);
 }
+
+.HogsNeedWaiting {
+    align-items: center;
+
+    > svg {
+        margin-top: 0;
+    }
+}
+
+.HogsNeedWaiting__line {
+    display: flex;
+    min-width: 0;
+    white-space: pre;
+}
+
+.HogsNeedWaiting__status {
+    flex: none;
+    font-weight: 500;
+    color: var(--foreground);
+}
+
+.HogsNeedWaiting__title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
