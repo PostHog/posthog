@@ -355,7 +355,7 @@ class TwoFactorEnforcementPermission(BasePermission):
     validates personal API keys itself and does not apply this rule.
     """
 
-    def has_permission(self, request: Request, view) -> bool:
+    def has_permission(self, request: Request, view: APIView) -> bool:
         if not self._applies(request):
             return True
         # A root write lands in the current organization. `SessionAuthentication` checks that organization
