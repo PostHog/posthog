@@ -143,280 +143,150 @@ export const BillingOrganizationActivateAuthorizeStatusCreateBody = /* @__PURE__
     payment_intent_id: zod.string().nullish().describe('Stripe payment intent created for this organization.'),
 })
 
+/**
+ * Create a billing alert. It is checked every hour against the organization's billing-period total. Billing data can lag, because usage reports settle once a day.
+ */
 export const billingAlertsCreateBodyNameMax = 160
 
-export const billingAlertsCreateBodyThresholdPercentageRegExp = new RegExp('^-?\\d{0,6}(?:\\.\\d{0,2})?$')
+export const billingAlertsCreateBodyEnabledDefault = true
 export const billingAlertsCreateBodyThresholdValueRegExp = new RegExp('^-?\\d{0,14}(?:\\.\\d{0,6})?$')
-export const billingAlertsCreateBodyBaselineWindowDaysMax = 90
+export const billingAlertsCreateBodyDestinationChangesOneDeleteMax = 100
 
-export const billingAlertsCreateBodyDestinationChangesOneDeleteItemMax = 100
+export const BillingAlertsCreateBody = /* @__PURE__ */ zod
+    .object({
+        name: zod.string().max(billingAlertsCreateBodyNameMax).describe('Display name for this billing alert.'),
+        enabled: zod
+            .boolean()
+            .default(billingAlertsCreateBodyEnabledDefault)
+            .describe('Whether the hourly check evaluates this alert.'),
+        metric: zod
+            .enum(['spend', 'projected_spend'])
+            .describe('\* `spend` - Spend\n\* `projected_spend` - Projected spend')
+            .describe(
+                "Billing-period total to evaluate: spend is the current period's total so far, projected_spend is the projected period-end total with billing limits applied. Both are after discount.\n\n\* `spend` - Spend\n\* `projected_spend` - Projected spend"
+            ),
+        threshold_value: zod
+            .stringFormat('decimal', billingAlertsCreateBodyThresholdValueRegExp)
+            .describe('Amount in USD. The alert fires when the billing-period total reaches it.'),
+        destination_changes: zod
+            .object({
+                delete: zod
+                    .array(zod.uuid())
+                    .max(billingAlertsCreateBodyDestinationChangesOneDeleteMax)
+                    .optional()
+                    .describe('IDs of destinations to remove. An ID of another alert is ignored.'),
+                create: zod
+                    .array(
+                        zod.object({
+                            type: zod
+                                .enum(['slack', 'webhook', 'teams'])
+                                .describe('\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams')
+                                .describe(
+                                    'Destination type.\n\n\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams'
+                                ),
+                            slack_workspace_id: zod
+                                .number()
+                                .optional()
+                                .describe("Slack integration ID in the alert's home project."),
+                            slack_channel_id: zod.string().optional().describe('Slack channel ID for alert delivery.'),
+                            slack_channel_name: zod
+                                .string()
+                                .optional()
+                                .describe('Optional Slack channel name shown in the UI.'),
+                            webhook_url: zod
+                                .url()
+                                .optional()
+                                .describe('HTTPS webhook URL for webhook or Microsoft Teams delivery.'),
+                        })
+                    )
+                    .optional()
+                    .describe('Destinations to add, at most 5 per alert.'),
+            })
+            .optional()
+            .describe('Destinations to add or remove in the same transaction as this write.'),
+    })
+    .describe('A billing alert, read from and written to its platform row.')
 
-export const BillingAlertsCreateBody = /* @__PURE__ */ zod.object({
-    name: zod.string().max(billingAlertsCreateBodyNameMax).describe('Display name for this billing alert.'),
-    description: zod.string().optional().describe('Optional internal description.'),
-    enabled: zod.boolean().optional().describe('Whether scheduled checks should evaluate this alert.'),
-    metric: zod
-        .enum(['spend', 'projected_spend'])
-        .describe('\* `spend` - Spend\n\* `projected_spend` - Projected spend')
-        .optional()
-        .describe(
-            'Billing-period total to evaluate: current spend so far, or projected period-end spend.\n\n\* `spend` - Spend\n\* `projected_spend` - Projected spend'
-        ),
-    threshold_type: zod
-        .enum(['relative_increase', 'absolute_value', 'absolute_increase'])
-        .describe(
-            '\* `relative_increase` - Relative increase\n\* `absolute_value` - Absolute value\n\* `absolute_increase` - Absolute increase'
-        )
-        .optional()
-        .describe(
-            'Threshold rule type. The first version supports absolute value only.\n\n\* `relative_increase` - Relative increase\n\* `absolute_value` - Absolute value\n\* `absolute_increase` - Absolute increase'
-        ),
-    threshold_percentage: zod
-        .stringFormat('decimal', billingAlertsCreateBodyThresholdPercentageRegExp)
-        .nullish()
-        .describe('Reserved for future increase-over-baseline rules. Not used by absolute value alerts.'),
-    threshold_value: zod
-        .stringFormat('decimal', billingAlertsCreateBodyThresholdValueRegExp)
-        .nullish()
-        .describe('Absolute value or absolute increase that triggers absolute threshold alerts.'),
-    baseline_window_days: zod
-        .number()
-        .min(1)
-        .max(billingAlertsCreateBodyBaselineWindowDaysMax)
-        .optional()
-        .describe('Reserved for future increase-over-baseline rules. Not used by absolute value alerts.'),
-    snoozed_until: zod.iso
-        .datetime({ offset: true })
-        .nullish()
-        .describe('ISO 8601 timestamp until which evaluation and notifications are snoozed, or null to resume.'),
-    destination_changes: zod
-        .object({
-            delete: zod
-                .array(zod.array(zod.uuid()).min(1).max(billingAlertsCreateBodyDestinationChangesOneDeleteItemMax))
-                .optional(),
-            create: zod
-                .array(
-                    zod.object({
-                        type: zod
-                            .enum(['slack', 'webhook', 'teams'])
-                            .describe('\* `slack` - slack\n\* `webhook` - webhook\n\* `teams` - teams')
-                            .describe(
-                                'Destination type.\n\n\* `slack` - slack\n\* `webhook` - webhook\n\* `teams` - teams'
-                            ),
-                        slack_workspace_id: zod
-                            .number()
-                            .optional()
-                            .describe('Slack integration ID in the alert execution project.'),
-                        slack_channel_id: zod.string().optional().describe('Slack channel ID for alert delivery.'),
-                        slack_channel_name: zod
-                            .string()
-                            .optional()
-                            .describe('Optional Slack channel name shown in the UI.'),
-                        webhook_url: zod
-                            .url()
-                            .optional()
-                            .describe('HTTPS webhook URL for webhook or Microsoft Teams delivery.'),
-                    })
-                )
-                .optional(),
-        })
-        .optional()
-        .describe('Destination groups to create or delete in the same transaction as this configuration write.'),
-})
-
-export const billingAlertsUpdateBodyNameMax = 160
-
-export const billingAlertsUpdateBodyThresholdPercentageRegExp = new RegExp('^-?\\d{0,6}(?:\\.\\d{0,2})?$')
-export const billingAlertsUpdateBodyThresholdValueRegExp = new RegExp('^-?\\d{0,14}(?:\\.\\d{0,6})?$')
-export const billingAlertsUpdateBodyBaselineWindowDaysMax = 90
-
-export const billingAlertsUpdateBodyDestinationChangesOneDeleteItemMax = 100
-
-export const BillingAlertsUpdateBody = /* @__PURE__ */ zod.object({
-    name: zod.string().max(billingAlertsUpdateBodyNameMax).describe('Display name for this billing alert.'),
-    description: zod.string().optional().describe('Optional internal description.'),
-    enabled: zod.boolean().optional().describe('Whether scheduled checks should evaluate this alert.'),
-    metric: zod
-        .enum(['spend', 'projected_spend'])
-        .describe('\* `spend` - Spend\n\* `projected_spend` - Projected spend')
-        .optional()
-        .describe(
-            'Billing-period total to evaluate: current spend so far, or projected period-end spend.\n\n\* `spend` - Spend\n\* `projected_spend` - Projected spend'
-        ),
-    threshold_type: zod
-        .enum(['relative_increase', 'absolute_value', 'absolute_increase'])
-        .describe(
-            '\* `relative_increase` - Relative increase\n\* `absolute_value` - Absolute value\n\* `absolute_increase` - Absolute increase'
-        )
-        .optional()
-        .describe(
-            'Threshold rule type. The first version supports absolute value only.\n\n\* `relative_increase` - Relative increase\n\* `absolute_value` - Absolute value\n\* `absolute_increase` - Absolute increase'
-        ),
-    threshold_percentage: zod
-        .stringFormat('decimal', billingAlertsUpdateBodyThresholdPercentageRegExp)
-        .nullish()
-        .describe('Reserved for future increase-over-baseline rules. Not used by absolute value alerts.'),
-    threshold_value: zod
-        .stringFormat('decimal', billingAlertsUpdateBodyThresholdValueRegExp)
-        .nullish()
-        .describe('Absolute value or absolute increase that triggers absolute threshold alerts.'),
-    baseline_window_days: zod
-        .number()
-        .min(1)
-        .max(billingAlertsUpdateBodyBaselineWindowDaysMax)
-        .optional()
-        .describe('Reserved for future increase-over-baseline rules. Not used by absolute value alerts.'),
-    snoozed_until: zod.iso
-        .datetime({ offset: true })
-        .nullish()
-        .describe('ISO 8601 timestamp until which evaluation and notifications are snoozed, or null to resume.'),
-    destination_changes: zod
-        .object({
-            delete: zod
-                .array(zod.array(zod.uuid()).min(1).max(billingAlertsUpdateBodyDestinationChangesOneDeleteItemMax))
-                .optional(),
-            create: zod
-                .array(
-                    zod.object({
-                        type: zod
-                            .enum(['slack', 'webhook', 'teams'])
-                            .describe('\* `slack` - slack\n\* `webhook` - webhook\n\* `teams` - teams')
-                            .describe(
-                                'Destination type.\n\n\* `slack` - slack\n\* `webhook` - webhook\n\* `teams` - teams'
-                            ),
-                        slack_workspace_id: zod
-                            .number()
-                            .optional()
-                            .describe('Slack integration ID in the alert execution project.'),
-                        slack_channel_id: zod.string().optional().describe('Slack channel ID for alert delivery.'),
-                        slack_channel_name: zod
-                            .string()
-                            .optional()
-                            .describe('Optional Slack channel name shown in the UI.'),
-                        webhook_url: zod
-                            .url()
-                            .optional()
-                            .describe('HTTPS webhook URL for webhook or Microsoft Teams delivery.'),
-                    })
-                )
-                .optional(),
-        })
-        .optional()
-        .describe('Destination groups to create or delete in the same transaction as this configuration write.'),
-})
-
+/**
+ * Change the supplied fields of a billing alert, and add or remove destinations in the same transaction.
+ */
 export const billingAlertsPartialUpdateBodyNameMax = 160
 
-export const billingAlertsPartialUpdateBodyThresholdPercentageRegExp = new RegExp('^-?\\d{0,6}(?:\\.\\d{0,2})?$')
+export const billingAlertsPartialUpdateBodyEnabledDefault = true
 export const billingAlertsPartialUpdateBodyThresholdValueRegExp = new RegExp('^-?\\d{0,14}(?:\\.\\d{0,6})?$')
-export const billingAlertsPartialUpdateBodyBaselineWindowDaysMax = 90
+export const billingAlertsPartialUpdateBodyDestinationChangesOneDeleteMax = 100
 
-export const billingAlertsPartialUpdateBodyDestinationChangesOneDeleteItemMax = 100
+export const BillingAlertsPartialUpdateBody = /* @__PURE__ */ zod
+    .object({
+        name: zod
+            .string()
+            .max(billingAlertsPartialUpdateBodyNameMax)
+            .optional()
+            .describe('Display name for this billing alert.'),
+        enabled: zod
+            .boolean()
+            .default(billingAlertsPartialUpdateBodyEnabledDefault)
+            .describe('Whether the hourly check evaluates this alert.'),
+        metric: zod
+            .enum(['spend', 'projected_spend'])
+            .describe('\* `spend` - Spend\n\* `projected_spend` - Projected spend')
+            .optional()
+            .describe(
+                "Billing-period total to evaluate: spend is the current period's total so far, projected_spend is the projected period-end total with billing limits applied. Both are after discount.\n\n\* `spend` - Spend\n\* `projected_spend` - Projected spend"
+            ),
+        threshold_value: zod
+            .stringFormat('decimal', billingAlertsPartialUpdateBodyThresholdValueRegExp)
+            .optional()
+            .describe('Amount in USD. The alert fires when the billing-period total reaches it.'),
+        destination_changes: zod
+            .object({
+                delete: zod
+                    .array(zod.uuid())
+                    .max(billingAlertsPartialUpdateBodyDestinationChangesOneDeleteMax)
+                    .optional()
+                    .describe('IDs of destinations to remove. An ID of another alert is ignored.'),
+                create: zod
+                    .array(
+                        zod.object({
+                            type: zod
+                                .enum(['slack', 'webhook', 'teams'])
+                                .describe('\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams')
+                                .describe(
+                                    'Destination type.\n\n\* `slack` - Slack\n\* `webhook` - Webhook\n\* `teams` - Microsoft Teams'
+                                ),
+                            slack_workspace_id: zod
+                                .number()
+                                .optional()
+                                .describe("Slack integration ID in the alert's home project."),
+                            slack_channel_id: zod.string().optional().describe('Slack channel ID for alert delivery.'),
+                            slack_channel_name: zod
+                                .string()
+                                .optional()
+                                .describe('Optional Slack channel name shown in the UI.'),
+                            webhook_url: zod
+                                .url()
+                                .optional()
+                                .describe('HTTPS webhook URL for webhook or Microsoft Teams delivery.'),
+                        })
+                    )
+                    .optional()
+                    .describe('Destinations to add, at most 5 per alert.'),
+            })
+            .optional()
+            .describe('Destinations to add or remove in the same transaction as this write.'),
+    })
+    .describe('A billing alert, read from and written to its platform row.')
 
-export const BillingAlertsPartialUpdateBody = /* @__PURE__ */ zod.object({
-    name: zod
-        .string()
-        .max(billingAlertsPartialUpdateBodyNameMax)
-        .optional()
-        .describe('Display name for this billing alert.'),
-    description: zod.string().optional().describe('Optional internal description.'),
-    enabled: zod.boolean().optional().describe('Whether scheduled checks should evaluate this alert.'),
-    metric: zod
-        .enum(['spend', 'projected_spend'])
-        .describe('\* `spend` - Spend\n\* `projected_spend` - Projected spend')
-        .optional()
-        .describe(
-            'Billing-period total to evaluate: current spend so far, or projected period-end spend.\n\n\* `spend` - Spend\n\* `projected_spend` - Projected spend'
-        ),
-    threshold_type: zod
-        .enum(['relative_increase', 'absolute_value', 'absolute_increase'])
-        .describe(
-            '\* `relative_increase` - Relative increase\n\* `absolute_value` - Absolute value\n\* `absolute_increase` - Absolute increase'
-        )
-        .optional()
-        .describe(
-            'Threshold rule type. The first version supports absolute value only.\n\n\* `relative_increase` - Relative increase\n\* `absolute_value` - Absolute value\n\* `absolute_increase` - Absolute increase'
-        ),
-    threshold_percentage: zod
-        .stringFormat('decimal', billingAlertsPartialUpdateBodyThresholdPercentageRegExp)
-        .nullish()
-        .describe('Reserved for future increase-over-baseline rules. Not used by absolute value alerts.'),
-    threshold_value: zod
-        .stringFormat('decimal', billingAlertsPartialUpdateBodyThresholdValueRegExp)
-        .nullish()
-        .describe('Absolute value or absolute increase that triggers absolute threshold alerts.'),
-    baseline_window_days: zod
-        .number()
-        .min(1)
-        .max(billingAlertsPartialUpdateBodyBaselineWindowDaysMax)
-        .optional()
-        .describe('Reserved for future increase-over-baseline rules. Not used by absolute value alerts.'),
-    snoozed_until: zod.iso
+/**
+ * Mute a billing alert until a time, or clear the mute. A firing ends when the mute starts.
+ */
+export const BillingAlertsMuteCreateBody = /* @__PURE__ */ zod.object({
+    until: zod.iso
         .datetime({ offset: true })
-        .nullish()
-        .describe('ISO 8601 timestamp until which evaluation and notifications are snoozed, or null to resume.'),
-    destination_changes: zod
-        .object({
-            delete: zod
-                .array(
-                    zod.array(zod.uuid()).min(1).max(billingAlertsPartialUpdateBodyDestinationChangesOneDeleteItemMax)
-                )
-                .optional(),
-            create: zod
-                .array(
-                    zod.object({
-                        type: zod
-                            .enum(['slack', 'webhook', 'teams'])
-                            .describe('\* `slack` - slack\n\* `webhook` - webhook\n\* `teams` - teams')
-                            .describe(
-                                'Destination type.\n\n\* `slack` - slack\n\* `webhook` - webhook\n\* `teams` - teams'
-                            ),
-                        slack_workspace_id: zod
-                            .number()
-                            .optional()
-                            .describe('Slack integration ID in the alert execution project.'),
-                        slack_channel_id: zod.string().optional().describe('Slack channel ID for alert delivery.'),
-                        slack_channel_name: zod
-                            .string()
-                            .optional()
-                            .describe('Optional Slack channel name shown in the UI.'),
-                        webhook_url: zod
-                            .url()
-                            .optional()
-                            .describe('HTTPS webhook URL for webhook or Microsoft Teams delivery.'),
-                    })
-                )
-                .optional(),
-        })
-        .optional()
-        .describe('Destination groups to create or delete in the same transaction as this configuration write.'),
-})
-
-/**
- * Create a notification destination for this alert. One HogFunction is created per alert event kind.
- */
-export const BillingAlertsDestinationsCreateBody = /* @__PURE__ */ zod.object({
-    type: zod
-        .enum(['slack', 'webhook', 'teams'])
-        .describe('\* `slack` - slack\n\* `webhook` - webhook\n\* `teams` - teams')
-        .describe('Destination type.\n\n\* `slack` - slack\n\* `webhook` - webhook\n\* `teams` - teams'),
-    slack_workspace_id: zod.number().optional().describe('Slack integration ID in the alert execution project.'),
-    slack_channel_id: zod.string().optional().describe('Slack channel ID for alert delivery.'),
-    slack_channel_name: zod.string().optional().describe('Optional Slack channel name shown in the UI.'),
-    webhook_url: zod.url().optional().describe('HTTPS webhook URL for webhook or Microsoft Teams delivery.'),
-})
-
-/**
- * Delete a notification destination by deleting its HogFunction group atomically.
- */
-export const billingAlertsDestinationsDeleteCreateBodyHogFunctionIdsMax = 100
-
-export const BillingAlertsDestinationsDeleteCreateBody = /* @__PURE__ */ zod.object({
-    hog_function_ids: zod
-        .array(zod.uuid())
-        .min(1)
-        .max(billingAlertsDestinationsDeleteCreateBodyHogFunctionIdsMax)
-        .describe('HogFunction IDs to delete as one atomic destination group.'),
+        .nullable()
+        .describe(
+            'When the mute ends: in the future and at most 30 days away. Null clears the mute. The alert keeps being checked while muted, but sends nothing.'
+        ),
 })
 
 /**

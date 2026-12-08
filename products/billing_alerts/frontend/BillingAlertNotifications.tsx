@@ -12,7 +12,6 @@ import {
     BillingAlertNotificationType,
     billingAlertNotificationLogic,
 } from './billingAlertNotificationLogic'
-import { destinationKey } from './billingAlertUtils'
 
 const DESTINATION_OPTIONS = [
     { value: 'slack' as const, label: 'Slack' },
@@ -32,7 +31,9 @@ export function BillingAlertNotifications(props: BillingAlertNotificationLogicPr
         slackChannel,
         webhookUrl,
         addDisabledReason,
-        deletingDestinationKeys,
+        deletingDestinationIds,
+        destinations,
+        destinationsLoading,
     } = useValues(logic)
     const {
         setSelectedType,
@@ -45,16 +46,16 @@ export function BillingAlertNotifications(props: BillingAlertNotificationLogicPr
         loadIntegrations,
     } = useActions(logic)
 
-    const existingDestinations: AlertNotificationDestinationView[] = (props.alert?.destinations ?? []).map(
-        (destination) => ({
-            key: destinationKey(destination),
-            title: destinationLabel(destination.type),
-            detail: 'Firing, resolved, errored, and auto-disabled notifications',
-            tags: [{ label: 'Active', type: 'success' }],
-            onDelete: () => deleteDestination(destination),
-            deleting: deletingDestinationKeys.has(destinationKey(destination)),
-        })
-    )
+    const existingDestinations: AlertNotificationDestinationView[] = (destinations ?? []).map((destination) => ({
+        key: destination.id,
+        title: destinationLabel(destination.type),
+        detail: destination.slack_channel_name
+            ? `#${destination.slack_channel_name}`
+            : (destination.webhook_url ?? undefined),
+        tags: [{ label: 'Active', type: 'success' }],
+        onDelete: () => deleteDestination(destination),
+        deleting: deletingDestinationIds.has(destination.id),
+    }))
     const pendingViews: PendingAlertNotificationDestinationView[] = pendingDestinations.map((destination) => ({
         key: destination.key,
         title: destination.label,
@@ -65,10 +66,10 @@ export function BillingAlertNotifications(props: BillingAlertNotificationLogicPr
     return (
         <div data-attr="billing-alert-notifications">
             <AlertNotificationDestinationEditor<BillingAlertNotificationType>
-                description="Each destination receives firing, resolved, errored, and auto-disabled notifications."
+                description="Each destination hears when the alert fires and when it resolves."
                 destinations={{
-                    showExisting: true,
-                    existingLoading: false,
+                    showExisting: props.alert !== null,
+                    existingLoading: destinationsLoading,
                     existing: existingDestinations,
                     pending: pendingViews,
                 }}

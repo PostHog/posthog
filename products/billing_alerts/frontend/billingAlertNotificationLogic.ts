@@ -1,4 +1,5 @@
-import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import { loaders } from 'kea-loaders'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
@@ -9,15 +10,15 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import type { IntegrationType, OrganizationType } from '~/types'
 
-import { billingAlertsDestinationsDeleteCreate } from 'products/billing/frontend/generated/api'
+import { billingAlertsDestinationsList, billingAlertsPartialUpdate } from 'products/billing/frontend/generated/api'
 import type {
     BillingAlertConfigurationApi,
+    BillingAlertDestinationApi,
     BillingAlertDestinationCreateDataApi,
-    BillingAlertDestinationSummaryApi,
 } from 'products/billing/frontend/generated/api.schemas'
 
 import { billingAlertsLogic } from './billingAlertsLogic'
-import { billingAlertRequestError, destinationKey } from './billingAlertUtils'
+import { billingAlertRequestError } from './billingAlertUtils'
 
 export type BillingAlertNotificationType = 'slack' | 'teams' | 'webhook'
 
@@ -45,8 +46,10 @@ export interface billingAlertNotificationLogicValues {
     slackChannel: string | null
     webhookUrl: string
     addDisabledReason: string | undefined
-    executionTeamMismatch: boolean
-    deletingDestinationKeys: Set<string>
+    homeTeamMismatch: boolean
+    deletingDestinationIds: Set<string>
+    destinations: BillingAlertDestinationApi[] | null
+    destinationsLoading: boolean
 }
 
 export interface billingAlertNotificationLogicActions {
@@ -60,10 +63,15 @@ export interface billingAlertNotificationLogicActions {
     }
     removePendingDestination: (key: string) => { key: string }
     clearCreatedDestinations: (keys: string[]) => { keys: string[] }
-    setDestinationDeleting: (key: string, deleting: boolean) => { key: string; deleting: boolean }
-    deleteDestination: (destination: BillingAlertDestinationSummaryApi) => {
-        destination: BillingAlertDestinationSummaryApi
+    setDestinationDeleting: (id: string, deleting: boolean) => { id: string; deleting: boolean }
+    deleteDestination: (destination: BillingAlertDestinationApi) => {
+        destination: BillingAlertDestinationApi
     }
+    loadDestinations: () => void
+    loadDestinationsSuccess: (destinations: BillingAlertDestinationApi[] | null) => {
+        destinations: BillingAlertDestinationApi[] | null
+    }
+    loadDestinationsFailure: (error: string, errorObject?: unknown) => { error: string; errorObject?: unknown }
     loadAlerts: () => void
     alertUpdated: (alert: BillingAlertConfigurationApi) => { alert: BillingAlertConfigurationApi }
     loadIntegrations: () => void
@@ -108,8 +116,8 @@ export const billingAlertNotificationLogic = kea<billingAlertNotificationLogicTy
         addPendingDestination: (destination: PendingBillingAlertDestination) => ({ destination }),
         removePendingDestination: (key: string) => ({ key }),
         clearCreatedDestinations: (keys: string[]) => ({ keys }),
-        deleteDestination: (destination: BillingAlertDestinationSummaryApi) => ({ destination }),
-        setDestinationDeleting: (key: string, deleting: boolean) => ({ key, deleting }),
+        deleteDestination: (destination: BillingAlertDestinationApi) => ({ destination }),
+        setDestinationDeleting: (id: string, deleting: boolean) => ({ id, deleting }),
     }),
     reducers({
         pendingDestinations: [
@@ -153,14 +161,31 @@ export const billingAlertNotificationLogic = kea<billingAlertNotificationLogicTy
                 setWebhookUrl: (_, { webhookUrl }) => webhookUrl,
             },
         ],
-        deletingDestinationKeys: [
+        deletingDestinationIds: [
             new Set<string>(),
             {
-                setDestinationDeleting: (state, { key, deleting }) =>
-                    deleting ? new Set([...state, key]) : new Set([...state].filter((candidate) => candidate !== key)),
+                setDestinationDeleting: (state, { id, deleting }) =>
+                    deleting ? new Set([...state, id]) : new Set([...state].filter((candidate) => candidate !== id)),
             },
         ],
     }),
+    loaders(({ props, values }) => ({
+        destinations: [
+            null as BillingAlertDestinationApi[] | null,
+            {
+                loadDestinations: async (_, breakpoint) => {
+                    const organizationId = values.currentOrganization?.id
+                    if (!organizationId || !props.alert) {
+                        return []
+                    }
+                    await breakpoint()
+                    const destinations = await billingAlertsDestinationsList(organizationId, props.alert.id)
+                    await breakpoint()
+                    return destinations
+                },
+            },
+        ],
+    })),
     selectors({
         slackIntegrations: [
             (selectors) => [selectors.integrations],
@@ -172,10 +197,10 @@ export const billingAlertNotificationLogic = kea<billingAlertNotificationLogicTy
             (integrations: IntegrationType[], integrationId: number | null): IntegrationType | undefined =>
                 integrations.find((integration) => integration.id === integrationId) ?? integrations[0],
         ],
-        executionTeamMismatch: [
+        homeTeamMismatch: [
             (selectors) => [(_, props) => props.alert, selectors.currentTeamId],
             (alert: BillingAlertConfigurationApi | null, currentTeamId: number | null): boolean =>
-                Boolean(alert && currentTeamId && alert.execution_team_id !== currentTeamId),
+                Boolean(alert && currentTeamId && alert.home_team_id !== currentTeamId),
         ],
         addDisabledReason: [
             (selectors) => [
@@ -184,8 +209,8 @@ export const billingAlertNotificationLogic = kea<billingAlertNotificationLogicTy
                 selectors.slackChannel,
                 selectors.webhookUrl,
                 selectors.pendingDestinations,
-                (_, props) => props.alert,
-                selectors.executionTeamMismatch,
+                selectors.destinations,
+                selectors.homeTeamMismatch,
             ],
             (
                 selectedType: BillingAlertNotificationType,
@@ -193,18 +218,18 @@ export const billingAlertNotificationLogic = kea<billingAlertNotificationLogicTy
                 slackChannel: string | null,
                 webhookUrl: string,
                 pending: PendingBillingAlertDestination[],
-                alert: BillingAlertConfigurationApi | null,
-                executionTeamMismatch: boolean
+                destinations: BillingAlertDestinationApi[] | null,
+                homeTeamMismatch: boolean
             ): string | undefined => {
-                if (alert?.destinations.some((destination) => destination.type === selectedType)) {
+                if (destinations?.some((destination) => destination.type === selectedType)) {
                     return 'This alert already has that destination type.'
                 }
                 if (pending.some((destination) => destination.payload.type === selectedType)) {
                     return 'That destination is already pending.'
                 }
                 if (selectedType === 'slack') {
-                    if (executionTeamMismatch) {
-                        return "Switch to this alert's execution project to use its Slack integrations."
+                    if (homeTeamMismatch) {
+                        return "Switch to this alert's project to use its Slack integrations."
                     }
                     if (!integration) {
                         return 'Connect Slack first.'
@@ -247,17 +272,13 @@ export const billingAlertNotificationLogic = kea<billingAlertNotificationLogicTy
         },
         deleteDestination: async ({ destination }) => {
             const organizationId = values.currentOrganization?.id
-            if (!organizationId || !props.alert) {
+            if (!organizationId || !props.alert || values.deletingDestinationIds.has(destination.id)) {
                 return
             }
-            const key = destinationKey(destination)
-            if (values.deletingDestinationKeys.has(key)) {
-                return
-            }
-            actions.setDestinationDeleting(key, true)
+            actions.setDestinationDeleting(destination.id, true)
             try {
-                await billingAlertsDestinationsDeleteCreate(organizationId, props.alert.id, {
-                    hog_function_ids: [...destination.hog_function_ids],
+                const alert = await billingAlertsPartialUpdate(organizationId, props.alert.id, {
+                    destination_changes: { delete: [destination.id] },
                 })
                 // The org may have switched while the request was in flight; don't leak the
                 // success toast or a refetch into the new tenant's view.
@@ -265,19 +286,24 @@ export const billingAlertNotificationLogic = kea<billingAlertNotificationLogicTy
                     return
                 }
                 lemonToast.success('Destination removed.')
-                const destinations = props.alert.destinations.filter((candidate) => destinationKey(candidate) !== key)
-                actions.alertUpdated({
-                    ...props.alert,
-                    destinations,
-                })
+                actions.alertUpdated(alert)
+                actions.loadDestinations()
                 actions.loadAlerts()
             } catch (error) {
                 if (values.currentOrganization?.id === organizationId) {
                     lemonToast.error(billingAlertRequestError(error))
                 }
             } finally {
-                actions.setDestinationDeleting(key, false)
+                actions.setDestinationDeleting(destination.id, false)
             }
         },
+        loadDestinationsFailure: ({ error, errorObject }) => {
+            lemonToast.error(billingAlertRequestError(errorObject ?? error))
+        },
     })),
+    afterMount(({ actions, props }) => {
+        if (props.alert) {
+            actions.loadDestinations()
+        }
+    }),
 ])

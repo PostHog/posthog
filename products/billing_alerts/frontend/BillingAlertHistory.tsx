@@ -1,4 +1,4 @@
-import { BindLogic, useActions, useValues } from 'kea'
+import { BindLogic, useValues } from 'kea'
 
 import { LemonTable, LemonTableColumns, LemonTag, LemonTagType } from '@posthog/lemon-ui'
 
@@ -9,81 +9,54 @@ import { AlertEditorSection } from 'products/alerts/frontend/components/AlertEdi
 import {
     AlertEvaluationHistoryChart,
     AlertEvaluationHistoryPoint,
-    AlertEvaluationThreshold,
 } from 'products/alerts/frontend/components/AlertEvaluationHistoryChart'
 import type {
     BillingAlertConfigurationApi,
     BillingAlertEventApi,
 } from 'products/billing/frontend/generated/api.schemas'
 
-import { formatBillingValue, thresholdView } from './billingAlertDisplay'
-import { billingAlertHistoryLogic, HISTORY_PAGE_SIZE } from './billingAlertHistoryLogic'
+import { formatUsd, metricLabel } from './billingAlertDisplay'
+import { billingAlertHistoryLogic } from './billingAlertHistoryLogic'
 
-export function eventValue(alert: BillingAlertConfigurationApi, event: BillingAlertEventApi): number | null {
-    return thresholdView(alert).pickEventValue(event)
-}
-
-export function wouldFire(alert: BillingAlertConfigurationApi, event: BillingAlertEventApi): boolean {
-    if (
-        event.current_value === null ||
-        event.current_value === undefined ||
-        !Number.isFinite(Number(event.current_value))
-    ) {
-        return false
-    }
-    const view = thresholdView(alert)
-    const value = view.pickEventValue(event)
-    if (value === null || view.thresholdValue === null) {
-        return false
-    }
-    return value >= view.thresholdValue
-}
-
-function chartThreshold(alert: BillingAlertConfigurationApi): AlertEvaluationThreshold[] {
-    const view = thresholdView(alert)
-    if (view.thresholdValue === null) {
-        return []
-    }
-    return [{ direction: 'upper', value: view.thresholdValue, label: view.thresholdLabel }]
-}
+const MAX_EVENTS = 100
 
 export function historyPoint(
     alert: BillingAlertConfigurationApi,
     event: BillingAlertEventApi
 ): AlertEvaluationHistoryPoint | null {
-    const value = eventValue(alert, event)
-    if (value === null) {
+    if (event.kind !== 'check' || event.value === null) {
         return null
     }
+    const threshold = Number(alert.threshold_value)
     return {
-        label: dayjs(event.created_at).format('MMM D, HH:mm'),
-        value,
-        firedAtTime: event.kind === 'firing',
-        wouldFireUnderCurrentConfiguration:
-            event.configuration_revision === alert.configuration_revision ? wouldFire(alert, event) : null,
+        label: dayjs(event.occurred_at).format('MMM D, HH:mm'),
+        value: event.value,
+        firedAtTime: event.state === 'firing' && event.previous_state !== 'firing',
+        wouldFireUnderCurrentConfiguration: Number.isFinite(threshold) ? event.value >= threshold : null,
     }
 }
 
-function chartPoints(
-    alert: BillingAlertConfigurationApi,
-    events: BillingAlertEventApi[]
-): AlertEvaluationHistoryPoint[] {
-    return events
-        .slice()
-        .sort((left, right) => left.created_at.localeCompare(right.created_at))
-        .map((event) => historyPoint(alert, event))
-        .filter((point): point is AlertEvaluationHistoryPoint => point !== null)
+const CHANGE_LABELS: Record<Exclude<BillingAlertEventApi['kind'], 'check'>, string> = {
+    enable: 'Turned on',
+    disable: 'Paused',
+    snooze: 'Muted',
+    unsnooze: 'Unmuted',
+    reset: 'Reset',
+    config_change: 'Edited',
 }
 
-function eventTag(event: BillingAlertEventApi): { label: string; type: LemonTagType } {
-    if (event.kind === 'firing') {
+export function eventTag(event: BillingAlertEventApi): { label: string; type: LemonTagType } {
+    if (event.kind !== 'check') {
+        return { label: CHANGE_LABELS[event.kind], type: 'default' }
+    }
+    if (event.error_message) {
+        return { label: 'Check failed', type: 'warning' }
+    }
+    if (event.state === 'firing') {
         return { label: 'Fired', type: 'danger' }
     }
-    if (event.kind === 'resolved') {
+    if (event.previous_state === 'firing') {
         return { label: 'Resolved', type: 'success' }
-    }
-    if (event.kind === 'errored' || event.kind === 'broken_config') {
-        return { label: event.kind === 'errored' ? 'Errored' : 'Auto-disabled', type: 'warning' }
     }
     return { label: 'Check', type: 'default' }
 }
@@ -97,11 +70,12 @@ export function BillingAlertHistory({ alert }: { alert: BillingAlertConfiguratio
 }
 
 function BillingAlertHistoryContent({ alert }: { alert: BillingAlertConfigurationApi }): JSX.Element {
-    const { currentPage, eventsPage, eventsPageLoading } = useValues(billingAlertHistoryLogic)
-    const { loadMoreEvents, loadPreviousEvents } = useActions(billingAlertHistoryLogic)
-    const view = thresholdView(alert)
-    // The chart claims to show the most recent evaluations, so only render it from first-page data.
-    const points = currentPage === 1 ? chartPoints(alert, eventsPage.results) : []
+    const { events, eventsLoading } = useValues(billingAlertHistoryLogic)
+    const points = (events ?? [])
+        .slice()
+        .reverse()
+        .map((event) => historyPoint(alert, event))
+        .filter((point): point is AlertEvaluationHistoryPoint => point !== null)
     const columns: LemonTableColumns<BillingAlertEventApi> = [
         {
             title: 'Event',
@@ -112,50 +86,50 @@ function BillingAlertHistoryContent({ alert }: { alert: BillingAlertConfiguratio
         },
         {
             title: 'When',
-            render: (_, event) => <TZLabel time={event.created_at} formatDate="MMM D" formatTime="HH:mm:ss" />,
+            render: (_, event) => <TZLabel time={event.occurred_at} formatDate="MMM D" formatTime="HH:mm:ss" />,
         },
         {
             title: 'Value',
-            render: (_, event) => formatBillingValue(event.current_value, event.metric, alert.currency),
+            render: (_, event) => (event.kind === 'check' ? formatUsd(event.value) : null),
         },
         {
-            title: 'Reason',
-            render: (_, event) => <span className="text-xs text-secondary">{event.reason}</span>,
+            title: 'Detail',
+            render: (_, event) => <span className="text-xs text-secondary">{event.error_message}</span>,
         },
     ]
 
     return (
-        <AlertEditorSection title="History" description="Evaluations, transitions, errors, and notifications.">
+        <AlertEditorSection
+            title="History"
+            description="Checks from the last 30 days that changed the alert's state or failed, and changes made to the alert."
+        >
             <div data-attr="billing-alert-history" className="space-y-4">
                 {points.length > 0 ? (
                     <AlertEvaluationHistoryChart
                         points={points}
-                        valueLabel={view.valueLabel}
-                        thresholds={chartThreshold(alert)}
-                        historyLimit={HISTORY_PAGE_SIZE}
-                        evaluationsTotal={eventsPage.count}
-                        evaluationNoun="evaluation"
+                        valueLabel={metricLabel(alert.metric)}
+                        thresholds={[
+                            {
+                                direction: 'upper',
+                                value: Number(alert.threshold_value),
+                                label: formatUsd(alert.threshold_value),
+                            },
+                        ]}
+                        historyLimit={MAX_EVENTS}
+                        evaluationsTotal={points.length}
+                        evaluationNoun="check"
                         tableAvailable
-                        formatValue={view.format}
+                        formatValue={formatUsd}
                     />
                 ) : null}
                 <LemonTable
                     columns={columns}
-                    dataSource={eventsPage.results}
-                    rowKey="id"
-                    loading={eventsPageLoading}
+                    dataSource={events ?? []}
+                    rowKey={(event, index) => `${index}-${event.kind}-${event.occurred_at}`}
+                    loading={eventsLoading}
                     size="small"
-                    emptyState="No evaluations yet."
-                    nouns={['evaluation', 'evaluations']}
-                    pagination={{
-                        controlled: true,
-                        hideOnSinglePage: false,
-                        currentPage,
-                        pageSize: HISTORY_PAGE_SIZE,
-                        entryCount: eventsPage.count,
-                        onForward: eventsPage.next ? () => loadMoreEvents(undefined) : undefined,
-                        onBackward: eventsPage.previous ? () => loadPreviousEvents(undefined) : undefined,
-                    }}
+                    emptyState="No checks have changed this alert's state yet."
+                    nouns={['event', 'events']}
                 />
             </div>
         </AlertEditorSection>

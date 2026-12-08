@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, cast
 from uuid import UUID
 
@@ -22,7 +24,7 @@ from products.alerts.backend.facade.destinations import (
     soft_delete_all_alert_destinations,
     validate_destination_data,
 )
-from products.alerts_platform.backend.facade.contracts import AlertDestinationData, DestinationType
+from products.alerts_platform.backend.facade.contracts import AlertDestinationData, DestinationType, PlatformAlertEvents
 
 from ..alert_destinations import (
     BILLING_ALERT_EVENT_IDS,
@@ -33,6 +35,7 @@ from ..alert_destinations import (
     EventKind,
     destination_groups_for_alerts,
 )
+from ..logic import platform_alerts
 from ..logic.evaluator import BillingAlertEvaluationError
 from ..logic.notifications import BillingAlertPreview, evaluate_and_dispatch_billing_alert, preview_billing_alert
 from ..logic.state_machine import (
@@ -46,6 +49,15 @@ from ..logic.state_machine import (
     next_billing_alert_check_at,
 )
 from ..models import BillingAlertConfiguration, BillingAlertEvent, validate_threshold_configuration
+from .contracts import (
+    BillingAlert,
+    BillingAlertCheck,
+    BillingAlertDestination,
+    BillingAlertDestinationChanges,
+    BillingAlertNewDestination,
+    BillingAlertPage,
+    BillingAlertWrite,
+)
 
 
 @dataclass(frozen=True)
@@ -288,4 +300,79 @@ __all__ = [
     "soft_delete_destinations_for_alerts",
     "validate_threshold_configuration",
     "visible_events_for_alert",
+    "alert_events",
+    "check_alert",
+    "create_alert",
+    "delete_alert",
+    "get_alert",
+    "list_alert_destinations",
+    "list_alerts",
+    "mute_alert",
+    "update_alert",
 ]
+
+
+def create_alert(
+    *,
+    organization_id: UUID,
+    preferred_team_id: int | None,
+    name: str,
+    enabled: bool,
+    metric: str,
+    threshold_value: Decimal,
+    destinations: Sequence[BillingAlertNewDestination],
+    created_by_id: int,
+) -> BillingAlert:
+    """Creates a billing alert as a platform row, with its destinations, all or none."""
+    return platform_alerts.create_alert(
+        organization_id=organization_id,
+        preferred_team_id=preferred_team_id,
+        name=name,
+        enabled=enabled,
+        metric=metric,
+        threshold_value=threshold_value,
+        destinations=destinations,
+        created_by_id=created_by_id,
+    )
+
+
+def list_alerts(*, organization_id: UUID, limit: int, offset: int) -> BillingAlertPage:
+    return platform_alerts.list_alerts(organization_id=organization_id, limit=limit, offset=offset)
+
+
+def get_alert(*, organization_id: UUID, alert_id: UUID) -> BillingAlert:
+    """Raises `BillingAlertNotFound` when the organization has no such alert."""
+    return platform_alerts.get_alert(organization_id=organization_id, alert_id=alert_id)
+
+
+def update_alert(
+    *,
+    organization_id: UUID,
+    alert_id: UUID,
+    write: BillingAlertWrite,
+    destination_changes: BillingAlertDestinationChanges,
+) -> BillingAlert:
+    return platform_alerts.update_alert(
+        organization_id=organization_id, alert_id=alert_id, write=write, destination_changes=destination_changes
+    )
+
+
+def mute_alert(*, organization_id: UUID, alert_id: UUID, until: datetime | None) -> BillingAlert:
+    return platform_alerts.mute_alert(organization_id=organization_id, alert_id=alert_id, until=until)
+
+
+def delete_alert(*, organization_id: UUID, alert_id: UUID) -> None:
+    platform_alerts.delete_alert(organization_id=organization_id, alert_id=alert_id)
+
+
+def list_alert_destinations(*, organization_id: UUID, alert_id: UUID) -> tuple[BillingAlertDestination, ...]:
+    return platform_alerts.list_destinations(organization_id=organization_id, alert_id=alert_id)
+
+
+def alert_events(*, organization_id: UUID, alert_id: UUID, limit: int) -> PlatformAlertEvents:
+    return platform_alerts.alert_events(organization_id=organization_id, alert_id=alert_id, limit=limit)
+
+
+def check_alert(*, organization_id: UUID, alert_id: UUID) -> BillingAlertCheck:
+    """Raises `BillingAlertCheckFailed` when billing has no usable total."""
+    return platform_alerts.check_alert(organization_id=organization_id, alert_id=alert_id)

@@ -19,7 +19,6 @@ describe('billing alert form server errors', () => {
         const payload = billingAlertWritePayload(
             {
                 name: 'Period spend cap',
-                description: '',
                 enabled: true,
                 metric: 'projected_spend',
                 thresholdValue: 100,
@@ -35,7 +34,7 @@ describe('billing alert form server errors', () => {
 
         expect(payload.enabled).toBe(true)
         expect(payload.metric).toBe('projected_spend')
-        expect(payload.threshold_type).toBe('absolute_value')
+        expect(payload.threshold_value).toBe('100')
         expect(payload.destination_changes).toEqual({
             create: [{ type: 'webhook', webhook_url: 'https://example.com/alerts' }],
         })

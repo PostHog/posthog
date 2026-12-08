@@ -23,7 +23,6 @@ import { billingAlertRequestError } from './billingAlertUtils'
 
 export interface BillingAlertFormValues {
     name: string
-    description: string
     enabled: boolean
     metric: BillingAlertConfigurationMetricEnumApi
     /** null while the input is cleared, so an empty threshold fails validation instead of saving as 0. */
@@ -36,7 +35,6 @@ export interface BillingAlertFormLogicProps {
 
 const API_FIELD_TO_FORM_FIELD: Record<string, keyof BillingAlertFormValues> = {
     name: 'name',
-    description: 'description',
     enabled: 'enabled',
     metric: 'metric',
     threshold_value: 'thresholdValue',
@@ -88,7 +86,6 @@ function numberValue(value: string | null | undefined, fallback: number): number
 function formDefaults(alert: BillingAlertConfigurationApi | null): BillingAlertFormValues {
     return {
         name: alert?.name ?? '',
-        description: alert?.description ?? '',
         enabled: alert?.enabled ?? true,
         metric: alert?.metric ?? 'spend',
         thresholdValue: numberValue(alert?.threshold_value, 100),
@@ -101,10 +98,8 @@ export function billingAlertWritePayload(
 ): PatchedBillingAlertConfigurationApi {
     return {
         name: form.name.trim(),
-        description: form.description.trim(),
         enabled: form.enabled,
         metric: form.metric,
-        threshold_type: 'absolute_value',
         // Validation rejects a null threshold before submit, so fall back to 0 only for typing.
         threshold_value: String(form.thresholdValue ?? 0),
         ...(pending.length > 0 ? { destination_changes: { create: pending.map(({ payload }) => payload) } } : {}),

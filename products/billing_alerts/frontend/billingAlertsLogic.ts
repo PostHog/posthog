@@ -14,11 +14,12 @@ import {
     billingAlertsList,
 } from 'products/billing/frontend/generated/api'
 import type {
+    BillingAlertCheckNowResponseApi,
     BillingAlertConfigurationApi,
     PaginatedBillingAlertConfigurationListApi,
 } from 'products/billing/frontend/generated/api.schemas'
 
-import { formatBillingValue, metricLabel } from './billingAlertDisplay'
+import { formatUsd, metricLabel } from './billingAlertDisplay'
 import { billingAlertRequestError, offsetFromPageLink } from './billingAlertUtils'
 
 const EMPTY_ALERTS_PAGE: PaginatedBillingAlertConfigurationListApi = {
@@ -46,21 +47,25 @@ export function mergeUniqueAlerts(
 }
 
 export const CHECK_NOW_CONFIRMATION_DESCRIPTION =
-    'This evaluates live billing data and may send Slack, Microsoft Teams, or webhook notifications.'
+    "This reads the organization's billing data now and compares it with the threshold. It doesn't send notifications or change the alert."
 
-export const PREVIEW_CHECK_CONFIRMATION_DESCRIPTION =
-    'This alert is paused. The check evaluates live billing data as a preview and does not send notifications or record an evaluation.'
-
-export function openBillingAlertCheckNowConfirmation(onConfirm: () => void, options?: { preview?: boolean }): void {
+export function openBillingAlertCheckNowConfirmation(onConfirm: () => void): void {
     LemonDialog.open({
-        title: options?.preview ? 'Preview billing alert check?' : 'Check billing alert now?',
-        description: options?.preview ? PREVIEW_CHECK_CONFIRMATION_DESCRIPTION : CHECK_NOW_CONFIRMATION_DESCRIPTION,
-        primaryButton: {
-            children: options?.preview ? 'Preview check' : 'Check now',
-            onClick: onConfirm,
-        },
+        title: 'Check billing alert now?',
+        description: CHECK_NOW_CONFIRMATION_DESCRIPTION,
+        primaryButton: { children: 'Check now', onClick: onConfirm },
         secondaryButton: { children: 'Cancel' },
     })
+}
+
+function checkNowMessage(alert: BillingAlertConfigurationApi, result: BillingAlertCheckNowResponseApi): string {
+    if (result.current_value === null) {
+        return `${metricLabel(alert.metric)} isn't available yet. Billing data can take up to a day to arrive.`
+    }
+    const value = formatUsd(result.current_value)
+    return result.threshold_breached
+        ? `${metricLabel(alert.metric)} is ${value}, above the threshold.`
+        : `${metricLabel(alert.metric)} is ${value}, below the threshold.`
 }
 
 export interface billingAlertsLogicValues {
@@ -208,7 +213,7 @@ export const billingAlertsLogic = kea<billingAlertsLogicType>([
             actions.loadAlerts()
         },
         checkNow: ({ alert }) => {
-            openBillingAlertCheckNowConfirmation(() => actions.runCheckNow(alert), { preview: !alert.enabled })
+            openBillingAlertCheckNowConfirmation(() => actions.runCheckNow(alert))
         },
         runCheckNow: async ({ alert }) => {
             const organizationId = values.currentOrganization?.id
@@ -221,21 +226,7 @@ export const billingAlertsLogic = kea<billingAlertsLogicType>([
                 if (values.currentOrganization?.id !== organizationId) {
                     return
                 }
-                if (result.preview) {
-                    const value =
-                        result.current_value !== null && result.current_value !== undefined
-                            ? formatBillingValue(result.current_value, alert.metric, alert.currency)
-                            : 'not available yet'
-                    lemonToast.success(
-                        result.threshold_breached
-                            ? `Preview: ${metricLabel(alert.metric)} is ${value}, above the threshold. No notifications were sent.`
-                            : `Preview: ${metricLabel(alert.metric)} is ${value}, below the threshold.`
-                    )
-                } else {
-                    lemonToast.success(
-                        result.event?.kind === 'firing' ? 'Billing alert fired.' : 'Billing alert checked.'
-                    )
-                }
+                lemonToast.success(checkNowMessage(alert, result))
                 actions.closeEditor()
                 actions.loadAlerts()
             } catch (error) {
