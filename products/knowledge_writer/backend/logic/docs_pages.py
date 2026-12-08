@@ -941,21 +941,26 @@ def diffs_before_file_texts(source_texts: list[str]) -> str:
     return "\n".join([*diffs, *(file_text for file_text in file_texts if file_text)])
 
 
-def added_version_lines(changed_files: list[dict]) -> list[str]:
-    added_lines = (
-        line[1:].strip() for patch in page_patches(changed_files) for line in patch.split("\n") if line.startswith("+")
+def version_line_counts(changed_files: list[dict], *, marker: str) -> Counter[str]:
+    marked_lines = (
+        line[1:].strip()
+        for patch in page_patches(changed_files)
+        for line in patch.split("\n")
+        if line.startswith(marker)
     )
-    return list(dict.fromkeys(line for line in added_lines if version_numbers(line)))
+    return Counter(line for line in marked_lines if version_numbers(line))
+
+
+def added_version_lines(changed_files: list[dict]) -> list[str]:
+    return list(version_line_counts(changed_files, marker="+"))
 
 
 def unstated_version_lines(changed_files: list[dict], source_text: str) -> list[str]:
-    removed_text = "\n".join(
-        line for patch in page_patches(changed_files) for line in patch.split("\n") if line.startswith("-")
-    )
-    stated_versions = version_numbers(source_diff_part(source_text)) | version_numbers(removed_text)
-    return [
-        line for line in added_version_lines(changed_files) if not stated_versions.issuperset(version_numbers(line))
-    ]
+    removed_counts = version_line_counts(changed_files, marker="-")
+    added_counts = version_line_counts(changed_files, marker="+")
+    dropped_text = "\n".join(removed_counts - added_counts)
+    stated_versions = version_numbers(source_diff_part(source_text)) | version_numbers(dropped_text)
+    return [line for line in added_counts - removed_counts if not stated_versions.issuperset(version_numbers(line))]
 
 
 def added_body_lines(patch: str) -> list[str]:

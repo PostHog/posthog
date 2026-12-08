@@ -1313,6 +1313,12 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
             (UNSTATED_VERSION_TITLE,),
             id="against_a_version_in_the_frontmatter_of_a_page_with_no_other_line",
         ),
+        pytest.param(
+            f"@@ -1,3 +1,5 @@\n ---\n+{UNSTATED_VERSION_TITLE}\n ---\n-{UNSTATED_VERSION_LINE}"
+            f"\n+{UNSTATED_VERSION_LINE}\n+{UNSTATED_VERSION_LINE}",
+            (UNSTATED_VERSION_TITLE, UNSTATED_VERSION_LINE),
+            id="against_a_version_only_on_a_line_the_patch_keeps",
+        ),
     ],
 )
 @pytest.mark.django_db
