@@ -73,7 +73,7 @@ class TestBroadcastABTestSweep(BaseTest):
                 {"ab_test_pilot_ended_at": NOW - timedelta(hours=4)},
                 True,
                 _read(0.95),
-                {"ended": True, "arm": "test", "reason": "judged"},
+                {"ended": True, "arm": "test", "reason": "judged", "experiment": "won"},
                 None,
             ),
             (
@@ -81,7 +81,7 @@ class TestBroadcastABTestSweep(BaseTest):
                 {"ab_test_pilot_ended_at": NOW - timedelta(hours=4)},
                 True,
                 _read(0.95, True),
-                {"ended": True, "arm": "control", "reason": "judged"},
+                {"ended": True, "arm": "control", "reason": "judged", "experiment": "inconclusive"},
                 None,
             ),
             (
@@ -89,7 +89,7 @@ class TestBroadcastABTestSweep(BaseTest):
                 {"ab_test_pilot_ended_at": NOW - timedelta(hours=4)},
                 True,
                 _read(0.8),
-                {"ended": True, "arm": "control", "reason": "judged"},
+                {"ended": True, "arm": "control", "reason": "judged", "experiment": "inconclusive"},
                 None,
             ),
             (
@@ -105,7 +105,7 @@ class TestBroadcastABTestSweep(BaseTest):
                 {"ab_test_pilot_ended_at": NOW - timedelta(hours=5, minutes=1)},
                 True,
                 RuntimeError(),
-                {"ended": True, "arm": "control", "reason": "judge_failed"},
+                {"ended": True, "arm": "control", "reason": "judge_failed", "experiment": "inconclusive"},
                 None,
             ),
             (
@@ -147,6 +147,7 @@ class TestBroadcastABTestSweep(BaseTest):
             patch(f"{JUDGE}.fetch_batch_run_send_counts", return_value=counts),
             patch(f"{JUDGE}.read_ab_test", side_effect=[read] if not isinstance(read, Exception) else read),
             patch(f"{JUDGE}.resume_hog_flow_batch_job", return_value=MagicMock(status_code=200)) as resume,
+            patch(f"{JUDGE}._end_experiment") as end_experiment,
         ):
             sweep_broadcast_ab_tests(NOW)
 
@@ -155,6 +156,9 @@ class TestBroadcastABTestSweep(BaseTest):
         assert (job.ab_test_pilot_ended_at is not None) == bool(expected.get("ended"))
         assert (decision.get("arm"), decision.get("reason")) == (expected.get("arm"), expected.get("reason"))
         assert bool(decision.get("released_at")) == bool(expected.get("released"))
+        assert [c.args[1] for c in end_experiment.call_args_list] == (
+            [expected["experiment"]] if "experiment" in expected else []
+        )
         assert [call.kwargs["release_arm"] for call in resume.call_args_list] == (
             [released_arm] if released_arm else []
         )

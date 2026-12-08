@@ -157,6 +157,7 @@ def _judge(job: HogFlowBatchJob, now: datetime, deadline: datetime) -> dict[str,
             logger.warning("broadcast_ab_test_judge_retry", batch_job_id=str(job.id), error=type(error).__name__)
             return {}
         capture_exception(error, {"team_id": job.team_id, "batch_job_id": str(job.id)})
+        _end_experiment(job, "inconclusive")
         return {"arm": "control", "reason": "judge_failed"}
     _end_experiment(job, "won" if read.leader == "test" else "inconclusive")
     return {
