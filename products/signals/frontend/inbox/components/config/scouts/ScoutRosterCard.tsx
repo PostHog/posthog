@@ -131,7 +131,7 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
                         )}
                     </div>
                     <FlaggedFeature flag={FEATURE_FLAGS.SELF_DRIVING_USAGE_DISPLAY}>
-                        <ScoutSpendLabel skillName={config.skill_name} average />
+                        <ScoutSpendLabel skillName={config.skill_name} withAverage />
                     </FlaggedFeature>
                 </div>
             </Link>
