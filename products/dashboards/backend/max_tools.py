@@ -487,6 +487,8 @@ class UpsertDashboardTool(MaxTool):
             created_by=self._user,
         )
         insights = self._create_resolved_insights(resolved)
+        if not all(_can_view(self._user.id, insight) for insight in insights):
+            raise PermissionDenied("You don't have permission to view one of these insights.")
         DashboardTile.objects.bulk_create(
             [
                 DashboardTile(dashboard=dashboard, team_id=dashboard.team_id, insight=insight, layouts={})
