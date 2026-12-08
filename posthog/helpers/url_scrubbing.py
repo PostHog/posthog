@@ -43,7 +43,8 @@ _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
 # any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
-_COOKIE_QUOTED = r"(?:\"[^\"\s;,\\]*+\"|\\\"[^\"\s;,\\]*+\\\"|\\?\"(?=[^\s;,\"'\\]))"
+# A quoted value can hold spaces and Django's octal escapes, as in `"Acme\054 Inc."`.
+_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\[0-7]{3}[^\"\\;,\r\n]*+)*+\"|\\\"[^\"\\;,\r\n]*+\\\"|\\?\"(?=[^\s;,\"'\\]))"
 _COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z))*+"
 _COOKIE_REST = re.compile(
     rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
@@ -144,7 +145,7 @@ def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
     name, equals, value = text[pair_start:end].lstrip(" \t").partition("=")
     if not equals or (
         value
-        and not value.startswith(('"', "'", "\\"))
+        and not (value.startswith(('"', "'", "\\")) and not value.endswith('"'))
         and not _SCHEME_WORD.match(value)
         and unquote(name).lower() not in _SCHEMED_NAMES
     ):
