@@ -5153,6 +5153,33 @@ function MarkdownNotebookEditor({
         return true
     }
 
+    const selectTableCellContents = (target: EventTarget | null): boolean => {
+        // Keyboard events target the canvas editing host in real browsers, so the caret's cell is
+        // found from the selection, with the event target as the fallback.
+        const cellElement =
+            getSelectedInlineEditableElementOfType(notebookRef.current, 'MarkdownNotebook__table-cell-content') ??
+            (target instanceof HTMLElement ? target.closest('.MarkdownNotebook__table-cell-content') : null)
+        const selection = window.getSelection()
+        if (!(cellElement instanceof HTMLElement) || !canvasRef.current?.contains(cellElement) || !selection) {
+            return false
+        }
+
+        const range = cellElement.ownerDocument.createRange()
+        const startPosition = findTextPosition(cellElement, 0)
+        const endPosition = findTextPosition(cellElement, cellElement.textContent?.length ?? 0)
+        range.setStart(startPosition.node, startPosition.offset)
+        range.setEnd(endPosition.node, endPosition.offset)
+        if (selectionMatchesRange(selection, range)) {
+            return false
+        }
+
+        selection.removeAllRanges()
+        selection.addRange(range)
+        setSelectedComponentNodeIds(new Set())
+        scheduleFloatingToolbarUpdateFromSelection()
+        return true
+    }
+
     const selectCodeBlockContents = (target: EventTarget | null): boolean => {
         if (!(target instanceof HTMLElement)) {
             return false
@@ -5272,7 +5299,11 @@ function MarkdownNotebookEditor({
                 return
             }
 
-            if (selectTextBlockContents(event.target) || selectCodeBlockContents(event.target)) {
+            if (
+                selectTextBlockContents(event.target) ||
+                selectTableCellContents(event.target) ||
+                selectCodeBlockContents(event.target)
+            ) {
                 event.preventDefault()
                 event.stopPropagation()
                 return
