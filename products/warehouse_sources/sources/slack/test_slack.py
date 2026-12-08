@@ -195,21 +195,21 @@ class TestFetchChannelsByType:
                 "public_with_authed_user_ignores_user_scoping",
                 "public_channel",
                 "U_INSTALLER",
-                "https://slack.com/api/conversations.list",
+                "/conversations.list",
                 False,
             ),
             (
                 "private_with_authed_user_scopes_to_installer",
                 "private_channel",
                 "U_INSTALLER",
-                "https://slack.com/api/users.conversations",
+                "/users.conversations",
                 True,
             ),
             (
                 "private_without_authed_user_omits_user_param",
                 "private_channel",
                 None,
-                "https://slack.com/api/users.conversations",
+                "/users.conversations",
                 False,
             ),
         ]
@@ -271,8 +271,8 @@ class TestFetchAllChannels:
         assert [c["id"] for c in channels] == ["C1", "G1"]
         assert mock_get.call_count == 2
         first_url, second_url = mock_get.call_args_list[0].args[0], mock_get.call_args_list[1].args[0]
-        assert first_url == "https://slack.com/api/conversations.list"
-        assert second_url == "https://slack.com/api/users.conversations"
+        assert first_url == "/conversations.list"
+        assert second_url == "/users.conversations"
         # public call must not carry user= scoping; private call must
         assert "user" not in mock_get.call_args_list[0].kwargs["params"]
         assert mock_get.call_args_list[1].kwargs["params"]["user"] == "U_INSTALLER"

@@ -84,9 +84,7 @@ export function ScannerScopeField({ scannerId }: ScannerScopeFieldProps): JSX.El
                     }
                     data-attr="vision-scanner-scope-kind"
                 />
-                <div className="text-xs text-muted">
-                    You can narrow this further with filters on the Recordings step.
-                </div>
+                <div className="text-xs text-muted">You can narrow this further with the filters below.</div>
             </div>
             {showsExperiment ? (
                 <LemonField

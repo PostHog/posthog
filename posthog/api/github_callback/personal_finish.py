@@ -155,7 +155,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
             # Identity-blind: user OAuth token, metered against the user's budget, not an installation's.
             response = github_request(
                 "GET",
-                "https://api.github.com/user/installations",
+                "/user/installations",
                 source="integration",
                 headers={"Authorization": f"Bearer {authorization.access_token}"},
                 params={"per_page": 100},

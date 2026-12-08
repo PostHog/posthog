@@ -52,6 +52,13 @@ const TURN_ENDED_WITHOUT_RESPONSE_PATTERN =
 // out to differ.
 const SUBSCRIPTION_USAGE_LIMIT_PATTERN = /usage limit/i;
 const LEADING_STATUS_PATTERN = /\b(?:API Error:|unexpected status)\s*(\d+)/i;
+const PROVIDER_SAFETY_REFUSAL_PATTERN =
+  /flagged for potentially high-risk cyber activity/i;
+const PROVIDER_SAFETY_REFUSAL_CAUSE =
+  "Request flagged for potentially high-risk cyber activity";
+// Only a status that opens the error is the transport's own; later ones can be echoed prompt text.
+const LEADING_RETRYABLE_STATUS_PATTERN =
+  /^(?:API Error:|unexpected status|exceeded retry limit, last status:)\s*(?:429|5\d\d)\b/i;
 
 /**
  * Classify error strings surfaced by agent adapters. Transient upstream
@@ -93,6 +100,12 @@ export function classifyAgentError(
   }
   if (SANDBOX_TASK_SPEND_LIMIT_PATTERN.test(text)) {
     return "task_spend_limit";
+  }
+  if (
+    PROVIDER_SAFETY_REFUSAL_PATTERN.test(text) &&
+    !LEADING_RETRYABLE_STATUS_PATTERN.test(text)
+  ) {
+    return "upstream_request_rejected";
   }
   if (
     UPSTREAM_RATE_LIMIT_PATTERN.test(text) ||
@@ -148,12 +161,22 @@ export function sanitizeAgentErrorCause(
     return classification;
   }
   if (classification === "upstream_request_rejected") {
+    const safetyRefusalCause = providerSafetyRefusalCause(text);
+    if (safetyRefusalCause) {
+      return safetyRefusalCause;
+    }
     if (!text.startsWith("{")) {
       return text.slice(0, 200);
     }
     return (rejectedRequestMessage(text) ?? classification).slice(0, 200);
   }
   return text.slice(0, 400);
+}
+
+export function providerSafetyRefusalCause(text: string): string | undefined {
+  return PROVIDER_SAFETY_REFUSAL_PATTERN.test(text)
+    ? PROVIDER_SAFETY_REFUSAL_CAUSE
+    : undefined;
 }
 
 export function agentErrorRetryAfterMs(result: string): number | undefined {
