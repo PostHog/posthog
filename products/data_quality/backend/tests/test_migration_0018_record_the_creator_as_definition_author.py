@@ -15,6 +15,8 @@ class TestRecordTheCreatorAsDefinitionAuthor(TestMigrations):
     def setUpBeforeMigration(self, apps: StateApps) -> None:
         DataQualityCheck = apps.get_model("data_quality", "DataQualityCheck")
         ActivityLog = apps.get_model("posthog", "ActivityLog")
+        DataQualitySuiteRun = apps.get_model("data_quality", "DataQualitySuiteRun")
+        DataQualityCheckRun = apps.get_model("data_quality", "DataQualityCheckRun")
         editor = User.objects.create_and_join(self.organization, "editor@example.com", None)
 
         def create_check(**fields: object) -> str:
@@ -34,6 +36,24 @@ class TestRecordTheCreatorAsDefinitionAuthor(TestMigrations):
         self.edited_by_a_deleted_editor = create_check(created_by_id=self.user.id)
         self.edited_by_a_kept_editor = create_check(created_by_id=self.user.id, definition_author_id=editor.id)
         self.without_a_creator = create_check()
+        self.ran_under_another_definition = create_check(created_by_id=self.user.id)
+        suite_run = DataQualitySuiteRun.objects.create(team_id=self.team.id, trigger="scheduled")
+
+        def record_run(check_id: str, check_fingerprint: str) -> None:
+            DataQualityCheckRun.objects.create(
+                team_id=self.team.id,
+                quality_check_id=check_id,
+                suite_run=suite_run,
+                subject_type="posthog_table",
+                subject_uuid=uuid4(),
+                subject_name="events",
+                check_type="not_null",
+                check_fingerprint=check_fingerprint,
+                status="passed",
+            )
+
+        record_run(self.never_edited, DataQualityCheck.objects.get(id=self.never_edited).fingerprint)
+        record_run(self.ran_under_another_definition, uuid4().hex)
         ActivityLog.objects.create(
             team_id=self.team.id,
             scope="DataQualityCheck",
@@ -57,4 +77,5 @@ class TestRecordTheCreatorAsDefinitionAuthor(TestMigrations):
             self.edited_by_a_deleted_editor: None,
             self.edited_by_a_kept_editor: self.editor_id,
             self.without_a_creator: None,
+            self.ran_under_another_definition: None,
         }
