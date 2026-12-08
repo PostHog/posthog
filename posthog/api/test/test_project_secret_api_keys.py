@@ -1,6 +1,9 @@
+import time
+
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.signing import TimestampSigner
 
 from loginas import settings as loginas_settings
@@ -10,6 +13,8 @@ from posthog.api.project_secret_api_key import (
     ID_JAG_CANNOT_ISSUE_KEYS,
     IMPERSONATION_CANNOT_ISSUE_KEYS,
     MAX_PROJECT_SECRET_API_KEYS_PER_TEAM,
+    STALE_SESSION_CANNOT_ISSUE_KEYS,
+    TOKEN_CANNOT_ISSUE_GATEWAY_KEYS,
 )
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Team, User
@@ -155,8 +160,25 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-    @parameterized.expand([("id_jag", ID_JAG_CANNOT_ISSUE_KEYS), ("impersonation", IMPERSONATION_CANNOT_ISSUE_KEYS)])
-    def test_caller_can_list_keys_but_not_create_or_roll_one(self, caller: str, refusal: str):
+    def _restrict_session(self, caller: str) -> None:
+        session = self.client.session
+        if caller == "impersonation":
+            staff = User.objects.create(email="staff@example.com", is_staff=True)
+            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+        else:
+            signed_in_at = time.time() - 30 * 60
+            session[settings.SESSION_COOKIE_CREATED_AT_KEY] = signed_in_at
+            session[settings.SESSION_LAST_REAUTH_AT_KEY] = signed_in_at
+        session.save()
+
+    @parameterized.expand(
+        [
+            ("id_jag", ID_JAG_CANNOT_ISSUE_KEYS, "permission_denied"),
+            ("impersonation", IMPERSONATION_CANNOT_ISSUE_KEYS, "permission_denied"),
+            ("stale_reauth", STALE_SESSION_CANNOT_ISSUE_KEYS, "sensitive_action_required_reauth"),
+        ]
+    )
+    def test_caller_can_list_keys_but_not_create_or_roll_one(self, caller: str, refusal: str, code: str):
         key = ProjectSecretAPIKey.objects.create(
             team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read"]
         )
@@ -165,10 +187,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
             self.client.logout()
             self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
         else:
-            staff = User.objects.create(email="staff@example.com", is_staff=True)
-            session = self.client.session
-            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
-            session.save()
+            self._restrict_session(caller)
 
         listed = self.client.get(f"/api/projects/{self.team.id}/project_secret_api_keys")
         created = self.client.post(
@@ -182,27 +201,29 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         for refused in (created, rolled):
             assert refused.status_code == 403, refused.content
             assert refused.json()["detail"] == refusal
+            assert refused.json()["code"] == code
         assert list(ProjectSecretAPIKey.objects.filter(team=self.team).values_list("secure_value", flat=True)) == [
             "sha256$existing"
         ]
 
     @parameterized.expand(
         [
-            ("rename", {"label": "renamed", "scopes": ["endpoint:read", "person:write"]}, 200),
-            ("narrow", {"scopes": ["endpoint:read"]}, 200),
-            ("widen", {"scopes": ["endpoint:read", "person:write", "feature_flag:read"]}, 403),
+            (f"{caller}_{name}", caller, payload, expected_status)
+            for caller in ("impersonation", "stale_reauth")
+            for name, payload, expected_status in (
+                ("rename", {"label": "renamed", "scopes": ["endpoint:read", "person:write"]}, 200),
+                ("narrow", {"scopes": ["endpoint:read"]}, 200),
+                ("widen", {"scopes": ["endpoint:read", "person:write", "feature_flag:read"]}, 403),
+            )
         ]
     )
-    def test_impersonated_session_can_edit_a_key_without_widening_it(
-        self, _name: str, payload: dict, expected_status: int
+    def test_restricted_session_can_edit_a_key_without_widening_it(
+        self, _name: str, caller: str, payload: dict, expected_status: int
     ):
         key = ProjectSecretAPIKey.objects.create(
             team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read", "person:write"]
         )
-        staff = User.objects.create(email="staff@example.com", is_staff=True)
-        session = self.client.session
-        session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
-        session.save()
+        self._restrict_session(caller)
 
         response = self.client.patch(f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}", payload)
 
@@ -869,6 +890,40 @@ class TestProjectSecretAPIKeysViaPersonalAPIKey(APIBaseTest):
         assert response.status_code == expected_status, response.content
         key.refresh_from_db()
         assert key.scopes == (new_scopes if expected_status == 200 else key_scopes)
+
+    def test_token_cannot_create_roll_or_widen_a_gateway_key(self) -> None:
+        self.user.is_staff = True
+        self.user.save()
+        gateway_key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="gateway", secure_value="sha256$gateway", scopes=["llm_gateway:read"]
+        )
+        other_key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="other", secure_value="sha256$other", scopes=["endpoint:read"]
+        )
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {self.create_personal_api_key_with_scopes(['*'])}"}
+
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/project_secret_api_keys/",
+            data={"label": "minted", "scopes": ["llm_gateway:read"]},
+            content_type="application/json",
+            **auth,
+        )
+        rolled = self.client.post(
+            f"/api/projects/{self.team.id}/project_secret_api_keys/{gateway_key.id}/roll/", **auth
+        )
+        widened = self.client.patch(
+            f"/api/projects/{self.team.id}/project_secret_api_keys/{other_key.id}/",
+            data={"scopes": ["endpoint:read", "llm_gateway:read"]},
+            content_type="application/json",
+            **auth,
+        )
+
+        for refused in (created, rolled, widened):
+            assert refused.status_code == 403, refused.content
+            assert refused.json()["detail"] == TOKEN_CANNOT_ISSUE_GATEWAY_KEYS
+        assert list(
+            ProjectSecretAPIKey.objects.filter(team=self.team).order_by("label").values_list("secure_value", "scopes")
+        ) == [("sha256$gateway", ["llm_gateway:read"]), ("sha256$other", ["endpoint:read"])]
 
     def test_roll_rejected_when_caller_lacks_key_scopes(self) -> None:
         secure_value = hash_key_value(generate_random_token_secret())

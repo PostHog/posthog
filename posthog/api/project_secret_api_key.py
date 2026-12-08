@@ -32,6 +32,7 @@ from posthog.permissions import (
 from posthog.scopes.catalog import API_SCOPE_ACTIONS, API_SCOPE_OBJECTS
 from posthog.scopes.exposure import INTERNAL_API_SCOPE_OBJECTS
 from posthog.scopes.project_secret_api_key import PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION
+from posthog.session.reauth import reauth_is_fresh
 from posthog.settings import EE_AVAILABLE
 from posthog.tasks.email import send_project_secret_api_key_exposed
 from posthog.utils import get_trusted_client_ip
@@ -110,9 +111,22 @@ IMPERSONATION_CANNOT_ISSUE_KEYS = (
 )
 
 
-def _refuse_impersonated_key_issue(request: Request) -> None:
+STALE_SESSION_CANNOT_ISSUE_KEYS = "Confirm it's you before creating, rolling or widening a project secret API key."
+
+TOKEN_CANNOT_ISSUE_GATEWAY_KEYS = (
+    "You can only create, roll or widen a project secret API key with the llm_gateway:read scope "
+    "from the PostHog app, not with an API key or token."
+)
+
+
+def _enforce_caller_may_issue_key(request: Request, scopes: Iterable[str]) -> None:
     if is_impersonated(request):
         raise PermissionDenied(IMPERSONATION_CANNOT_ISSUE_KEYS)
+    if isinstance(request.successful_authenticator, SessionAuthentication):
+        if not reauth_is_fresh(request.session):
+            raise PermissionDenied(STALE_SESSION_CANNOT_ISSUE_KEYS, code="sensitive_action_required_reauth")
+    elif "llm_gateway:read" in scopes:
+        raise PermissionDenied(TOKEN_CANNOT_ISSUE_GATEWAY_KEYS)
 
 
 def _enforce_caller_may_grant_scopes(request: Request, view: "ProjectSecretAPIKeyViewSet", scopes: list[str]) -> None:
@@ -237,7 +251,7 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
         added = [scope for scope in scopes if scope not in existing]
         # Staff may rename a key or narrow its scopes while impersonating, but not create or widen one.
         if self.instance is None or added:
-            _refuse_impersonated_key_issue(self.context["request"])
+            _enforce_caller_may_issue_key(self.context["request"], added)
         _enforce_caller_may_grant_scopes(self.context["request"], self.context["view"], added)
         if "llm_gateway:read" in added:
             _enforce_gateway_bans(self.context["request"], self.context["view"].team)
@@ -359,7 +373,7 @@ class ProjectSecretAPIKeyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def roll(self, request: Request, *args: Any, **kwargs: Any) -> response.Response:
         instance = self.get_object()
         # Rolling hands back a usable secret, so it needs what granting the scopes needs.
-        _refuse_impersonated_key_issue(request)
+        _enforce_caller_may_issue_key(request, instance.scopes or [])
         _enforce_caller_may_grant_scopes(request, self, instance.scopes or [])
         serializer = cast(ProjectSecretAPIKeySerializer, self.get_serializer(instance))
         serializer.roll(instance)
