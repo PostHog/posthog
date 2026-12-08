@@ -111,7 +111,8 @@ def _redact_assignments(text: str) -> str:
     parts: list[str] = []
     position = 0
     rewound_end = 0
-    cut = (-1, -1)
+    field: re.Match[str] | None = None
+    searched = False
     while (match := _ASSIGNMENT.search(text, position)) is not None:
         parts.append(text[position : match.end()])
         position = match.end()
@@ -135,12 +136,13 @@ def _redact_assignments(text: str) -> str:
                 text[match.end("name") : match.end("name") + 1],
             )
             quoted = before == "'" and after != "'"
-            if cut[0] < position:
-                cut = _next_credential_quote(text, position)
+            if not searched or (field is not None and field.start() < position):
+                field, searched = _next_credential_field(text, position), True
+            quote = field.start(1) if field else len(text)
             rest = (_QUOTED_COOKIE_REST if quoted else _COOKIE_REST).match(
-                text, value.end(), min(len(text), cut[1] + 128)
+                text, value.end(), min(len(text), quote + 128)
             )
-            scanned = min(rest.end() if rest else value.end(), cut[1])
+            scanned = min(rest.end() if rest else value.end(), quote)
             pair_start = _open_pair_start(text, position, scanned) if position >= rewound_end else None
             end = scanned if pair_start is None else pair_start
             if end < scanned:
@@ -179,12 +181,9 @@ def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
     return value_start + len(text[value_start:separator].rstrip("; \t"))
 
 
-# Returns where the field and its quote start. The scan stops there, so later cookies reuse the result.
-def _next_credential_quote(text: str, start: int) -> tuple[int, int]:
-    for field in _QUOTE_FIELD.finditer(text, start):
-        if is_credential_name(field[2]):
-            return field.start(), field.start(1)
-    return len(text), len(text)
+# The cookie scan stops at this field, so later cookies reuse the result.
+def _next_credential_field(text: str, start: int) -> re.Match[str] | None:
+    return next((field for field in _QUOTE_FIELD.finditer(text, start) if is_credential_name(field[2])), None)
 
 
 def _starts_credential_field(value: str) -> bool:
