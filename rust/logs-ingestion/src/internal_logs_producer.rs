@@ -139,11 +139,7 @@ fn to_otlp_body(source: &str, service_name: &str, records: &[String]) -> String 
     )
 }
 
-struct Batch {
-    source: &'static str,
-    team_id: i64,
-    records: VecDeque<String>,
-}
+type BatchKey = (&'static str, i64);
 
 struct Request {
     source: &'static str,
@@ -153,19 +149,19 @@ struct Request {
 }
 
 /// Removes up to `MAX_REQUEST_RECORD_BYTES` of records from the front of the batch, and at least one.
-fn take_request(batch: &mut Batch) -> Request {
+fn take_request((source, team_id): BatchKey, batch: &mut VecDeque<String>) -> Request {
     let mut records = Vec::new();
     let mut bytes = 0;
-    while let Some(record) = batch.records.front() {
+    while let Some(record) = batch.front() {
         if !records.is_empty() && bytes + record.len() > MAX_REQUEST_RECORD_BYTES {
             break;
         }
         bytes += record.len();
-        records.push(batch.records.pop_front().expect("front exists"));
+        records.push(batch.pop_front().expect("front exists"));
     }
     Request {
-        source: batch.source,
-        team_id: batch.team_id,
+        source,
+        team_id,
         records,
         bytes,
     }
@@ -174,7 +170,9 @@ fn take_request(batch: &mut Batch) -> Request {
 #[derive(Default)]
 struct State {
     /// One batch per source and team, so records that wait for a request slot leave together.
-    waiting: VecDeque<Batch>,
+    waiting: HashMap<BatchKey, VecDeque<String>>,
+    /// The keys of `waiting`, in the order they get a request slot.
+    waiting_order: VecDeque<BatchKey>,
     /// Waiting and in-flight records, because each holds its bytes until its request settles.
     buffered_bytes: usize,
     /// Source, record count and bytes of each open request.
@@ -287,17 +285,13 @@ impl InternalLogsProducer {
                 continue;
             }
             state.buffered_bytes += record.len();
-            match state
-                .waiting
-                .iter_mut()
-                .find(|b| b.source == source && b.team_id == entry.team_id)
-            {
-                Some(batch) => batch.records.push_back(record),
-                None => state.waiting.push_back(Batch {
-                    source,
-                    team_id: entry.team_id,
-                    records: VecDeque::from([record]),
-                }),
+            let key = (source, entry.team_id);
+            match state.waiting.get_mut(&key) {
+                Some(batch) => batch.push_back(record),
+                None => {
+                    state.waiting.insert(key, VecDeque::from([record]));
+                    state.waiting_order.push_back(key);
+                }
             }
         }
         count_records(source, "dropped", dropped);
@@ -334,9 +328,9 @@ impl InternalLogsProducer {
 fn abandon(state: &mut State) {
     state.stopped = true;
     let mut total = 0;
-    for batch in &state.waiting {
-        count_records(batch.source, "abandoned", batch.records.len());
-        total += batch.records.len();
+    for ((source, _), batch) in &state.waiting {
+        count_records(source, "abandoned", batch.len());
+        total += batch.len();
     }
     for (source, records, _) in state.in_flight.values() {
         count_records(source, "abandoned", *records);
@@ -348,6 +342,7 @@ fn abandon(state: &mut State) {
         "Internal logs producer stopped before all records were sent"
     );
     state.waiting.clear();
+    state.waiting_order.clear();
     state.buffered_bytes = state.in_flight.values().map(|(_, _, bytes)| bytes).sum();
     state.report();
 }
@@ -355,13 +350,19 @@ fn abandon(state: &mut State) {
 fn pump(shared: &Arc<Shared>) {
     let mut state = shared.state.lock().unwrap();
     while state.in_flight.len() < shared.config.max_in_flight {
-        let Some(mut batch) = state.waiting.pop_front() else {
+        let Some(key) = state.waiting_order.pop_front() else {
             break;
         };
-        let request = take_request(&mut batch);
+        let batch = state
+            .waiting
+            .get_mut(&key)
+            .expect("every ordered key waits");
+        let request = take_request(key, batch);
         // The rest of the batch goes to the back, so each team gets its turn.
-        if !batch.records.is_empty() {
-            state.waiting.push_back(batch);
+        if batch.is_empty() {
+            state.waiting.remove(&key);
+        } else {
+            state.waiting_order.push_back(key);
         }
         let id = state.next_request;
         state.next_request += 1;

@@ -1,8 +1,10 @@
 //! `metric-rules-window.ts`: windowed teams sum their tallies per series across batches, and every team's payload is split to fit one request.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use tokio::sync::{watch, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 
 use super::compile::CompiledMetricRule;
@@ -81,6 +83,7 @@ pub struct MetricRulesWindowAggregator {
     window_ms: f64,
     window_start_ms: Option<f64>,
     pending: Vec<(i64, PendingTeam)>,
+    pending_index: HashMap<i64, usize>,
 }
 
 impl MetricRulesWindowAggregator {
@@ -89,6 +92,7 @@ impl MetricRulesWindowAggregator {
             window_ms: normalize_metric_rules_window_ms(window_ms),
             window_start_ms: None,
             pending: Vec::new(),
+            pending_index: HashMap::new(),
         }
     }
 
@@ -104,13 +108,11 @@ impl MetricRulesWindowAggregator {
         let window_ms = self.window_ms;
         self.window_start_ms
             .get_or_insert_with(|| (now_ms / window_ms).floor() * window_ms);
-        let slot = match self.pending.iter().position(|(t, _)| *t == team_id) {
-            Some(i) => i,
-            None => {
-                self.pending.push((team_id, PendingTeam::default()));
-                self.pending.len() - 1
-            }
-        };
+        let len = self.pending.len();
+        let slot = *self.pending_index.entry(team_id).or_insert(len);
+        if slot == len {
+            self.pending.push((team_id, PendingTeam::default()));
+        }
         let team = &mut self.pending[slot].1;
         team.token = batch.token.clone();
         team.tallies.value_skipped += batch.tallies.value_skipped;
@@ -162,6 +164,7 @@ impl MetricRulesWindowAggregator {
 
     pub fn take_all(&mut self) -> Vec<MetricRuleWindowFlush> {
         let pending = std::mem::take(&mut self.pending);
+        self.pending_index.clear();
         let Some(window_start_ms) = self.window_start_ms.take() else {
             return Vec::new();
         };
@@ -228,6 +231,23 @@ struct EmissionState {
     stopping: bool,
 }
 
+enum Serial {
+    None,
+    /// Waits for the idle flush lock before it sends.
+    Wait,
+    /// Holds the idle flush lock, and schedules the next idle flush when it ends.
+    Held(OwnedMutexGuard<()>),
+}
+
+/// Ends the count of one delivery, also when it panics.
+struct DeliveryDone(Arc<MetricRulesEmission>);
+
+impl Drop for DeliveryDone {
+    fn drop(&mut self) {
+        self.0.deliveries.send_modify(|n| *n -= 1);
+    }
+}
+
 /// `MetricRulesEmission`. A window closes at the end of the next batch, or on the idle timer, and keeps its start timestamp.
 pub struct MetricRulesEmission {
     emitter: Option<Arc<dyn MetricsEmitter>>,
@@ -237,6 +257,8 @@ pub struct MetricRulesEmission {
     state: Mutex<EmissionState>,
     /// Held by the idle flush while it sends, so one runs at a time and a revoke or shutdown waits for it.
     idle_flush: Arc<tokio::sync::Mutex<()>>,
+    /// Closed windows still sending. Each delivery owns its window, so a cancelled caller loses no counts.
+    deliveries: watch::Sender<usize>,
     this: Weak<MetricRulesEmission>,
 }
 
@@ -273,10 +295,12 @@ impl MetricRulesEmission {
                 ..Default::default()
             }),
             idle_flush: Arc::new(tokio::sync::Mutex::new(())),
+            deliveries: watch::Sender::new(0),
             this: this.clone(),
         })
     }
 
+    /// Call `deliver` inside `f`, so `flush_all` sees a delivery as soon as its window is taken.
     fn with_aggregator<T>(&self, f: impl FnOnce(&mut MetricRulesWindowAggregator) -> T) -> T {
         let mut state = self.state.lock().unwrap();
         f(state
@@ -289,8 +313,8 @@ impl MetricRulesEmission {
         let now_ms = (self.clock)();
         let started = tokio::time::Instant::now();
         // The closed window is taken before the adds, so this batch's counts open the next window. One lock covers all adds.
-        let (closed, per_batch) = self.with_aggregator(|aggregator| {
-            let closed = aggregator.take_closed(now_ms);
+        let (delivery, per_batch) = self.with_aggregator(|aggregator| {
+            let delivery = self.deliver(aggregator.take_closed(now_ms), Serial::None);
             let mut per_batch = Vec::new();
             for (team_id, batch) in by_team {
                 if (self.is_windowed_team)(team_id) {
@@ -299,35 +323,54 @@ impl MetricRulesEmission {
                     per_batch.push((team_id, batch));
                 }
             }
-            (closed, per_batch)
+            (delivery, per_batch)
         });
         for (team_id, batch) in &per_batch {
             self.send(*team_id, batch, now_ms).await;
         }
         // The other teams' exports took time, and the timer must still fire when the window ends.
         self.schedule_idle_flush(now_ms + started.elapsed().as_secs_f64() * 1000.0);
-        self.send_flushes(closed).await;
+        if let Some(delivery) = delivery {
+            let _ = delivery.await;
+        }
     }
 
-    /// Sends the open window on shutdown, and stops the idle timer for good.
+    /// Sends the open window on shutdown, stops the idle timer for good, and waits for every delivery.
     pub async fn flush_all(&self) {
         self.state.lock().unwrap().stopping = true;
-        self.flush_open().await;
+        self.flush_open();
+        let _ = self.deliveries.subscribe().wait_for(|n| *n == 0).await;
     }
 
-    /// Sends the open window now, as on a revoke. Later batches open a new window.
-    pub async fn flush_open(&self) {
+    /// Takes the open window, as on a revoke, and sends it in the background. Later batches open a new window.
+    pub fn flush_open(&self) -> Option<JoinHandle<()>> {
         self.clear_idle_timer();
-        let _idle = self.idle_flush.lock().await;
-        let all = self.with_aggregator(MetricRulesWindowAggregator::take_all);
-        self.send_flushes(all).await;
+        self.with_aggregator(|a| self.deliver(a.take_all(), Serial::Wait))
     }
 
-    async fn flush_expired(&self) {
-        let now_ms = (self.clock)();
-        let closed = self.with_aggregator(|a| a.take_closed(now_ms));
-        self.schedule_idle_flush(now_ms);
-        self.send_flushes(closed).await;
+    fn deliver(
+        &self,
+        flushes: Vec<MetricRuleWindowFlush>,
+        serial: Serial,
+    ) -> Option<JoinHandle<()>> {
+        if flushes.is_empty() {
+            return None;
+        }
+        let this = self.this.upgrade()?;
+        self.deliveries.send_modify(|n| *n += 1);
+        Some(tokio::spawn(async move {
+            let _done = DeliveryDone(this.clone());
+            let (guard, reschedule) = match serial {
+                Serial::None => (None, false),
+                Serial::Wait => (Some(this.idle_flush.clone().lock_owned().await), false),
+                Serial::Held(guard) => (Some(guard), true),
+            };
+            this.send_flushes(flushes).await;
+            drop(guard);
+            if reschedule {
+                this.schedule_idle_flush((this.clock)());
+            }
+        }))
     }
 
     fn clear_idle_timer(&self) {
@@ -356,12 +399,10 @@ impl MetricRulesEmission {
             let Ok(guard) = emission.idle_flush.clone().try_lock_owned() else {
                 return;
             };
-            // Its own task, so a timer reset cannot abort a send.
-            tokio::spawn(async move {
-                emission.flush_expired().await;
-                drop(guard);
-                emission.schedule_idle_flush((emission.clock)());
-            });
+            let now_ms = (emission.clock)();
+            emission
+                .with_aggregator(|a| emission.deliver(a.take_closed(now_ms), Serial::Held(guard)));
+            emission.schedule_idle_flush(now_ms);
         }));
     }
 
@@ -680,7 +721,7 @@ mod tests {
         s.emission
             .emit_batch(vec![(TEAM, batch(&r, &[("/a", &ones(1))]))])
             .await;
-        s.emission.flush_open().await;
+        s.emission.flush_open().unwrap().await.unwrap();
         assert_eq!(
             points(&s.sent),
             vec![(TEAM, "/a".to_string(), WINDOW_START_MS, 1.0)]
@@ -722,6 +763,41 @@ mod tests {
         let times: Vec<f64> = points(&s.sent).iter().map(|p| p.2).collect();
         assert_eq!(times, vec![WINDOW_START_MS, WINDOW_START_MS + 60_000.0]);
         assert_eq!(s.recorder.in_flight.lock().unwrap().1, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_batch_still_sends_the_window_it_closed() {
+        let s = setup(&[TEAM], false);
+        let r = rule(None);
+        s.emission
+            .emit_batch(vec![(TEAM, batch(&r, &[("/a", &ones(1))]))])
+            .await;
+        // Keeps the idle timer off, so the next batch closes the window.
+        let idle = s.emission.idle_flush.clone().try_lock_owned().unwrap();
+        advance(60_000).await;
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(1),
+            s.emission
+                .emit_batch(vec![(TEAM, batch(&r, &[("/a", &ones(2))]))]),
+        )
+        .await;
+        assert!(cancelled.is_err());
+        drop(idle);
+
+        let revoke = s.emission.flush_open().unwrap();
+        advance(0).await;
+        assert!(!revoke.is_finished());
+        s.gate.send(true).unwrap();
+        s.emission.flush_all().await;
+        let mut got = points(&s.sent);
+        got.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(
+            got,
+            vec![
+                (TEAM, "/a".to_string(), WINDOW_START_MS, 1.0),
+                (TEAM, "/a".to_string(), WINDOW_START_MS + 60_000.0, 2.0),
+            ]
+        );
     }
 
     #[test]

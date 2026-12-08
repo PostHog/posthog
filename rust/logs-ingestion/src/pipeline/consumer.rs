@@ -131,9 +131,9 @@ impl LogsIngestionConsumer {
         &self.context
     }
 
-    /// On a revoke: sends the open metric-rule window, so its counts leave with the partitions.
-    pub async fn flush_metric_rule_window(&self) {
-        self.context.metric_rules_emission.flush_open().await;
+    /// On a revoke: sends the open metric-rule window in the background, so its counts leave with the partitions. `stop` waits for it.
+    pub fn flush_metric_rule_window(&self) {
+        self.context.metric_rules_emission.flush_open();
     }
 
     /// On shutdown, once the last batch has finished: the open window holds every count still unsent.
