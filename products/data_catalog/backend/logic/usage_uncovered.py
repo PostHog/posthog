@@ -28,6 +28,7 @@ from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
+from posthog.errors import InternalCHQueryError
 from posthog.llm.gateway_client import build_async_anthropic_client, team_distinct_id
 from posthog.models import Team, User
 from posthog.sync import database_sync_to_async
@@ -163,6 +164,10 @@ HUMAN_QUERY_PARAMETERS = {
 }
 _SHAPE_PAGE = 50000
 _MAX_SHAPE_PAGES = 10
+# A longer text is almost always generated SQL, such as a long list of literals. The cap and the page cap bound the
+# bytes that a read returns, and the fold keeps at most one sample of each measure it reads.
+_MAX_HUMAN_SQL_BYTES = 64 * 1024
+_MAX_SHAPE_PAGE_BYTES = 256 * 1024 * 1024
 
 
 class HumanShapesTruncated(Exception):
@@ -187,6 +192,7 @@ SELECT
     ) AS charts
 FROM query_log_archive
 WHERE {HUMAN_QUERY_FILTER}
+    AND length(lc_query__query) <= %(max_sql_bytes)s
 GROUP BY query_hash
 HAVING query_hash > %(after)s
 ORDER BY query_hash
@@ -659,6 +665,28 @@ def parse_draft_reply(text: str) -> ProposalDraft | None:
     )
 
 
+def _read_shape_page(
+    team_ids: Sequence[int], window_start: datetime, window_end: datetime, after: int, team_id: int
+) -> list[tuple]:
+    return sync_execute(
+        _HUMAN_SHAPES_SQL,
+        {
+            "team_ids": team_ids,
+            "window_start": window_start,
+            "window_end": window_end,
+            **HUMAN_QUERY_PARAMETERS,
+            "saved_products": SAVED_QUERY_PRODUCTS,
+            "written_products": WRITTEN_PRODUCTS,
+            "after": after,
+            "page_size": _SHAPE_PAGE,
+            "max_sql_bytes": _MAX_HUMAN_SQL_BYTES,
+        },
+        settings={"max_result_bytes": _MAX_SHAPE_PAGE_BYTES, "result_overflow_mode": "throw"},
+        team_id=team_id,
+        workload=Workload.OFFLINE,
+    )
+
+
 def fetch_human_shape_pages(
     *, team: Team, window_start: datetime, window_end: datetime, team_ids: Sequence[int] | None = None
 ) -> Iterator[list[HumanShape]]:
@@ -671,21 +699,14 @@ def fetch_human_shape_pages(
     # Date and grouping variants each take a shape, so one page can hold fewer measures than it seems.
     for _page in range(_MAX_SHAPE_PAGES):
         with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
-            rows = sync_execute(
-                _HUMAN_SHAPES_SQL,
-                {
-                    "team_ids": scoped_team_ids,
-                    "window_start": window_start,
-                    "window_end": window_end,
-                    **HUMAN_QUERY_PARAMETERS,
-                    "saved_products": SAVED_QUERY_PRODUCTS,
-                    "written_products": WRITTEN_PRODUCTS,
-                    "after": after,
-                    "page_size": _SHAPE_PAGE,
-                },
-                team_id=team.id,
-                workload=Workload.OFFLINE,
-            )
+            try:
+                rows = _read_shape_page(scoped_team_ids, window_start, window_end, after, team.id)
+            except InternalCHQueryError as error:
+                if error.code_name != "too_many_rows_or_bytes":
+                    raise
+                raise HumanShapesTruncated(
+                    f"A page of human query shapes fills more than {_MAX_SHAPE_PAGE_BYTES} bytes."
+                ) from error
         yield [
             HumanShape(
                 query_hash=query_hash,
