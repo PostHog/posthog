@@ -13,6 +13,7 @@ from products.warehouse_sources.sources.kestra.settings import (
     AUTH_ERROR,
     ENDPOINTS,
     FANOUT_PARENTS,
+    FULL_REFRESH_SORTS,
     INCREMENTAL_FIELDS,
     LARGE_PAGE_SIZE,
     PAGE_SIZE,
@@ -289,7 +290,7 @@ def fanout_resources(schema_name: str, start_date: str | None, end_date: str) ->
                 "name": "flows",
                 "endpoint": {
                     "path": ENDPOINTS["flows"],
-                    "params": {"size": PAGE_SIZE, "sort": ["namespace:asc", "id:asc"]},
+                    "params": {"size": PAGE_SIZE, "sort": FULL_REFRESH_SORTS["flows"]},
                     "data_selector": "results",
                     "data_selector_required": True,
                     "paginator": KestraPaginator(),
@@ -422,10 +423,8 @@ def kestra_source(
     params: dict[str, Any] = {"size": LARGE_PAGE_SIZE if inputs.schema_name == "logs" else PAGE_SIZE}
     if incremental:
         params.update(time_window_params(inputs.schema_name, resume.start_date, resume.end_date))
-    elif inputs.schema_name == "flows":
-        params["sort"] = ["namespace:asc", "id:asc"]
-    else:
-        params["sort"] = ["namespace:asc", "flowId:asc", "triggerId:asc"]
+    elif inputs.schema_name in FULL_REFRESH_SORTS:
+        params["sort"] = FULL_REFRESH_SORTS[inputs.schema_name]
 
     def save_checkpoint(state: dict[str, Any] | None) -> None:
         if state is not None:

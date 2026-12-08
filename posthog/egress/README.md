@@ -8,13 +8,14 @@ A vendor uses a domain only through an SDK re-export, such as `slack_request`, w
 The `/routing-outbound-api-calls` agent skill holds the full routing table.
 Three lanes, one per subpackage:
 
-- **`limiter/`**: shared, Redis-backed budgets so every worker process draws from one limit and PostHog stays inside an external API's rate limit, with priority lanes so bulk traffic can't starve critical traffic.
+- **`limiter/`**: shared, Redis-backed budgets so every worker process draws from one limit and PostHog stays inside an external API's rate limit, with priority lanes so bulk traffic can't starve critical traffic. The budgets run on the `posthog/rate_budgets/` engine; `limiter/` adds the lanes and the decision metric.
 - **`observability/`**: the metrics analog, with request volume plus the API's own rate-limit headers, on one Prometheus metric set.
 - **`transport/`**: the HTTP client that composes the other two. Each request is gated _and_ recorded by construction, so no caller can bypass either.
 
 This is _outbound_ egress: what PostHog sends.
 It is unrelated to `posthog.rate_limit`, which throttles _inbound_ DRF requests from clients.
-The egress limiter is for calls to third-party APIs; internal throttling, such as Kafka produce rates or sends to internal services like capture, uses `posthog/token_bucket.py` or the `limits` library directly.
+The egress limiter is for calls to third-party APIs.
+A budget PostHog's own pipeline shares across pods, such as a Kafka produce rate or sends to capture, uses `posthog/rate_budgets/`, and its README has the table for choosing between the limiters.
 
 All three lanes are domain-free.
 Each third-party API is a domain under its own subpackage, and that subpackage's `README.md` holds the facts about the API: its identity, budget, lanes and callers, rate-limit headers, and auth.
@@ -119,10 +120,12 @@ A caller that needs `CRITICAL` passes it explicitly. `test/test_domains.py` fail
 
 ### Backend
 
-A sliding-window counter over Redis holds the shared budget across worker processes: O(1) memory per key, self-expiring, no background grooming.
-When Redis is unavailable it degrades to a per-process in-memory counter, shrunk by `in_memory_divider` so N processes don't together allow N× the shared limit.
+The `posthog/rate_budgets/` engine holds the budget: a sliding-window counter over Redis, shared across worker processes, O(1) memory per key, self-expiring, no background grooming.
+`RatePolicy` extends the engine's `BudgetPolicy` with the reserve map and `scope_in_metrics`, and egress policies live in the engine's registry.
+`OutboundRateLimiter` turns the call's priority into the engine's `hold_back` through the reserve map, calls the engine, and records the decision.
+When Redis is unavailable the engine degrades to a per-process in-memory counter, shrunk by `in_memory_divider` so N processes don't together allow N× the shared limit.
 That fallback is best-effort: **the consumer's reactive backoff (e.g. honoring a 429) is the real backstop**, and the limiter is a proactive smoother on top.
-All library and Redis specifics live in the backend module, so the facade and consumers stay backend-agnostic and the algorithm stays swappable.
+All library and Redis specifics live in `posthog/rate_budgets/backends.py`, so the facade and consumers stay backend-agnostic and the algorithm stays swappable.
 
 ## Egress observability
 
@@ -165,11 +168,39 @@ A domain whose callers go through a vendor SDK hooks the SDK instead (see `slack
 Every client is token-agnostic: the caller passes its own credentials.
 Response handling, such as what to do on a 403 or 429, stays with the caller.
 
-Two semgrep rules in `.semgrep/rules/devex/` fail CI on a raw call that bypasses a domain: `github-api-calls-go-through-egress` (a `requests` call that names `api.github.com`) and `slack-api-calls-go-through-egress` (a `requests` call that names `slack.com/api`, or a bare `WebClient`).
-A `-wide` twin of each rule catches the other shapes: a URL bound to a variable or constant, `requests.Session`, `httpx`, `aiohttp`, `urllib.request`, and an aliased Slack SDK client.
-A new domain ships the same pair for its host in `.semgrep/rules/devex/<domain>-api-calls-go-through-egress.yaml`, with `posthog/egress/**`, tests and `products/warehouse_sources/**` excluded, because warehouse sources keep their own clients.
-When raw calls to the host already exist, the rule starts at `WARNING`, which blocks only new findings, and moves to `ERROR` once those calls go through the domain.
-No rule covers a domain shipped without one, another language, or a caller under `tools/`.
+### Callers that may wait
+
+`transport/patient.py` holds `PatientCaller`, exported from `posthog.egress.transport`, an opt-in loop around one `<domain>_request` call for a caller that may wait: a background job, an import step, or a Temporal activity.
+It waits and sends again when the budget sheds the call, retries a connection that never opened, and a 5xx only for a call that is safe to resend, with a capped, fully jittered backoff, and waits for a 429 as long as the vendor asks.
+When a 429 or a 5xx asks for a wait over the policy's cap, the call fails at once with `RequestedWaitTooLong`, which carries the requested seconds, so the caller or its task retries later instead of sending inside the vendor's window.
+`read_retry_after` in `transport/retry_after.py` reads that wait from `Retry-After`, as seconds or an HTTP-date.
+A domain whose vendor sends its own reset header passes its own reader as `RateLimitWaits.read_wait_seconds`.
+A `PatiencePolicy` sets every count and cap, and the caller passes the `sleep` it may use.
+A policy with `deadline_seconds` stops with `WaitPastDeadline` when a wait would end past that many seconds from the start of the call.
+A caller whose deadline spans many calls, or covers waits that the caller owns, passes a `sleep` that stops at it instead.
+A redirect and any other 4xx go back to the caller at once.
+A 5xx, a read timeout, or a connection dropped after the request went out is not retried either, because the vendor may have run the call, and a retry could repeat a write or spend a paid call twice. A policy for a caller whose calls are all reads, or carry the vendor's idempotency key, sets `safe_to_resend`. `max_sends` caps the sends of one call across 5xx retries and 429 waits together.
+An error that leaves the loop names only the error type and the HTTP status, never the URL, a header or the body.
+`PatientCaller.admit` runs only the budget waits, for a caller that wraps a typed client such as Firecrawl's `scrape`.
+`read_capped_body` reads a streamed body up to a byte cap.
+
+Do not use it in a web request: a person is waiting, so that caller sheds or fails fast instead.
+The limiter itself still never sleeps.
+
+The `vendor-api-hosts-go-through-egress` semgrep rule in `.semgrep/rules/devex/` fails CI on any string in `common/`, `ee/`, `posthog/` or `products/`, outside `posthog/egress/`, that names the API host of a domain, whatever client would send it.
+So the host lives only in a private constant in the domain's `transport.py`, such as `_API_URL`, and a `<domain>_request` helper takes a path, such as `/v1/search`.
+The helper joins the two with `api_url` from `transport/transport.py`, which refuses a path that does not start with `/` or that names a host.
+Tests and `products/warehouse_sources/sources/**` are excluded, because standalone warehouse sources run on the customer's credentials and keep their own clients.
+GitHub is the exception: warehouse sources call it on PostHog's App installations, so `github-api-hosts-in-warehouse-sources-go-through-egress` covers GitHub hosts there.
+`posthog/test/repo_invariants/test_egress_vendor_host_rule.py` fails a domain whose host constant the rule does not match.
+The rule leaves out `raw.githubusercontent.com`, because the Content Security Policy and public asset links name it; `posthog/test/repo_invariants/test_egress_vendor_host_rule.py` exempts that one constant.
+`slack-api-calls-go-through-egress` also fails a plain Slack SDK `WebClient`, because the SDK builds the URL itself.
+No rule covers another language.
+
+The rule reads literal strings only.
+It does not see a host that comes from settings, from a URL in a vendor response, or from an SDK default.
+What it does guarantee is the first hop: a domain helper builds it from its private base and a checked path.
+The helpers also refuse redirects, so a credentialed call never follows a `Location` to another host. The base clients raise `EgressRedirectRefused`, a `RequestException`, for a redirect answer, so callers handle it as a failed call. Two domains follow redirects on purpose: `slack_file_request` follows Slack file redirects itself and checks every hop against its host allowlist, and GitHub follows its job-log and tarball redirects, because requests drops `Authorization` on a cross-host hop and GitHub sends no other credential header.
 
 ## The one identity rule
 
@@ -209,6 +240,6 @@ The `/routing-outbound-api-calls` agent skill names the reference domain to copy
 5. **Add `transport.py`** with the client subclass and a `<domain>_request` helper whose `priority` defaults to a sheddable lane. `test/test_domains.py` checks every module of a domain package, so a client in `client.py` gets the same checks. A new package under `posthog/egress/` that is not a domain goes into `_SHARED_PACKAGES` there.
 6. **Add `README.md`** with the sections the other domains use: Identity, Budget, Lanes and callers, Rate-limit headers, Auth, Sources. Sources links the vendor page behind each limit, cost, and header claim. `test/test_domains.py` fails without the README or its Sources section.
 7. **Test the real policy** for any claim about which lane sheds first. A test that patches the gate cannot see a missing reserve.
-8. **Add the semgrep rule pair for the host**, copied from the Slack rules, so a raw call to the vendor fails CI and its message names the domain helper (see [Transport](#transport)).
+8. **Add the host to `vendor-api-hosts-go-through-egress`**, so a raw call to the vendor fails CI. Keep the host in a private constant in `transport.py`, and let the helper take a path (see [Transport](#transport)). A domain whose host the customer configures stays out of the rule and goes into the exemption set in `posthog/test/repo_invariants/test_egress_vendor_host_rule.py`.
 
 Keep the subpackage free of `posthog.models` imports, and remember the limiter is non-blocking: the caller owns the back-off.

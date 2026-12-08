@@ -20,11 +20,11 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from posthog.models.integration.common import IntegrationError
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.storage import object_storage
 from posthog.test.persons import create_person
 
 from products.session_replay.backend.facade.contracts import RecordingDeletedError
+from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.session_replay.backend.recordings.errors import BlockFetchError, BlockNotFoundError
 from products.session_replay.backend.temporal.export_recordings import activities

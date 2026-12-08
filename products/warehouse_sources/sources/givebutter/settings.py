@@ -1,4 +1,4 @@
-from products.warehouse_sources.sources.sdk import IncrementalField, PageNumberPaginator, PaginatorConfig, frozen
+from products.warehouse_sources.sources.sdk import IncrementalField, PaginatorConfig, frozen
 
 BASE_URL = "https://api.givebutter.com/v1/"
 PAGE_SIZE = 100
@@ -38,9 +38,9 @@ ENDPOINTS: dict[str, GivebutterEndpoint] = {
         path="contacts/{parent_id}/activities", parent="contacts", primary_keys=("_contacts_id", "id")
     ),
     "funds": GivebutterEndpoint(path="funds"),
-    "households": GivebutterEndpoint(
-        path="households", data_selector=None, paginator=PageNumberPaginator(base_page=1), page_size=None
-    ),
+    # The live API wraps households in the same paginated envelope as every other list, though the
+    # public spec documents a bare array. It does not document per_page, so none is sent.
+    "households": GivebutterEndpoint(path="households", page_size=None),
     "messages": GivebutterEndpoint(path="messages"),
     "payouts": GivebutterEndpoint(path="payouts"),
     "plans": GivebutterEndpoint(path="plans"),

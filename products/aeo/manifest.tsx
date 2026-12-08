@@ -1,10 +1,12 @@
 /**
- * Product manifest for aeo.
- *
- * Backend-only POC for now — the citation readout UI will register scenes here
- * when it lands (see products/aeo/README.md).
+ * Product manifest for aeo. The AI visibility page itself is a web analytics tab, so this manifest only lists it
+ * as a product of its own.
  */
-import { ProductManifest } from '../../frontend/src/types'
+import { AI_VISIBILITY_STAGE, FEATURE_FLAGS } from 'lib/constants'
+import { urls } from 'scenes/urls'
+
+import { ProductItemCategory, ProductKey } from '~/queries/schema/schema-general'
+import { ProductManifest } from '~/types'
 
 export const manifest: ProductManifest = {
     name: 'AEO',
@@ -14,5 +16,16 @@ export const manifest: ProductManifest = {
     urls: {},
     fileSystemTypes: {},
     treeItemsNew: [],
-    treeItemsProducts: [],
+    treeItemsProducts: [
+        {
+            path: 'AI visibility',
+            intents: [ProductKey.WEB_ANALYTICS],
+            category: ProductItemCategory.ANALYTICS,
+            href: urls.webAnalyticsContentAutopilot(),
+            searchKeywords: ['aeo', 'llm citations', 'chatgpt', 'answer engine optimization'],
+            iconType: 'ai_visibility',
+            tags: [AI_VISIBILITY_STAGE],
+            flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
+        },
+    ],
 }

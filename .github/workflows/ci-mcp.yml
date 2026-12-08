@@ -36,7 +36,7 @@ env:
     SCHEMA_CACHE_EPOCH: v2
     # Bump to abandon every cached ClickHouse schema snapshot (see .github/scripts/clickhouse_schema_cache.py).
     CH_SCHEMA_CACHE_EPOCH: v1
-    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
+    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # Shared by the integration-tests build and warm-feature-flags-binary, and part of the binary's key.
     FEATURE_FLAGS_RUST_TOOLCHAIN: '1.91.1'
     # Debug assertions off: debug_assert! checks intentionally panic on data invariant
@@ -296,7 +296,7 @@ jobs:
 
     unit-tests:
         name: Unit Tests
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         needs: changes
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
@@ -484,7 +484,7 @@ jobs:
     integration-tests:
         name: Integration Tests
         # GitHub's ref-isolated cache keeps the hourly lane on master-produced dumps.
-        runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-24.04' || 'depot-ubuntu-24.04-4' }}
+        runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || 'depot-ubuntu-24.04-4' }}
         needs: changes
         # Sized for a schema-cache miss (full migrate from scratch), not just a hit.
         timeout-minutes: 45
@@ -687,7 +687,7 @@ jobs:
               id: dockerhub
               env:
                   DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-                  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+                  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
               run: |
                   if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
                       echo "available=true" >> "$GITHUB_OUTPUT"
@@ -699,7 +699,7 @@ jobs:
               uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Start Docker services
               shell: bash
@@ -949,6 +949,9 @@ jobs:
                     working-directory: rust
                     env:
                         RUSTFLAGS: ${{ env.FEATURE_FLAGS_RUSTFLAGS }}
+                        # Integration tests do not need debugger support. Debuginfo is also
+                        # most of a dev-profile compile, and this leg sets the block's length.
+                        CARGO_PROFILE_DEV_DEBUG: '0'
                         BINARY_HIT: ${{ steps.flags-binary.outputs.hit }}
                     run: |
                         if [ "$BINARY_HIT" = "true" ]; then

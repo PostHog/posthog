@@ -43,6 +43,7 @@ from posthog.models.team import Team
 
 from products.access_control.backend.facade.api import team_has_property_access_rules
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import (
+    LazyComputationResult,
     LazyComputationTable,
     ServedWindow,
     ensure_precomputed,
@@ -50,6 +51,7 @@ from products.analytics_platform.backend.lazy_computation.lazy_computation_execu
 )
 from products.product_analytics.backend.facade.contracts import (
     PrecomputedSeriesValues,
+    SeriesValuesAsServed,
     SeriesValuesBlocker as Blocker,
     SeriesValuesBuildError,
     SeriesValuesFeature as Feature,
@@ -222,6 +224,60 @@ class _JobRange:
 
 
 @frozen
+class _StoredHours:
+    job_ids: list[str]
+    until: datetime
+
+
+@frozen
+class _Bucket:
+    start: datetime
+    end: datetime
+
+    @property
+    def key(self) -> datetime:
+        return self.start.replace(tzinfo=None)
+
+
+@frozen
+class _TimeRangeAndFilters:
+    lower: datetime
+    lower_index: int
+    upper: datetime
+    filters: list[ast.Expr]
+    features: frozenset[Feature]
+
+    @classmethod
+    def of(cls, where: ast.Expr | None, timezone: ZoneInfo) -> "_TimeRangeAndFilters | Blocker":
+        conditions = _conditions(where)
+        if conditions is None:
+            return Blocker.UNSUPPORTED_TIME_RANGE
+        lower: datetime | None = None
+        lower_index = -1
+        upper: datetime | None = None
+        filters: list[ast.Expr] = []
+        features: set[Feature] = set()
+        for index, condition in enumerate(conditions):
+            if isinstance(condition, ast.CompareOperation) and _is_field(condition.left, "timestamp"):
+                instant = _constant_instant(condition.right, timezone)
+                if instant is not None and condition.op == CompareOperationOp.GtEq and lower is None:
+                    lower, lower_index = instant, index
+                elif instant is not None and condition.op == CompareOperationOp.LtEq and upper is None:
+                    upper = instant
+                else:
+                    return Blocker.UNSUPPORTED_TIME_RANGE
+                continue
+            feature = _filter_feature(condition)
+            if feature is None:
+                return Blocker.UNSUPPORTED_FILTER
+            filters.append(condition)
+            features.add(feature)
+        if lower is None or upper is None:
+            return Blocker.UNSUPPORTED_TIME_RANGE
+        return cls(lower=lower, lower_index=lower_index, upper=upper, filters=filters, features=frozenset(features))
+
+
+@frozen
 class _CountQuery:
     """The count query that Trends generates for one series, reduced to what the rewrite needs."""
 
@@ -246,76 +302,22 @@ class _CountQuery:
 
         if "breakdown_value" in aliases:
             return Blocker.BREAKDOWN
-        if not (
-            isinstance(bucket, ast.Call)
-            and bucket.name in _BUCKET_FUNCTIONS
-            and len(bucket.args) == 1
-            and _is_field(bucket.args[0], "timestamp")
-        ):
+        bucket_function = _bucket_function(bucket)
+        if bucket_function is None:
             return Blocker.OTHER_INTERVAL
-        if not (isinstance(total, ast.Call) and total.name == "count" and not total.args and not total.distinct):
-            return Blocker.OTHER_AGGREGATE
-        if table.sample is not None and not table.sample.samples_all_rows():
-            return Blocker.SAMPLING
-        other_clauses = (
-            table.next_join,
-            node.ctes,
-            node.distinct,
-            node.array_join_op,
-            node.window_exprs,
-            node.prewhere,
-            node.having,
-            node.qualify,
-            node.group_by_mode,
-            node.limit,
-            node.limit_by,
-            node.offset,
-        )
-        # The executor gives every top-level query a limit before the rewrite runs, so only a subquery matches.
-        if len(node.select) != 2 or any(other_clauses):
-            return Blocker.UNSUPPORTED_CLAUSE
-        if not (node.group_by and len(node.group_by) == 1 and _is_field(node.group_by[0], "day_start")):
-            return Blocker.UNSUPPORTED_CLAUSE
-        conditions = _conditions(node.where)
-        if conditions is None:
-            return Blocker.UNSUPPORTED_TIME_RANGE
-
-        lower: datetime | None = None
-        lower_index = -1
-        upper: datetime | None = None
-        filters: list[ast.Expr] = []
-        features: set[Feature] = set()
-        for index, condition in enumerate(conditions):
-            if isinstance(condition, ast.CompareOperation) and _is_field(condition.left, "timestamp"):
-                instant = _constant_instant(condition.right, timezone)
-                if instant is None:
-                    return Blocker.UNSUPPORTED_TIME_RANGE
-                if condition.op == CompareOperationOp.GtEq and lower is None:
-                    lower, lower_index = instant, index
-                elif condition.op == CompareOperationOp.LtEq and upper is None:
-                    upper = instant
-                else:
-                    return Blocker.UNSUPPORTED_TIME_RANGE
-                continue
-            # The table that flag calls are read from follows the organization's flag evaluations mode, which
-            # is not part of a stored job's identity. A stored count of them would outlive a change of mode.
-            if names_flag_called_event(condition):
-                return Blocker.UNSUPPORTED_FILTER
-            feature = next((kind.feature for kind in _FILTER_FEATURES if kind.accepts(condition)), None)
-            if feature is None:
-                return Blocker.UNSUPPORTED_FILTER
-            filters.append(condition)
-            features.add(feature)
-        if lower is None or upper is None:
-            return Blocker.UNSUPPORTED_TIME_RANGE
+        if (blocker := _shape_blocker(node, table, total)) is not None:
+            return blocker
+        where = _TimeRangeAndFilters.of(node.where, timezone)
+        if isinstance(where, Blocker):
+            return where
         return cls(
             columns=[expr.alias for expr in node.select if isinstance(expr, ast.Alias)],
-            bucket_function=bucket.name,
-            lower=lower,
-            lower_index=lower_index,
-            upper=upper,
-            filters=filters,
-            features=frozenset(features),
+            bucket_function=bucket_function,
+            lower=where.lower,
+            lower_index=where.lower_index,
+            upper=where.upper,
+            filters=where.filters,
+            features=where.features,
         )
 
     def stored_until(self, settled_until: datetime) -> datetime:
@@ -408,11 +410,18 @@ class SeriesValuesRewrite:
     trusted: frozenset[Feature] | None = None
     settled_seconds: float | None = None
     build_on_miss: bool = True
+    as_served_settled_seconds: float | None = None
+    as_served_until: list[datetime | None] = field(default_factory=list)
     features: set[Feature] = field(default_factory=set)
     declined: list[Blocker] = field(default_factory=list)
+    unstored: list[Blocker] = field(default_factory=list)
     # One entry per rewritten count query: whether its values were built for this call.
     built: list[bool] = field(default_factory=list)
     raised: bool = False
+
+    def __post_init__(self) -> None:
+        if self.settled_seconds is not None and self.build_on_miss:
+            raise ValueError("settled_seconds applies only to a rewrite that does not build")
 
     @property
     def reads_stored_values(self) -> bool:
@@ -456,13 +465,13 @@ class _Rewriter(CloningVisitor):
         blocker = self._blocker(query, team, stored_until)
         if blocker is not None:
             return self._decline(blocker, cloned)
-        jobs = self._build(query, team, stored_until)
-        if isinstance(jobs, Blocker):
-            return self._decline(jobs, cloned)
-        stored = query.stored_select(jobs, stored_until)
+        stored_hours = self._build(query, team, stored_until)
+        if isinstance(stored_hours, Blocker):
+            return self._decline(stored_hours, cloned)
+        stored = query.stored_select(stored_hours.job_ids, stored_hours.until)
         if self.request.mode == "stored_only":
             return stored
-        return query.union_with_live(stored, cloned, stored_until)
+        return query.union_with_live(stored, cloned, stored_hours.until)
 
     def _decline(self, blocker: Blocker, node: ast.SelectQuery) -> ast.SelectQuery:
         self.request.declined.append(blocker)
@@ -490,6 +499,15 @@ class _Rewriter(CloningVisitor):
             return Blocker.DATE_RANGE_TOO_LONG
         return None
 
+    def _note_as_served(
+        self, result: LazyComputationResult, query: _CountQuery, jobs: _JobRange, stored_until: datetime
+    ) -> None:
+        settled_seconds = self.request.as_served_settled_seconds
+        if settled_seconds is None:
+            return
+        as_served, _ = _stored_without_building(result, jobs, stored_until, settled_seconds)
+        self.request.as_served_until.append(as_served.until if as_served.until > query.lower else None)
+
     def _build_deadline(self) -> float | None:
         deadlines = [self.request.deadline]
         budget = compilation_budget.get()
@@ -514,7 +532,7 @@ class _Rewriter(CloningVisitor):
             identity["property_types"] = json.dumps(types, sort_keys=True)
         return identity
 
-    def _build(self, query: _CountQuery, team: Team, stored_until: datetime) -> list[str] | Blocker:
+    def _build(self, query: _CountQuery, team: Team, stored_until: datetime) -> _StoredHours | Blocker:
         """Makes sure the stored hours exist. Returns the jobs that hold them, or why they are not ready."""
         # The series of one query run in parallel. Once one of them is declined the whole call is, so the
         # others start no build.
@@ -555,6 +573,7 @@ class _Rewriter(CloningVisitor):
             # The first call only looks for stored values, so a query that finds them all builds no
             # database, and a build makes one database for all of its windows.
             result = ensure(run_inserts=False)
+            self._note_as_served(result, query, jobs, stored_until)
             if not result.ready and self.request.build_on_miss:
                 result = ensure(run_inserts=True, database=_insert_database(team))
         finally:
@@ -566,15 +585,20 @@ class _Rewriter(CloningVisitor):
             raise SeriesValuesBuildError("\n".join(result.errors))
         # A job can expire while the executor collects its result. A day that no returned job covers would
         # read as zero.
-        if not result.ready or not result.job_ids or not _covers(result.served_windows, jobs):
-            return Blocker.NOT_READY
-        settled_seconds = self.request.settled_seconds
-        if settled_seconds is not None and not _settled(result.served_windows, settled_seconds):
-            return Blocker.NOT_SETTLED
+        if self.request.build_on_miss:
+            if not result.ready or not result.job_ids or not _covers(result.served_windows, jobs):
+                return Blocker.NOT_READY
+            stored = _StoredHours(job_ids=[str(job_id) for job_id in result.job_ids], until=stored_until)
+        else:
+            stored, stopped_by = _stored_without_building(result, jobs, stored_until, self.request.settled_seconds)
+            if stored.until <= query.lower:
+                return stopped_by or Blocker.NOT_READY
+            if stored.until < stored_until and stopped_by is not None:
+                self.request.unstored.append(stopped_by)
         self.count_queries += 1
         self.request.features.update(query.features)
         self.request.built.append(result.freshly_built)
-        return [str(job_id) for job_id in result.job_ids]
+        return stored
 
 
 @contextmanager
@@ -585,11 +609,17 @@ def rewriting_series_values(
     trusted: frozenset[Feature] | None = None,
     settled_seconds: float | None = None,
     build_on_miss: bool = True,
+    as_served_settled_seconds: float | None = None,
 ) -> Iterator[SeriesValuesRewrite]:
     # One deadline for every build the caller's queries start, so together they cannot outlast its budget.
     deadline = None if wait_timeout_seconds is None else time.monotonic() + wait_timeout_seconds
     request = SeriesValuesRewrite(
-        mode=mode, deadline=deadline, trusted=trusted, settled_seconds=settled_seconds, build_on_miss=build_on_miss
+        mode=mode,
+        deadline=deadline,
+        trusted=trusted,
+        settled_seconds=settled_seconds,
+        build_on_miss=build_on_miss,
+        as_served_settled_seconds=as_served_settled_seconds,
     )
     token = hogql_select_rewrite.set(request.rewrite)
     try:
@@ -619,12 +649,19 @@ def series_values_blocker(query: TrendsQuery) -> Blocker | None:
 
 
 def precomputed_series_values(
-    runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
+    runner: TrendsQueryRunner,
+    *,
+    wait_timeout_seconds: float | None = None,
+    as_served_settled_hours: float | None = None,
 ) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
     blocker = series_values_blocker(runner.query)
     if blocker is not None:
         return SeriesValuesUnavailable(reason=blocker)
-    with rewriting_series_values("stored_only", wait_timeout_seconds=wait_timeout_seconds) as request:
+    with rewriting_series_values(
+        "stored_only",
+        wait_timeout_seconds=wait_timeout_seconds,
+        as_served_settled_seconds=None if as_served_settled_hours is None else as_served_settled_hours * 3600,
+    ) as request:
         try:
             finished = _finished_buckets(runner, request.settled_until)
             if not finished:
@@ -643,19 +680,86 @@ def precomputed_series_values(
         },
         freshly_built=any(request.built),
         features=frozenset(request.features),
+        as_served=None
+        if as_served_settled_hours is None
+        else _as_served(runner, request.as_served_until, as_served_settled_hours),
     )
 
 
+def _buckets(runner: TrendsQueryRunner) -> list[_Bucket]:
+    starts = runner.query_date_range.all_values()
+    ends = [*starts[1:], runner.query_date_range.date_to() + timedelta(microseconds=1)]
+    return [_Bucket(start=start, end=end) for start, end in zip(starts, ends)]
+
+
 def _finished_buckets(runner: TrendsQueryRunner, settled_until: datetime) -> set[datetime]:
-    buckets = runner.query_date_range.all_values()
-    date_to = runner.query_date_range.date_to()
-    stored_until = min(settled_until, _hour_start(date_to.astimezone(UTC)))
-    ends = [*buckets[1:], date_to + timedelta(microseconds=1)]
-    return {bucket.replace(tzinfo=None) for bucket, end in zip(buckets, ends) if end <= stored_until}
+    stored_until = min(settled_until, _hour_start(runner.query_date_range.date_to().astimezone(UTC)))
+    return {bucket.key for bucket in _buckets(runner) if bucket.end <= stored_until}
+
+
+def _as_served(
+    runner: TrendsQueryRunner, as_served_until: list[datetime | None], settled_hours: float
+) -> SeriesValuesAsServed:
+    stored_until = [until for until in as_served_until if until is not None]
+    if not stored_until or len(stored_until) < len(as_served_until):
+        return SeriesValuesAsServed(settled_hours=settled_hours)
+    until = min(stored_until)
+    buckets = _buckets(runner)
+    return SeriesValuesAsServed(
+        settled_hours=settled_hours,
+        stored_buckets=frozenset(bucket.key for bucket in buckets if bucket.end <= until),
+        split_bucket=next((bucket.key for bucket in buckets if bucket.start < until < bucket.end), None),
+    )
 
 
 def _is_field(expr: ast.Expr | None, name: str) -> bool:
     return isinstance(expr, ast.Field) and [str(part) for part in expr.chain] == [name]
+
+
+def _bucket_function(bucket: ast.Expr) -> str | None:
+    if (
+        isinstance(bucket, ast.Call)
+        and bucket.name in _BUCKET_FUNCTIONS
+        and len(bucket.args) == 1
+        and _is_field(bucket.args[0], "timestamp")
+    ):
+        return bucket.name
+    return None
+
+
+def _shape_blocker(node: ast.SelectQuery, table: ast.JoinExpr, total: ast.Expr) -> Blocker | None:
+    if not (isinstance(total, ast.Call) and total.name == "count" and not total.args and not total.distinct):
+        return Blocker.OTHER_AGGREGATE
+    if table.sample is not None and not table.sample.samples_all_rows():
+        return Blocker.SAMPLING
+    other_clauses = (
+        table.next_join,
+        node.ctes,
+        node.distinct,
+        node.array_join_op,
+        node.window_exprs,
+        node.prewhere,
+        node.having,
+        node.qualify,
+        node.group_by_mode,
+        node.limit,
+        node.limit_by,
+        node.offset,
+    )
+    # The executor gives every top-level query a limit before the rewrite runs, so only a subquery matches.
+    if len(node.select) != 2 or any(other_clauses):
+        return Blocker.UNSUPPORTED_CLAUSE
+    if not (node.group_by and len(node.group_by) == 1 and _is_field(node.group_by[0], "day_start")):
+        return Blocker.UNSUPPORTED_CLAUSE
+    return None
+
+
+def _filter_feature(condition: ast.Expr) -> Feature | None:
+    # The table that flag calls are read from follows the organization's flag evaluations mode, which
+    # is not part of a stored job's identity. A stored count of them would outlive a change of mode.
+    if names_flag_called_event(condition):
+        return None
+    return next((kind.feature for kind in _FILTER_FEATURES if kind.accepts(condition)), None)
 
 
 def _conditions(where: ast.Expr | None) -> list[ast.Expr] | None:
@@ -666,15 +770,20 @@ def _conditions(where: ast.Expr | None) -> list[ast.Expr] | None:
     return None
 
 
+def _interval_floor(interval: ast.Expr) -> str | None:
+    if not (isinstance(interval, ast.Call) and interval.name in _INTERVAL_FLOORS and len(interval.args) == 1):
+        return None
+    if not (isinstance(interval.args[0], ast.Constant) and interval.args[0].value == 1):
+        return None
+    return _INTERVAL_FLOORS[interval.name]
+
+
 def _constant_instant(expr: ast.Expr, timezone: ZoneInfo) -> datetime | None:
     floor: str | None = None
     if isinstance(expr, ast.Call) and expr.name == "toStartOfInterval" and len(expr.args) == 2:
-        interval = expr.args[1]
-        if not (isinstance(interval, ast.Call) and interval.name in _INTERVAL_FLOORS and len(interval.args) == 1):
+        floor = _interval_floor(expr.args[1])
+        if floor is None:
             return None
-        if not (isinstance(interval.args[0], ast.Constant) and interval.args[0].value == 1):
-            return None
-        floor = _INTERVAL_FLOORS[interval.name]
         expr = expr.args[0]
     if isinstance(expr, ast.Call) and expr.name == "assumeNotNull" and len(expr.args) == 1:
         expr = expr.args[0]
@@ -706,11 +815,34 @@ def _covers(windows: tuple[ServedWindow, ...], jobs: _JobRange) -> bool:
     return covered_until >= jobs.end
 
 
-def _settled(windows: tuple[ServedWindow, ...], seconds: float) -> bool:
-    return all(
-        window.computed_at is not None and window.computed_at >= window.end + timedelta(seconds=seconds)
-        for window in windows
+def _stored_without_building(
+    result: LazyComputationResult, jobs: _JobRange, stored_until: datetime, settled_seconds: float | None
+) -> tuple[_StoredHours, Blocker | None]:
+    prefix, stopped_by = _stored_prefix(
+        result.served_windows if result.ready else result.ready_windows, jobs, settled_seconds
     )
+    until = min(stored_until, max((window.end for window in prefix), default=jobs.start))
+    return _StoredHours(job_ids=[str(window.job_id) for window in prefix], until=until), stopped_by
+
+
+def _stored_prefix(
+    windows: tuple[ServedWindow, ...], jobs: _JobRange, settled_seconds: float | None
+) -> tuple[list[ServedWindow], Blocker | None]:
+    prefix: list[ServedWindow] = []
+    covered_until = jobs.start
+    for window in sorted(windows, key=lambda window: window.start):
+        if covered_until >= jobs.end:
+            break
+        if window.start > covered_until:
+            return prefix, Blocker.NOT_READY
+        settled = settled_seconds is None or (
+            window.computed_at is not None and window.computed_at >= window.end + timedelta(seconds=settled_seconds)
+        )
+        if not settled:
+            return prefix, Blocker.NOT_SETTLED
+        prefix.append(window)
+        covered_until = max(covered_until, window.end)
+    return prefix, None if covered_until >= jobs.end else Blocker.NOT_READY
 
 
 def _insert_database(team: Team) -> Database:

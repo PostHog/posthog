@@ -86,6 +86,9 @@ Create an API key under **Settings** then **API keys** in Profound. The API is a
         return {
             "401 Client Error: Unauthorized for url: https://api.tryprofound.com": "Your Profound API key is invalid or has been revoked. Create a new key in Profound, then reconnect.",
             "403 Client Error: Forbidden for url: https://api.tryprofound.com": "Your Profound organization does not have API access. The API is an Enterprise feature that Profound has to enable, so contact their support and then reconnect.",
+            # Profound reports validation failures as 422 and an over-broad query as 503, so a 400
+            # rejects the request itself. A retry resends the same body and gets the same answer.
+            "400 Client Error: Bad Request for url: https://api.tryprofound.com": "Profound rejected the request for this table, so it can't sync. Contact Profound support to check API access for this report, then re-enable the sync.",
         }
 
     def get_schemas(

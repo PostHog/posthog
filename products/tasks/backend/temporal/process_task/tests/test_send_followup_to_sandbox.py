@@ -96,6 +96,7 @@ def _make_task_run_mock(team_id: int = 7, created_by_id: int | None = 42, state:
     # MagicMock auto-attributes would otherwise return further MagicMock objects
     # and leak into kwargs passed to `get_sandbox_ph_mcp_configs`.
     task_run.state = state
+    task_run.github_api_read_access = None
     task_run.imported_mcp_servers = None
     task_run.get_sandbox_environment.return_value = None
     return task_run
@@ -464,6 +465,38 @@ class TestSandboxGithubIdentityGate:
     def _stub_stale_credential_scrub(self):
         with patch(f"{_GH_MODULE}.clear_github_env_from_gitlab_sandbox", return_value=True):
             yield
+
+    @pytest.mark.parametrize("scope", [{}, {"repositories": []}, {"invalid": True}])
+    @pytest.mark.parametrize("cleared", [True, False])
+    def test_api_scope_never_resolves_a_legacy_token(
+        self, mock_authorship, mock_resolve, mock_get_token, mock_apply, mock_clear, mock_upgrade, scope, cleared
+    ):
+        run = _make_task_run_mock()
+        run.github_api_read_access = scope
+        mock_resolve.return_value = _gate_lookup()
+        with patch(f"{_GH_MODULE}.clear_github_env_from_gitlab_sandbox", return_value=cleared):
+            assert _refresh_sandbox_github(run, MagicMock(id=42), None) is (
+                None if cleared else SandboxRebindFailure.LOGOUT_UNCONFIRMED
+            )
+        mock_get_token.assert_not_called()
+        mock_apply.assert_not_called()
+
+    def test_api_scope_added_during_resolution_clears_instead_of_injecting(
+        self, mock_authorship, mock_resolve, mock_get_token, mock_apply, mock_clear, mock_upgrade
+    ):
+        run = _make_task_run_mock()
+        mock_authorship.return_value = PrAuthorshipMode.USER
+        mock_resolve.return_value = _gate_lookup()
+        mock_clear.return_value = True
+
+        def resolve(*args, **kwargs):
+            run.github_api_read_access = {}
+            return "synthetic-legacy-token"
+
+        mock_get_token.side_effect = resolve
+        assert _refresh_sandbox_github(run, MagicMock(id=42), None) is None
+        mock_apply.assert_not_called()
+        mock_clear.assert_called_once()
 
     def test_same_actor_is_re_established_not_skipped(
         self, mock_authorship, mock_resolve, mock_get_token, mock_apply, mock_clear, mock_upgrade

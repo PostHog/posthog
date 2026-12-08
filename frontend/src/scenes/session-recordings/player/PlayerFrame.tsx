@@ -8,8 +8,11 @@ import { useCallback, useEffect, useRef } from 'react'
 
 import { PlayerFrameAmbient } from 'scenes/session-recordings/player/PlayerFrameAmbient'
 import { recordPlayerFrameMount } from 'scenes/session-recordings/player/playerFrameLoadDiagnostics'
-import { getPlayerFrameScale, isIOS } from 'scenes/session-recordings/player/playerFrameScaling'
-import { sessionRecordingPlayerLogic } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
+import { MAX_PLAYER_FRAME_SCALE, getPlayerFrameScale, isIOS } from 'scenes/session-recordings/player/playerFrameScaling'
+import {
+    SessionRecordingPlayerMode,
+    sessionRecordingPlayerLogic,
+} from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
 
 const BASE_CLICK_INDICATOR_DURATION_S = 1 / 3
 
@@ -25,8 +28,12 @@ const PLAYER_FRAME_LOAD_TIMEOUT_MS = 10000
 
 export const PlayerFrame = (): JSX.Element => {
     const replayDimensionRef = useRef<viewportResizeDimension>()
-    const { player, sessionRecordingId, maskingWindow, speed, resolution, playerFrameLoadRetries } =
+    const { player, sessionRecordingId, maskingWindow, speed, resolution, playerFrameLoadRetries, logicProps } =
         useValues(sessionRecordingPlayerLogic)
+    const isExport =
+        logicProps.mode === SessionRecordingPlayerMode.Screenshot ||
+        logicProps.mode === SessionRecordingPlayerMode.Video
+    const maxScale = isExport ? 1 : MAX_PLAYER_FRAME_SCALE
     const { setScale, setRootFrame, playerFrameDocumentLoaded, playerFrameDocumentLoadFailed } =
         useActions(sessionRecordingPlayerLogic)
 
@@ -57,7 +64,7 @@ export const PlayerFrame = (): JSX.Element => {
             // this container. The parent is the player frame's body.
             const parentDimensions = frameRef.current.parentElement.getBoundingClientRect()
 
-            const { scale, transform } = getPlayerFrameScale(parentDimensions, dimensions)
+            const { scale, transform } = getPlayerFrameScale(parentDimensions, dimensions, maxScale)
 
             const wrapperStyle = player.replayer.wrapper.style
             if (transform === null) {
@@ -68,7 +75,7 @@ export const PlayerFrame = (): JSX.Element => {
 
             setScale(scale)
         },
-        [player, setScale, resolution]
+        [player, setScale, resolution, maxScale]
     )
 
     const windowResize = useCallback((): void => {

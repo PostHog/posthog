@@ -9,6 +9,8 @@ import { LemonLabel } from 'lib/lemon-ui/LemonLabel/LemonLabel'
 import { Link } from 'lib/lemon-ui/Link'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 
+import { ExistingGitHubInstallations } from './ExistingGitHubInstallations'
+import { FindGitHubInstallationLink } from './FindGitHubInstallationLink'
 import { setupStepGitHubLogic } from './setupStepGitHubLogic'
 
 export function GitHubPullRequestPanel(): JSX.Element {
@@ -24,8 +26,14 @@ export function GitHubPullRequestPanel(): JSX.Element {
         pullRequestRunLoading,
         pullRequestError,
     } = useValues(setupStepGitHubLogic)
-    const { loadGitHubIntegrations, gitHubConnectOpened, setRepository, startPullRequest, retryPullRequest } =
-        useActions(setupStepGitHubLogic)
+    const {
+        loadGitHubIntegrations,
+        refreshGitHub,
+        gitHubConnectOpened,
+        setRepository,
+        startPullRequest,
+        retryPullRequest,
+    } = useActions(setupStepGitHubLogic)
 
     return (
         <>
@@ -92,6 +100,7 @@ export function GitHubPullRequestPanel(): JSX.Element {
             )}
             {panelState === 'connect' && connectGitHubUrl && (
                 <div className="flex flex-col gap-2 items-start">
+                    <ExistingGitHubInstallations />
                     <LemonButton
                         type="secondary"
                         icon={<IconGithub />}
@@ -111,7 +120,7 @@ export function GitHubPullRequestPanel(): JSX.Element {
                             <LemonButton
                                 type="tertiary"
                                 size="xsmall"
-                                onClick={() => loadGitHubIntegrations()}
+                                onClick={() => refreshGitHub()}
                                 loading={githubIntegrationsLoading}
                                 data-attr="oauth-setup-step-check-github"
                             >
@@ -121,6 +130,7 @@ export function GitHubPullRequestPanel(): JSX.Element {
                     ) : (
                         <span className="text-xs text-secondary">GitHub opens in a new tab.</span>
                     )}
+                    <FindGitHubInstallationLink />
                 </div>
             )}
         </>

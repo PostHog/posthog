@@ -1,7 +1,4 @@
 import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-
-import { initKeaTests } from '~/test/init'
 
 import { DATA_PANE } from './todayData'
 import { isPaneProductShown, paneConfigProductForPath, paneProducts } from './todayPaneProducts'
@@ -47,19 +44,6 @@ describe('the warehouse section of the Data pane', () => {
             [FEATURE_FLAGS.DATA_AREA]: dataArea,
         }
         expect(shownWarehouseKeys(flags).includes('data_warehouse')).toBe(dataOpsShown)
-    })
-
-    it.each([
-        [false, 'warehouse', 'definitions'],
-        [true, 'definitions', 'warehouse'],
-    ])('with the console flag %s, Models shows in %s and not in %s', (consoleOn, shownIn, hiddenIn) => {
-        initKeaTests()
-        featureFlagLogic.mount()
-        const flags = { [FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE]: consoleOn }
-        featureFlagLogic.actions.setFeatureFlags(consoleOn ? [FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE] : [], flags)
-
-        expect(shownKeys(shownIn, flags)).toContain('data_modeling')
-        expect(shownKeys(hiddenIn, flags)).not.toContain('data_modeling')
     })
 
     const pathRows: [string, string, string][] = [

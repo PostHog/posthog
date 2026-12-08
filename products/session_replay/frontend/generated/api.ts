@@ -9,17 +9,15 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  * OpenAPI spec version: 1.0.0
  */
 import type {
-    PaginatedSessionRecordingExternalRefListApi,
     PaginatedSessionRecordingPlaylistListApi,
     PatchedSessionRecordingApi,
-    PatchedSessionRecordingExternalRefApi,
     PatchedSessionRecordingPlaylistApi,
     SessionRecordingApi,
     SessionRecordingBulkDeleteRequestApi,
     SessionRecordingBulkDeleteResponseApi,
     SessionRecordingConsoleLogsResponseApi,
     SessionRecordingExternalRefApi,
-    SessionRecordingExternalReferencesListParams,
+    SessionRecordingExternalReferenceCreateApi,
     SessionRecordingListResponseApi,
     SessionRecordingPlaylistApi,
     SessionRecordingPlaylistsListParams,
@@ -44,145 +42,23 @@ type NonReadonly<T> = [T] extends [UnionToIntersection<T>]
       }
     : DistributeReadOnlyOverUnions<T>
 
-export const getSessionRecordingExternalReferencesListUrl = (
-    projectId: string,
-    params?: SessionRecordingExternalReferencesListParams
-) => {
-    const normalizedParams = new URLSearchParams()
-
-    Object.entries(params || {}).forEach(([key, value]) => {
-        if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : String(value))
-        }
-    })
-
-    const stringifiedParams = normalizedParams.toString()
-
-    return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/session_recording_external_references/?${stringifiedParams}`
-        : `/api/projects/${projectId}/session_recording_external_references/`
-}
-
-/**
- * ViewSet for managing external references to session recordings.
- * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
- */
-export const sessionRecordingExternalReferencesList = async (
-    projectId: string,
-    params?: SessionRecordingExternalReferencesListParams,
-    options?: RequestInit
-): Promise<PaginatedSessionRecordingExternalRefListApi> => {
-    return apiMutator<PaginatedSessionRecordingExternalRefListApi>(
-        getSessionRecordingExternalReferencesListUrl(projectId, params),
-        {
-            ...options,
-            method: 'GET',
-        }
-    )
-}
-
 export const getSessionRecordingExternalReferencesCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/session_recording_external_references/`
 }
 
 /**
- * ViewSet for managing external references to session recordings.
- * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
+ * Create issues in Linear, GitHub, GitLab or Jira that link to a session recording.
  */
 export const sessionRecordingExternalReferencesCreate = async (
     projectId: string,
-    sessionRecordingExternalRefApi: NonReadonly<SessionRecordingExternalRefApi>,
+    sessionRecordingExternalReferenceCreateApi: SessionRecordingExternalReferenceCreateApi,
     options?: RequestInit
 ): Promise<SessionRecordingExternalRefApi> => {
     return apiMutator<SessionRecordingExternalRefApi>(getSessionRecordingExternalReferencesCreateUrl(projectId), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(sessionRecordingExternalRefApi),
-    })
-}
-
-export const getSessionRecordingExternalReferencesRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/session_recording_external_references/${id}/`
-}
-
-/**
- * ViewSet for managing external references to session recordings.
- * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
- */
-export const sessionRecordingExternalReferencesRetrieve = async (
-    projectId: string,
-    id: string,
-    options?: RequestInit
-): Promise<SessionRecordingExternalRefApi> => {
-    return apiMutator<SessionRecordingExternalRefApi>(getSessionRecordingExternalReferencesRetrieveUrl(projectId, id), {
-        ...options,
-        method: 'GET',
-    })
-}
-
-export const getSessionRecordingExternalReferencesUpdateUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/session_recording_external_references/${id}/`
-}
-
-/**
- * ViewSet for managing external references to session recordings.
- * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
- */
-export const sessionRecordingExternalReferencesUpdate = async (
-    projectId: string,
-    id: string,
-    sessionRecordingExternalRefApi: NonReadonly<SessionRecordingExternalRefApi>,
-    options?: RequestInit
-): Promise<SessionRecordingExternalRefApi> => {
-    return apiMutator<SessionRecordingExternalRefApi>(getSessionRecordingExternalReferencesUpdateUrl(projectId, id), {
-        ...options,
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(sessionRecordingExternalRefApi),
-    })
-}
-
-export const getSessionRecordingExternalReferencesPartialUpdateUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/session_recording_external_references/${id}/`
-}
-
-/**
- * ViewSet for managing external references to session recordings.
- * Supports creating issues in Linear, GitHub, and Gitlab from session replays.
- */
-export const sessionRecordingExternalReferencesPartialUpdate = async (
-    projectId: string,
-    id: string,
-    patchedSessionRecordingExternalRefApi?: NonReadonly<PatchedSessionRecordingExternalRefApi>,
-    options?: RequestInit
-): Promise<SessionRecordingExternalRefApi> => {
-    return apiMutator<SessionRecordingExternalRefApi>(
-        getSessionRecordingExternalReferencesPartialUpdateUrl(projectId, id),
-        {
-            ...options,
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', ...options?.headers },
-            body: JSON.stringify(patchedSessionRecordingExternalRefApi),
-        }
-    )
-}
-
-export const getSessionRecordingExternalReferencesDestroyUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/session_recording_external_references/${id}/`
-}
-
-/**
- * Hard delete of this model is not allowed. Use a patch API call to set "deleted" to true
- */
-export const sessionRecordingExternalReferencesDestroy = async (
-    projectId: string,
-    id: string,
-    options?: RequestInit
-): Promise<unknown> => {
-    return apiMutator<unknown>(getSessionRecordingExternalReferencesDestroyUrl(projectId, id), {
-        ...options,
-        method: 'DELETE',
+        body: JSON.stringify(sessionRecordingExternalReferenceCreateApi),
     })
 }
 

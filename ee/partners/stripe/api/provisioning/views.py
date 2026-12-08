@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import re
 import math
+import uuid
 import base64
 import hashlib
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, ClassVar, cast
 
-from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
@@ -36,7 +36,7 @@ from rest_framework.views import APIView
 
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
-from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection
+from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection, oauth_connection_family
 from posthog.models.team.team import Team
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
@@ -54,6 +54,8 @@ from ee.partners.stripe.api.provisioning.constants import (
     PAY_AS_YOU_GO_SERVICE_ID,
     STRIPE_CONTRACTED_SCOPES,
     SUPPORTED_VERSIONS,
+    is_well_formed_token,
+    provisioning_cache,
 )
 from ee.partners.stripe.api.provisioning.core import (
     ProjectIdCollisionError,
@@ -302,9 +304,12 @@ class OAuthTokenView(StripeProvisioningAPIView):
         if not code:
             capture_provisioning_event("token_exchange", "missing_code", grant_type="authorization_code")
             raise SpecError("invalid_request", "code is required")
+        if not is_well_formed_token(code):
+            capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
+            raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
         cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        code_data = cache.get(cache_key)
+        code_data = provisioning_cache.get(cache_key)
         if code_data is None:
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
@@ -336,8 +341,11 @@ class OAuthTokenView(StripeProvisioningAPIView):
         # Consume the code before rate limiting so a leaked auth code can't be replayed
         # to burn the bucket. Auth codes are single-use by spec, so the tradeoff
         # (rate-limited client loses the code) is acceptable - clients can
-        # re-initiate the OAuth flow if rate-limited.
-        cache.delete(cache_key)
+        # re-initiate the OAuth flow if rate-limited. Two concurrent requests can both read
+        # the code, so only the one whose delete removes the key may mint tokens.
+        if not provisioning_cache.delete(cache_key):
+            capture_provisioning_event("token_exchange", "code_already_redeemed", grant_type="authorization_code")
+            raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
         enforce_stripe_rate_limit(TokenExchangesThrottle, request, self)
 
@@ -414,6 +422,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=access_token,
                 scoped_teams=scoped_teams,
+                token_family=uuid.uuid4(),
             )
 
         account_id = str(code_data.get("org_id", ""))
@@ -554,6 +563,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 user=user,
                 access_token=new_access,
                 scoped_teams=scoped_teams,
+                token_family=old_refresh.token_family,
             )
 
         capture_provisioning_event(
@@ -1023,11 +1033,18 @@ class DeepLinksView(StripeResourceAPIView):
         region = get_instance_region() or "US"
         host = region_to_host(region)
 
+        token_family = oauth_connection_family(access_token)
+        if token_family is None:
+            capture_provisioning_event("deep_link_created", "connection_not_live", partner=access_token.application)
+            raise SpecError("invalid_token", "This access token no longer belongs to a live connection.", status=401)
+
         token = secrets.token_urlsafe(32)
-        cache.set(
+        provisioning_cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             {
                 "user_id": access_token.user_id,
+                "application_id": str(access_token.application_id),
+                "token_family": str(token_family),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,

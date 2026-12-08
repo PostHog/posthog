@@ -42,9 +42,10 @@ _PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-
 _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-# any character RFC 6265 allows except `'`, which ends a quoted log string. It may be quoted, or JSON-escaped quoted.
-_COOKIE_QUOTED = r"(?:\"[^\"\s;\\]*+\"|\\\"[^\"\s;\\]*+\\\")"
-_COOKIE_UNQUOTED = r"[^\s;,\"'\\]*+"
+# any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
+# A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
+_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|\\?\"(?=[^\s;,\"'\\]))"
+_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z))*+"
 _COOKIE_REST = re.compile(
     rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
 )
@@ -64,12 +65,15 @@ _ASSIGNMENT = re.compile(
 _CREDENTIAL_VALUE = re.compile(rf"(?P<scheme>(?i:bearer|basic|token|digest)\s++)?+{_VALUE}")
 _SECOND_WORD = re.compile(rf"[ \t]++({_VALUE})")
 _SCHEME_WORD = re.compile(r"(?i:bearer|basic|token|digest)\Z")
+_FIELD_START = re.compile(r"\s++[\w.-]++[:=]")
+_FIELD_NAME = re.compile(r"([A-Za-z0-9_.-]{1,48}+)[:=]")
+_QUOTE_GAP = re.compile(r"[\"']\s++\Z")
 _AMBIGUOUS_PARAM = re.compile(rf"{_PARAM_START}((?i:{_AMBIGUOUS_NAMES})(?:=|%3[Dd])){_VALUE}")
 _BEARER = re.compile(rf"({_WORD_START}(?i:bearer)(?:\s++|%20|\+))([A-Za-z0-9._~+/=%-]{{16,}}+)")
 # The longest prefix comes first, so `sk-ant-` is tried before `sk-`.
 _KEY_PREFIXES = re.compile(
     rf"{_WORD_START}(?P<prefix>{'|'.join(re.escape(prefix) for prefix in sorted(_KEY_LENGTHS, key=len, reverse=True))})"
-    r"(?P<key>[A-Za-z0-9_-]++(?:\.[A-Za-z0-9_-]++)*+)"
+    r"(?P<key>[A-Za-z0-9_-]++(?:\.\.?+[A-Za-z0-9_-]++)*+)"
 )
 
 
@@ -101,28 +105,68 @@ def is_credential_name(name: str) -> bool:
 def _redact_assignments(text: str) -> str:
     parts: list[str] = []
     position = 0
+    rewound_end = 0
     while (match := _ASSIGNMENT.search(text, position)) is not None:
         parts.append(text[position : match.end()])
         position = match.end()
         name = unquote(match["name"]).lower()
         if not is_credential_name(name) or (value := _CREDENTIAL_VALUE.match(text, position)) is None:
             continue
+        if name not in _COOKIE_NAMES and _QUOTE_GAP.search(match[0]) and _starts_credential_field(value[0]):
+            continue
         # A sentence can end right after the id, so trailing punctuation does not count against it.
         if name == "sessionid" and _REPLAY_SESSION_ID.fullmatch(value[0].rstrip(".:)]")) is not None:
             continue
         authorization = name in _SCHEMED_NAMES
         scheme = value["scheme"] or ""
-        parts.append((scheme if authorization else "") + REDACTED)
         custom_scheme = authorization and not scheme and value[0] != REDACTED
         if custom_scheme:
-            position = _second_word_end(text, value.end())
+            end = _second_word_end(text, value.end())
         elif name in _COOKIE_NAMES and not _is_url_parameter(text, match):
+            # A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
             rest = _COOKIE_REST.match(text, value.end())
-            position = rest.end() if rest else value.end()
+            scanned = rest.end() if rest else value.end()
+            pair_start = _open_pair_start(text, position, scanned) if position >= rewound_end else None
+            end = scanned if pair_start is None else pair_start
+            if end < scanned:
+                rewound_end = scanned
+            if end == position:
+                continue
         else:
-            position = value.end()
+            end = value.end()
+        parts.append((scheme if authorization else "") + REDACTED)
+        position = end
     parts.append(text[position:])
     return "".join(parts)
+
+
+def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
+    # A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan reads that
+    # pair again.
+    if end >= len(text) or not text[end].isspace():
+        return None
+    separator = text.rfind(";", value_start, end)
+    pair_start = value_start if separator < 0 else separator + 1
+    if separator < 0 and text[value_start - 1 : value_start] == "=":
+        name, equals, value = "cookie", "=", text[pair_start:end]
+    else:
+        name, equals, value = text[pair_start:end].lstrip(" \t").partition("=")
+    if not equals or (
+        value
+        and value != REDACTED
+        and not (value.startswith(('"', "'", "\\")) and not value.endswith('"'))
+        and not (_SCHEME_WORD.match(value) and not _FIELD_START.match(text, end))
+        and unquote(name).lower() not in _SCHEMED_NAMES
+    ):
+        return None
+    if separator < 0:
+        return value_start
+    return value_start + len(text[value_start:separator].rstrip("; \t"))
+
+
+def _starts_credential_field(value: str) -> bool:
+    field = _FIELD_NAME.match(value)
+    return field is not None and is_credential_name(field[1])
 
 
 def _is_url_parameter(text: str, match: re.Match[str]) -> bool:

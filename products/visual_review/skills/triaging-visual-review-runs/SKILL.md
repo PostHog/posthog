@@ -39,7 +39,7 @@ It may not ship a visual change on its own: `finalize-create` commits the baseli
   The status turns green on finalize, and on a toleration or quarantine that resolves the last snapshot.
   Nothing is committed, no recompute is needed, and nothing in CI re-runs.
   `recompute-create` still recounts and publishes the status, with `ci_rerun_triggered: false`, which is expected.
-  A finalized run with `stale_approval_count` above 0 stays red because another merge changed the baseline: update the branch from the default branch and review the new run.
+  A finalized run with `stale_approval_count` above 0 stays red because another merge changed the baseline of the snapshots in `stale_approval_identifiers`: update the branch from the default branch and review the new run.
 
 ## Decide first
 
