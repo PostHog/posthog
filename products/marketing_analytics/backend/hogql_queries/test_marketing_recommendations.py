@@ -38,6 +38,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     recommend,
 )
 from products.marketing_analytics.backend.hogql_queries.recommendation_identity import validate_identity
+from products.marketing_analytics.backend.hogql_queries.recommendation_settings import RecommendationSettings
 
 COPY = ("Product analytics for teams", "Understand your users")
 TRADEMARK = PolicyTopic(topic="TRADEMARKS_IN_AD_TEXT", type="PROHIBITED", texts=("Acme", "Acme Pro"))
@@ -81,6 +82,11 @@ def _term(
     )
 
 
+# Fixtures use small counts, so only the tests of the data floors set them.
+LOW_DATA_SETTINGS = RecommendationSettings(min_campaign_conversions=1)
+FLOORS = RecommendationSettings(min_campaign_conversions=15)
+
+
 def _inputs(
     campaigns: tuple[CampaignStats, ...] = (),
     terms: tuple[SearchTermStats, ...] = (),
@@ -88,6 +94,7 @@ def _inputs(
     term_keywords: tuple[TermKeywordStats, ...] = (),
     ranking_pages: tuple[RankingPage, ...] = (),
     keywords: tuple[Keyword, ...] = (),
+    settings: RecommendationSettings = LOW_DATA_SETTINGS,
 ) -> RecommendationInputs:
     return RecommendationInputs(
         keywords=keywords,
@@ -100,6 +107,7 @@ def _inputs(
         currency="USD",
         days=30,
         customer_id="1234567890",
+        settings=settings,
     )
 
 
@@ -163,6 +171,15 @@ class TestMarketingRecommendations(SimpleTestCase):
                 False,
             ),
             (
+                "too_few_conversions_to_judge_its_cpa",
+                ("BUDGET_CONSTRAINED",),
+                "ELIGIBLE",
+                300.0,
+                {"target_cpa": 200.0, "cost": 1000.0, "conversions": 10.0},
+                (),
+                False,
+            ),
+            (
                 "too_few_conversions_to_judge_extra_spend",
                 ("BUDGET_CONSTRAINED",),
                 "ELIGIBLE",
@@ -203,9 +220,18 @@ class TestMarketingRecommendations(SimpleTestCase):
         expected: bool,
     ) -> None:
         campaign = _campaign(
-            status_reasons=reasons, primary_status=status, recommended_daily_budget=recommended, **overrides
+            **{
+                "cost": 2000.0,
+                "conversions": 20.0,
+                "status_reasons": reasons,
+                "primary_status": status,
+                "recommended_daily_budget": recommended,
+                **overrides,
+            }
         )
-        rules = [rec for rec in recommend(_inputs((campaign,), terms)) if rec.rule == "budget_constrained"]
+        rules = [
+            rec for rec in recommend(_inputs((campaign,), terms, settings=FLOORS)) if rec.rule == "budget_constrained"
+        ]
         assert bool(rules) == expected
         if expected:
             assert rules[0].action == "Raise the daily budget from $100 to $300"
@@ -425,7 +451,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             _term("waste", "c1", cost=300, conversions=0),
         )
 
-        waste = next(rec for rec in recommend(_inputs(campaigns, terms)) if rec.subject == "waste")
+        waste = next(rec for rec in recommend(_inputs(campaigns, terms, settings=FLOORS)) if rec.subject == "waste")
 
         assert waste.rule == "spend_without_conversions"
         assert waste.cpa is not None
@@ -850,6 +876,8 @@ class TestMarketingRecommendations(SimpleTestCase):
         assert '"cheap keeper"' in steps[2].text
         assert "costly converter" not in steps[2].text and "cheap but excluded" not in steps[2].text
         assert all(step.linkText and step.linkText in step.text for step in steps if step.url)
+        floor = replace(LOW_DATA_SETTINGS, min_campaign_conversions=3)
+        assert not [rec for rec in recommend(replace(inputs, settings=floor)) if rec.rule == "review_campaign"]
 
     @parameterized.expand(
         [
@@ -1403,7 +1431,9 @@ class TestMarketingRecommendations(SimpleTestCase):
 
         recs = [
             rec
-            for rec in recommend(_inputs((pmax, *search, *peer), terms))
+            for rec in recommend(
+                _inputs((pmax, *search, *peer), terms, settings=replace(FLOORS, min_campaign_conversions=5))
+            )
             if rec.level == "campaign" and rec.identity.campaign_id == "pmax"
         ]
 
@@ -1835,7 +1865,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             }
         )
 
-        rows = [rec for rec in recommend(_inputs((campaign,))) if rec.rule == "search_settings"]
+        rows = [rec for rec in recommend(_inputs((campaign,), settings=FLOORS)) if rec.rule == "search_settings"]
 
         assert [(rec.subject, rec.impact, rec.impactType, len(rec.steps or [])) for rec in rows] == (
             [("Search", *expected)] if expected else []
@@ -1959,8 +1989,15 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "ad_group_target_cpa",
                 120.0,
                 1.0,
-                {"ad_group_target_cpa": 50.0, "rest_conversions": 0.0},
+                {"ad_group_target_cpa": 50.0},
                 "Its cost per Google Ads conversion is $120, 2.4x its target CPA ($50).",
+            ),
+            (
+                "campaign_under_the_floor_with_a_target",
+                120.0,
+                1.0,
+                {"ad_group_target_cpa": 50.0, "rest_conversions": 10.0},
+                None,
             ),
             ("campaign_buys_brand_searches", 220.0, 1.0, {"brand_cost": 60.0}, None),
             ("campaign_already_up_for_review", 220.0, 1.0, {"campaign_target_cpa": 10.0}, None),
@@ -1995,11 +2032,12 @@ class TestMarketingRecommendations(SimpleTestCase):
             ),
         )
         campaign = _campaign(
+            conversions=20.0,
             **({"primary_status": setup["primary_status"]} if "primary_status" in setup else {}),
             **({"target_cpa": setup["campaign_target_cpa"]} if "campaign_target_cpa" in setup else {}),
         )
         terms = (_term("example pricing", "c1", float(setup["brand_cost"]), 0),) if "brand_cost" in setup else ()
-        inputs = replace(_inputs((campaign,), terms), ad_groups=ad_groups)
+        inputs = replace(_inputs((campaign,), terms, settings=FLOORS), ad_groups=ad_groups)
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "review_ad_group" and rec.subject == "Integrations"]
 

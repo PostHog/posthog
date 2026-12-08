@@ -1,5 +1,6 @@
 import json
 from collections import defaultdict
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, Optional
@@ -87,6 +88,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     hidden_search_spend,
     recommend,
 )
+from products.marketing_analytics.backend.hogql_queries.recommendation_settings import DEFAULT_RECOMMENDATION_SETTINGS
 from products.marketing_analytics.backend.hogql_queries.utils import (
     convert_team_conversion_goals_to_objects,
     test_account_conditions,
@@ -276,6 +278,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 "filter_test_accounts": config.filter_test_accounts,
                 "test_account_filters": self.team.test_account_filters,
             }
+        payload["settings"] = asdict(DEFAULT_RECOMMENDATION_SETTINGS)
         return payload
 
     def _is_transient_result(self, cached: GenericCachedQueryResponse) -> bool:

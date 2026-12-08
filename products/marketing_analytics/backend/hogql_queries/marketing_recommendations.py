@@ -28,6 +28,10 @@ from products.marketing_analytics.backend.hogql_queries.recommendation_identity 
     RecommendationKey,
     recommendation_identity,
 )
+from products.marketing_analytics.backend.hogql_queries.recommendation_settings import (
+    DEFAULT_RECOMMENDATION_SETTINGS,
+    RecommendationSettings,
+)
 
 RECOMMENDATION_SOURCE_TYPES = ("GoogleAds", "GoogleSearchConsole")
 PER_RULE_LIMIT = 10
@@ -153,9 +157,6 @@ MINOR_IMPACT_SHARE = 0.01
 # Above this share of a Search campaign's spend with no search term, its search term savings are flagged as a floor.
 HIDDEN_SEARCH_SPEND_MIN_SHARE = 0.2
 HIDDEN_SEARCH_SPEND_CAMPAIGNS_SHOWN = 3
-# From this many non-brand conversions a campaign's own CPA is stable enough to judge its search terms by.
-MIN_CAMPAIGN_BENCHMARK_CONVERSIONS = 15
-MIN_SCALE_CONVERSIONS = 5
 MIN_SCALE_LOST_SHARE = 0.4
 # Below this rise in spend over the previous period, the change is noise and says nothing about extra spend.
 MIN_SPEND_INCREASE = 0.1
@@ -184,7 +185,6 @@ NETWORK_CPA_MULTIPLE = 1.5
 PRESENCE_OR_INTEREST = "PRESENCE_OR_INTEREST"
 AD_STRENGTH_ORDER = {"POOR": 0, "AVERAGE": 1, "GOOD": 2, "EXCELLENT": 3}
 RESPONSIVE_SEARCH_ADS_TO_TEST = 2
-MIN_AD_TEST_MONTHLY_IMPRESSIONS = 1000
 BELOW_AVERAGE = "BELOW_AVERAGE"
 QUALITY_KEYWORDS_SHOWN = 3
 AUTO_APPLY_TYPES_SHOWN = 5
@@ -443,6 +443,7 @@ class RecommendationInputs:
     active_keywords: tuple[ActiveKeyword, ...] = ()
     # None when no goal counts as customer, so PostHog cannot tell who is one.
     customer_visits: tuple[CampaignVisits, ...] | None = None
+    settings: RecommendationSettings = DEFAULT_RECOMMENDATION_SETTINGS
     negative_keywords: tuple[NegativeKeyword, ...] = ()
     keyword_tracking: KeywordTracking | None = None
     ads: tuple[Ad, ...] = ()
@@ -738,6 +739,7 @@ class _Recommender:
     def __init__(self, inputs: RecommendationInputs) -> None:
         self.inputs = inputs
         self.per_month = 30 / max(inputs.days, 1)
+        self.min_conversions = inputs.settings.min_campaign_conversions
         self.brands = brands_from_site_urls(inputs.site_urls)
         # Query rows come back in no fixed order, and the campaign that carries a shared budget's recommendation must not change between runs.
         self.campaigns = {campaign.id: campaign for campaign in sorted(inputs.campaigns, key=lambda c: c.id)}
@@ -828,6 +830,11 @@ class _Recommender:
             campaign, campaign_benchmark
         ):
             return None
+        campaign_conversions = sum(
+            other.google_conversions for other in self.inputs.ad_groups if other.campaign_id == campaign.id
+        )
+        if campaign_conversions < self.min_conversions:
+            return None
         if ad_group.target_cpa:
             benchmark, label = ad_group.target_cpa, "its target CPA"
         # Brand ad groups convert cheaply, so the rest of a campaign that buys brand searches is no benchmark.
@@ -841,7 +848,7 @@ class _Recommender:
                 if other.campaign_id == campaign.id and other.ad_group_id != ad_group.ad_group_id
             ]
             rest_conversions = sum(other.google_conversions for other in siblings)
-            if rest_conversions < MIN_CAMPAIGN_BENCHMARK_CONVERSIONS:
+            if rest_conversions < self.min_conversions:
                 return None
             benchmark = sum(other.cost for other in siblings) / rest_conversions
             label = "the rest of its campaign"
@@ -914,8 +921,7 @@ class _Recommender:
             actions.append("add a responsive search ad")
             findings.append("It has no enabled responsive search ad.")
             steps.append(Step(text="Add a responsive search ad and save."))
-        # Two ads split the impressions, so a test needs volume before either ad learns anything.
-        elif ad_group.impressions * self.per_month >= MIN_AD_TEST_MONTHLY_IMPRESSIONS:
+        elif ad_group.impressions * self.per_month >= self.inputs.settings.min_ad_test_monthly_impressions:
             if len(ad_group.ad_strengths) < RESPONSIVE_SEARCH_ADS_TO_TEST:
                 actions.append("add a second responsive search ad")
                 findings.append(
@@ -1419,11 +1425,7 @@ class _Recommender:
         if campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
             return None
         search = campaign.google_search_spend
-        search_cpa = (
-            search.cost / search.conversions
-            if search and search.conversions >= MIN_CAMPAIGN_BENCHMARK_CONVERSIONS
-            else None
-        )
+        search_cpa = search.cost / search.conversions if search and search.conversions >= self.min_conversions else None
         actions: list[str] = []
         findings: list[str] = []
         checkboxes: list[str] = []
@@ -1491,8 +1493,8 @@ class _Recommender:
         change = campaign.spend_change
         if (
             not change
-            or change.previous_conversions < MIN_CAMPAIGN_BENCHMARK_CONVERSIONS
-            or change.current_conversions < MIN_CAMPAIGN_BENCHMARK_CONVERSIONS
+            or change.previous_conversions < self.min_conversions
+            or change.current_conversions < self.min_conversions
             or change.current_cost < (1 + MIN_SPEND_INCREASE) * change.previous_cost
         ):
             return None
@@ -1531,6 +1533,7 @@ class _Recommender:
             or benchmark is None
             or cpa is None
             or cpa > benchmark.cpa
+            or self._compared_spend(campaign, benchmark).conversions < self.min_conversions
         ):
             return None
         lost = (
@@ -2261,6 +2264,9 @@ class _Recommender:
         return campaigns
 
     def _needs_review(self, campaign: CampaignStats, benchmark: _Benchmark) -> bool:
+        # Spend without any conversion is judged on spend, like spend_without_conversions, so it needs no floor.
+        if 0 < self._compared_spend(campaign, benchmark).conversions < self.min_conversions:
+            return False
         cpa = self._compared_cpa(campaign, benchmark)
         spend_per_conversion = cpa if cpa is not None else self._compared_spend(campaign, benchmark).cost
         return (
@@ -2779,7 +2785,7 @@ class _Recommender:
 
     def _scalable_cpa(self, campaign: CampaignStats, benchmark: _Benchmark) -> float | None:
         spend = self._compared_spend(campaign, benchmark)
-        if spend.conversions < MIN_SCALE_CONVERSIONS:
+        if spend.conversions < self.min_conversions:
             return None
         cpa = spend.cost / spend.conversions
         return cpa if 0 < cpa <= benchmark.cpa else None
@@ -2833,7 +2839,7 @@ class _Recommender:
         if (
             campaign is not None
             and not campaign.target_cpa
-            and self.nonbrand[campaign.id].conversions >= MIN_CAMPAIGN_BENCHMARK_CONVERSIONS
+            and self.nonbrand[campaign.id].conversions >= self.min_conversions
             and (own := self._nonbrand_cpa(campaign))
         ):
             return _Benchmark(cpa=own, source=BenchmarkSource.CAMPAIGN)
