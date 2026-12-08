@@ -98,7 +98,8 @@ def insight_query_access_error(
 ) -> str | None:
     """The validation message that stops saving this query on the insight, when the editor can't run
     the query themselves and the insight is shared, subscribed, or watched by another member's alert.
-    None when the save may go ahead: nothing exposes the insight, the org lacks the access control
+    None when the save may go ahead: no other member's alert runs the query as someone who reads more
+    than the editor, and nothing else exposes the insight, the org lacks the access control
     entitlement, or the editor is an org admin."""
     if not isinstance(query, dict):
         return None
