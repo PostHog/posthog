@@ -42,6 +42,28 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 "{% if params.STAFF %}{# {% endif %} #}staff link{% endif %}",
                 "{% if variables.STAFF and variables.STAFF != empty and variables.STAFF != 0 %}staff link{% endif %}",
             ),
+            # Nothing inside a verbatim block is a tag, so a comment marker there can't swallow its closing tag.
+            (
+                "verbatim_ends_at_its_own_closing_tag",
+                "{% verbatim %}{# x {% endverbatim %} #}{% if params.STAFF %}{% comment %}{% endverbatim %}"
+                "{% endcomment %}staff{% endif %}",
+                "{# x  #}{% if variables.STAFF and variables.STAFF != empty and variables.STAFF != 0 %}staff{% endif %}",
+            ),
+            (
+                "contact_condition",
+                '{% if contact.PLAN == "Pro" %}A{% elif contact.PLAN %}B{% else %}C{% endif %}',
+                '{% if person.properties.PLAN == "Pro" %}A{% elsif person.properties.PLAN and '
+                'person.properties.PLAN != empty and person.properties.PLAN != 0 and person.properties.PLAN != "false" '
+                'and person.properties.PLAN != "0" %}B{% else %}C{% endif %}',
+            ),
+            # A person property can hold false as text, from the contacts step, or typed, from an SDK.
+            (
+                "boolean_attribute",
+                "{% if not contact.OPT_IN %}no{% endif %}",
+                "{% if person.properties.OPT_IN == nil or person.properties.OPT_IN == false or "
+                "person.properties.OPT_IN == empty or person.properties.OPT_IN == 0 or "
+                'person.properties.OPT_IN == "false" or person.properties.OPT_IN == "0" %}no{% endif %}',
+            ),
             (
                 "negated_condition",
                 "{% if not params.COUPON %}none{% endif %}",
@@ -85,11 +107,10 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         assert converted.text == expected
         assert converted.params == ()
 
-    def test_a_contact_condition_hides_its_section_since_people_set_their_own_properties(self) -> None:
-        converted = convert_email("Subject", "{% if contact.STAFF %}staff link{% endif %}")
+    def test_without_person_data_a_contact_condition_hides_its_section(self) -> None:
+        converted = convert_text("{% if not contact.REVOKED %}link{% endif %}", person_data=False)
 
-        assert converted.html == "{% if false %}staff link{% endif %}"
-        assert "because anyone can change their own person properties" in " ".join(converted.notes)
+        assert converted.text == "{% if false %}link{% endif %}"
 
     def test_text_the_send_puts_into_html_as_it_is_keeps_safe_values_escaped(self) -> None:
         assert convert_text("{{ params.B | safe }}", allows_raw=False).text == "{{ variables.B }}"
@@ -197,6 +218,12 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 '<a ping="{{ contact.U }}">a</a><meta http-equiv="refresh" content="0;url={{ contact.U }}">',
                 '<a ping="{{ "{{" }} contact.U }}">a</a><meta http-equiv="refresh" content="0;url={{ "{{" }} '
                 'contact.U }}">',
+            ),
+            # A browser ends this comment at `--!>`, so the value after it sits in a URL attribute.
+            (
+                "comment_ended_the_way_a_browser_ends_it",
+                '<!-- note --!><img alt="-->" src="{{ contact.URL }}">',
+                '<!-- note --!><img alt="-->" src="{{ "{{" }} contact.URL }}">',
             ),
             (
                 "contact_attribute_in_an_image_list",
