@@ -15,6 +15,7 @@ import {
     ComboboxSeparator,
     ComboboxTrigger,
     InputGroupAddon,
+    MenuEmpty,
 } from '@posthog/quill-primitives'
 
 export interface SwitcherMenuItem {
@@ -132,11 +133,11 @@ export function SwitcherMenu({
                 anchor={triggerRef}
                 align="start"
                 initialFocus={(openType: string) => (openType === 'touch' ? false : searchRef.current)}
-                className={cn('w-72 [&_[data-slot=combobox-input-group-wrapper]]:border-b-0', contentClassName)}
+                className={cn('w-72', contentClassName)}
             >
-                <ComboboxInput ref={searchRef} placeholder={searchPlaceholder} showTrigger={false} className="h-7">
+                <ComboboxInput ref={searchRef} placeholder={searchPlaceholder} showTrigger={false}>
                     <InputGroupAddon align="inline-start">
-                        <SearchIcon className="size-3" />
+                        <SearchIcon />
                     </InputGroupAddon>
                 </ComboboxInput>
                 <ComboboxList>
@@ -144,10 +145,15 @@ export function SwitcherMenu({
                         <ComboboxGroup key={group.label ?? 'actions'} items={group.values}>
                             {group.label !== null ? (
                                 <ComboboxLabel>{group.label}</ComboboxLabel>
-                            ) : shownGroups.length > 0 ? (
-                                <ComboboxSeparator />
                             ) : (
-                                <ComboboxLabel>{emptyLabel}</ComboboxLabel>
+                                <>
+                                    {/* The actions never hide, so `ComboboxEmpty` never shows while there are any. This
+                                        status row stays mounted, so a screen reader hears the message when it fills. */}
+                                    <MenuEmpty className="empty:hidden">
+                                        {shownGroups.length === 0 && emptyLabel}
+                                    </MenuEmpty>
+                                    {shownGroups.length > 0 && <ComboboxSeparator />}
+                                </>
                             )}
                             <ComboboxCollection>
                                 {(itemValue: string) => {

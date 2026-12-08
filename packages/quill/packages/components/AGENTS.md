@@ -163,7 +163,7 @@ Rules:
 Rules:
 
 - Item values are unique across every group and action.
-- The menu filters the items by label as the user types, and never hides the actions. A list searched on the server passes `onSearchChange`, and the menu then shows `groups` as they come.
+- The menu filters the items by label as the user types, and never hides the actions. When no item matches, `emptyLabel` shows as a status row above them. A list searched on the server passes `onSearchChange`, and the menu then shows `groups` as they come.
 - Picking the current item only closes the menu. Picking an action runs its `onSelect`.
 - Use it next to a page's name in a `PageHeader` title, after the name, when the user can switch to a sibling page.
 
