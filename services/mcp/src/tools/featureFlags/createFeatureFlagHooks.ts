@@ -99,7 +99,7 @@ async function isNewBatch(context: Context): Promise<boolean> {
         const saved = await context.cache.get(key)
         const recent = (saved?.createdAt ?? []).filter((createdAt) => now - createdAt < BATCH_WINDOW_MS)
         const startedAt = saved && recent.length > 0 ? saved.startedAt : now
-        const createdAt = [...recent, now]
+        const createdAt = [...recent, now].slice(-BATCH_SIZE)
         await context.cache.set(key, { startedAt, createdAt })
         if (createdAt.length < BATCH_SIZE) {
             return false

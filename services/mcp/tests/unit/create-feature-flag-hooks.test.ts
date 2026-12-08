@@ -435,6 +435,19 @@ describe('createFeatureFlagHooks batch check', () => {
         })
     })
 
+    it('keeps only the newest five creates', async () => {
+        vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+        launchFlagEvaluatesTo(true)
+        const { context, cache } = batchContext(minutesAgo(5, 4, 3, 2, 1))
+
+        await createFeatureFlagHooks.afterResponse(context, {}, OFF_FLAG)
+
+        expect(await cache.get('flagBatch:7')).toEqual({
+            startedAt: NOW - 5 * MINUTE,
+            createdAt: [...minutesAgo(4, 3, 2, 1), NOW],
+        })
+    })
+
     it('adds no batch note when the cache fails', async () => {
         launchFlagEvaluatesTo(true)
         const { context } = batchContext([])
