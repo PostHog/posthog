@@ -6,11 +6,11 @@ adapter operation takes the `CDCTarget`, so it can run where there is no databas
 
 from __future__ import annotations
 
-import logging
 import dataclasses
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from posthog.dataclasses import frozen
 
@@ -22,8 +22,6 @@ if TYPE_CHECKING:
     from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import CDCSourceAdapter
     from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCConfig
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
-
-logger = logging.getLogger(__name__)
 
 CDC_SETTING_PREFIX = "cdc_"
 
@@ -64,29 +62,19 @@ def read_cdc_config(adapter: CDCSourceAdapter[Any], source: ExternalDataSource) 
     return adapter.parse_cdc_settings(read_cdc_settings(source))
 
 
-def read_active_cdc_tables(source: ExternalDataSource, default_schema: str) -> list[str]:
+def read_active_cdc_tables(team_id: int, source_id: UUID | str, default_schema: str) -> list[str]:
     """The `schema.table` names of the source's CDC tables with sync on."""
     # Deferred: the models import the source registry, which imports the adapters.
     from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
     from products.warehouse_sources.backend.temporal.data_imports.cdc.naming import cdc_qualified_table_name
 
     active_cdc_schemas = ExternalDataSchema.objects.filter(
-        team_id=source.team_id,
-        source=source,
+        team_id=team_id,
+        source_id=source_id,
         sync_type=ExternalDataSchema.SyncType.CDC,
         should_sync=True,
     ).exclude(deleted=True)
     return [cdc_qualified_table_name(schema, default_schema) for schema in active_cdc_schemas]
-
-
-def cleanup_resources_for_source(adapter: CDCSourceAdapter[Any], source: ExternalDataSource) -> None:
-    """Best-effort ``cleanup_resources``, which also covers a source whose connection config cannot be read."""
-    try:
-        target = adapter.resolve_target(source)
-    except Exception:
-        logger.exception("Failed to read the source for CDC cleanup (best-effort), source_id=%s", source.id)
-        return
-    adapter.cleanup_resources(target)
 
 
 @contextmanager

@@ -88,7 +88,6 @@ from products.warehouse_sources.backend.facade.source_management import (
     add_table_failure_message,
     added_table_root,
     build_default_schemas,
-    cleanup_resources_for_source,
     draft_manifest_sync,
     fetch_docs_text,
     filter_dwh_columns_by_enabled_columns,
@@ -1616,7 +1615,12 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # A hard delete leaves no source row for the orphan-slot sweeper to find, so drop the slot
         # and publication created for this source first.
         if cdc_adapter is not None:
-            cleanup_resources_for_source(cdc_adapter, source)
+            try:
+                cdc_target = cdc_adapter.resolve_target(source)
+            except Exception:
+                base.logger.exception("Failed to read the new source for CDC cleanup", source_id=str(source.pk))
+            else:
+                cdc_adapter.cleanup_resources(cdc_target)
         SourceInputsStore.discard_created(source)
 
     def _create_external_data_source(
@@ -2308,7 +2312,9 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                         cdc_target,
                         cast(str, metadata_source_schema),
                         cast(str, metadata_source_table_name),
-                        read_active_cdc_tables(new_source_model, cdc_target.default_schema),
+                        read_active_cdc_tables(
+                            new_source_model.team_id, new_source_model.id, cdc_target.default_schema
+                        ),
                     )
                 except Exception as e:
                     message = add_table_failure_message(

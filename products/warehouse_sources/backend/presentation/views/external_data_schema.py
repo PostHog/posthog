@@ -127,7 +127,6 @@ from products.warehouse_sources.backend.facade.source_management import (
     purge_buffer_prefix,
     purge_history_staging,
     read_active_cdc_tables,
-    read_cdc_settings,
     registered_history_columns,
     registered_history_table,
     repair_is_running,
@@ -3098,7 +3097,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         changes made in the meantime would never reach it.
         """
         adapter = get_cdc_adapter(source)
-        if not adapter.manages_capture_set(read_cdc_settings(source)):
+        if not adapter.manages_capture_set(SourceInputsStore.load_settings(source)):
             return None
 
         _, db_schema, source_table_name = get_postgres_source_location(
@@ -3118,7 +3117,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     target,
                     db_schema,
                     source_table_name,
-                    read_active_cdc_tables(source, target.default_schema),
+                    read_active_cdc_tables(source.team_id, source.id, target.default_schema),
                 )
             except Exception as e:
                 raise ValidationError(

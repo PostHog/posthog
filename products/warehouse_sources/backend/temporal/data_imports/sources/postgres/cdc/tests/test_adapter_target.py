@@ -13,11 +13,7 @@ from parameterized import parameterized
 from posthog.models import Organization, Team
 
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
-from products.warehouse_sources.backend.temporal.data_imports.cdc.target import (
-    CDCTarget,
-    cleanup_resources_for_source,
-    read_cdc_config,
-)
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import CDCTarget, read_cdc_config
 from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCLag
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter import (
     ManagedPublicationMissingError,
@@ -258,11 +254,3 @@ class TestResolveTarget:
 
         assert cdc_config.enabled is True
         assert cdc_config.slot_name == "posthog_slot"
-
-    def test_cleanup_stays_best_effort_when_the_connection_config_is_unreadable(self) -> None:
-        source = self._source({"host": "db.example.com", **CDC_SETTINGS})
-
-        with patch.object(PostgresCDCAdapter, "cleanup_resources") as mock_cleanup:
-            cleanup_resources_for_source(PostgresCDCAdapter(), source)
-
-        mock_cleanup.assert_not_called()

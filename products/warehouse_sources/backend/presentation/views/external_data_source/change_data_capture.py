@@ -37,11 +37,9 @@ from products.warehouse_sources.backend.facade.source_management import (
     CDCSourceAdapter,
     PostgresSource,
     cdc_supported_source_types,
-    cleanup_resources_for_source,
     get_cdc_adapter,
     history_tables,
     incremental_history_table,
-    read_cdc_config,
     repair_cdc_source,
     source_type_supports_cdc,
 )
@@ -554,7 +552,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None  # narrowed by _get_cdc_adapter_or_400
 
-        existing = read_cdc_config(adapter, instance)
+        existing = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if existing.enabled:
             return Response(
                 status=status.HTTP_409_CONFLICT,
@@ -664,7 +662,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None
 
-        cdc_config = read_cdc_config(adapter, instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(status=status.HTTP_200_OK, data={"success": True, "already_disabled": True})
 
@@ -733,7 +731,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
 
         # Engine-side teardown: best-effort, never blocks the disable.
         try:
-            cleanup_resources_for_source(adapter, instance)
+            adapter.cleanup_resources(adapter.resolve_target(instance))
         except Exception as e:
             base.logger.exception("Failed engine-side CDC cleanup during disable_cdc", exc_info=e)
             base.capture_exception(e, {"source_id": str(instance.id)})
@@ -829,7 +827,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None  # narrowed by _get_cdc_adapter_or_400
 
-        cdc_config = read_cdc_config(adapter, instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -890,7 +888,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None  # narrowed by _get_cdc_adapter_or_400
 
-        cdc_config = read_cdc_config(adapter, instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -999,7 +997,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None
 
-        cdc_config = read_cdc_config(adapter, instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1047,7 +1045,7 @@ class ExternalDataSourceCDCMixin(base.ExternalDataSourceViewSetBase):
             return err
         assert adapter is not None
 
-        cdc_config = read_cdc_config(adapter, instance)
+        cdc_config = adapter.parse_cdc_settings(SourceInputsStore.load_settings(instance))
         if not cdc_config.enabled:
             return Response(status=status.HTTP_200_OK, data=CdcStatusSerializer({"enabled": False}).data)
 

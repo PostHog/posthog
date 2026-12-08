@@ -501,7 +501,10 @@ class TestAddTableWhenManagedPublicationIsMissing(BaseTest):
     def _add_orders(self, source: ExternalDataSource, catalog: _PublicationCatalog) -> None:
         with patch(f"{_ADAPTER}.cdc_target_connection", side_effect=lambda *_, **__: nullcontext(catalog)):
             PostgresCDCAdapter().add_table(
-                _target(**read_cdc_settings(source)), "public", "orders", read_active_cdc_tables(source, "public")
+                _target(**read_cdc_settings(source)),
+                "public",
+                "orders",
+                read_active_cdc_tables(source.team_id, source.id, "public"),
             )
 
     @parameterized.expand(
