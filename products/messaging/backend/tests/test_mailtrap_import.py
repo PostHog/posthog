@@ -207,6 +207,9 @@ class TestMailtrapImport(_MailtrapTestCase):
             ("same_spelling", "dan@example.com"),
             ("other_capitals", "Dan@Example.com"),
             ("surrounding_spaces", " dan@example.com "),
+            ("tab", "\tdan@example.com"),
+            ("carriage_return", "dan@example.com\r"),
+            ("no_break_space", "\u00a0dan@example.com"),
         ]
     )
     def test_someone_opted_back_in_in_posthog_is_reported_not_counted_as_already_opted_out(
@@ -316,6 +319,7 @@ class TestMailtrapImport(_MailtrapTestCase):
             ("chained_condition", "<p>{{#if ok}}Code: SECRET{{else if a b}}Admin{{else}}No invite yet{{/if}}</p>"),
             ("malformed", "<p>{{#if ok}}Code: SECRET{{else}}No invite yet</p>"),
             ("too_large", "<p>{{#if ok}}Code: SECRET{{/if}}</p>" + "<p>{{a}}</p>" * 20_001),
+            ("literal_in_the_tag", '<p>{{#customHelper "sk_live_SECRET123"}}Code: SECRET{{/customHelper}}</p>'),
         ]
     )
     def test_a_template_whose_conditions_cant_convert_isnt_imported(self, _name: str, html: str) -> None:
@@ -337,6 +341,8 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert not MessageTemplate.objects.filter(team_id=self.team.id, name="Invite").exists()
         item = next(item for item in run.progress["templates"]["items"] if item["label"] == "Invite")
         assert item["status"] == "skipped" and "wasn't imported" in " ".join(item["notes"])
+        # A tag's arguments can hold private values, and notes reach anyone who reads the run.
+        assert "sk_live_SECRET123" not in json.dumps(run.progress)
 
     def test_templates_are_saved_batch_by_batch(self) -> None:
         convert = mailtrap.convert_template

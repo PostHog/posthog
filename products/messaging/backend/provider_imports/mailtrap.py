@@ -15,8 +15,8 @@ from functools import partial
 from typing import Any, Literal
 
 from django.db import transaction
-from django.db.models import F, QuerySet
-from django.db.models.functions import Lower, Trim
+from django.db.models import QuerySet
+from django.db.models.functions import Lower
 from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
@@ -589,15 +589,14 @@ def _opted_in(team_id: int, emails: Iterable[str], padded: frozenset[str]) -> se
     return {by_normalized[normalized] for normalized in {*matched, *(padded & by_normalized.keys())}}
 
 
+# Postgres's `\s` misses the no-break space, so it is listed too.
+_PADDED = r"^[\s\u00a0]|[\s\u00a0]$"
+
+
 def _padded_opt_ins(team_id: int) -> frozenset[str]:
-    """The team's opt-ins to all email stored with spaces around the address, normalized. Usually none, and a step
-    reads them once rather than on every page."""
-    identifiers = (
-        _opted_in_preferences(team_id)
-        .annotate(trimmed=Trim("identifier"))
-        .exclude(identifier=F("trimmed"))
-        .values_list("identifier", flat=True)
-    )
+    """The team's opt-ins to all email stored with whitespace around the address, such as a tab or a no-break space,
+    normalized. Usually none, and a step reads them once rather than on every page."""
+    identifiers = _opted_in_preferences(team_id).filter(identifier__regex=_PADDED).values_list("identifier", flat=True)
     return frozenset(normalized for identifier in identifiers if (normalized := normalized_email(identifier)))
 
 
