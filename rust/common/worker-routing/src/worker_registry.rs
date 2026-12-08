@@ -519,7 +519,8 @@ impl WorkerRegistry {
     /// in-flight work (per `has_in_flight`) completes its drain, since nothing
     /// is left to resolve it. Each worker whose reap deadline has passed is
     /// then removed, and `on_removed` runs right after its removal so the
-    /// caller can drop its transport. Call this periodically.
+    /// caller can drop its transport. `on_removed` runs outside every registry
+    /// lock, so it may call back into the registry. Call this periodically.
     pub fn reap_drained(
         &self,
         has_in_flight: impl Fn(&WorkerId) -> bool,
