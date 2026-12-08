@@ -1002,8 +1002,10 @@ _MAX_TEMPLATE_TABLE_CELLS = 2000
 
 def _table_cell_bound(layout: str) -> int:
     """An upper bound on the cells a parse of the layout's tables could produce."""
-    lines = [line for line in layout.splitlines() if "|" in line]
-    return len(lines) * max((line.count("|") + 1 for line in lines), default=0)
+    # A table row needs no pipe of its own, so every line counts toward the widest row.
+    lines = layout.splitlines()
+    widest = max(line.count("|") for line in lines) if lines else 0
+    return len(lines) * (widest + 1) if widest else 0
 
 
 def _slot_code_spans_hold(layout: str) -> bool:
