@@ -728,6 +728,7 @@ class NodeViewSet(
         """The cadences this view could refresh at, and what pinning it to each one would delay downstream."""
         self._require_warehouse_access(level="viewer", message=READ_DENIED)
         node = self.get_object()
+        self._require_readable_node(node)
         resolved = saved_query_target_bounds(self.team_id, node.saved_query_id) if node.saved_query_id else None
         if resolved is None:
             return response.Response({"pinned": False, "options": []})
@@ -812,9 +813,11 @@ class NodeViewSet(
             )
         ]
     )
-    def retrieve(self, request, *args, **kwargs):
+    def retrieve(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         self._require_warehouse_access(level="viewer", message=READ_DENIED)
-        return super().retrieve(request, *args, **kwargs)
+        node = self.get_object()
+        self._require_readable_node(node)
+        return response.Response(self.get_serializer(node).data)
 
     def list(self, request, *args, **kwargs):
         self._require_warehouse_access(level="viewer", message=READ_DENIED)
@@ -833,14 +836,15 @@ class NodeViewSet(
             return self.get_paginated_response(serializer.data)
         return response.Response(serializer.data)
 
-    def safely_get_queryset(self, queryset):
+    def safely_get_queryset(self, queryset: models.QuerySet) -> models.QuerySet:
         if self.action == "unwatch":
             # Hidden nodes stay unwatchable, so someone who lost access to a metric or view can still opt out.
             # `set_watching` rejects a deleted view.
             return queryset.filter(team_id=self.team_id)
-        return _annotate_latest_job(self._exclude_hidden_nodes(queryset.filter(team_id=self.team_id))).order_by(
-            self.ordering
-        )
+        visible = self._exclude_hidden_nodes(queryset.filter(team_id=self.team_id))
+        if self.action == "list":
+            visible = self._exclude_unreadable_nodes(visible)
+        return _annotate_latest_job(visible).order_by(self.ordering)
 
     @extend_schema(
         request=NodeRunSerializer,
@@ -951,15 +955,21 @@ class NodeViewSet(
         )
         if node is None:
             return response.Response({"error": "Node not found"}, status=status.HTTP_404_NOT_FOUND)
+        self._require_readable_node(node)
 
         lineage = node_lineage(self.team_id, node.id, node.dag_id, hidden_types=self._hidden_node_types())
 
-        nodes = self._exclude_hidden_nodes(
-            _node_queryset_with_latest_job().filter(id__in=lineage.node_ids, team_id=self.team_id)
+        nodes = list(
+            self._exclude_unreadable_nodes(
+                self._exclude_hidden_nodes(
+                    _node_queryset_with_latest_job().filter(id__in=lineage.node_ids, team_id=self.team_id)
+                )
+            )
         )
+        visible_node_ids = [visible.id for visible in nodes]
         edges = self._exclude_hidden_edges(
             Edge.objects.select_related("source", "target", "dag").filter(
-                team_id=self.team_id, source_id__in=lineage.node_ids, target_id__in=lineage.node_ids
+                team_id=self.team_id, source_id__in=visible_node_ids, target_id__in=visible_node_ids
             )
         )
 
@@ -1076,6 +1086,10 @@ class NodeViewSet(
             can_read = target.warehouse_table_id in readable.warehouse_table_ids
         if not can_read:
             raise PermissionDenied(WATCH_DENIED)
+
+    def _require_readable_node(self, node: Node) -> None:
+        if not self._exclude_unreadable_nodes(Node.objects.filter(pk=node.pk)).exists():
+            raise PermissionDenied(READ_DENIED)
 
     def _set_node_watching(self, node: Node, req: request.Request, *, watching: bool) -> response.Response:
         try:

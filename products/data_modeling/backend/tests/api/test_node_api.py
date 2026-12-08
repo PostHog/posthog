@@ -1496,7 +1496,7 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         target = Node.objects.create(team=self.team, dag=self.dag, name="persons", type=NodeType.TABLE)
         return Edge.objects.create(team=self.team, dag=self.dag, source=source, target=target)
 
-    def test_description_is_withheld_from_a_member_denied_the_view(self):
+    def test_a_member_denied_the_view_cannot_list_or_retrieve_its_node(self):
         assert self.node.saved_query is not None
         DataWarehouseSavedQueryColumnAnnotation.objects.for_team(self.team.id).create(
             team_id=self.team.id,
@@ -1511,10 +1511,41 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         )
         self.client.force_login(self.editor_user)
 
-        response = self.client.get(self._list_url())
+        listed = self.client.get(self._list_url())
+        detail = self.client.get(f"{self._list_url()}{self.node.id}/")
+        bounds = self.client.get(f"{self._list_url()}{self.node.id}/frequency_bounds/")
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertNotIn("Private text", response.content.decode())
+        self.assertEqual(listed.status_code, status.HTTP_200_OK)
+        self.assertNotIn(str(self.node.id), [row["id"] for row in listed.json()["results"]])
+        self.assertNotIn("Private text", listed.content.decode())
+        self.assertEqual(detail.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(bounds.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_lineage_and_attention_count_leave_out_a_view_the_member_cannot_read(self):
+        readable = Node.objects.create(
+            team=self.team,
+            dag=self.dag,
+            saved_query=DataWarehouseSavedQuery.objects.create(
+                name="readable_view", team=self.team, query={"query": "SELECT 1", "kind": "HogQLQuery"}
+            ),
+            type=NodeType.VIEW,
+        )
+        Edge.objects.create(team=self.team, dag=self.dag, source=readable, target=self.node)
+        self._create_access_control(self.editor_user, access_level="editor")
+        self._create_access_control(
+            self.editor_user, resource="warehouse_view", resource_id=str(self.node.saved_query_id), access_level="none"
+        )
+        self.client.force_login(self.editor_user)
+        lineage_url = f"{self._list_url()}lineage/"
+
+        lineage = self.client.get(lineage_url, {"node_id": str(readable.id)})
+        denied_root = self.client.get(lineage_url, {"node_id": str(self.node.id)})
+        attention = self.client.get(f"{self._list_url()}attention_count/")
+
+        self.assertEqual([node["id"] for node in lineage.json()["nodes"]], [str(readable.id)])
+        self.assertEqual(lineage.json()["edges"], [])
+        self.assertEqual(denied_root.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(attention.json()["count"], 0)
 
     def _described_view_and_table(self, name: str) -> tuple[DataWarehouseTable, Node]:
         saved_query = DataWarehouseSavedQuery.objects.create(
@@ -1564,7 +1595,7 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         self.assertIn("more_2 source text", response.content.decode())
         self.assertEqual(len(larger.captured_queries), len(baseline.captured_queries))
 
-    def test_table_description_is_withheld_from_a_member_denied_the_table(self):
+    def test_a_member_denied_the_table_cannot_list_or_retrieve_its_node(self):
         table, node = self._described_view_and_table("private")
         self._create_access_control(self.editor_user, access_level="editor")
         self._create_access_control(
@@ -1576,9 +1607,10 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         detail = self.client.get(f"{self._list_url()}{node.id}/")
 
         self.assertEqual(listed.status_code, status.HTTP_200_OK)
+        self.assertNotIn(str(node.id), [row["id"] for row in listed.json()["results"]])
         self.assertNotIn("private source text", listed.content.decode())
         self.assertIn("private view text", listed.content.decode())
-        self.assertEqual(detail.json()["description"], "")
+        self.assertEqual(detail.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_table_description_write_refuses_a_member_denied_the_table(self):
         table = DataWarehouseTable.objects.create(

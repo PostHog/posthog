@@ -191,6 +191,7 @@ _LAZY = {
     "failing_model_count": "logic.node_attention",
     "managed_views_hidden": "logic.node_visibility",
     "metric_nodes_hidden": "logic.node_visibility",
+    "unreadable_nodes": "logic.node_visibility",
     "set_watching": "logic.watchers",
     "watched_node_ids": "logic.watchers",
     "watcher_user_ids": "logic.watchers",
