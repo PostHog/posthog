@@ -1,4 +1,4 @@
-"""The workload providers whose OIDC tokens PostHog can exchange for a project token.
+"""The workload providers whose tokens PostHog can exchange for a project token.
 
 Trust policy validation, the token exchange and the policy settings UI read providers only from
 this registry, so no provider name or issuer appears anywhere else in the backend. A provider is
@@ -7,6 +7,7 @@ supported once it has an entry in `SUPPORTED_WORKLOAD_PROVIDERS`.
 
 from __future__ import annotations
 
+import re
 import string
 
 from django.conf import settings
@@ -29,6 +30,9 @@ class WorkloadClaim:
 
 PRESET_VALUE = "{value}"
 SNIPPET_HOST = "{host}"
+SNIPPET_SUBJECT = "{subject}"
+SNIPPET_MCP_SERVER_URL = "{mcp_server_url}"
+SNIPPET_AUD_TENANT = "{aud_tenant}"
 
 
 @frozen
@@ -63,6 +67,17 @@ class WorkloadProviderKey(models.TextChoices):
     GITHUB_ACTIONS = "github_actions", "GitHub Actions"
     GITLAB = "gitlab", "GitLab"
     DEPOT_CI = "depot_ci", "Depot CI"
+    CLAUDE_MANAGED_AGENTS = "claude_managed_agents", "Claude Managed Agents"
+
+
+class WorkloadGrant(models.TextChoices):
+    """How a workload presents its token at the token endpoint."""
+
+    # RFC 8693: a CI job's OIDC token as the subject token, with the project as the resource.
+    TOKEN_EXCHANGE = "token_exchange", "Token exchange"
+    # A Workload Authorization Grant: an RFC 7523 jwt-bearer assertion, with the project in `aud_tenant`.
+    # https://datatracker.ietf.org/doc/draft-carleton-workload-authz-grant/
+    AUTHORIZATION_GRANT = "authorization_grant", "Workload Authorization Grant"
 
 
 @frozen
@@ -104,6 +119,37 @@ class WorkloadProvider:
     condition_companions: tuple[ConditionCompanions, ...] = ()
     # The CI config that gives a job an OIDC token, with SNIPPET_HOST where the PostHog host goes.
     setup_snippet: str = ""
+    grant: WorkloadGrant = WorkloadGrant.TOKEN_EXCHANGE
+    # True for a provider that gives each customer its own issuer under `issuer`, as `<issuer>/<subject>`. The
+    # subject then goes into `jwks_url` in place of SNIPPET_SUBJECT, so it must match `subject_pattern`.
+    issuer_per_subject: bool = False
+    subject_pattern: str = ""
+    # The `typ` header the provider's tokens carry, checked when set. An issuer that also signs other kinds of
+    # token sets it, so none of those is accepted as a workload token.
+    token_type: str = ""
+    # A feature flag that must be on for the organization before it can see the provider or add a policy for it.
+    # Policies that exist keep working when the flag is off.
+    feature_flag: str = ""
+
+    @property
+    def subject_name_is_subject(self) -> bool:
+        """True when the token carries no readable name, so the subject doubles as the name."""
+        return self.subject_name_claim.name == self.subject_claim.name
+
+    def issuer_for_subject(self, subject: str) -> str | None:
+        """The issuer a token for `subject` carries, or None when `subject` can't name one."""
+        if not self.issuer_per_subject:
+            return normalize_issuer(self.issuer)
+        if not re.fullmatch(self.subject_pattern, subject):
+            return None
+        return f"{normalize_issuer(self.issuer)}/{subject}"
+
+    def jwks_url_for_subject(self, subject: str) -> str | None:
+        if not self.issuer_per_subject:
+            return self.jwks_url
+        if not re.fullmatch(self.subject_pattern, subject):
+            return None
+        return self.jwks_url.replace(SNIPPET_SUBJECT, subject)
 
     @property
     def required_presets(self) -> tuple[str, ...]:
@@ -121,6 +167,10 @@ class WorkloadProvider:
         return (*self.required_presets, *others[:1])
 
     def __post_init__(self) -> None:
+        if self.issuer_per_subject and (not self.subject_pattern or SNIPPET_SUBJECT not in self.jwks_url):
+            raise ValueError(
+                f"{self.key}: an issuer per subject needs a subject pattern and {SNIPPET_SUBJECT} in the JWKS URL."
+            )
         condition_names = [claim.name for claim in self.condition_claims]
         if len(set(condition_names)) != len(condition_names):
             raise ValueError(f"{self.key}: condition claims must be unique.")
@@ -486,12 +536,87 @@ DEPOT_CI = WorkloadProvider(
     setup_snippet=_ACTIONS_JOB_SNIPPET,
 )
 
+# Claude Managed Agents present a Workload Authorization Grant. Each Claude organization has its own issuer,
+# whose last path segment is the `tenant` claim, and the same issuer signs ID-JAGs, so `typ` tells them apart.
+CLAUDE_MANAGED_AGENTS = WorkloadProvider(
+    key=WorkloadProviderKey.CLAUDE_MANAGED_AGENTS,
+    name="Claude Managed Agents",
+    issuer="https://identity.anthropic.com/issuers",
+    jwks_url=f"https://identity.anthropic.com/issuers/{SNIPPET_SUBJECT}/jwks.json",
+    subject_claim=WorkloadClaim(
+        name="tenant",
+        label="Issuer ID",
+        help_text="The iss_ ID at the end of the issuer Claude returns when you create a wag vault credential.",
+        placeholder="iss_abc123",
+    ),
+    subject_name_claim=WorkloadClaim(name="tenant", label="Issuer ID"),
+    condition_claims=(
+        WorkloadClaim(
+            name="workspace",
+            label="Workspace",
+            help_text="The Claude Console workspace the agent runs in.",
+            placeholder="wrkspc_01abc",
+        ),
+        WorkloadClaim(
+            name="agent_id",
+            label="Agent",
+            help_text="The ID of one agent.",
+            placeholder="agent_01abc",
+        ),
+        WorkloadClaim(
+            name="platform",
+            label="Platform",
+            help_text="Where the agent runs, like managed_agents.",
+            placeholder="managed_agents",
+        ),
+    ),
+    account_condition_claims=("platform",),
+    recorded_claims=(
+        WorkloadClaim(name="agent_id", label="Agent"),
+        WorkloadClaim(name="workspace", label="Workspace"),
+        WorkloadClaim(name="platform", label="Platform"),
+    ),
+    actor_label_template="Claude agent {agent_id}",
+    run_url_template=None,
+    docs_url="https://posthog.com/docs/api/oidc/claude-managed-agents",
+    condition_presets=(
+        ConditionPreset(
+            key="workspace",
+            label="Agents in a workspace",
+            help_text="Every agent in this Claude Console workspace.",
+            conditions=(("workspace", PRESET_VALUE),),
+            placeholder="wrkspc_01abc",
+        ),
+        ConditionPreset(
+            key="agent",
+            label="One agent",
+            help_text="Only this agent.",
+            conditions=(("agent_id", PRESET_VALUE),),
+            placeholder="agent_01abc",
+        ),
+    ),
+    setup_snippet=f"""POST /v1/vaults/<vault id>/credentials
+{{
+  "auth": {{
+    "type": "wag",
+    "mcp_server_url": "{SNIPPET_MCP_SERVER_URL}",
+    "aud_tenant": "{SNIPPET_AUD_TENANT}"
+  }}
+}}
+""",
+    grant=WorkloadGrant.AUTHORIZATION_GRANT,
+    issuer_per_subject=True,
+    subject_pattern=r"iss_[A-Za-z0-9]{1,64}",
+    token_type="oauth-wag+jwt",
+    feature_flag="workload-authorization-grant",
+)
+
 # Can't be supported with this design:
 # - Bitbucket Pipelines fixes the token's audience per workspace, so a token can't name this PostHog instance.
 # - Self-managed GitLab makes each instance its own issuer, and only the issuers listed here are trusted.
 # - GitHub Enterprise Cloud with a customized issuer sends https://token.actions.githubusercontent.com/<enterprise>,
 #   an issuer per enterprise.
-SUPPORTED_WORKLOAD_PROVIDERS: tuple[WorkloadProvider, ...] = (GITHUB_ACTIONS, GITLAB, DEPOT_CI)
+SUPPORTED_WORKLOAD_PROVIDERS: tuple[WorkloadProvider, ...] = (GITHUB_ACTIONS, GITLAB, DEPOT_CI, CLAUDE_MANAGED_AGENTS)
 
 
 def normalize_issuer(issuer: str) -> str:
@@ -503,12 +628,17 @@ def get_supported_workload_providers() -> tuple[WorkloadProvider, ...]:
 
 
 def get_workload_provider_by_issuer(issuer: str) -> WorkloadProvider | None:
+    """The provider `issuer` belongs to: its registry issuer, or for an issuer per subject, one subject's issuer."""
     normalized = normalize_issuer(issuer)
     if not normalized:
         return None
     for provider in get_supported_workload_providers():
-        if normalize_issuer(provider.issuer) == normalized:
+        base = normalize_issuer(provider.issuer)
+        if base == normalized:
             return provider
+        if provider.issuer_per_subject and normalized.startswith(f"{base}/"):
+            if provider.issuer_for_subject(normalized[len(base) + 1 :]) == normalized:
+                return provider
     return None
 
 

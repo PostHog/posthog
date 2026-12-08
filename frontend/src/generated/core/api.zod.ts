@@ -1496,8 +1496,9 @@ export const WorkloadTrustPoliciesCreateBody = /* @__PURE__ */ zod.object({
     subject_name: zod
         .string()
         .max(workloadTrustPoliciesCreateBodySubjectNameMax)
+        .optional()
         .describe(
-            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly."
+            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required unless the provider's subject_name_is_subject is true, in which case PostHog copies the subject."
         ),
     subject: zod
         .string()
@@ -1539,8 +1540,9 @@ export const WorkloadTrustPoliciesUpdateBody = /* @__PURE__ */ zod.object({
     subject_name: zod
         .string()
         .max(workloadTrustPoliciesUpdateBodySubjectNameMax)
+        .optional()
         .describe(
-            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly."
+            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required unless the provider's subject_name_is_subject is true, in which case PostHog copies the subject."
         ),
     subject: zod
         .string()
@@ -1589,7 +1591,7 @@ export const WorkloadTrustPoliciesPartialUpdateBody = /* @__PURE__ */ zod.object
         .max(workloadTrustPoliciesPartialUpdateBodySubjectNameMax)
         .optional()
         .describe(
-            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly."
+            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required unless the provider's subject_name_is_subject is true, in which case PostHog copies the subject."
         ),
     subject: zod
         .string()
@@ -1636,8 +1638,9 @@ export const WorkloadTrustPolicyRequestsCreateBody = /* @__PURE__ */ zod.object(
     subject_name: zod
         .string()
         .max(workloadTrustPolicyRequestsCreateBodySubjectNameMax)
+        .optional()
         .describe(
-            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly."
+            "The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required unless the provider's subject_name_is_subject is true, in which case PostHog copies the subject."
         ),
     subject: zod
         .string()

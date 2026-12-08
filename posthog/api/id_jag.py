@@ -157,7 +157,7 @@ def _id_jag_allowlist(extra: list[str] | None) -> list[str]:
     return [_get_site_url(), *[v.rstrip("/") for v in (extra or []) if v]]
 
 
-def _get_allowed_audiences() -> list[str]:
+def get_allowed_audiences() -> list[str]:
     """Accepted ID-JAG `aud` values — the authorization-server issuer the client discovered.
     Always includes SITE_URL; Cloud adds the OAuth proxy via ID_JAG_ALLOWED_AUDIENCES."""
     return _id_jag_allowlist(settings.ID_JAG_ALLOWED_AUDIENCES)
@@ -356,7 +356,7 @@ def _verify_and_extract_id_jag_token(
     except jwt.PyJWTError as e:
         raise InvalidGrantError(f"ID-JAG signing key resolution failed: {e}")
 
-    allowed_audiences = _get_allowed_audiences()
+    allowed_audiences = get_allowed_audiences()
 
     try:
         claims = cast(

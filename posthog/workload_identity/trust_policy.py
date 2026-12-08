@@ -10,6 +10,7 @@ import json
 import functools
 from typing import Any, cast
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
@@ -57,9 +58,13 @@ from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.scopes.exposure import RISKY_SCOPE_WARNINGS
 from posthog.service_accounts import operations as service_account_operations
 from posthog.tasks.email import WorkloadTrustPolicyChange, send_workload_trust_policy_changed
+from posthog.utils import posthoganalytics
 from posthog.workload_identity.providers import (
+    SNIPPET_AUD_TENANT,
     SNIPPET_HOST,
+    SNIPPET_MCP_SERVER_URL,
     ConditionPreset,
+    WorkloadGrant,
     WorkloadProvider,
     WorkloadProviderKey,
     get_supported_workload_providers,
@@ -82,12 +87,37 @@ FALLBACK_SUBJECT_LABEL = "Subject"
 FALLBACK_SUBJECT_NAME_LABEL = "Name"
 SERVICE_ACCOUNT_NOT_FOUND_MESSAGE = "This isn't an active service account in the organization."
 SERVICE_ACCOUNT_NAME_MAX_LENGTH = 150
+NOT_REQUESTABLE_MESSAGE = (
+    "Workloads from this provider can't ask for a policy. An admin adds the policy in the project's settings."
+)
 
 
 def service_account_name_for_policy(name: str, provider: str) -> str:
     """Names the account after the policy it was made for, cut to fit the account's name field."""
     suffix = f" ({workload_provider_choices().get(provider, provider)})"
     return name[: SERVICE_ACCOUNT_NAME_MAX_LENGTH - len(suffix)] + suffix
+
+
+def aud_tenant_for_project(project_id: int) -> str:
+    """The `aud_tenant` an authorization grant names the project with: its URL, so the OAuth proxy can read the
+    region from the host."""
+    return f"{workload_site_url()}/project/{project_id}"
+
+
+def provider_enabled_for(provider: WorkloadProvider, organization_id: str, distinct_id: str) -> bool:
+    """Whether the organization may see the provider and add a policy for it."""
+    if not provider.feature_flag:
+        return True
+    return bool(
+        posthoganalytics.feature_enabled(
+            provider.feature_flag,
+            distinct_id,
+            groups={"organization": organization_id},
+            group_properties={"organization": {"id": organization_id}},
+            only_evaluate_locally=False,
+            send_feature_flag_events=False,
+        )
+    )
 
 
 def _validate_exact_value(value: str, field_label: str) -> str:
@@ -167,11 +197,31 @@ def validate_condition_companions(conditions: dict[str, str], provider: Workload
             raise serializers.ValidationError({"conditions": f"{labels[alone]} needs {needed} too. {rule.reason}"})
 
 
+def _validate_subject_for_provider(attrs: dict[str, Any], provider: WorkloadProvider, instance: Any | None) -> None:
+    """Applies the provider's rules for the subject: an issuer per subject accepts the issuer URL or its last
+    segment, and a provider whose token carries no readable name stores the subject as the name too."""
+    subject = attrs.get("subject", getattr(instance, "subject", None))
+    if subject is None:
+        raise serializers.ValidationError({"subject": "This field is required."})
+    if provider.issuer_per_subject:
+        subject = subject.removeprefix(f"{normalize_issuer(provider.issuer)}/")
+        if provider.issuer_for_subject(subject) is None:
+            example = provider.subject_claim.placeholder
+            raise serializers.ValidationError(
+                {"subject": f"Enter the {provider.subject_claim.label.lower()}, like {example}."}
+            )
+        attrs["subject"] = subject
+    if provider.subject_name_is_subject:
+        attrs["subject_name"] = subject
+    elif not attrs.get("subject_name", getattr(instance, "subject_name", None)):
+        raise serializers.ValidationError({"subject_name": "This field is required."})
+
+
 def validate_workload_trust_conditions(attrs: dict[str, Any], *, instance: Any | None = None) -> dict[str, Any]:
     """Shared by policies and policy requests, so both enforce the same conditions. Sets `attrs["provider"]`
     from the issuer and normalizes `attrs["conditions"]` against that provider whenever the issuer or the
     conditions change."""
-    if instance is not None and "issuer" not in attrs and "conditions" not in attrs:
+    if instance is not None and not {"issuer", "conditions", "subject", "subject_name"} & attrs.keys():
         # Disabling or renaming a policy stays possible after its provider leaves the registry.
         return attrs
     if instance is None or "issuer" in attrs:
@@ -179,6 +229,7 @@ def validate_workload_trust_conditions(attrs: dict[str, Any], *, instance: Any |
     else:
         provider = supported_provider_for(instance.issuer, instance.provider)
     attrs["provider"] = provider.key
+    _validate_subject_for_provider(attrs, provider, instance)
     raw_conditions = attrs["conditions"] if "conditions" in attrs else getattr(instance, "conditions", {})
     attrs["conditions"] = normalize_workload_conditions(raw_conditions, provider)
     labels_by_claim = condition_claim_labels(provider)
@@ -263,9 +314,11 @@ class WorkloadConditionsSerializerMixin(serializers.Serializer):
     )
     subject_name = serializers.CharField(
         max_length=255,
+        required=False,
         help_text=(
             "The workload's human-readable name, from the provider's subject name claim, for example a repository's "
-            "full name. Matched exactly."
+            "full name. Matched exactly. Required unless the provider's subject_name_is_subject is true, in which "
+            "case PostHog copies the subject."
         ),
     )
     subject = serializers.CharField(
@@ -356,6 +409,17 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             "updated_at",
         ]
 
+    def _check_provider_enabled(self, attrs: dict[str, Any]) -> None:
+        if "issuer" not in attrs:
+            return
+        provider = supported_provider_for(attrs["issuer"])
+        if not provider.feature_flag:
+            return
+        team = cast(Team, self.context["get_team"]())
+        user = cast(User, self.context["request"].user)
+        if not provider_enabled_for(provider, str(team.organization_id), str(user.distinct_id)):
+            raise serializers.ValidationError({"issuer": UNSUPPORTED_ISSUER_MESSAGE})
+
     def _resolve_service_account(self, attrs: dict[str, Any]) -> None:
         if "service_account_id" not in attrs:
             return
@@ -371,6 +435,7 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
         attrs["service_account"] = membership.user
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        self._check_provider_enabled(attrs)
         attrs = validate_workload_trust_conditions(attrs, instance=self.instance)
         self._resolve_service_account(attrs)
         team = cast(Team, self.context["get_team"]())
@@ -471,7 +536,20 @@ class WorkloadProviderSerializer(serializers.Serializer):
         help_text="Condition values a policy must have for resolve_subject to find its subject. Empty when any policy works."
     )
     setup_snippet = serializers.SerializerMethodField(
-        help_text="The CI config a job needs to get a token for PostHog, empty when the provider has none."
+        help_text=(
+            "What to configure on the provider's side: for a token exchange the CI config a job needs, for an "
+            "authorization grant the credential request. Empty when the provider has none."
+        )
+    )
+    grant = serializers.ChoiceField(
+        choices=WorkloadGrant.choices,
+        help_text=(
+            "How the workload gets a token: token_exchange for a CI job running hog, authorization_grant for an "
+            "agent platform that sends a Workload Authorization Grant to the token endpoint."
+        ),
+    )
+    subject_name_is_subject = serializers.BooleanField(
+        help_text="Whether the token carries no readable name, so a policy sets only the subject."
     )
 
     def get_can_resolve_subject(self, provider: WorkloadProvider) -> bool:
@@ -483,12 +561,20 @@ class WorkloadProviderSerializer(serializers.Serializer):
 
     def get_setup_snippet(self, provider: WorkloadProvider) -> str:
         # The job asks its provider for a token whose audience is this host.
-        return provider.setup_snippet.replace(SNIPPET_HOST, workload_site_url())
+        snippet = provider.setup_snippet.replace(SNIPPET_HOST, workload_site_url())
+        project_id = self.context.get("project_id")
+        snippet = snippet.replace(SNIPPET_MCP_SERVER_URL, settings.MCP_SERVER_URL or "<PostHog MCP server URL>")
+        return snippet.replace(
+            SNIPPET_AUD_TENANT, aud_tenant_for_project(project_id) if project_id is not None else "<project URL>"
+        )
 
 
 class WorkloadJobSettingsSerializer(serializers.Serializer):
     host = serializers.CharField(help_text="The PostHog address a job sends its token to, which is its audience.")
     project_id = serializers.IntegerField(help_text="The project a job's token works in.")
+    aud_tenant = serializers.CharField(
+        help_text="The aud_tenant an authorization grant names this project with: the project's URL."
+    )
     host_in_posthog_json = serializers.BooleanField(
         help_text="Whether hog reads the host from posthog.json. It does only for PostHog Cloud, so other hosts need HOG_HOST."
     )
@@ -512,17 +598,22 @@ class WorkloadProvidersResponseSerializer(serializers.Serializer):
 POSTHOG_JSON_HOSTS = ("https://us.posthog.com", "https://eu.posthog.com")
 
 
-def workload_providers_data(project_id: int) -> ReturnDict:
+def workload_providers_data(project_id: int, providers: list[WorkloadProvider]) -> ReturnDict:
     """The registry and job settings that the policy form and `hog ci setup` build their prompts from."""
     grantable = workload_trust_policy_grantable_scopes()
     host = workload_site_url()
     payload = {
-        "supported": get_supported_workload_providers(),
-        "job_settings": {"host": host, "project_id": project_id, "host_in_posthog_json": host in POSTHOG_JSON_HOSTS},
+        "supported": providers,
+        "job_settings": {
+            "host": host,
+            "project_id": project_id,
+            "aud_tenant": aud_tenant_for_project(project_id),
+            "host_in_posthog_json": host in POSTHOG_JSON_HOSTS,
+        },
         "grantable_scopes": sorted(grantable),
         "risky_scopes": {scope: warning for scope, warning in RISKY_SCOPE_WARNINGS.items() if scope in grantable},
     }
-    return WorkloadProvidersResponseSerializer(payload).data
+    return WorkloadProvidersResponseSerializer(payload, context={"project_id": project_id}).data
 
 
 def notify_admins_of_policy_change(
@@ -601,8 +692,15 @@ class WorkloadTrustPolicyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     @extend_schema(responses={200: WorkloadProvidersResponseSerializer})
     @action(methods=["GET"], detail=False, required_scopes=["workload_trust_policy:read"], pagination_class=None)
     def providers(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        organization_id = str(self.team.organization_id)
+        distinct_id = str(cast(User, request.user).distinct_id)
+        providers = [
+            provider
+            for provider in get_supported_workload_providers()
+            if provider_enabled_for(provider, organization_id, distinct_id)
+        ]
         # Policies live on the project's own team, which the exchange's `resource` names.
-        return Response(workload_providers_data(self.team.project_id))
+        return Response(workload_providers_data(self.team.project_id, providers))
 
 
 def requesting_application(request: Request) -> OAuthApplication | None:
@@ -719,7 +817,11 @@ class WorkloadTrustPolicyRequestSerializer(WorkloadConditionsSerializerMixin, se
         return [] if self.context["can_approve"] else self.context["approvers"]()
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        return validate_workload_trust_conditions(attrs)
+        attrs = validate_workload_trust_conditions(attrs)
+        provider = get_workload_provider_by_key(attrs["provider"])
+        if provider is None or provider.grant != WorkloadGrant.TOKEN_EXCHANGE:
+            raise serializers.ValidationError({"issuer": NOT_REQUESTABLE_MESSAGE})
+        return attrs
 
 
 class WorkloadProviderUnavailable(APIException):
@@ -938,7 +1040,12 @@ class WorkloadTrustPolicyRequestViewSet(
     )
     def providers(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """The supported providers and the settings a job needs, for any member who asks for a policy."""
-        return Response(workload_providers_data(self.team.project_id))
+        providers = [
+            provider
+            for provider in get_supported_workload_providers()
+            if provider.grant == WorkloadGrant.TOKEN_EXCHANGE
+        ]
+        return Response(workload_providers_data(self.team.project_id, providers))
 
     @extend_schema(request=None, responses={200: WorkloadTrustPolicyRequestSerializer})
     @action(methods=["POST"], detail=True, required_scopes=["workload_trust_policy_request:write"])

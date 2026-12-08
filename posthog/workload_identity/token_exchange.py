@@ -1,12 +1,15 @@
-"""RFC 8693 token exchange: a workload, such as a CI job, trades its provider's OIDC token for a short-lived
-project token. The incoming token is the subject token and PostHog acts as the security token service.
-IETF WIMSE and SPIFFE call the caller a workload.
+"""Workload token exchange: a workload trades its provider's token for a short-lived project token. IETF WIMSE
+and SPIFFE call the caller a workload. Two grants reach it:
 
-The workload names the project in `resource`. The exchange verifies the OIDC token against the issuer's
-keys from the workload provider registry, finds the project's trust policy that matches the token's claims,
-and mints a workload access token (`posthog.auth.WorkloadAccessTokenAuthentication`) that acts as the oldest
-owner of the project's organization and carries the policy's whole scope ceiling. No refresh token
-is issued: the workload exchanges again when it needs a new token.
+- RFC 8693 token exchange, for a CI job. The OIDC token is the subject token, and `resource` names the project.
+- A Workload Authorization Grant (WAG), for an agent platform such as Claude Managed Agents. The platform's token
+  is an RFC 7523 jwt-bearer assertion, and its `aud_tenant` claim names the project.
+
+The exchange verifies the token against the issuer's keys from the workload provider registry, finds the
+project's trust policy that matches the token's claims, and mints a workload access token
+(`posthog.auth.WorkloadAccessTokenAuthentication`) that carries the policy's whole scope ceiling. The token acts
+as the policy's service account, or without one as the oldest owner of the project's organization. No refresh
+token is issued: the workload exchanges again when it needs a new token.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
 
 import jwt
@@ -29,7 +33,7 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from jwt import PyJWK
 from rest_framework import status
 
-from posthog.api.id_jag import sign_access_token
+from posthog.api.id_jag import get_allowed_audiences, get_allowed_resources, sign_access_token
 from posthog.api.oauth.client_assertion import ClientAssertionError, JWKSUnavailableError, select_signing_key
 from posthog.auth import WORKLOAD_ACCESS_TOKEN_TYPE
 from posthog.dataclasses import frozen
@@ -49,6 +53,7 @@ from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, cons
 from posthog.utils import get_trusted_client_ip
 from posthog.workload_identity.providers import (
     WorkloadClaim,
+    WorkloadGrant,
     WorkloadProvider,
     get_supported_workload_providers,
     get_workload_provider_by_issuer,
@@ -73,6 +78,11 @@ REGISTRY_JWKS_MAX_KEYS = 32
 WORKLOAD_IDENTITY_DOCS_URL = "https://posthog.com/docs/api/oidc"
 
 _RESOURCE_PATH = re.compile(r"^/api/projects/(\d+)/?$")
+_AUD_TENANT_PATH = re.compile(r"^/project/(\d+)/?$")
+
+_ADD_POLICY_HINT = "Ask an organization admin to add it as a trusted workload in the project's settings."
+# An authorization grant is single use, so only its own short lifetime bounds how long its jti stays in the cache.
+AUTHORIZATION_GRANT_MAX_LIFETIME_SECONDS = 300
 
 # Per policy, so the jobs of one policy can't crowd out the jobs of another. A CI run exchanges once per
 # hog process and again every few minutes, so a large matrix stays well inside it.
@@ -111,6 +121,7 @@ class WorkloadExchangeErrorCode(StrEnum):
     POLICY_REQUEST_PENDING = "workload_policy_request_pending"
     NO_USABLE_SCOPES = "workload_no_usable_scopes"
     SERVICE_ACCOUNT_UNAVAILABLE = "workload_service_account_unavailable"
+    AUD_TENANT_INVALID = "workload_aud_tenant_invalid"
     NOT_CONFIGURED = "workload_not_configured"
     PROVIDER_UNAVAILABLE = "workload_provider_unavailable"
     RATE_LIMITED = "workload_rate_limited"
@@ -224,7 +235,7 @@ def _team_id_from_resource(resource: str) -> int:
     return int(match.group(1))
 
 
-def _provider_for(subject_token: str) -> WorkloadProvider:
+def _provider_for(subject_token: str, grant: WorkloadGrant) -> WorkloadProvider:
     try:
         # The issuer picks which provider's keys verify the token, so it has to be read before the
         # signature can be checked. Nothing else from this unverified read is trusted: the verified
@@ -234,9 +245,11 @@ def _provider_for(subject_token: str) -> WorkloadProvider:
     except jwt.PyJWTError:
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "subject_token is not a readable JWT.")
     issuer = str(unverified.get("iss") or "")
-    provider = get_workload_provider_by_issuer(issuer)
+    found = get_workload_provider_by_issuer(issuer)
+    # Each grant takes its own providers' tokens, so a token never runs under rules written for the other grant.
+    provider = found if found is not None and found.grant == grant else None
     if provider is None:
-        supported = [provider.name for provider in get_supported_workload_providers()]
+        supported = [provider.name for provider in get_supported_workload_providers() if provider.grant == grant]
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.ISSUER_NOT_ALLOWED,
             f"PostHog doesn't trust OIDC tokens from issuer {issuer!r}. Only the supported providers are trusted.",
@@ -274,8 +287,11 @@ def _required_claim(token_claims: dict[str, Any], claim: WorkloadClaim) -> str:
 
 
 def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
+    jwks_url = provider.jwks_url_for_subject(_unverified_issuer_subject(provider, subject_token))
+    if jwks_url is None:
+        raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The token's issuer isn't valid.")
     try:
-        key = select_signing_key(provider.jwks_url, subject_token, max_keys=REGISTRY_JWKS_MAX_KEYS)
+        key = select_signing_key(jwks_url, subject_token, max_keys=REGISTRY_JWKS_MAX_KEYS)
     except JWKSUnavailableError:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.PROVIDER_UNAVAILABLE,
@@ -296,27 +312,60 @@ def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
     return key
 
 
-def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tuple[VerifiedWorkload, int]:
-    """Verify the OIDC token and return what it says about the workload and its expiry, or raise."""
+def _unverified_issuer_subject(provider: WorkloadProvider, token: str) -> str:
+    """For an issuer per subject, the subject named by the token's issuer, which picks the keys to verify it with.
+    The verified pass checks that the signed issuer and subject claim agree with it."""
+    if not provider.issuer_per_subject:
+        return ""
+    # nosemgrep: python.jwt.security.unverified-jwt-decode.unverified-jwt-decode
+    issuer = normalize_issuer(str(jwt.decode(token, options={"verify_signature": False}).get("iss") or ""))
+    return issuer.removeprefix(f"{normalize_issuer(provider.issuer)}/")
+
+
+def _audiences(provider: WorkloadProvider) -> list[str]:
+    """A CI job asks its provider for a token with this deployment as the audience. An authorization grant names
+    the authorization server the platform discovered, which on Cloud can be the OAuth proxy."""
+    if provider.grant == WorkloadGrant.AUTHORIZATION_GRANT:
+        return get_allowed_audiences()
+    return [workload_site_url()]
+
+
+def _check_token_type(provider: WorkloadProvider, token: str) -> None:
+    if not provider.token_type:
+        return
+    try:
+        token_type = jwt.get_unverified_header(token).get("typ")
+    except jwt.PyJWTError:
+        raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The token's header isn't readable.")
+    if token_type != provider.token_type:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.TOKEN_INVALID, f"The token's typ header must be {provider.token_type}."
+        )
+
+
+def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tuple[VerifiedWorkload, dict[str, Any]]:
+    """Verify the token and return what it says about the workload and its verified claims, or raise."""
+    _check_token_type(provider, subject_token)
     key = _signing_key(provider, subject_token)
-    audience = workload_site_url()
+    audiences = _audiences(provider)
+    required = ["iss", "aud", "exp", "iat", provider.subject_claim.name, provider.subject_name_claim.name]
+    if provider.grant == WorkloadGrant.AUTHORIZATION_GRANT:
+        required.append("jti")
     try:
         claims = jwt.decode(
             subject_token,
             key=key,
             algorithms=[key.algorithm_name],
-            audience=audience,
+            audience=audiences,
             leeway=WORKLOAD_TOKEN_CLOCK_SKEW_SECONDS,
-            options={
-                "require": ["iss", "aud", "exp", "iat", provider.subject_claim.name, provider.subject_name_claim.name]
-            },
+            options={"require": required},
         )
     except jwt.ExpiredSignatureError:
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token has expired.")
     except jwt.InvalidAudienceError:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.AUDIENCE_MISMATCH,
-            f"The OIDC token's audience must be {audience}. Ask your provider for a token with that audience.",
+            f"The token's audience must be {audiences[0]}. Ask your provider for a token with that audience.",
         )
     except jwt.MissingRequiredClaimError as e:
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, f"The OIDC token has no {e.claim} claim.")
@@ -324,8 +373,6 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
         logger.info("workload_token_exchange_rejected", provider=provider.key, error_type=type(e).__name__)
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token could not be verified.")
 
-    if normalize_issuer(str(claims.get("iss") or "")) != normalize_issuer(provider.issuer):
-        raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token could not be verified.")
     expires_at = claims["exp"]
     if not isinstance(expires_at, int | float):
         raise WorkloadExchangeError(
@@ -333,6 +380,8 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
         )
 
     subject = _required_claim(claims, provider.subject_claim)
+    if normalize_issuer(str(claims.get("iss") or "")) != provider.issuer_for_subject(subject):
+        raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token could not be verified.")
     name = provider.subject_also_in_claim
     if name is not None and _claim_string(claims.get(name)) != subject:
         raise WorkloadExchangeError(
@@ -346,7 +395,7 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
         condition_claims=_claims_by_name(claims, provider.condition_claims),
         recorded_claims=_claims_by_name(claims, provider.recorded_claims),
     )
-    return workload, int(expires_at)
+    return workload, claims
 
 
 def _charge_exchange(policy: WorkloadTrustPolicy) -> None:
@@ -435,21 +484,14 @@ def _sign(payload: dict[str, Any]) -> str:
     return sign_access_token(payload, token_type=WORKLOAD_ACCESS_TOKEN_TYPE)
 
 
-def exchange_workload_token(*, subject_token: str, subject_token_type: str, resource: str) -> IssuedWorkloadAccessToken:
-    if not subject_token:
-        raise WorkloadExchangeError(
-            WorkloadExchangeErrorCode.INVALID_REQUEST, "subject_token is required.", oauth_error="invalid_request"
-        )
-    if subject_token_type not in SUBJECT_TOKEN_TYPES:
-        raise WorkloadExchangeError(
-            WorkloadExchangeErrorCode.INVALID_REQUEST,
-            f"subject_token_type must be one of: {', '.join(sorted(SUBJECT_TOKEN_TYPES))}.",
-            oauth_error="invalid_request",
-        )
-    team_id = _team_id_from_resource(resource)
-    provider = _provider_for(subject_token)
-    workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
-
+def _mint(
+    *,
+    team_id: int,
+    provider: WorkloadProvider,
+    workload: VerifiedWorkload,
+    expires_at_most: int,
+    no_policy_hint: str,
+) -> IssuedWorkloadAccessToken:
     team = Team.objects.select_related("organization").filter(pk=team_id).first()
     if team is not None and team.project_id != team.id:
         # Policies live on a project's own team, so an environment id never has one.
@@ -470,7 +512,7 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
             )
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.NO_MATCHING_POLICY,
-            f"No workload trust policy in project {team_id} matches this workload. Run `hog ci setup` to request one.",
+            f"No workload trust policy in project {team_id} matches this workload. {no_policy_hint}",
             details={"project_id": team_id, "claims": claims_sent},
         )
 
@@ -489,7 +531,7 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
     principal = _principal(policy, team.organization_id)
 
     now = int(time.time())
-    expires_at = min(now + WORKLOAD_ACCESS_TOKEN_MAX_LIFETIME_SECONDS, oidc_expires_at)
+    expires_at = min(now + WORKLOAD_ACCESS_TOKEN_MAX_LIFETIME_SECONDS, expires_at_most)
     if expires_at <= now:
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token has expired.")
     site_url = _site_url()
@@ -519,4 +561,125 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
         scopes=scopes,
         expires_in_seconds=expires_at - now,
         policy_id=str(policy.pk),
+    )
+
+
+def exchange_workload_token(*, subject_token: str, subject_token_type: str, resource: str) -> IssuedWorkloadAccessToken:
+    if not subject_token:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.INVALID_REQUEST, "subject_token is required.", oauth_error="invalid_request"
+        )
+    if subject_token_type not in SUBJECT_TOKEN_TYPES:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.INVALID_REQUEST,
+            f"subject_token_type must be one of: {', '.join(sorted(SUBJECT_TOKEN_TYPES))}.",
+            oauth_error="invalid_request",
+        )
+    team_id = _team_id_from_resource(resource)
+    provider = _provider_for(subject_token, WorkloadGrant.TOKEN_EXCHANGE)
+    workload, claims = _verify_subject_token(subject_token, provider)
+    # A CI token lives as long as its job, so the project token never outlives it.
+    return _mint(
+        team_id=team_id,
+        provider=provider,
+        workload=workload,
+        expires_at_most=int(claims["exp"]),
+        no_policy_hint="Run `hog ci setup` to request one.",
+    )
+
+
+def team_id_from_aud_tenant(aud_tenant: str) -> int:
+    """The project an authorization grant's `aud_tenant` names. It is the project's URL in this deployment, like
+    https://us.posthog.com/project/123, with or without the scheme. The host lets the OAuth proxy pick the region."""
+    site_url = _site_url()
+    site_host = site_url.split("://", 1)[-1]
+    value = aud_tenant.strip()
+    without_scheme = value.split("://", 1)[1] if value.startswith(f"{site_url.split('://', 1)[0]}://") else value
+    match = (
+        _AUD_TENANT_PATH.match(without_scheme[len(site_host) :]) if without_scheme.startswith(f"{site_host}/") else None
+    )
+    if match is None:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.AUD_TENANT_INVALID,
+            f"Set aud_tenant to the project's URL, for example {site_url}/project/<project id>.",
+        )
+    return int(match.group(1))
+
+
+def _check_resource(resource: str) -> None:
+    """The resource the platform asked for, when it named one, must be served by this deployment's tokens."""
+    if resource and resource.rstrip("/") not in get_allowed_resources():
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.INVALID_REQUEST,
+            "The resource isn't served by this PostHog. Use the PostHog MCP server's URL.",
+            oauth_error="invalid_target",
+        )
+
+
+def _consume_assertion(provider: WorkloadProvider, workload: VerifiedWorkload, claims: dict[str, Any]) -> None:
+    """An authorization grant is good for one token request, so a captured one can't be presented again."""
+    issued_at, expires_at = claims["iat"], claims["exp"]
+    if not isinstance(issued_at, int | float) or expires_at - issued_at > AUTHORIZATION_GRANT_MAX_LIFETIME_SECONDS:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.TOKEN_INVALID,
+            f"The token must expire within {AUTHORIZATION_GRANT_MAX_LIFETIME_SECONDS} seconds of being issued.",
+        )
+    ttl = max(1, int(expires_at) - int(time.time()) + WORKLOAD_TOKEN_CLOCK_SKEW_SECONDS)
+    key = f"workload_grant_jti:{provider.key}:{workload.subject}:{claims['jti']}"
+    if not cache.add(key, "1", ttl):
+        raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The token has already been used.")
+
+
+def is_workload_authorization_grant(assertion: str) -> bool:
+    """Whether a jwt-bearer assertion is a Workload Authorization Grant rather than an ID-JAG. The `typ` header
+    decides, because one issuer can sign both."""
+    try:
+        token_type = jwt.get_unverified_header(assertion).get("typ")
+    except jwt.PyJWTError:
+        return False
+    return any(
+        provider.grant == WorkloadGrant.AUTHORIZATION_GRANT and provider.token_type == token_type
+        for provider in get_supported_workload_providers()
+    )
+
+
+def exchange_workload_authorization_grant(*, assertion: str, resource: str) -> IssuedWorkloadAccessToken:
+    """A Workload Authorization Grant presented as an RFC 7523 jwt-bearer assertion. Like the CI exchange it takes
+    no client authentication: the signed assertion, checked against a trust policy, is the only credential."""
+    if not assertion:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.INVALID_REQUEST, "assertion is required.", oauth_error="invalid_request"
+        )
+    provider = _provider_for(assertion, WorkloadGrant.AUTHORIZATION_GRANT)
+    # This grant has no per-IP limit, so a grant without a policy is refused before any key is fetched. The verified
+    # pass checks the project and issuer again.
+    # nosemgrep: python.jwt.security.unverified-jwt-decode.unverified-jwt-decode
+    unverified = jwt.decode(assertion, options={"verify_signature": False})
+    team_id = team_id_from_aud_tenant(str(unverified.get("aud_tenant") or ""))
+    subject = _unverified_issuer_subject(provider, assertion)
+    trusted = (
+        # Canonical, so a missing project or an environment id reads as a project without a policy, as in `_mint`.
+        WorkloadTrustPolicy.objects.for_team(team_id, canonical=True)
+        .filter(provider=provider.key, issuer=normalize_issuer(provider.issuer), subject=subject, enabled=True)
+        .exists()
+    )
+    if not trusted:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.NO_MATCHING_POLICY,
+            f"No workload trust policy in project {team_id} matches this workload. {_ADD_POLICY_HINT}",
+            details={"project_id": team_id},
+        )
+
+    workload, claims = _verify_subject_token(assertion, provider)
+    if team_id_from_aud_tenant(str(claims.get("aud_tenant") or "")) != team_id:
+        raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The token could not be verified.")
+    _check_resource(resource)
+    _consume_assertion(provider, workload, claims)
+    # The grant lives for seconds and is used once, so it doesn't bound the token's lifetime.
+    return _mint(
+        team_id=team_id,
+        provider=provider,
+        workload=workload,
+        expires_at_most=int(time.time()) + WORKLOAD_ACCESS_TOKEN_MAX_LIFETIME_SECONDS,
+        no_policy_hint=_ADD_POLICY_HINT,
     )

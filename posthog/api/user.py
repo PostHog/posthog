@@ -80,6 +80,7 @@ from posthog.auth import (
     OAuthAccessTokenAuthentication,
     PersonalAPIKeyAuthentication,
     SessionAuthentication,
+    WorkloadAccessTokenAuthentication,
     session_auth_required,
 )
 from posthog.cloud_utils import is_cloud
@@ -1232,6 +1233,7 @@ class UserViewSet(
     serializer_class = UserSerializer
     authentication_classes = [
         IDJagAccessTokenAuthentication,
+        WorkloadAccessTokenAuthentication,
         SessionAuthentication,
         OAuthAccessTokenAuthentication,
         PersonalAPIKeyAuthentication,

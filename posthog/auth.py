@@ -769,6 +769,7 @@ class VerifiedWorkloadAccessToken:
     workload_subject_name: str
     # The claims the provider's registry entry records, as the exchange read them from the OIDC token.
     workload_claims: dict[str, str]
+    expires_at: int
 
 
 def _template_fields(template: str) -> set[str]:
@@ -910,6 +911,7 @@ class WorkloadAccessTokenAuthentication(ActivityCredentialMixin, authentication.
             workload_provider=str(workload.get("provider") or ""),
             workload_subject_name=str(workload.get("subject_name") or ""),
             workload_claims={str(key): str(value) for key, value in recorded_claims.items()},
+            expires_at=int(claims["exp"]),
         )
 
     def authenticate(self, request: Union[HttpRequest, Request]) -> Optional[tuple[Any, None]]:
@@ -1953,12 +1955,14 @@ MCP_USER_AGENT_MARKER = "posthog/mcp-server"
 def is_mcp_request(request: Union[HttpRequest, Request]) -> bool:
     """Returns True when a token-authenticated request comes through the MCP server."""
     authenticator = getattr(request, "successful_authenticator", None)
-    # Every user-delegated scoped-token type the MCP server can authenticate with. ID-JAG
-    # (XAA) tokens are served from the same OAuth token endpoint and carry scopes, so a
-    # write on that pathway must be classified as MCP like a personal key or OAuth token.
+    # Every scoped-token type the MCP server can authenticate with, so a write through the MCP
+    # server is classified as MCP whichever token made it.
     if isinstance(
         authenticator,
-        PersonalAPIKeyAuthentication | OAuthAccessTokenAuthentication | IDJagAccessTokenAuthentication,
+        PersonalAPIKeyAuthentication
+        | OAuthAccessTokenAuthentication
+        | IDJagAccessTokenAuthentication
+        | WorkloadAccessTokenAuthentication,
     ):
         return MCP_USER_AGENT_MARKER in (request.headers.get("User-Agent") or "")
     return False

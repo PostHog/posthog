@@ -95264,6 +95264,7 @@ export namespace Schemas {
      * * `github_actions` - GitHub Actions
      * * `gitlab` - GitLab
      * * `depot_ci` - Depot CI
+     * * `claude_managed_agents` - Claude Managed Agents
      */
     export type WorkloadProviderKeyEnum = typeof WorkloadProviderKeyEnum[keyof typeof WorkloadProviderKeyEnum];
 
@@ -95272,6 +95273,7 @@ export namespace Schemas {
       GithubActions: 'github_actions',
       Gitlab: 'gitlab',
       DepotCi: 'depot_ci',
+      ClaudeManagedAgents: 'claude_managed_agents',
     } as const;
 
     /**
@@ -95318,13 +95320,14 @@ export namespace Schemas {
        *
        * * `github_actions` - GitHub Actions
        * * `gitlab` - GitLab
-       * * `depot_ci` - Depot CI */
+       * * `depot_ci` - Depot CI
+       * * `claude_managed_agents` - Claude Managed Agents */
       readonly provider: WorkloadProviderKeyEnum;
       /**
-         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly.
+         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required unless the provider's subject_name_is_subject is true, in which case PostHog copies the subject.
          * @maxLength 255
          */
-      subject_name: string;
+      subject_name?: string;
       /**
          * The workload's immutable ID, from the provider's subject claim, for example a repository ID. Matched exactly together with the name, so a deleted and re-created workload with the same name does not match.
          * @maxLength 255
@@ -95395,7 +95398,8 @@ export namespace Schemas {
        *
        * * `github_actions` - GitHub Actions
        * * `gitlab` - GitLab
-       * * `depot_ci` - Depot CI */
+       * * `depot_ci` - Depot CI
+       * * `claude_managed_agents` - Claude Managed Agents */
       readonly provider: WorkloadProviderKeyEnum;
       /**
          * The display name of the workload provider, or null.
@@ -95403,10 +95407,10 @@ export namespace Schemas {
          */
       readonly provider_name: string | null;
       /**
-         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly.
+         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required unless the provider's subject_name_is_subject is true, in which case PostHog copies the subject.
          * @maxLength 255
          */
-      subject_name: string;
+      subject_name?: string;
       /**
          * The workload's immutable ID, from the provider's subject claim, for example a repository ID. Matched exactly together with the name, so a deleted and re-created workload with the same name does not match.
          * @maxLength 255
@@ -107212,10 +107216,11 @@ export namespace Schemas {
        *
        * * `github_actions` - GitHub Actions
        * * `gitlab` - GitLab
-       * * `depot_ci` - Depot CI */
+       * * `depot_ci` - Depot CI
+       * * `claude_managed_agents` - Claude Managed Agents */
       readonly provider?: WorkloadProviderKeyEnum;
       /**
-         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly.
+         * The workload's human-readable name, from the provider's subject name claim, for example a repository's full name. Matched exactly. Required unless the provider's subject_name_is_subject is true, in which case PostHog copies the subject.
          * @maxLength 255
          */
       subject_name?: string;
@@ -142196,11 +142201,25 @@ export namespace Schemas {
       placeholder: string;
     }
 
+    /**
+     * * `token_exchange` - Token exchange
+     * * `authorization_grant` - Workload Authorization Grant
+     */
+    export type WorkloadGrantEnum = typeof WorkloadGrantEnum[keyof typeof WorkloadGrantEnum];
+
+
+    export const WorkloadGrantEnum = {
+      TokenExchange: 'token_exchange',
+      AuthorizationGrant: 'authorization_grant',
+    } as const;
+
     export interface WorkloadJobSettings {
       /** The PostHog address a job sends its token to, which is its audience. */
       host: string;
       /** The project a job's token works in. */
       project_id: number;
+      /** The aud_tenant an authorization grant names this project with: the project's URL. */
+      aud_tenant: string;
       /** Whether hog reads the host from posthog.json. It does only for PostHog Cloud, so other hosts need HOG_HOST. */
       host_in_posthog_json: boolean;
     }
@@ -142215,7 +142234,8 @@ export namespace Schemas {
        *
        * * `github_actions` - GitHub Actions
        * * `gitlab` - GitLab
-       * * `depot_ci` - Depot CI */
+       * * `depot_ci` - Depot CI
+       * * `claude_managed_agents` - Claude Managed Agents */
       key: WorkloadProviderKeyEnum;
       /** Display name of the provider. */
       name: string;
@@ -142245,8 +142265,15 @@ export namespace Schemas {
       readonly can_resolve_subject: boolean;
       /** Condition values a policy must have for resolve_subject to find its subject. Empty when any policy works. */
       readonly subject_lookup_conditions: WorkloadProviderSubjectLookupConditions;
-      /** The CI config a job needs to get a token for PostHog, empty when the provider has none. */
+      /** What to configure on the provider's side: for a token exchange the CI config a job needs, for an authorization grant the credential request. Empty when the provider has none. */
       readonly setup_snippet: string;
+      /** How the workload gets a token: token_exchange for a CI job running hog, authorization_grant for an agent platform that sends a Workload Authorization Grant to the token endpoint.
+       *
+       * * `token_exchange` - Token exchange
+       * * `authorization_grant` - Workload Authorization Grant */
+      grant: WorkloadGrantEnum;
+      /** Whether the token carries no readable name, so a policy sets only the subject. */
+      subject_name_is_subject: boolean;
     }
 
     /**

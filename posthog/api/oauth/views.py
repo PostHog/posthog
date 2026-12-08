@@ -90,7 +90,12 @@ from posthog.api.oauth.metadata import (
 from posthog.api.oauth.oauthlib_core import translate_scope_param
 from posthog.api.oauth.step_up import resolve_step_up_grant
 from posthog.api.oauth.toolbar_service import sync_toolbar_scope_ceiling_on_refresh
-from posthog.auth import IDJagAccessTokenAuthentication, OAuthAccessTokenAuthentication, SessionAuthentication
+from posthog.auth import (
+    IDJagAccessTokenAuthentication,
+    OAuthAccessTokenAuthentication,
+    SessionAuthentication,
+    WorkloadAccessTokenAuthentication,
+)
 from posthog.helpers.impersonation import get_original_user_from_session, is_impersonated_session
 from posthog.helpers.oauth_pending_connection import (
     PENDING_OAUTH_CONNECTION_COOKIE,
@@ -2429,7 +2434,7 @@ class OAuthTokenView(TokenView):
             properties=properties,
         )
 
-    def _handle_jwt_bearer_grant(self, request) -> JsonResponse:
+    def _handle_jwt_bearer_grant(self, request: HttpRequest) -> JsonResponse:
         """ID-JAG (XAA) JWT Bearer grant (RFC 7523). The XAA spec puts the
         ID-JAG → access-token exchange at the Authorization Server's
         token_endpoint, so it is served from this shared endpoint rather than a
@@ -2444,6 +2449,8 @@ class OAuthTokenView(TokenView):
                 {"error": "invalid_request", "error_description": "assertion is required"},
                 status=400,
             )
+        if workload_token_exchange.is_workload_authorization_grant(assertion):
+            return self._handle_workload_authorization_grant(request, assertion)
 
         # The ID-JAG draft binds the assertion to the client that presents it and supports the
         # grant for confidential clients only, so a client presenting no credential is refused.
@@ -2501,6 +2508,46 @@ class OAuthTokenView(TokenView):
                 "expires_in": issued_access_token.expires_in_seconds,
                 "scope": " ".join(issued_access_token.granted_scopes),
             }
+        )
+
+    def _handle_workload_authorization_grant(self, request: HttpRequest, assertion: str) -> JsonResponse:
+        """A Workload Authorization Grant (jwt-bearer) from an agent platform. Like the token exchange it takes no
+        client authentication. It skips the per-IP throttles too: every customer's agents reach PostHog from the
+        platform's addresses, and the per-policy budget still applies."""
+        grant_type = id_jag.JWT_BEARER_GRANT_TYPE
+        try:
+            issued = workload_token_exchange.exchange_workload_authorization_grant(
+                assertion=assertion, resource=request.POST.get("resource") or ""
+            )
+        except workload_token_exchange.WorkloadExchangeError as e:
+            logger.info("workload_authorization_grant_rejected", error_code=e.code.value)
+            self._capture_token_rejected(grant_type, "", e.code.value)
+            headers = {"Retry-After": str(e.retry_after)} if e.retry_after is not None else None
+            return JsonResponse(e.body(), status=e.http_status, headers=headers)
+        except (OperationalError, RedisError) as e:
+            logger.warning("workload_authorization_grant_unavailable", error=str(e))
+            return _temporarily_unavailable_response()
+
+        posthoganalytics.capture(
+            distinct_id=f"workload_trust_policy:{issued.policy_id}",
+            event="oauth_token_issued",
+            properties={
+                "grant_type": grant_type,
+                "workload_grant": "authorization_grant",
+                "granted_scope_count": len(issued.scopes),
+                "$process_person_profile": False,
+                **(get_region_info() or {}),
+            },
+        )
+        # RFC 6749 section 5.1: a response that carries a token must not be cached.
+        return JsonResponse(
+            {
+                "access_token": issued.access_token,
+                "token_type": "Bearer",
+                "expires_in": issued.expires_in_seconds,
+                "scope": " ".join(issued.scopes),
+            },
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
 
     def _handle_token_exchange_grant(self, request) -> JsonResponse:
@@ -2774,6 +2821,7 @@ def _active_access_token_response(
     sandbox_task_id: uuid.UUID | None = None,
     supports_step_up: bool = False,
     self_introspecting_user: User | None = None,
+    current_context: tuple[str, int] | None = None,
 ) -> JsonResponse:
     """RFC 7662 response for an active access token, whether it is stored or a signed JWT."""
     data: dict[str, Any] = {
@@ -2797,10 +2845,14 @@ def _active_access_token_response(
         # Only for self-introspection: a caller with the `introspection` scope can read other
         # users' tokens from the same application.
         data["user_distinct_id"] = self_introspecting_user.distinct_id
-        organization = self_introspecting_user.organization
-        team = self_introspecting_user.team
-        data["current_organization_id"] = str(organization.id) if organization else None
-        data["current_team_id"] = team.id if team else None
+        if current_context is not None:
+            # A token pinned to one project reports it, not the user's own last-used project.
+            data["current_organization_id"], data["current_team_id"] = current_context
+        else:
+            organization = self_introspecting_user.organization
+            team = self_introspecting_user.team
+            data["current_organization_id"] = str(organization.id) if organization else None
+            data["current_team_id"] = team.id if team else None
     if sandbox_task_id is not None:
         # The policy resolves API routes, which import these views.
         from products.signals.backend.facade.tool_policy import resolve_scout_held_tools  # noqa: PLC0415
@@ -2873,8 +2925,10 @@ class OAuthIntrospectTokenView(ClientProtectedScopedResourceView):
         """
         if self._is_self_introspection(request):
             bearer_token = request.headers.get("Authorization", "")[7:]
-            # An ID-JAG access token has no row to look up; get_token_response verifies it.
-            if IDJagAccessTokenAuthentication.is_id_jag_token(bearer_token):
+            # ID-JAG and workload access tokens have no row to look up; get_token_response verifies them.
+            if IDJagAccessTokenAuthentication.is_id_jag_token(
+                bearer_token
+            ) or WorkloadAccessTokenAuthentication.is_workload_token(bearer_token):
                 return True, request
             token_checksum = hashlib.sha256(bearer_token.encode("utf-8")).hexdigest()
             try:
@@ -2946,6 +3000,26 @@ class OAuthIntrospectTokenView(ClientProtectedScopedResourceView):
             self_introspecting_user=verified.user if is_self else None,
         )
 
+    def _workload_token_response(self, request: HttpRequest, token_value: str) -> JsonResponse:
+        """A workload access token has no client, so only the token itself can read it. The MCP server
+        self-introspects to learn its scopes and the one project the token works in."""
+        if not self._is_self_introspection(request):
+            return JsonResponse({"active": False}, status=200)
+        try:
+            verified = WorkloadAccessTokenAuthentication.verify_access_token(token_value)
+        except AuthenticationFailed:
+            return JsonResponse({"active": False}, status=200)
+        return _active_access_token_response(
+            scope=" ".join(verified.scopes),
+            expires_at=verified.expires_at,
+            is_impersonated=False,
+            scoped_teams=[verified.team_id],
+            scoped_organizations=[verified.organization_id],
+            application=None,
+            self_introspecting_user=verified.user,
+            current_context=(verified.organization_id, verified.team_id),
+        )
+
     def get_token_response(self, request, token_value=None):
         """
         RFC 7662 Token Introspection response.
@@ -2973,6 +3047,8 @@ class OAuthIntrospectTokenView(ClientProtectedScopedResourceView):
 
         if IDJagAccessTokenAuthentication.is_id_jag_token(token_value):
             return self._id_jag_token_response(request, token_value, credential_client_id)
+        if WorkloadAccessTokenAuthentication.is_workload_token(token_value):
+            return self._workload_token_response(request, token_value)
 
         # The bearer caller is identified by the application its own token belongs to. The
         # `introspection` scope says a caller may introspect, not whose tokens it may read,

@@ -157,7 +157,12 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
         with override_settings(SITE_URL=f"{site_url}/"):
             settings = self.client.get(f"{self.url}providers/").json()["job_settings"]
 
-        assert settings == {"host": site_url, "project_id": self.team.project_id, "host_in_posthog_json": host_in_file}
+        assert settings == {
+            "host": site_url,
+            "project_id": self.team.project_id,
+            "aud_tenant": f"{site_url}/project/{self.team.project_id}",
+            "host_in_posthog_json": host_in_file,
+        }
 
     def test_members_can_neither_read_nor_change_policies(self) -> None:
         policy = self._create_policy()
@@ -690,7 +695,7 @@ class TestWorkloadTrustPolicyRequestAPI(APIBaseTest):
 
         assert response.status_code == expected_status, response.json()
         if expected_status == status.HTTP_200_OK:
-            assert response.json() == workload_providers_data(self.team.project_id)
+            assert response.json() == workload_providers_data(self.team.project_id, [FAKE_WORKLOAD_PROVIDER])
             assert [provider["key"] for provider in response.json()["supported"]] == [FAKE_WORKLOAD_PROVIDER.key]
 
     def test_admin_rejects_a_request(self) -> None:
@@ -784,3 +789,121 @@ class TestWorkloadTrustPolicyRequestAPI(APIBaseTest):
 
         assert throttled.status_code == status.HTTP_429_TOO_MANY_REQUESTS
         assert other_member_response.status_code == status.HTTP_201_CREATED
+
+
+CLAUDE_ISSUER = "https://identity.anthropic.com/issuers"
+
+
+@override_settings(SITE_URL="https://posthog.test")
+class TestClaudeManagedAgentsPolicyAPI(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.url = f"/api/projects/{self.team.id}/workload_trust_policies/"
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        self.service_account = service_account_operations.create_service_account(self.organization, name="Agents").user
+        flag_patcher = patch(
+            "posthog.workload_identity.trust_policy.posthoganalytics.feature_enabled", return_value=True
+        )
+        self.feature_enabled = flag_patcher.start()
+        self.addCleanup(flag_patcher.stop)
+
+    def _payload(self, **overrides: Any) -> dict[str, Any]:
+        return {
+            "name": "Triage agents",
+            "issuer": CLAUDE_ISSUER,
+            "subject": "iss_abc123",
+            "conditions": {"workspace": "wrkspc_01abc"},
+            "scopes": ["annotation:write"],
+            "service_account_id": str(self.service_account.uuid),
+            **overrides,
+        }
+
+    def test_admin_adds_a_policy_that_acts_as_a_service_account(self) -> None:
+        response = self.client.post(self.url, self._payload(subject=f"{CLAUDE_ISSUER}/iss_abc123"), format="json")
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        policy = WorkloadTrustPolicy.objects.for_team(self.team.id).get()
+        assert (policy.provider, policy.subject, policy.subject_name, policy.service_account_id) == (
+            "claude_managed_agents",
+            "iss_abc123",
+            "iss_abc123",
+            self.service_account.pk,
+        )
+        assert response.json()["service_account"] == {
+            "id": str(self.service_account.uuid),
+            "name": "Agents",
+            "is_active": True,
+        }
+
+    @parameterized.expand(
+        [
+            ("flag_off", {}, False, "issuer"),
+            ("no_service_account", {"service_account_id": None}, True, "service_account_id"),
+            ("not_an_issuer_id", {"subject": "acme"}, True, "subject"),
+            ("only_the_platform_condition", {"conditions": {"platform": "managed_agents"}}, True, "conditions"),
+        ]
+    )
+    def test_rejects_invalid_claude_policies(
+        self, _name: str, overrides: dict[str, Any], flag_on: bool, field: str
+    ) -> None:
+        self.feature_enabled.return_value = flag_on
+
+        response = self.client.post(self.url, self._payload(**overrides), format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == field
+        assert not WorkloadTrustPolicy.objects.for_team(self.team.id).exists()
+
+    @parameterized.expand([("disabled",), ("other_organization",), ("human",)])
+    def test_rejects_a_user_that_is_not_an_active_service_account_of_the_organization(self, case: str) -> None:
+        account = self.service_account
+        if case == "disabled":
+            account.is_active = False
+            account.save(update_fields=["is_active"])
+        elif case == "other_organization":
+            account = service_account_operations.create_service_account(
+                Organization.objects.create(name="Other"), name="Theirs"
+            ).user
+        else:
+            account = self.user
+
+        response = self.client.post(self.url, self._payload(service_account_id=str(account.uuid)), format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "service_account_id"
+
+    @parameterized.expand(
+        [
+            ("policies_flag_on", "workload_trust_policies", True, True),
+            ("policies_flag_off", "workload_trust_policies", False, False),
+            ("requests", "workload_trust_policy_requests", True, False),
+        ]
+    )
+    def test_providers_list_claude_only_for_admins_with_the_flag(
+        self, _name: str, endpoint: str, flag_on: bool, listed: bool
+    ) -> None:
+        self.feature_enabled.return_value = flag_on
+
+        response = self.client.get(f"/api/projects/{self.team.id}/{endpoint}/providers/")
+
+        keys = [provider["key"] for provider in response.json()["supported"]]
+        assert ("claude_managed_agents" in keys) == listed
+        if listed:
+            claude = next(
+                provider for provider in response.json()["supported"] if provider["key"] == "claude_managed_agents"
+            )
+            assert f'"aud_tenant": "https://posthog.test/project/{self.team.project_id}"' in claude["setup_snippet"]
+
+    def test_members_cannot_ask_for_a_claude_policy(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/workload_trust_policy_requests/",
+            {**self._payload(), "service_account_id": None},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "issuer"
