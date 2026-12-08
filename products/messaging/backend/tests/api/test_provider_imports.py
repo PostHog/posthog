@@ -46,6 +46,15 @@ DOMAIN_CHECK = DomainSetupCheckResult(
 @patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow")
 @patch("products.messaging.backend.services.customerio_import_service.CustomerIOClient")
 class TestProviderImportsAPI(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        # Saving a provider key adds a project integration, which only project admins can do.
+        self._set_level(OrganizationMembership.Level.ADMIN)
+
+    def _set_level(self, level: int) -> None:
+        self.organization_membership.level = level
+        self.organization_membership.save(update_fields=["level"])
+
     def _url(self) -> str:
         return f"/api/projects/{self.team.id}/messaging_provider_imports/"
 
@@ -119,6 +128,7 @@ class TestProviderImportsAPI(APIBaseTest):
         is_admin: bool,
         expected: int,
     ) -> None:
+        self._set_level(OrganizationMembership.Level.MEMBER)
         if is_admin:
             self.organization_membership.level = OrganizationMembership.Level.ADMIN
             self.organization_membership.save()
@@ -175,6 +185,7 @@ class TestProviderImportsAPI(APIBaseTest):
         access: str,
         expected: int,
     ) -> None:
+        self._set_level(OrganizationMembership.Level.MEMBER)
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -192,6 +203,22 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert response.status_code == expected, response.json()
         start_workflow.assert_not_called()
+
+    @parameterized.expand(
+        [("member", OrganizationMembership.Level.MEMBER, 403), ("admin", OrganizationMembership.Level.ADMIN, 201)]
+    )
+    def test_only_admins_save_a_new_customerio_key(
+        self, _mock_client_class: MagicMock, start_workflow: MagicMock, _name: str, level: int, expected: int
+    ) -> None:
+        self.organization_membership.level = level
+        self.organization_membership.save(update_fields=["level"])
+
+        response = self.client.post(
+            self._url(), {"provider": "customerio", "steps": ["suppressions"], "api_key": "app-key"}
+        )
+
+        assert response.status_code == expected, response.json()
+        assert Integration.objects.filter(team=self.team, kind="customerio-app").exists() == (expected == 201)
 
     @parameterized.expand(
         [("member", OrganizationMembership.Level.MEMBER, 403), ("admin", OrganizationMembership.Level.ADMIN, 201)]
@@ -376,6 +403,7 @@ class TestProviderImportsAPI(APIBaseTest):
         _mock_client_class: MagicMock,
         _start_workflow: MagicMock,
     ) -> None:
+        self._set_level(OrganizationMembership.Level.MEMBER)
         TEST_clear_clients()
         TEST_reset_scripts()
         self.addCleanup(TEST_reset_scripts)
@@ -457,7 +485,7 @@ class TestProviderImportsAPI(APIBaseTest):
         start = {"provider": "customerio", "steps": ["suppressions"], "api_key": "rejected-key"}
 
         reached_customerio = [self.client.post(self._url(), start).status_code for _ in range(4)]
-        self.client.force_login(self._create_user("teammate@example.com"))
+        self.client.force_login(self._create_user("teammate@example.com", level=OrganizationMembership.Level.ADMIN))
         teammate = self.client.post(self._url(), start)
 
         assert [response.status_code for response in rejected_locally] == [400] * 4

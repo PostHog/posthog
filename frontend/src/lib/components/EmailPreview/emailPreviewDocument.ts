@@ -10,6 +10,16 @@ const PREVIEW_POLICY =
 const OUTSIDE_THE_POLICY =
     'meta[http-equiv="refresh" i], meta[name="referrer" i], link[rel~="preconnect" i], link[rel~="dns-prefetch" i], link[rel~="prefetch" i], link[rel~="prerender" i]'
 
+// The dashboard's own parser reads every tag it is given, and some browser releases let a referrer policy in parsed
+// markup reach the dashboard. So these tags leave the raw text before that parser sees it. Anything else in a meta or
+// link tag that names one of these words goes too, which costs a preview nothing.
+const RAW_META_OR_LINK = /<(?:meta|link)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi
+const NAMES_OUTSIDE_THE_POLICY = /referrer|refresh|preconnect|prefetch|prerender/i
+
+function withoutRawTagsOutsideThePolicy(html: string): string {
+    return html.replace(RAW_META_OR_LINK, (tag) => (NAMES_OUTSIDE_THE_POLICY.test(tag) ? '' : tag))
+}
+
 // A doctype at the very start decides the rendering mode, so the policy goes right after it. Only the whitespace the
 // HTML tokenizer skips counts: anything else before the doctype starts the body, and a policy there would be ignored.
 const LEADING_DOCTYPE = /^[\t\n\f\r ]*<!doctype[^>]*>/i
@@ -40,7 +50,7 @@ const MAX_CLEANING_PASSES = 4
 function cleanedEmail(html: string): string {
     let current = html
     for (let pass = 0; pass < MAX_CLEANING_PASSES; pass++) {
-        const doc = new DOMParser().parseFromString(current, 'text/html')
+        const doc = new DOMParser().parseFromString(withoutRawTagsOutsideThePolicy(current), 'text/html')
         removeOutsideThePolicy(doc)
         const next = doctypeOf(doc) + doc.documentElement.outerHTML
         if (next === current) {

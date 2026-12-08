@@ -10,6 +10,7 @@ from rest_framework import status
 
 from posthog.models import Team
 from posthog.models.integration import Integration
+from posthog.models.organization import OrganizationMembership
 from posthog.redis import get_client
 from posthog.token_bucket import Budget
 
@@ -324,6 +325,9 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         super().setUp()
         OptOutSyncConfig.objects.filter(team=self.team).delete()
         Integration.objects.filter(team=self.team, kind="customerio-app").delete()
+        # Saving a Customer.io key adds a project integration, which only project admins can do.
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save(update_fields=["level"])
 
     def _url(self, action: str) -> str:
         return f"/api/environments/{self.team.id}/messaging_categories/{action}/"
@@ -537,15 +541,16 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("a_line_break", "key\r\nX-Injected: 1", False, True),
-            ("too_long_a_key", "k" * 513, False, True),
-            ("a_key_sent_with_a_personal_api_key", "app-key", True, True),
-            ("no_edit_access_to_integrations", "app-key", False, False),
+            ("a_line_break", "key\r\nX-Injected: 1", False, True, True),
+            ("too_long_a_key", "k" * 513, False, True, True),
+            ("a_key_sent_with_a_personal_api_key", "app-key", True, True, True),
+            ("no_edit_access_to_integrations", "app-key", False, False, True),
+            ("a_member_who_is_not_a_project_admin", "app-key", False, True, False),
         ]
     )
     @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
     def test_import_from_customerio_refuses_a_key_with(
-        self, _name, key, with_token, can_edit_integrations, mock_service_class
+        self, _name, key, with_token, can_edit_integrations, project_admin, mock_service_class
     ):
         if not can_edit_integrations:
             edits = patch(
@@ -554,6 +559,9 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
             )
             edits.start()
             self.addCleanup(edits.stop)
+        if not project_admin:
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save(update_fields=["level"])
         if with_token:
             token = self.create_personal_api_key_with_scopes(["hog_flow:write"])
             self.client.logout()
