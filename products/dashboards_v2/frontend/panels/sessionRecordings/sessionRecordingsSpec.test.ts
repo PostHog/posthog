@@ -1,5 +1,5 @@
 import type { DataFrame } from '../../query/queryTypes'
-import { recordingRows } from './sessionRecordingsSpec'
+import { recordingRows, recordingsLimit } from './sessionRecordingsSpec'
 
 function frame(columns: Record<string, unknown[]>): DataFrame[] {
     return [{ fields: Object.entries(columns).map(([name, values]) => ({ name, type: 'other', values })) }]
@@ -34,5 +34,11 @@ describe('recordingRows', () => {
             ['b', 'd2', 30, 0],
             ['c', 'Anonymous', 0, 0],
         ])
+    })
+})
+
+describe('recordingsLimit', () => {
+    it('caps a limit saved above the maximum instead of rejecting the tile', () => {
+        expect([recordingsLimit(undefined), recordingsLimit(5), recordingsLimit(1000)]).toEqual([10, 5, 25])
     })
 })

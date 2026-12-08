@@ -17,7 +17,7 @@ export type RecordingsOrder = Extract<
 export const DEFAULT_DATE_FROM = '-7d'
 export const DEFAULT_LIMIT = 10
 /** As v1's replay widget caps it. Clamped on use, not rejected, so tiles saved with more still load. */
-export const MAX_LIMIT = 25
+const MAX_LIMIT = 25
 
 export const recordingsLimit = (limit: number | undefined): number => Math.min(limit ?? DEFAULT_LIMIT, MAX_LIMIT)
 export const DEFAULT_ORDER: RecordingsOrder = 'start_time'
