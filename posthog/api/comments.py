@@ -204,6 +204,11 @@ class CommentSlackThreadRefSerializer(serializers.Serializer):
         help_text="Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, "
         "and they linked it or are an organization admin."
     )
+    linked_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When an existing Slack thread was linked to this discussion. Null when the discussion was sent "
+        "to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.",
+    )
 
 
 def _capture_task_comment_action(comment: Comment, mentions: list[int], team: Team) -> None:
@@ -411,11 +416,13 @@ class CommentSerializer(serializers.ModelSerializer):
         if thread is None or not thread.slack_thread_ts:
             return None
         can_unlink = self.context.get("can_unlink_slack_thread")
+        linked = _linked_from_slack(comment)
         return {
             "channel_id": thread.slack_channel_id,
             "channel_name": thread.slack_channel_name,
             "url": _slack_thread_url(thread),
-            "can_unlink": bool(can_unlink and _linked_from_slack(comment) and can_unlink(thread)),
+            "can_unlink": bool(can_unlink and linked and can_unlink(thread)),
+            "linked_at": thread.created_at.isoformat() if linked else None,
         }
 
     class Meta:

@@ -59,6 +59,7 @@ from products.signals.backend.models import (
     scout_lists_reports_in_inbox,
 )
 from products.signals.backend.presentation.scout_suggestion_serializers import ScoutOrigin
+from products.signals.backend.report_brief import MAX_REPORT_BRIEF_LENGTH, MAX_REPORT_BRIEF_REQUEST_LENGTH
 from products.signals.backend.report_charts import MAX_REPORT_CHARTS
 from products.signals.backend.report_check_final_agents import MonitoringScoutResult
 from products.signals.backend.report_discussions import (
@@ -2281,6 +2282,29 @@ class EmitReportRequestSerializer(serializers.Serializer):
         return attrs
 
 
+_BRIEF_HELP = (
+    "One or two plain sentences that say what you found and, when the report needs a person, what you need "
+    "from them. A reader should know from the brief alone whether to open the report. A Slack post of the "
+    "report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks "
+    "are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. "
+    f"The report stores at most {MAX_REPORT_BRIEF_LENGTH} characters. A longer brief is left out, not cut, "
+    "the rest of the report is stored, and `quality_hints` says so."
+)
+
+
+class ScoutEmitReportRequestSerializer(EmitReportRequestSerializer):
+    """Request body for the scout `emit-report` action. Only scouts write a brief for now, so the inbox
+    report `create` action takes the base body without it."""
+
+    brief = serializers.CharField(
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        max_length=MAX_REPORT_BRIEF_REQUEST_LENGTH,
+        help_text="Optional. " + _BRIEF_HELP,
+    )
+
+
 class ReportQualityHintSerializer(serializers.Serializer):
     check_id = serializers.CharField(help_text="Stable id of the quality check, e.g. `literal_newline_escapes`.")
     severity = serializers.ChoiceField(
@@ -2292,9 +2316,9 @@ class ReportQualityHintSerializer(serializers.Serializer):
 
 
 QUALITY_HINTS_HELP_TEXT = (
-    "Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored "
-    "differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within "
-    "their bounds. A `hint` means the text was stored as sent: "
+    "Quality checks the title, summary, brief, or suggested prompts matched. A `repair` hint means what was "
+    "stored differs from what you sent: escape the JSON one time only next time, and keep the brief and "
+    "suggested prompts within their bounds. A `hint` means the text was stored as sent: "
     "correct it with edit_report if the hint applies. Empty when no check matched."
 )
 
@@ -2381,6 +2405,17 @@ class EditReportRequestSerializer(ReviewerProposalSerializer):
             "A heading, or a bold label on a line of its own with a blank line above it, marks a section "
             "that a threaded Slack delivery splits into its own reply. The pipeline may later re-research "
             "and overwrite it."
+        ),
+    )
+    brief = serializers.CharField(
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        max_length=MAX_REPORT_BRIEF_REQUEST_LENGTH,
+        help_text=(
+            "Optional new brief. Omit it (or send null) to keep the stored brief, and send an empty string to "
+            "clear it. When you rewrite the summary of a report that has a brief, check that the brief still "
+            "matches and send a new one if it does not. " + _BRIEF_HELP
         ),
     )
     append_note = serializers.CharField(
@@ -2606,7 +2641,9 @@ class EditReportResponseSerializer(serializers.Serializer):
     report_id = serializers.CharField(help_text="Id of the edited report.")
     updated_fields = serializers.ListField(
         child=serializers.CharField(),
-        help_text="Which presentation fields changed (e.g. `title`, `summary`); empty if only a note was appended.",
+        help_text=(
+            "Which presentation fields changed (`title`, `summary`, `brief`); empty if only a note was appended."
+        ),
     )
     note_appended = serializers.BooleanField(
         help_text=(
@@ -4223,12 +4260,16 @@ _MAX_MESSAGES_PER_DAY_HELP = (
     "Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. "
     "At most the project ceiling. Changing it needs skill editor access."
 )
+_COMBINE_MESSAGES_HELP = (
+    "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages "
+    "a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+)
 
 
 _SPEND_LIMIT_USD_HELP = (
     "The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is "
-    "checked before each run starts, so one run can take the scout over it. Set it together with "
-    "`spend_limit_window`, or set both to null."
+    "checked before each run starts and never during a run, so the scout can go over it by the cost of one "
+    "run. Set it together with `spend_limit_window`, or set both to null."
 )
 _SPEND_LIMIT_WINDOW_HELP = (
     "The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or "
@@ -4612,6 +4653,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
     max_messages_per_day = serializers.IntegerField(
         read_only=True, allow_null=True, help_text=_MAX_MESSAGES_PER_DAY_HELP
     )
+    combine_messages = serializers.BooleanField(read_only=True, allow_null=True, help_text=_COMBINE_MESSAGES_HELP)
     message_cap = serializers.SerializerMethodField(
         help_text=(
             "The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project "
@@ -4798,6 +4840,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "report_actions",
             "max_report_actions_per_day",
             "max_messages_per_day",
+            "combine_messages",
             "message_cap",
             "message_cap_default",
             "message_cap_ceiling",
@@ -4904,6 +4947,7 @@ class _ScoutConfigCapabilityFieldsMixin(serializers.Serializer):
     max_messages_per_day = serializers.IntegerField(
         required=False, allow_null=True, min_value=0, max_value=32767, help_text=_MAX_MESSAGES_PER_DAY_HELP
     )
+    combine_messages = serializers.BooleanField(required=False, allow_null=True, help_text=_COMBINE_MESSAGES_HELP)
     lifecycle_locked = serializers.BooleanField(required=False, help_text=_LIFECYCLE_LOCKED_HELP)
     allowed_mcp_tools = _allowed_mcp_tools_field()
     tool_preset = serializers.ChoiceField(
@@ -5233,6 +5277,7 @@ class SignalScoutConfigUpdateSerializer(_ScoutConfigCapabilityFieldsMixin, seria
             "report_actions",
             "max_report_actions_per_day",
             "max_messages_per_day",
+            "combine_messages",
             "spend_limit_usd",
             "spend_limit_window",
             "precheck_query",

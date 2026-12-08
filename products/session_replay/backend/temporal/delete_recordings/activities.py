@@ -15,10 +15,13 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.clickhouse import get_client
 from posthog.temporal.common.logger import get_write_only_logger
 
-from products.session_replay.backend.facade.contracts import RecordingsWithPersonInput, RecordingsWithTeamInput
+from products.session_replay.backend.facade.contracts import (
+    RecordingApiConfigurationError,
+    RecordingsWithPersonInput,
+    RecordingsWithTeamInput,
+)
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
-from products.session_replay.backend.recordings.errors import RecordingApiConfigurationError
 from products.session_replay.backend.recordings.recording_api_jwt import (
     recording_api_auth_headers,
     recording_api_jwt_enabled,

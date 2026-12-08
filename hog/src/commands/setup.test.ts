@@ -76,6 +76,8 @@ function fakeSkills(catalog: CatalogSkill[] = CATALOG): SkillsLibrary {
                     'posthog:instrument-integration',
                     'posthog:instrument-feature-flags',
                     'posthog:instrument-metrics',
+                    'posthog:instrument-llm-analytics',
+                    'posthog:instrument-data-warehouse',
                 ],
                 assets: [],
             }),
@@ -956,6 +958,44 @@ describe('hog setup', () => {
         const after = await machine.run(['setup', '--products', 'error-tracking'])
         expect(after.json()).toMatchObject({ status: 'connected' })
         expect(sent(after, '/add_product_intent/')).toEqual([])
+    })
+
+    test('a product whose ID differs from its PostHog key records that key and reads its skill', async () => {
+        const machine = world(setUpFolder())
+        await machine.run(['setup', '--products', 'ai-observability,warehouse'])
+
+        const handedOff = await machine.run(['setup'])
+
+        expect(handedOff.json()).toMatchObject({
+            code: 'setup_products_read',
+            next: {
+                read: ['hog skills read instrument-llm-analytics', 'hog skills read instrument-data-warehouse'],
+            },
+        })
+        expect(sent(handedOff, '/add_product_intent/')).toEqual([
+            { product_type: 'llm_analytics', metadata: { source: 'hog setup' } },
+            { product_type: 'data_warehouse', metadata: { source: 'hog setup' } },
+        ])
+    })
+
+    test('a state file that names a product hog no longer has drops it and keeps the rest', async () => {
+        const machine = world(setUpFolder())
+        machine.login = 'pending'
+        await machine.run(['setup', '--products', 'surveys'])
+        const state = readJson(machine.files[statePath('/work')] ?? '{}') as { adding: { products: string[] } }
+        machine.files[statePath('/work')] = JSON.stringify({
+            ...state,
+            products: ['data-warehouse'],
+            adding: { ...state.adding, products: ['llm-analytics', 'surveys'] },
+        })
+
+        const status = await machine.run(['setup', 'status'])
+
+        expect(status.json()).toMatchObject({
+            step: 'products',
+            code: 'setup_products_pending',
+            next: { instructions: "Run `hog setup` to add Surveys to this folder's PostHog setup." },
+        })
     })
 
     test('a finished folder adds a new product without logging in again, and retries one hog could not turn on', async () => {

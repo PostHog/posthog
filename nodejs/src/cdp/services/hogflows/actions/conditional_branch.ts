@@ -344,7 +344,9 @@ function hashCondition(condition: { filters?: object | null } | undefined): stri
     return createHash('sha256').update(JSON.stringify(authored)).digest('hex').slice(0, 16)
 }
 
-// True when this wait is being evaluated at or past the max_wait_duration it parked against.
+const MAX_WAIT_MATCH_TOLERANCE_MS = 60_000
+
+// True when this wait is being evaluated just after the max_wait_duration it parked against.
 // calculatedScheduledAt returns null once that instant has passed, which is the same test the
 // timeout path uses. A wait that never parked, or that parked against a ceiling or a condition the
 // flow has since changed, reads false: none of these is a wake the streams missed.
@@ -366,7 +368,12 @@ function matchedAtMaxWait(
         return false
     }
     try {
-        return calculatedScheduledAt(maxWait, startedAtTimestamp) === null
+        // A run evaluated well after its ceiling sat in a backed-up queue, and its condition may have
+        // turned true during that delay, so the match says nothing about a missed wake.
+        return (
+            calculatedScheduledAt(maxWait, startedAtTimestamp) === null &&
+            calculatedScheduledAt(maxWait, startedAtTimestamp + MAX_WAIT_MATCH_TOLERANCE_MS) !== null
+        )
     } catch {
         // An unreadable duration is the timeout path's problem, not this counter's.
         return false

@@ -186,10 +186,14 @@ Tailwind tutorial instead of PostHog's brand. The tells cluster:
   backgrounds. PostHog's palette comes from tokens — if a color isn't a token, it isn't ours.
 - **Surfaces:** glassmorphism/`backdrop-blur` as decoration, blurred gradient orbs, cards
   nested inside cards, a thick colored stripe down one side of a rounded card, hairline border
-  plus a wide soft shadow, corners rounded into blobs.
+  plus a wide soft shadow, corners rounded into blobs, a hard zero-blur offset shadow.
 - **Layout:** the icon-tile-above-heading three-card feature grid, pill badges floating above a
   centered heading, big-number hero metrics with tiny labels, identical even spacing everywhere
-  (vary rhythm: tight within groups, generous between sections).
+  (vary rhythm: tight within groups, generous between sections), a small uppercase label above
+  every heading, section numbers (01, 02, 03) on content that has no real order.
+- **Type and icons:** emoji or Unicode symbols standing in for icons (use `@posthog/icons`),
+  monospace used to look technical rather than for code, IDs or data, tight tracking or a
+  display weight on labels and buttons.
 - **Motion:** entrance animations and bounce easing for their own sake, pulsing status dots on
   static data, hover-scale on images — motion that isn't tied to a state change.
 

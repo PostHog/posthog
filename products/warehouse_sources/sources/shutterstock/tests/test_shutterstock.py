@@ -66,6 +66,7 @@ class TestCredentialProbes:
             ("image_licenses", 500, False, None),
             ("image_collection_items", 403, True, "collections.view"),
             ("video_collection_items", 200, False, None),
+            ("audio_collection_items", 403, True, "collections.view"),
         ],
     )
     def test_check_endpoint_access(
@@ -79,7 +80,7 @@ class TestCredentialProbes:
             reason = check_endpoint_access(BASIC_AUTH, endpoint)
 
         if endpoint.endswith("_collection_items"):
-            media = "images" if endpoint.startswith("image_") else "videos"
+            media = {"image": "images", "video": "videos", "audio": "audio"}[endpoint.split("_")[0]]
             assert {request.path for request in network.requests_log} == {f"/v2/{media}/collections"}
 
         if not expect_reason:
@@ -111,9 +112,20 @@ class TestGetRows:
 
         assert result.requests[0].headers["authorization"] == "Bearer tok"
 
-    @pytest.mark.parametrize("endpoint", ["image_licenses", "audio_licenses"])
+    @pytest.mark.parametrize(
+        "endpoint, path",
+        [
+            ("image_licenses", "/v2/images/licenses"),
+            ("audio_licenses", "/v2/audio/licenses"),
+            ("sfx_licenses", "/v2/sfx/licenses"),
+            ("editorial_image_licenses", "/v2/editorial/images/licenses"),
+            ("editorial_video_licenses", "/v2/editorial/videos/licenses"),
+        ],
+    )
     @pytest.mark.parametrize("incremental", [True, False])
-    def test_incremental_request_carries_watermark_and_ascending_sort(self, endpoint: str, incremental: bool) -> None:
+    def test_incremental_request_carries_watermark_and_ascending_sort(
+        self, endpoint: str, path: str, incremental: bool
+    ) -> None:
         result = _driver().run(
             endpoint,
             [
@@ -127,13 +139,19 @@ class TestGetRows:
 
         assert result.raised is None
         assert [row["id"] for row in result.rows] == ["license-a", "license-b"]
+        assert result.paths == [path] * 3
         assert result.params("start_date") == (["2026-01-01T00:00:00+00:00"] * 3 if incremental else [None] * 3)
         assert result.params("sort") == ["oldest"] * 3
         assert result.params("per_page") == ["200"] * 3
         assert result.params("page") == ["1", "2", "3"]
 
     @pytest.mark.parametrize(
-        "media, endpoint", [("images", "image_collection_items"), ("videos", "video_collection_items")]
+        "media, endpoint",
+        [
+            ("images", "image_collection_items"),
+            ("videos", "video_collection_items"),
+            ("audio", "audio_collection_items"),
+        ],
     )
     def test_collection_members_keep_parent_ids_and_resume_child_pages(self, media: str, endpoint: str) -> None:
         parent_path = f"/v2/{media}/collections"
