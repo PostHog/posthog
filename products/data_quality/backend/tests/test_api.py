@@ -879,7 +879,9 @@ class TestDataQualityCheckAPI(APIBaseTest):
         check = self._create_check()
         self.client.force_login(self._create_user("metadata-editor@example.com"))
 
-        response = self.client.patch(f"{self.url}/{check.id}/", {"description": "why this matters", "tags": ["core"]})
+        response = self.client.patch(
+            f"{self.url}/{check.id}/", {"name": "renamed", "description": "why this matters", "tags": ["core"]}
+        )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         check.refresh_from_db()
@@ -898,6 +900,33 @@ class TestDataQualityCheckAPI(APIBaseTest):
 
         check.refresh_from_db()
         assert check.definition_author == editor
+
+    def test_saving_the_assertion_unchanged_makes_the_editor_its_author(self) -> None:
+        check = self._create_check()
+        editor = self._create_user("adopting-editor@example.com")
+        self.client.force_login(editor)
+
+        response = self.client.patch(
+            f"{self.url}/{check.id}/",
+            {"check_type": check.check_type, "column_name": check.column_name, "config": check.config},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["fingerprint"] == check.fingerprint
+        check.refresh_from_db()
+        assert check.definition_author == editor
+
+    def test_re_creating_a_check_with_no_author_makes_the_requester_its_author(self) -> None:
+        check = self._create_check()
+        DataQualityCheck.objects.for_team(self.team.id).filter(id=check.id).update(definition_author=None)
+        requester = self._create_user("re-creator@example.com")
+        self.client.force_login(requester)
+
+        response = self.client.post(f"{self.url}/", self._payload())
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        check.refresh_from_db()
+        assert check.definition_author == requester
 
     def test_editing_into_another_active_definition_writes_nothing(self) -> None:
         taken = self._create_check(check_type=CheckType.UNIQUE, name="orders_customer_id_unique")

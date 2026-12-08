@@ -211,6 +211,9 @@ def upsert_check(
                 ensure_name_available(team.id, fields.get("name") or "")
                 raise
 
+    if existing.definition_author_id is None:
+        existing.definition_author = user
+        existing.save(update_fields=["definition_author", "updated_at"])
     return update_check(existing, **fields), False
 
 
@@ -309,10 +312,13 @@ def _commit_edit(
         check.column_name = candidate.column_name
         check.config = candidate.config
         check.fingerprint = candidate.fingerprint
+        changed |= {*_ASSERTION_FIELDS, "fingerprint"}
+
+    if _edits_the_assertion(requested) and check.definition_author_id != editor.id:
         # An automated run of an edited definition authorizes as whoever last changed what it reads,
         # not as whoever created it years ago.
         check.definition_author = editor
-        changed |= {*_ASSERTION_FIELDS, "fingerprint", "definition_author"}
+        changed.add("definition_author")
 
     if changed:
         check.save(update_fields=[*changed, "updated_at"])
