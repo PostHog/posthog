@@ -1,6 +1,7 @@
 import json
 import hashlib
 from functools import lru_cache
+from typing import Literal
 
 from posthog.hogql import ast
 from posthog.hogql.base import Expr
@@ -36,6 +37,26 @@ _BOARD_ROWS_LIMITED_TO_READABLE_BOARDS = (
     f"NOT ({_BOARD_ROWS} AND item_id NOT IN (SELECT toString(id) FROM {BOARDS_TABLE}))"
 )
 
+# Flag rows follow `system.feature_flags`, which lists the flags a caller may read, as `restrict_feature_flag_activity`
+# does for the REST feeds. So do the access rule rows that name a flag, because their detail holds its key and id.
+# The table holds no row for a hard-deleted flag, so these predicates apply only to a caller whom a flag rule restricts.
+FLAGS_TABLE = "system.feature_flags"
+_FLAG_ROWS_HIDDEN = "NOT (scope = 'FeatureFlag')"
+_FLAG_ROWS_LIMITED_TO_READABLE_FLAGS = (
+    f"NOT (scope = 'FeatureFlag' AND item_id NOT IN (SELECT toString(id) FROM {FLAGS_TABLE}))"
+)
+_FLAG_RULE_ROWS = (
+    "scope = 'AccessControl' AND JSONExtractString(detail, 'context', 'resource') = 'feature_flag' "
+    "AND JSONExtractString(detail, 'context', 'resource_id') != ''"
+)
+_FLAG_RULE_ROWS_HIDDEN = f"NOT ({_FLAG_RULE_ROWS})"
+_FLAG_RULE_ROWS_LIMITED_TO_READABLE_FLAGS = (
+    f"NOT ({_FLAG_RULE_ROWS} AND JSONExtractString(detail, 'context', 'resource_id') "
+    f"NOT IN (SELECT toString(id) FROM {FLAGS_TABLE}))"
+)
+
+FlagRows = Literal["all", "readable", "none"]
+
 # Bumped whenever the compilation shape changes in a way the hashed inputs below cannot see, e.g. a rule
 # key starting to matter, or a predicate gaining a clause that reads a new column.
 _POLICY_SHAPE = 1
@@ -64,6 +85,10 @@ def activity_log_visibility_policy_version() -> str:
                 _CANVAS_ROWS_LIMITED_TO_READABLE_CANVASES,
                 _BOARD_ROWS_HIDDEN,
                 _BOARD_ROWS_LIMITED_TO_READABLE_BOARDS,
+                _FLAG_ROWS_HIDDEN,
+                _FLAG_ROWS_LIMITED_TO_READABLE_FLAGS,
+                _FLAG_RULE_ROWS_HIDDEN,
+                _FLAG_RULE_ROWS_LIMITED_TO_READABLE_FLAGS,
             ],
         },
         sort_keys=True,
@@ -71,8 +96,10 @@ def activity_log_visibility_policy_version() -> str:
     return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
-@lru_cache(maxsize=4)
-def activity_visibility_predicates(canvases_readable: bool, boards_readable: bool) -> tuple[Expr, ...]:
+@lru_cache(maxsize=12)
+def activity_visibility_predicates(
+    canvases_readable: bool, boards_readable: bool, flag_rows: FlagRows
+) -> tuple[Expr, ...]:
     """HogQL form of the activity-log visibility rules, for the federated `system.activity_logs` read.
 
     A second compiler over the same rule list that `ActivityLogVisibilityManager.build_exclusion_query`
@@ -93,6 +120,9 @@ def activity_visibility_predicates(canvases_readable: bool, boards_readable: boo
     predicate referencing it would raise rather than filter — so Canvas rows are dropped instead,
     which is what a caller who may read no canvas would see anyway. `boards_readable` does the same for
     v2 board rows and `system._dashboard_v2_boards`.
+
+    `flag_rows` is "all" for a caller whom no flag rule restricts, "readable" when `system.feature_flags` is in
+    a restricted caller's schema, and "none" when access control removed it.
     """
     # Deferred to keep the ORM off this module's import path, as elsewhere in the schema layer.
     from posthog.models.activity_logging.activity_log import activity_visibility_restrictions  # noqa: PLC0415
@@ -110,4 +140,10 @@ def activity_visibility_predicates(canvases_readable: bool, boards_readable: boo
     compiled.append(parse_expr(_LOOP_ROWS_HIDDEN))
     compiled.append(parse_expr(_CANVAS_ROWS_LIMITED_TO_READABLE_CANVASES if canvases_readable else _CANVAS_ROWS_HIDDEN))
     compiled.append(parse_expr(_BOARD_ROWS_LIMITED_TO_READABLE_BOARDS if boards_readable else _BOARD_ROWS_HIDDEN))
+    if flag_rows == "readable":
+        compiled.append(parse_expr(_FLAG_ROWS_LIMITED_TO_READABLE_FLAGS))
+        compiled.append(parse_expr(_FLAG_RULE_ROWS_LIMITED_TO_READABLE_FLAGS))
+    elif flag_rows == "none":
+        compiled.append(parse_expr(_FLAG_ROWS_HIDDEN))
+        compiled.append(parse_expr(_FLAG_RULE_ROWS_HIDDEN))
     return tuple(compiled)

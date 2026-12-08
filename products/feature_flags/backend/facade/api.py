@@ -32,6 +32,8 @@ from typing import Any, Literal
 
 from django.db import OperationalError, router
 from django.db.models import F, Q
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
+from django.db.models.lookups import In, IsNull
 
 import structlog
 from rest_framework.exceptions import ValidationError
@@ -548,12 +550,24 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
     return found
 
 
+def flag_activity_restricted(*, team_id: int, user_id: int) -> bool:
+    """Whether a flag access rule hides any flag activity from this user."""
+    return activity_access.flag_activity_restricted(team_id=team_id, user_id=user_id)
+
+
 def unreadable_flag_activity(*, team_id: int, user_id: int) -> Q | None:
     """The `ActivityLog` rows of flags that the user's flag list hides, or None when it hides none.
 
-    Exclude these rows from an activity feed, as the flag activity feed does.
+    These include the access rule entries that name such a flag. Exclude these rows from an activity feed, as the
+    flag activity feed does.
     """
     readable = activity_access.readable_flag_item_ids(team_id=team_id, user_id=user_id)
     if readable is None:
         return None
-    return Q(scope="FeatureFlag") & ~Q(item_id__in=readable)
+    rule_flag_id = KeyTextTransform("resource_id", KeyTransform("context", "detail"))
+    hidden_flag_rules = (
+        Q(scope="AccessControl", detail__context__resource="feature_flag")
+        & Q(IsNull(rule_flag_id, False))
+        & ~Q(In(rule_flag_id, readable))
+    )
+    return (Q(scope="FeatureFlag") & ~Q(item_id__in=readable)) | hidden_flag_rules

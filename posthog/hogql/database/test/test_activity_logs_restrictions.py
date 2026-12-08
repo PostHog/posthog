@@ -187,6 +187,29 @@ class TestActivityLogsSqlRestrictions(BaseTest):
         )
         self.assertNotIn("_dashboard_v2_boards", hogql)
 
+    def test_flag_rows_are_unfiltered_for_a_reader_no_flag_rule_restricts(self):
+        self._set_audit_logs_feature(limit=30, unit="days")
+
+        hogql, _ = self._print(dialect="hogql")
+
+        self.assertNotIn("feature_flags", hogql)
+
+    def test_flag_rows_are_dropped_when_flags_are_denied(self):
+        self.organization.available_product_features = [
+            {"key": "audit_logs", "name": "Audit logs", "limit": 30, "unit": "days"},
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": "Access control"},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(team=self.team, resource="feature_flag", access_level="none")
+
+        hogql, _ = self._print(dialect="hogql")
+
+        self.assertIn("NOT(equals(scope, 'FeatureFlag'))", hogql)
+        self.assertIn("equals(JSONExtractString(detail, 'context', 'resource'), 'feature_flag')", hogql)
+        self.assertNotIn("feature_flags", hogql)
+
     def test_printing_a_query_without_activity_logs_costs_no_extra_query(self):
         # The organization load is lazy: an ordinary HogQL query must not pay a Postgres round trip.
         # Print once first, so the process-global primary-key cache is warm either way and this does

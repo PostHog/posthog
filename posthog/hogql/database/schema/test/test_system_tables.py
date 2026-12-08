@@ -2197,6 +2197,53 @@ class TestSystemTablesActivityLogsCanvasIdCoercion(NonAtomicBaseTest):
         assert [row[0] for row in response.results] == ["11510926"]
 
 
+class TestSystemTablesActivityLogsFlagAccess(NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    @parameterized.expand(
+        [
+            ("member", OrganizationMembership.Level.MEMBER, {"open"}, {None}),
+            ("admin", OrganizationMembership.Level.ADMIN, {"open", "denied"}, {None, "denied"}),
+        ]
+    )
+    def test_flag_rows_follow_the_readers_flag_access(self, _name, level, expected_flags, expected_rule_flags):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = level
+        self.organization_membership.save()
+        flags = {key: FeatureFlag.objects.create(team=self.team, key=key) for key in ("open", "denied")}
+        keys_by_id = {str(flag.id): key for key, flag in flags.items()}
+        for flag in flags.values():
+            ActivityLog.objects.create(
+                team_id=self.team.pk,
+                organization_id=self.organization.id,
+                activity="updated",
+                scope="FeatureFlag",
+                item_id=str(flag.id),
+                detail={},
+            )
+        AccessControl.objects.create(
+            team=self.team, resource="feature_flag", resource_id=str(flags["denied"].id), access_level="none"
+        )
+        AccessControl.objects.create(team=self.team, resource="feature_flag", access_level="viewer")
+
+        response = execute_hogql_query(
+            "SELECT scope, item_id, JSONExtractString(detail, 'context', 'resource_id') FROM system.activity_logs "
+            "WHERE scope = 'FeatureFlag' OR (scope = 'AccessControl' AND JSONExtractString(detail, 'context', 'resource') = 'feature_flag')",
+            team=self.team,
+            user=self.user,
+        )
+
+        assert {
+            keys_by_id[item_id] for scope, item_id, _ in response.results if scope == "FeatureFlag"
+        } == expected_flags
+        assert {
+            keys_by_id.get(rule_flag_id) for scope, _, rule_flag_id in response.results if scope == "AccessControl"
+        } == expected_rule_flags
+
+
 class TestSystemTablesTaskInternalExclusion(BaseTest):
     """Verify the tasks system table excludes internal tasks (signals pipeline, etc.)
     mirroring the REST API's default filter."""

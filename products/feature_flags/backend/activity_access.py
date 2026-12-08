@@ -9,6 +9,14 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 
+def flag_activity_restricted(*, team_id: int, user_id: int) -> bool:
+    resource = Resource(type=ResourceType.FEATURE_FLAG, project_id=team_id)
+    # QUERY keeps every flag for an org admin, as the flag list does.
+    return authorization.list_objects(
+        resource=resource, action=Action.QUERY, subject=Subject(user_id=user_id)
+    ).restricts
+
+
 def readable_flag_item_ids(*, team_id: int, user_id: int) -> QuerySet | None:
     """The activity item ids of the flags this user may read, or None when the user may read every flag's activity.
 

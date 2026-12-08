@@ -43,6 +43,8 @@ from posthog.hogql.database.postgres_table import PostgresTable, build_function_
 from posthog.hogql.database.schema.activity_log_visibility import (
     BOARDS_TABLE,
     CANVASES_TABLE,
+    FLAGS_TABLE,
+    FlagRows,
     activity_visibility_predicates,
 )
 from posthog.hogql.database.schema.definition_usage import (
@@ -2784,7 +2786,19 @@ class _ActivityLogsTable(PostgresTable):
         boards_readable = (
             context is not None and context.database is not None and context.database.has_table(BOARDS_TABLE)
         )
-        return list(activity_visibility_predicates(canvases_readable, boards_readable))
+        return list(activity_visibility_predicates(canvases_readable, boards_readable, self._flag_rows(context)))
+
+    @staticmethod
+    def _flag_rows(context: Optional[HogQLContext]) -> FlagRows:
+        if context is None or context.database is None or not context.database.has_table(FLAGS_TABLE):
+            return "none"
+        user_id = context.database.authorization_user_id
+        if user_id is None or context.team_id is None:
+            return "readable"
+        from products.feature_flags.backend.facade import api as feature_flags_api  # noqa: PLC0415
+
+        restricted = feature_flags_api.flag_activity_restricted(team_id=context.team_id, user_id=user_id)
+        return "readable" if restricted else "all"
 
     def retention_start(self, team: Optional["Team"], team_id: Optional[int]) -> Optional[datetime]:
         from posthog.models.activity_logging.retention import activity_log_retention_start_for_team  # noqa: PLC0415

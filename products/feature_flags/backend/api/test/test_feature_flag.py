@@ -4542,6 +4542,14 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 expected_keys,
             )
             self.assertIn(("Dashboard", "example-dashboard"), {(entry["scope"], entry["item_id"]) for entry in entries})
+            self.assertEqual(
+                {
+                    keys_by_item_id[str(entry["detail"]["context"]["resource_id"])]
+                    for entry in entries
+                    if entry["scope"] == "AccessControl" and entry["detail"]["context"]["resource"] == "feature_flag"
+                },
+                {denied_key} & expected_keys,
+            )
         flag_list = self.client.get(f"/api/projects/{self.team.id}/feature_flags/")
         self.assertEqual(
             {flag["key"] for flag in flag_list.json()["results"]}, expected_keys - {"soft-deleted", "hard-deleted"}
@@ -4591,6 +4599,16 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.get(f"/api/projects/{self.team.id}/{audit_log}/", {"scopes": "FeatureFlag"})
             self.assertEqual(response.status_code, status.HTTP_200_OK)
             self.assertEqual({keys_by_item_id[entry["item_id"]] for entry in response.json()["results"]}, expected_keys)
+            rules = self.client.get(f"/api/projects/{self.team.id}/{audit_log}/", {"scopes": "AccessControl"})
+            # A project-wide rule names no flag, so it stays visible.
+            self.assertEqual(
+                {
+                    keys_by_item_id.get(entry["detail"]["context"]["resource_id"])
+                    for entry in rules.json()["results"]
+                    if entry["detail"]["context"]["resource"] == "feature_flag"
+                },
+                {None, *(expected_keys & {"shared"})},
+            )
 
     def test_length_of_feature_flag_activity_does_not_change_number_of_db_queries(self):
         new_user = User.objects.create_and_join(
