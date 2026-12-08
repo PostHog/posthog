@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 from enum import Enum
 from functools import lru_cache, partial
 from itertools import batched, groupby
+from math import inf
 from time import time
 from typing import Any, Optional, TypedDict, cast
 
@@ -34,12 +35,7 @@ from posthog.quota_migration import (
     run_secondary_quota_operation,
     snapshot_quota_stores,
 )
-from posthog.quota_redis import (
-    ROWS_SYNCED_LIMIT_KEY,
-    ROWS_SYNCED_WRITE_BATCH_SIZE,
-    add_rows_synced_quota_batch,
-    remove_quota_tokens,
-)
+from posthog.quota_redis import ROWS_SYNCED_LIMIT_KEY, reconcile_quota_set, remove_quota_tokens
 from posthog.redis import get_client
 from posthog.tasks.usage_report import (
     combine_ai_credits,
@@ -253,20 +249,19 @@ def reconcile_limited_team_tokens(
     Expired scores are purged so entries that lapsed on their own do not accumulate.
     """
     key = f"{cache_key.value}{resource.value}"
-    now = timezone.now().timestamp()
-    shared_tokens = store_snapshots.shared[key] if store_snapshots is not None else snapshot_tokens
-    stale_tokens = [token for token in shared_tokens if token not in tokens]
-    pipe = get_client().pipeline()
-    pipe.zremrangebyscore(key, "-inf", now)
-    for stale_batch in batched(stale_tokens, REDIS_MAX_COMMAND_ARGUMENTS - 2, strict=False):
-        pipe.zrem(key, *stale_batch)
-    cutoff = store_snapshots.shared_rows_synced_cutoff if store_snapshots and key == ROWS_SYNCED_LIMIT_KEY else None
-    if cutoff is None:
-        _queue_zadd(pipe, key, tokens)
-    else:
-        for token_batch in batched(tokens.items(), ROWS_SYNCED_WRITE_BATCH_SIZE, strict=False):
-            add_rows_synced_quota_batch(pipe, token_batch, cutoff)
-    pipe.execute()
+    # Small commands outside a transaction: one ZADD of every limited token blocks the shared Redis for all its users.
+    # No token is removed and added back, so readers never see a limited team as unlimited between batches.
+    reconcile_quota_set(
+        get_client(),
+        key,
+        store_snapshots.shared[key] if store_snapshots is not None else snapshot_tokens,
+        tokens,
+        timezone.now().timestamp(),
+        rows_synced_cutoff=store_snapshots.shared_rows_synced_cutoff
+        if store_snapshots and key == ROWS_SYNCED_LIMIT_KEY
+        else None,
+        write_budget_seconds=inf,
+    )
 
 
 def add_limited_team_tokens(resource: QuotaResource, tokens: Mapping[str, int], cache_key: QuotaLimitingCaches) -> None:
