@@ -118,6 +118,7 @@ class TestScrubLogText(SimpleTestCase):
             ("name_then_spaces", "token" + " " * 50_000 + "x"),
             ("chained_assignments", "a=" * 10_000),
             ("credential_fields_after_quoted_cookies", 'a="x"\'Cookie:y;' * 2_000),
+            ("repeated_cookie_url_parameters", "/x?" + "cookie=a&" * 8_000),
         ]
     )
     def test_scans_adversarial_text_in_linear_time(self, _name: str, text: str) -> None:

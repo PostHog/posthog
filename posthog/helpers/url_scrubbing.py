@@ -105,8 +105,12 @@ def _redact_assignments(text: str) -> str:
         name = unquote(match["name"]).lower()
         if not is_credential_name(name):
             continue
-        cookie_end = _cookie_end(text, match.end("name"), position) if name in _COOKIE_NAMES else None
-        if cookie_end is not None and not _is_url_parameter(text, match):
+        cookie_end = (
+            _cookie_end(text, match.end("name"), position)
+            if name in _COOKIE_NAMES and not _is_url_parameter(text, match)
+            else None
+        )
+        if cookie_end is not None:
             parts.append(REDACTED)
             position = cookie_end
             continue

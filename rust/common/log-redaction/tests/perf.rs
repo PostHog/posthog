@@ -43,6 +43,11 @@ fn scrubs_chains_of_rejected_candidates_in_linear_time() {
         "Cookie: [REDACTED]",
         limit,
     );
+    assert_scrubs_within(
+        &format!("/x?{}", "cookie=a&".repeat(8_000)),
+        &format!("/x?{}", "cookie=[REDACTED]&".repeat(8_000)),
+        limit,
+    );
     assert_scrubs_within(&"cookie=a;".repeat(5_000), "cookie=[REDACTED]", limit);
     let token = format!("Bearer {}", "aB1".repeat(7_000));
     assert_scrubs_within(&token, "Bearer [REDACTED]", limit);

@@ -29,6 +29,11 @@ describe('log scrubbing', () => {
         ['a megabyte of dotted words, each a possible name start', 'a.'.repeat(500_000)],
         ['names joined by colons, each followed by the rest of the text as its value', 'a:'.repeat(50_000)],
         ['credential fields after quoted cookies', `a="x"'Cookie:y;`.repeat(5_000), `a="x"'Cookie:[REDACTED]`],
+        [
+            'repeated cookie URL parameters',
+            '/x?' + 'cookie=a&'.repeat(8_000),
+            '/x?' + 'cookie=[REDACTED]&'.repeat(8_000),
+        ],
     ])('scrubLogText stays linear on %s', (_name, text, expected = text) => {
         const started = performance.now()
         const scrubbed = scrubLogText(text)
