@@ -13,6 +13,7 @@ from posthog.models.integration import Integration
 from posthog.redis import get_client
 from posthog.token_bucket import Budget
 
+from products.authorization.backend.facade.enums import ResourceType
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.optout_sync_config import OptOutSyncConfig
 from products.messaging.backend.presentation import provider_key_budget
@@ -536,13 +537,23 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("a_line_break", "key\r\nX-Injected: 1", False),
-            ("too_long_a_key", "k" * 513, False),
-            ("a_key_sent_with_a_personal_api_key", "app-key", True),
+            ("a_line_break", "key\r\nX-Injected: 1", False, True),
+            ("too_long_a_key", "k" * 513, False, True),
+            ("a_key_sent_with_a_personal_api_key", "app-key", True, True),
+            ("no_edit_access_to_integrations", "app-key", False, False),
         ]
     )
     @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
-    def test_import_from_customerio_refuses_a_key_with(self, _name, key, with_token, mock_service_class):
+    def test_import_from_customerio_refuses_a_key_with(
+        self, _name, key, with_token, can_edit_integrations, mock_service_class
+    ):
+        if not can_edit_integrations:
+            edits = patch(
+                "products.messaging.backend.presentation.views.message_categories.authorization.check",
+                side_effect=lambda resource, action, **_: resource.type != ResourceType.INTEGRATION,
+            )
+            edits.start()
+            self.addCleanup(edits.stop)
         if with_token:
             token = self.create_personal_api_key_with_scopes(["hog_flow:write"])
             self.client.logout()

@@ -21,6 +21,8 @@ from rest_framework import exceptions
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
+from posthog.models.integration.email import EmailProviderBusy
+from posthog.token_bucket import REDIS_BREAKER_SECONDS, BucketUnavailable, Budget, consume_within_deadline
 
 from products.workflows.backend.facade.contracts import (
     EmailDomainCheck,
@@ -423,6 +425,9 @@ def _raise_if_domain_setup_denied(error: ClientError, domain: str) -> None:
         ) from error
 
 
+SES_DOMAIN_VERIFY_PACE = Budget(burst=1, per_hour=3600)
+
+
 class SESProvider:
     ses_client: "SESClient"
     ses_v2_client: "SESV2Client"
@@ -748,6 +753,8 @@ class SESProvider:
         if not re.match(DOMAIN_REGEX, domain):
             raise exceptions.ValidationError("Please enter a valid domain or subdomain name.")
 
+        self._pace_domain_verification()
+
         # Start/ensure domain verification (TXT at _amazonses.domain) ---
         verification_token: str | None = None
         try:
@@ -924,6 +931,16 @@ class SESProvider:
             ],
             every_dns_lookup_answered=published.every_lookup_answered,
         )
+
+    def _pace_domain_verification(self) -> None:
+        if not settings.SES_DOMAIN_VERIFY_PACED:
+            return
+        pace = consume_within_deadline(f"ses_domain_verify_pace:{self._ses_region}", SES_DOMAIN_VERIFY_PACE)
+        if isinstance(pace, BucketUnavailable):
+            # The limit is for the whole SES account, which workers counting on their own would pass together.
+            raise EmailProviderBusy(REDIS_BREAKER_SECONDS)
+        if not pace.allowed:
+            raise EmailProviderBusy(pace.retry_after)
 
     @property
     def _ses_region(self) -> str:

@@ -15,6 +15,9 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import SessionAuthentication
 from posthog.exceptions import Conflict
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.facade.categories import (
     MESSAGE_CATEGORY_TYPE_CHOICES,
     MessageCategoryMissing,
@@ -223,6 +226,14 @@ class MessageCategoryViewSet(
             return Response(
                 {"error": "The App API key has a line break or another character a key can't contain."},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+        if app_api_key and not authorization.check(
+            resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team_id), action=Action.EDIT
+        ):
+            # The key is saved as the project's integration, as the provider import's start checks too.
+            return Response(
+                {"error": "You need edit access to integrations to save a Customer.io key."},
+                status=status.HTTP_403_FORBIDDEN,
             )
         spend_person_key_check(
             request.user.id,

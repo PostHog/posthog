@@ -269,6 +269,10 @@ class GitHubInstallationUnavailableError(GitHubIntegrationError):
     :meth:`GitHubIntegrationBase.installation_unavailable`). A retry can't."""
 
 
+class GitHubRepositoryRenamedError(GitHubIntegrationError):
+    pass
+
+
 class ReauthorizationRequired(Exception):
     """The stored GitHub tokens cannot produce a usable access token; user must re-authorize."""
 
@@ -720,11 +724,41 @@ class GitHubIntegrationBase:
         return self._mint_scoped_installation_token(permissions, repositories)["token"]
 
     def mint_scoped_installation_credential(
-        self, permissions: Mapping[str, str], repositories: list[str]
+        self,
+        permissions: Mapping[str, str],
+        repositories: list[str] | None = None,
+        *,
+        repositories_by_id: Mapping[int, str] | None = None,
     ) -> GitHubInstallationToken:
-        if not repositories:
+        if not repositories and not repositories_by_id:
             raise GitHubIntegrationError("Scoped installation credential requires at least one repository")
-        data = self._mint_scoped_installation_token(permissions, repositories)
+        if repositories_by_id is not None and (
+            repositories is not None
+            or any(type(repository_id) is not int or repository_id <= 0 for repository_id in repositories_by_id)
+        ):
+            raise GitHubIntegrationError("Invalid scoped installation repository identities")
+        data = self._mint_scoped_installation_token(
+            permissions, repositories, repository_ids=list(repositories_by_id) if repositories_by_id else None
+        )
+        if repositories_by_id is not None:
+            if data.get("permissions") != permissions:
+                raise GitHubIntegrationError("Scoped installation permissions changed")
+            returned = data.get("repositories")
+            if not isinstance(returned, list) or len(returned) != len(repositories_by_id):
+                raise GitHubIntegrationError("Scoped installation repository identities changed")
+            identities = {
+                item["id"]: item["full_name"].lower()
+                for item in returned
+                if isinstance(item, dict)
+                and type(item.get("id")) is int
+                and isinstance(item.get("full_name"), str)
+                and _GITHUB_REPO_PATH_RE.fullmatch(item["full_name"])
+                and all(segment not in {".", ".."} for segment in item["full_name"].split("/"))
+            }
+            if identities.keys() != repositories_by_id.keys():
+                raise GitHubIntegrationError("Scoped installation repository identities changed")
+            if identities != {repository_id: name.lower() for repository_id, name in repositories_by_id.items()}:
+                raise GitHubRepositoryRenamedError("Scoped installation repository names changed")
         try:
             expires_at = datetime.fromisoformat(data["expires_at"])
             if timezone.is_naive(expires_at) or expires_at <= timezone.now():
@@ -734,7 +768,11 @@ class GitHubIntegrationBase:
         return GitHubInstallationToken(token=data["token"], expires_at=expires_at)
 
     def _mint_scoped_installation_token(
-        self, permissions: Mapping[str, str] | None, repositories: list[str] | None
+        self,
+        permissions: Mapping[str, str] | None,
+        repositories: list[str] | None,
+        *,
+        repository_ids: list[int] | None = None,
     ) -> dict[str, Any]:
         installation_id = self.github_installation_id
         if not installation_id:
@@ -745,6 +783,8 @@ class GitHubIntegrationBase:
             body["permissions"] = dict(permissions)
         if repositories:
             body["repositories"] = repositories
+        if repository_ids:
+            body["repository_ids"] = repository_ids
 
         response = self.client_request(f"installations/{installation_id}/access_tokens", method="POST", json_body=body)
         raise_if_github_rate_limited(response)
