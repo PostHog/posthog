@@ -27,7 +27,7 @@ describe('emailCategoryOptions', () => {
             [
                 { label: 'News', value: 'news', disabledReason: undefined },
                 {
-                    label: 'Transactional (no category)',
+                    label: 'Transactional, no category',
                     value: TRANSACTIONAL_WITHOUT_CATEGORY,
                     disabledReason: KEPT_TRANSACTIONAL_CATEGORY_REASON,
                 },

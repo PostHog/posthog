@@ -113,7 +113,13 @@ class TestRequireTransactionalStepsAllowed(SimpleTestCase):
             ("switched_to_batch", None, [_trigger("batch"), _email()], [[ON_EVENT, _email()]], False),
             ("switched_to_schedule", None, [_trigger("schedule"), _email()], [[ON_EVENT, _email()]], False),
             ("stored_broadcast", "broadcasts", [_trigger("batch"), _email()], [[_trigger("batch"), _email()]], False),
-            ("unhashable_step_id", None, [ON_EVENT, _email(["x"])], [[ON_EVENT, _email(["x"])]], False),
+            (
+                "unhashable_step_id",
+                None,
+                [ON_EVENT, {**_email(), "id": ["x"]}],
+                [[ON_EVENT, {**_email(), "id": ["x"]}]],
+                False,
+            ),
         ]
     )
     def test_write(self, _name: str, origin_product: str | None, actions: list, stored: list, allowed: bool) -> None:

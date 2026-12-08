@@ -32,7 +32,7 @@ export function emailCategoryOptions(
         }))
     if (selected === TRANSACTIONAL_WITHOUT_CATEGORY) {
         options.push({
-            label: 'Transactional (no category)',
+            label: 'Transactional, no category',
             value: TRANSACTIONAL_WITHOUT_CATEGORY,
             disabledReason: KEPT_TRANSACTIONAL_CATEGORY_REASON,
         })
