@@ -1,5 +1,6 @@
 import sys
 import socket
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -69,6 +70,8 @@ from worker.server import _MIDDLEWARE_KEY, ConnectorGatewayServer  # noqa: E402
 from worker.state import WorkerState  # noqa: E402
 
 JWT_KEY = "connector-gateway-unit-test-signing-key"
+# Only the bytes reach the client in these tests, so the PEM need not hold a real certificate.
+_CA_PEM = b"-----BEGIN CERTIFICATE-----\nnot-a-real-certificate\n-----END CERTIFICATE-----\n"
 FLAG_CHECK = "products.warehouse_sources.backend.connector_gateway.remote_executor.feature_enabled_or_false"
 POSTGRES_INPUTS = {"host": "localhost", "port": 5432, "database": "app", "user": "app", "password": "pw"}
 STRIPE_INPUTS = {"auth_method": {"selection": "api_key", "stripe_secret_key": "sk_test_fake"}}
@@ -241,6 +244,55 @@ class TestClientCache(SimpleTestCase):
 
         assert client_module.get_client() is not child
         assert child is not parent
+
+    @parameterized.expand(
+        [
+            ("tls_with_ca", "grpc+tls://router:8815", True, True),
+            ("tls_without_ca", "grpc+tls://router:8815", False, False),
+            ("plain_grpc_ignores_the_ca", "grpc://router:8815", True, False),
+        ]
+    )
+    def test_the_client_trusts_the_configured_ca(self, _name: str, url: str, with_ca: bool, passes_ca: bool) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "ca.crt"
+            ca_file.write_bytes(_CA_PEM)
+            with (
+                override_settings(
+                    CONNECTOR_GATEWAY_URL=url, CONNECTOR_GATEWAY_TLS_CA_FILE=str(ca_file) if with_ca else ""
+                ),
+                patch.object(client_module.flight, "FlightClient") as flight_client,
+            ):
+                client_module.get_client()
+
+        assert flight_client.call_args.kwargs.get("tls_root_certs") == (_CA_PEM if passes_ca else None)
+
+    def test_an_unreadable_ca_fails_the_call_and_never_trusts_the_system_roots(self) -> None:
+        with (
+            override_settings(
+                CONNECTOR_GATEWAY_URL="grpc+tls://router:8815", CONNECTOR_GATEWAY_TLS_CA_FILE="/nonexistent/ca.crt"
+            ),
+            patch.object(client_module.flight, "FlightClient") as flight_client,
+            pytest.raises(ConnectorGatewayUnavailableError),
+        ):
+            client_module.get_client()
+
+        flight_client.assert_not_called()
+
+    def test_a_changed_ca_path_makes_a_new_client(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = Path(directory) / "first.crt", Path(directory) / "second.crt"
+            first.write_bytes(_CA_PEM)
+            second.write_bytes(_CA_PEM)
+            with override_settings(
+                CONNECTOR_GATEWAY_URL="grpc+tls://router:8815", CONNECTOR_GATEWAY_TLS_CA_FILE=str(first)
+            ):
+                before = client_module.get_client()
+            with override_settings(
+                CONNECTOR_GATEWAY_URL="grpc+tls://router:8815", CONNECTOR_GATEWAY_TLS_CA_FILE=str(second)
+            ):
+                after = client_module.get_client()
+
+        assert after is not before
 
 
 class TestRemoteExecutor(BaseTest):

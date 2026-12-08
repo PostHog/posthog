@@ -11,6 +11,7 @@ The body and the result hold credentials and customer data, so this module never
 import os
 import time
 import threading
+from typing import Any
 
 from django.conf import settings
 
@@ -46,6 +47,7 @@ logger = structlog.get_logger(__name__)
 
 # Time for the call to reach the router and for the answer to come back, after the action's own timeout.
 TRANSPORT_MARGIN_SECONDS = 5
+_TLS_SCHEME = "grpc+tls://"
 # Room for the Flight and gRPC framing around the body.
 _FRAME_MARGIN_BYTES = 64 * 1024
 
@@ -65,16 +67,21 @@ CONNECTOR_GATEWAY_CLIENT_DURATION = Histogram(
 class ConnectorGatewayClient:
     """One Flight connection to the router. Use `get_client()`, which keeps one for each process."""
 
-    def __init__(self, url: str) -> None:
-        # A `grpc+tls://` URL verifies the router's certificate against the system roots. There is no
-        # certificate pinning.
+    def __init__(self, url: str, *, tls_ca_file: str = "") -> None:
+        # A `grpc+tls://` URL verifies the router's certificate against the CA in `tls_ca_file`, or against the
+        # system roots when it is empty. There is no certificate pinning and no option to skip the check.
         self.url = url
+        self.tls_ca_file = tls_ca_file
+        options: dict[str, Any] = {}
+        if tls_ca_file and url.startswith(_TLS_SCHEME):
+            options["tls_root_certs"] = _read_ca(tls_ca_file)
         self._client = flight.FlightClient(
             url,
             generic_options=[
                 ("grpc.max_send_message_length", MAX_REQUEST_BYTES + _FRAME_MARGIN_BYTES),
                 ("grpc.max_receive_message_length", MAX_RESPONSE_BYTES + _FRAME_MARGIN_BYTES),
             ],
+            **options,
         )
 
     def call(self, request: ActionRequest) -> ActionResponse:
@@ -166,6 +173,16 @@ class ConnectorGatewayClient:
         )
 
 
+def _read_ca(path: str) -> bytes:
+    try:
+        with open(path, "rb") as ca_file:
+            return ca_file.read()
+    except OSError as error:
+        # Trusting the system roots instead would hide a broken mount until the router's certificate changes.
+        logger.exception("connector_gateway_client_ca_unreadable", path=path)
+        raise ConnectorGatewayUnavailableError(CONNECTOR_GATEWAY_UNAVAILABLE_MESSAGE) from error
+
+
 _lock = threading.Lock()
 _client: ConnectorGatewayClient | None = None
 _client_pid: int | None = None
@@ -179,12 +196,13 @@ def get_client() -> ConnectorGatewayClient:
     """
     global _client, _client_pid
     url = settings.CONNECTOR_GATEWAY_URL
+    tls_ca_file = settings.CONNECTOR_GATEWAY_TLS_CA_FILE
     pid = os.getpid()
     with _lock:
-        if _client is None or _client_pid != pid or _client.url != url:
+        if _client is None or _client_pid != pid or _client.url != url or _client.tls_ca_file != tls_ca_file:
+            replacement = ConnectorGatewayClient(url, tls_ca_file=tls_ca_file)
             # The parent's channel belongs to the parent, so a forked child drops it without a close.
             if _client is not None and _client_pid == pid:
                 _client.close()
-            _client = ConnectorGatewayClient(url)
-            _client_pid = pid
+            _client, _client_pid = replacement, pid
         return _client

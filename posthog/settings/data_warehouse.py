@@ -51,6 +51,9 @@ PREWARM_WAREHOUSE_SOURCE_REGISTRY = get_from_env("PREWARM_WAREHOUSE_SOURCE_REGIS
 # works only with DEBUG on. Empty keeps every source connection call in this process. With a URL and
 # CONNECTOR_GATEWAY_JWT_SECRETS (below), the `connector-gateway-web` flag picks the teams whose calls go to the gateway.
 CONNECTOR_GATEWAY_URL = get_from_env("CONNECTOR_GATEWAY_URL", "")
+# A PEM file with the CA certificate that signed the router's certificate, for a `grpc+tls://` URL. Empty means the
+# system roots. A path that cannot be read fails every gateway call, so the client never trusts the system roots instead.
+CONNECTOR_GATEWAY_TLS_CA_FILE = get_from_env("CONNECTOR_GATEWAY_TLS_CA_FILE", "")
 
 # Default (connect, read) timeout in seconds for an HTTP request that an import source sends with no
 # timeout of its own. The read value is the longest silence between two socket reads, not a limit on

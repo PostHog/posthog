@@ -125,7 +125,7 @@ Two other kinds of call always run in process, because the worker cannot serve t
 A gateway that is down, busy, draining, over a limit or out of time is an error for the user. The call never falls back to the web process.
 
 `connector_gateway/client.py` keeps one Flight client for each process id, because Granian forks its workers after it loads the app.
-A `grpc+tls://` URL verifies the router's certificate with the system roots. There is no certificate pinning. A plain `grpc://` URL is for a local run with DEBUG on, as the worker's `CONNECTOR_GATEWAY_INSECURE_DEV` is.
+A `grpc+tls://` URL verifies the router's certificate against the CA in the PEM file that `CONNECTOR_GATEWAY_TLS_CA_FILE` names, or against the system roots when that setting is empty. An unreadable CA file fails the call; the client never falls back to the system roots. There is no certificate pinning. A plain `grpc://` URL is for a local run with DEBUG on, as the worker's `CONNECTOR_GATEWAY_INSECURE_DEV` is.
 Each call gets a new token and the headers `x-connector-action`, `x-connector-idempotent` (from `ACTIONS`), `x-request-id` and `x-connector-deadline-ms`, with a gRPC timeout of the action's timeout plus 5 seconds.
 Django sends a call again only after `token_refresh_required`: it refreshes the integration that the message names (`refresh_integrations`) and sends the call one more time. The router owns every other retry.
 
