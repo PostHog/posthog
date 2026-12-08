@@ -39,7 +39,7 @@ function WrappedTeaser(): JSX.Element | null {
                 <div className="mt-4 flex gap-3.5">
                     <Button
                         variant="primary"
-                        className="MCPWrapped__teaser-button"
+                        className="MCPWrapped__button"
                         onClick={() => openStory('pop_up')}
                         data-attr="mcp-wrapped-teaser-play"
                     >
@@ -47,7 +47,7 @@ function WrappedTeaser(): JSX.Element | null {
                     </Button>
                     <Button
                         variant="secondary"
-                        className="MCPWrapped__teaser-button MCPWrapped__teaser-later"
+                        className="MCPWrapped__button MCPWrapped__teaser-later"
                         onClick={closeWrapped}
                         data-attr="mcp-wrapped-teaser-later"
                     >
