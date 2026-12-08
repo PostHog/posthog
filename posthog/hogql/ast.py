@@ -417,11 +417,13 @@ class SelectQueryType(Type):
         return field.resolve_constant_type(context)
 
     def resolve_constant_type(self, context: HogQLContext) -> ConstantType:
-        # Used only for resolving the constant type of a `ast.Lambda` node or `SELECT 1` query
+        # Used for scalar subqueries (single-column SELECT) and ast.Lambda nodes.
+        if not self.is_lambda_type and len(self.columns) == 1:
+            return dataclasses.replace(next(iter(self.columns.values())).resolve_constant_type(context), nullable=True)
         return UnknownType()
 
 
-@dataclass(kw_only=True, slots=True)
+@dataclass(kw_only=True, slots=True, frozen=False)
 class SelectSetQueryType(Type):
     types: list[Union["SelectQueryType", "SelectSetQueryType"]]
     columns: dict[str, Type] = field(default_factory=dict)
@@ -447,7 +449,7 @@ class SelectSetQueryType(Type):
     def resolve_constant_type(self, context: HogQLContext) -> ConstantType:
         if self.columns:
             first_column = next(iter(self.columns.values()))
-            return first_column.resolve_constant_type(context)
+            return dataclasses.replace(first_column.resolve_constant_type(context), nullable=True)
         return self.types[0].resolve_constant_type(context)
 
 
@@ -474,9 +476,14 @@ class SelectViewType(BaseTableType):
 
     def resolve_column_constant_type(self, name: str, context: HogQLContext) -> ConstantType:
         field = self.resolve_database_table(context).get_field(name)
-        if isinstance(field, DatabaseField):
-            return field.get_constant_type()
-        return UnknownType()
+        base_type: ConstantType = field.get_constant_type() if isinstance(field, DatabaseField) else UnknownType()
+        if name in self.select_query_type.columns or (
+            isinstance(self.select_query_type, SelectSetQueryType) and self.select_query_type.has_child(name, context)
+        ):
+            resolved = self.select_query_type.resolve_column_constant_type(name, context)
+            if isinstance(resolved, ArrayType) and isinstance(resolved.item_type, EnumType):
+                return resolved
+        return base_type
 
 
 @dataclass(kw_only=True, slots=True, frozen=False)
@@ -579,6 +586,11 @@ class StringJSONType(StringType):
 class StringArrayType(StringType):
     def print_type(self) -> str:
         return "Array"
+
+
+@dataclass(kw_only=True, slots=True, frozen=False)
+class EnumType(StringType):
+    """ClickHouse Enum value whose default 0 may not be a valid member."""
 
 
 @dataclass(kw_only=True, slots=True)
@@ -733,7 +745,7 @@ class FieldType(Type):
 
     def resolve_constant_type(self, context: HogQLContext) -> ConstantType:
         if not isinstance(self.table_type, BaseTableType) or isinstance(
-            self.table_type, (CTETableType, CTETableAliasType)
+            self.table_type, (CTETableType, CTETableAliasType, SelectViewType)
         ):
             return self.table_type.resolve_column_constant_type(self.name, context)
 
@@ -756,7 +768,9 @@ class FieldType(Type):
             # For non-BaseTableType (e.g. subquery aliases), check the constant type
             # to determine if this field supports property access (JSON / array).
             constant_type = self.resolve_constant_type(context)
-            if isinstance(constant_type, (StringJSONType, StringArrayType)):
+            if isinstance(constant_type, (StringJSONType, StringArrayType)) or (
+                isinstance(constant_type, ArrayType) and isinstance(constant_type.item_type, EnumType)
+            ):
                 return PropertyType(chain=[name], field_type=self)
             raise ResolutionError(f'Can not access property "{name}" on field "{self.name}".')
         if isinstance(database_field, StringJSONDatabaseField):

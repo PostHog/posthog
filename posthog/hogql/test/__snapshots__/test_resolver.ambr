@@ -5253,7 +5253,7 @@
                   data_type: "array"
                   item_type: {
                     data_type: "str"
-                    nullable: True
+                    nullable: False
                   }
                   nullable: False
                 },

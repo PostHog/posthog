@@ -176,6 +176,15 @@ class StringArrayDatabaseField(DatabaseField):
         return ""
 
 
+class EnumArrayDatabaseField(StringArrayDatabaseField):
+    """Array(Enum) column. Its default item is 0, which the enum may not define, so ClickHouse or the driver rejects it."""
+
+    def get_constant_type(self) -> "ConstantType":
+        from posthog.hogql.ast import ArrayType, EnumType
+
+        return ArrayType(nullable=self.is_nullable(), item_type=EnumType(nullable=False))
+
+
 class FloatArrayDatabaseField(DatabaseField):
     def get_constant_type(self) -> "ConstantType":
         from posthog.hogql.ast import ArrayType, FloatType
