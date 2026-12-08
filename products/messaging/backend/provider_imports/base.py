@@ -5,10 +5,11 @@ kind of data it can import. It knows nothing about Temporal or run state. `runs.
 together with the step's progress, and resumes a retried step from the last saved checkpoint.
 """
 
+import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import field
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from posthog.dataclasses import frozen
 
@@ -181,6 +182,13 @@ class SavedPage:
     skipped: bool = False
     # Imported category key -> the existing category it was matched to. Saved on the step for later imports.
     category_matches: Mapping[str, str] = field(default_factory=dict)
+    # The serialized size of the content the page stored. Set by a step that stores whole emails, so the runner can stop
+    # it once its pages together store more than one import takes.
+    stored_bytes: int | None = None
+
+
+def stored_size(content: Mapping[str, Any]) -> int:
+    return len(json.dumps(content, default=str).encode())
 
 
 @frozen

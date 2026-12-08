@@ -35,7 +35,9 @@ from products.messaging.backend.provider_imports.base import (
     ImportProvider,
     ImportStepBlocked,
     ImportStepError,
+    ImportTooLarge,
     PeopleImportPlan,
+    SavedPage,
     StepCheckpoint,
 )
 from products.messaging.backend.provider_imports.images import TemplateImages
@@ -60,6 +62,12 @@ STAGED_CONTACTS_CLEANUP_FAILED = Counter(
 STALE_RUN_AGE = RUN_EXECUTION_TIMEOUT + timedelta(hours=1)
 MAX_STEP_WARNINGS = 50
 MAX_STEP_ITEMS = 200
+MAX_STORED_ROWS = 5_000
+MAX_STORED_BYTES = 250 * 1024 * 1024
+STORED_TOO_MUCH_MESSAGE = (
+    f"This import stopped after {MAX_STORED_ROWS:,} emails or {MAX_STORED_BYTES // (1024 * 1024)} MB of email content, "
+    "the most one import brings over. The emails it imported stay in PostHog. Rebuild the rest there."
+)
 UNEXPECTED_ERROR_MESSAGE = "An unexpected error interrupted this step."
 PEOPLE_IMPORT_FAILED_MESSAGE = "Some contacts couldn't become people or join their cohort. Import again to finish."
 PEOPLE_IMPORT_FAILED_CLASS = "PeopleImportFailed"
@@ -202,6 +210,8 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
     )
     try:
         _check_required_steps(provider, run, step)
+        # Checked before the first page too, because a step can read the whole list before it yields that page.
+        _check_creator_access(team_id, run.created_by_id)
         pages = provider.run_step(step, context, claim.checkpoint)
         try:
             for page in pages:
@@ -563,13 +573,28 @@ def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: Import
                 progress["people_imports"] = progress.get("people_imports", []) + [
                     _stored_plan(replace(plan, created_by_id=run.created_by_id)) for plan in saved.people_imports
                 ]
-            progress["checkpoint"] = page.checkpoint
+            progress["checkpoint"] = (
+                page.checkpoint
+                if saved.stored_bytes is None
+                else _charge_stored(progress.get("checkpoint"), page.checkpoint, saved)
+            )
             if page.checkpoint is None:
                 _mark_completed(progress)
             run.save(update_fields=["progress"])
     if saved.error is not None:
         raise ImportStepError(saved.error)
     return saved.category_matches
+
+
+def _charge_stored(
+    previous: StepCheckpoint | None, checkpoint: StepCheckpoint | None, saved: SavedPage
+) -> StepCheckpoint | None:
+    # Kept in the checkpoint, so a run that continues a failed one adds to what that one stored.
+    rows = int((previous or {}).get("stored_rows", 0)) + saved.imported
+    size = int((previous or {}).get("stored_bytes", 0)) + (saved.stored_bytes or 0)
+    if rows > MAX_STORED_ROWS or size > MAX_STORED_BYTES:
+        raise ImportTooLarge(STORED_TOO_MUCH_MESSAGE)
+    return None if checkpoint is None else {**checkpoint, "stored_rows": rows, "stored_bytes": size}
 
 
 def _update_owned_step(

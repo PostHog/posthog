@@ -1,4 +1,6 @@
+from collections.abc import Iterator
 from datetime import timedelta
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -24,14 +26,20 @@ from products.messaging.backend.models.message_suppression import MessageSuppres
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.provider_imports import runs
 from products.messaging.backend.provider_imports.base import (
+    ImportContext,
+    ImportPage,
     ImportProviderUnavailable,
     ImportSettingChoice,
     ImportSettingSpec,
+    ImportTooLarge,
+    SavedPage,
+    StepCheckpoint,
 )
 from products.messaging.backend.provider_imports.resend import ResendImportProvider
 from products.messaging.backend.services import imported_data
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
 from products.messaging.backend.services.imported_data import ImportedCategory, ImportedSuppression
+from products.messaging.backend.services.suppression import remove_suppressions
 
 SERVICE = "products.messaging.backend.services.customerio_import_service"
 
@@ -447,6 +455,81 @@ class TestSuppressionImport(BaseTest):
             SuppressionSource.COMPLAINT,
             True,
         )
+
+    @parameterized.expand(
+        [
+            ("no_time_given", None, False, 1),
+            ("blocked_before_the_removal", timedelta(days=-1), False, 1),
+            ("blocked_after_the_removal", timedelta(days=1), True, 0),
+        ]
+    )
+    def test_an_address_removed_in_posthog_comes_back_only_for_a_newer_block(
+        self, _name: str, blocked_since_removal: timedelta | None, suppressed: bool, kept_removed: int
+    ) -> None:
+        removed_at = timezone.now() - timedelta(days=7)
+        MessageSuppression.objects.for_team(self.team.id).create(
+            team=self.team, identifier="a@example.com", source=SuppressionSource.MANUAL, suppressed=True
+        )
+        with time_machine.travel(removed_at, tick=False):
+            remove_suppressions(self.team.id, ["a@example.com"], confirm_complaints=False)
+        record = ImportedSuppression(
+            identifier="a@example.com",
+            source=SuppressionSource.BOUNCE,
+            reason="Imported bounce",
+            suppressed_at=None if blocked_since_removal is None else removed_at + blocked_since_removal,
+        )
+
+        result = imported_data.import_suppressions(self.team.id, [record], created_by_id=None)
+
+        row = MessageSuppression.objects.for_team(self.team.id).get(identifier="a@example.com")
+        assert (row.suppressed, row.deleted, row.hard_bounced_at is not None) == (
+            suppressed,
+            not suppressed,
+            suppressed,
+        )
+        assert (result.total_added, result.kept_removed) == (int(suppressed), kept_removed)
+
+
+class TestStoredContentLimit(BaseTest):
+    def _run_step(self, run: ProviderImportRun, attempt: int) -> None:
+        def save(n: int) -> SavedPage:
+            MessageSuppression.objects.for_team(self.team.id).create(team=self.team, identifier=f"{n}@example.com")
+            return SavedPage(imported=1, stored_bytes=100)
+
+        def run_step(step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
+            start = int(checkpoint["offset"]) if checkpoint else 0
+            for n in range(start, 3):
+                yield ImportPage(processed=1, save=partial(save, n), checkpoint={"offset": n + 1} if n < 2 else None)
+
+        provider = SimpleNamespace(run_step=run_step, steps=(), image_source=None)
+        with patch.object(runs, "get_provider", return_value=provider):
+            runs.run_step(self.team.id, run.id, "templates", attempt=attempt)
+
+    @parameterized.expand([("rows", 2, 10_000), ("bytes", 10_000, 250)])
+    def test_a_step_stops_before_the_page_that_stores_more_than_one_import_takes(
+        self, _name: str, max_rows: int, max_bytes: int
+    ) -> None:
+        run = ProviderImportRun.objects.for_team(self.team.id).create(
+            team_id=self.team.id,
+            provider="customerio",
+            steps=["templates"],
+            created_by_id=self.user.id,
+            progress={"templates": runs._new_step_progress()},
+        )
+
+        with patch.object(runs, "MAX_STORED_ROWS", max_rows), patch.object(runs, "MAX_STORED_BYTES", max_bytes):
+            with self.assertRaises(ImportTooLarge):
+                self._run_step(run, attempt=1)
+            with self.assertRaises(ImportTooLarge):
+                self._run_step(run, attempt=2)
+
+        run.refresh_from_db()
+        assert set(MessageSuppression.objects.for_team(self.team.id).values_list("identifier", flat=True)) == {
+            "0@example.com",
+            "1@example.com",
+        }
+        assert run.progress["templates"]["checkpoint"] == {"offset": 2, "stored_rows": 2, "stored_bytes": 200}
+        assert run.progress["templates"]["last_error"] == runs.STORED_TOO_MUCH_MESSAGE
 
 
 class TestCategoryImport(BaseTest):

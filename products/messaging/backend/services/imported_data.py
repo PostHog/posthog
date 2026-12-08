@@ -1,13 +1,14 @@
 """Writes data imported from another messaging tool. Re-importing never undoes a change made in PostHog.
 
 Every writer here adds what is missing and leaves deleted rows alone: someone may have removed that address from the
-list, opted that person back in, or deleted that category on purpose.
+list, opted that person back in, or deleted that category on purpose. A block the other tool made after the address was
+removed here is new, so it applies.
 """
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 
 from django.db import connection, transaction
 from django.db.models.functions import Lower
@@ -47,6 +48,9 @@ class ImportedSuppression:
 class SuppressionImportResult:
     added: Mapping[SuppressionSource, int]
     already_present: int
+    # Removed in PostHog and still blocked in the other tool, which doesn't say it blocked them after the removal. Also
+    # counted in `already_present`.
+    kept_removed: int = 0
 
     @property
     def total_added(self) -> int:
@@ -82,7 +86,8 @@ def import_suppressions(
     A bounce blocks every email, because the other tool lists one only for an address that can't receive mail, so it
     also marks a row that soft bounces suppressed without blocking transactional email. A record the other tool blocked
     transactional email to blocks it here too. Nothing here writes to the global hard-bounce list: one team's list must
-    not block addresses for every other team. A row someone removed stays removed.
+    not block addresses for every other team. A row someone removed stays removed, unless the other tool blocked the
+    address after the removal.
     """
     # bulk_create skips the save() that moves a child environment's rows to its parent project.
     effective_team_id = resolve_effective_team_id(team_id)
@@ -133,11 +138,16 @@ def import_suppressions(
 
         changed = []
         newly_suppressed: list[str] = []
+        kept_removed = 0
         for identifier, row in existing.items():
             record = by_identifier[identifier]
-            # Someone removed the address.
             if row.deleted:
-                continue
+                # Removing a row stamps updated_at, so a block from after it is a new one.
+                if record.suppressed_at is None or _aware(record.suppressed_at) <= row.updated_at:
+                    kept_removed += 1
+                    continue
+                row.deleted = False
+                row.updated_at = now
             # Someone added it by hand and owns its source and reason. A block from the other tool still stops
             # transactional email to it, as a hard bounce PostHog sees itself does.
             if row.suppressed and row.source == SuppressionSource.MANUAL:
@@ -174,6 +184,8 @@ def import_suppressions(
         suppressions.bulk_update(
             changed,
             [
+                "deleted",
+                "updated_at",
                 "suppressed",
                 "source",
                 "reason",
@@ -187,8 +199,14 @@ def import_suppressions(
 
     added = Counter(by_identifier[identifier].source for identifier in [*inserted, *newly_suppressed])
     return SuppressionImportResult(
-        added=added, already_present=len(by_identifier) - len(inserted) - len(newly_suppressed)
+        added=added,
+        already_present=len(by_identifier) - len(inserted) - len(newly_suppressed),
+        kept_removed=kept_removed,
     )
+
+
+def _aware(value: datetime) -> datetime:
+    return value if timezone.is_aware(value) else value.replace(tzinfo=UTC)
 
 
 def import_opt_outs(team_id: int, opt_outs: Mapping[str, Iterable[str]], created_by_id: int | None) -> int:
