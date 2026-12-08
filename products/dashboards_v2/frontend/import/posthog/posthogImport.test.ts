@@ -141,16 +141,17 @@ describe('importPostHog', () => {
         kind: 'InsightVizNode',
         source: { kind: 'FunnelsQuery', series: [], funnelsFilter: { funnelVizType } },
     })
+    const retention = (retentionReference?: string): object => ({
+        kind: 'InsightVizNode',
+        source: { kind: 'RetentionQuery', retentionFilter: { retentionReference } },
+    })
     it.each([
         ['a SQL table', { kind: 'DataTableNode', source: hogql }, { type: 'table' }],
         ['a funnel over time', funnel('trends'), { type: 'line' }],
         ['a time to convert funnel', funnel('time_to_convert'), { type: 'bar' }],
-        [
-            'a retention table',
-            { kind: 'InsightVizNode', source: { kind: 'RetentionQuery' } },
-            { type: 'retention-grid' },
-        ],
-        ['a cumulative line', trends('ActionsLineGraphCumulative'), { type: 'line', options: { cumulative: true } }],
+        ['a retention table', retention(), { type: 'retention-grid' }],
+        ['retention against the previous period', retention('previous'), { type: 'table' }],
+        ['a cumulative line, which the query already sums', trends('ActionsLineGraphCumulative'), { type: 'line' }],
         ['a trends slope graph', trends('SlopeGraph'), { type: 'slope' }],
         ['a trends scatter plot', trends('ScatterPlot'), null],
         ['a direct warehouse query', { kind: 'DataVisualizationNode', source: { ...hogql, connectionId: 'c' } }, null],

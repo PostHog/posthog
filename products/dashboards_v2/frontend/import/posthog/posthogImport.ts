@@ -53,7 +53,8 @@ const VIZ_BY_KIND: Record<string, ChartConfig['viz']> = {
 
 const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
     ActionsLineGraph: { type: 'line' },
-    ActionsLineGraphCumulative: { type: 'line', options: { cumulative: true } },
+    // The query already returns running totals, so the line must not add them up again.
+    ActionsLineGraphCumulative: { type: 'line' },
     ActionsAreaGraph: { type: 'area' },
     // v1 draws `ActionsBar` stacked too.
     ActionsBar: { type: 'bar', options: { stack: true } },
@@ -174,6 +175,10 @@ function chartViz(query: Json): { viz: ChartConfig['viz']; lossy?: string } {
         return {
             viz: (typeof funnelType === 'string' && own(VIZ_BY_FUNNEL_TYPE, funnelType)) || VIZ_BY_KIND.FunnelsQuery,
         }
+    }
+    // The retention chart measures every period against the first, so retention against the previous period stays a table.
+    if (source?.kind === 'RetentionQuery' && source.retentionFilter?.retentionReference === 'previous') {
+        return { viz: { type: 'table' }, lossy: shownAs('retention against the previous period', 'a table') }
     }
     // The table wrapper is checked first, as unwrapping it would draw a SQL table as a line.
     const byKind = own(VIZ_BY_KIND, String(query?.kind)) ?? own(VIZ_BY_KIND, String(source?.kind))
