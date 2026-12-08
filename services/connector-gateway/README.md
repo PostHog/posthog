@@ -142,7 +142,7 @@ The worker classifies a failure, so the web process never matches on driver text
 A token refresh that a connector asks for is a `TokenRefreshError`, also when the source catches the exception.
 Any other exception, and any call that needs a store the worker lacks, is `unexpected`.
 
-`source.list_oauth_accounts` reads only the integration, so the request carries no source config (`job_inputs` is `{}`) and one snapshot of the integration that `integration_id` names. The handler does not parse a config for it.
+`source.list_accounts` with `kind` `oauth` reads only the integration, so the request carries no source config (`job_inputs` is `{}`) and one snapshot of the integration that `integration_id` names. The handler does not parse a config for it.
 
 ## Calls from Django
 
