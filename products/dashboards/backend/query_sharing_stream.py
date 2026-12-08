@@ -233,16 +233,22 @@ class DashboardQuerySharingStream:
             self._emit({"type": "error"})
             if self._pool:
                 self._pool.shutdown(wait=False, cancel_futures=True)
-            if not complete:
-                for query_id in active:
-                    try:
-                        cancel_query_on_cluster(team_id=self._team_id, client_query_id=query_id)
-                    except Exception:
-                        logger.exception("Failed to cancel dashboard query sharing execution")
+            if not complete and active:
+                with ThreadPoolExecutor(
+                    max_workers=len(active), thread_name_prefix="dashboard-sharing-cancel"
+                ) as cancels:
+                    for query_id in active:
+                        cancels.submit(self._cancel, query_id)
         finally:
             if self._admitted:
                 self._release_slot_when_workers_finish()
             self.closed.set()
+
+    def _cancel(self, query_id: str) -> None:
+        try:
+            cancel_query_on_cluster(team_id=self._team_id, client_query_id=query_id)
+        except Exception:
+            logger.exception("Failed to cancel dashboard query sharing execution")
 
     @staticmethod
     def _encode(event: _StreamEvent) -> bytes:
