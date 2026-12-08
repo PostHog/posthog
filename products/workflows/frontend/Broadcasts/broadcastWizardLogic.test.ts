@@ -7,6 +7,8 @@ import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 import { createElement } from 'react'
 
+import { lemonToast } from '@posthog/lemon-ui'
+
 import { dayjs } from 'lib/dayjs'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
@@ -16,6 +18,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { AnyPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
+import * as messagingApi from 'products/messaging/frontend/generated/api'
 import type {
     BlastRadiusApi,
     HogFlowApi,
@@ -174,6 +177,12 @@ describe('broadcastWizardLogic', () => {
             sent: { message_category_id: CATEGORY_ID, message_category_type: 'marketing' },
         },
         {
+            case: 'keeps a category saved without hyphens, under its canonical id',
+            settings: { messageCategoryId: CATEGORY_ID.replace(/-/g, ''), messageCategoryType: 'marketing' },
+            lookup: [200, { id: CATEGORY_ID, category_type: 'marketing' }],
+            sent: { message_category_id: CATEGORY_ID, message_category_type: 'marketing' },
+        },
+        {
             case: 'drops a category that turned transactional',
             settings: { messageCategoryId: CATEGORY_ID, messageCategoryType: 'marketing' },
             lookup: [200, { id: CATEGORY_ID, category_type: 'transactional' }],
@@ -200,7 +209,10 @@ describe('broadcastWizardLogic', () => {
     ])('Send again $case', async ({ settings, lookup, sent }) => {
         let created: Record<string, any> | null = null
         useMocks({
-            get: { '/api/projects/:team_id/messaging_categories/:id/': () => lookup ?? [404, {}] },
+            get: {
+                '/api/projects/:team_id/messaging_categories/:id/': ({ params }) =>
+                    params.id === CATEGORY_ID && lookup ? lookup : [404, { detail: 'Not found.' }],
+            },
             post: {
                 '/api/projects/:team_id/hog_flows/': async ({ request }) => {
                     created = (await request.json()) as Record<string, any>
@@ -208,6 +220,8 @@ describe('broadcastWizardLogic', () => {
                 },
             },
         })
+        const toastError = jest.spyOn(lemonToast, 'error')
+        const pathname = router.values.location.pathname
         logic.actions.setEmailSettings(settings)
 
         logic.actions.duplicateBroadcast()
@@ -215,6 +229,8 @@ describe('broadcastWizardLogic', () => {
 
         if (sent === null) {
             expect(created).toBeNull()
+            expect(toastError).toHaveBeenCalledWith(expect.stringContaining("Couldn't copy the broadcast"))
+            expect(router.values.location.pathname).toEqual(pathname)
             return
         }
         const config = created!.actions.find((action: any) => action.type === 'function_email').config
@@ -222,6 +238,30 @@ describe('broadcastWizardLogic', () => {
             message_category_id: config.message_category_id,
             message_category_type: config.message_category_type,
         }).toEqual(sent)
+    })
+
+    it('Send again stays quiet when the category lookup fails after the wizard closed', async () => {
+        let failLookup: (error: unknown) => void = () => {}
+        const lookup = new Promise<never>((_, reject) => {
+            failLookup = reject
+        })
+        const retrieve = jest.spyOn(messagingApi, 'messagingCategoriesRetrieve').mockReturnValue(lookup)
+        const toastError = jest.spyOn(lemonToast, 'error')
+        logic.actions.setEmailSettings({ messageCategoryId: CATEGORY_ID, messageCategoryType: 'marketing' })
+
+        logic.actions.duplicateBroadcast()
+        await waitFor(() => expect(retrieve).toHaveBeenCalled())
+        logic.unmount()
+        failLookup({ status: 500, detail: 'Simulated outage' })
+        await lookup.catch(() => {})
+        // The rejection reaches the listener's catch through a few awaits, all microtasks.
+        for (let tick = 0; tick < 10; tick++) {
+            await Promise.resolve()
+        }
+
+        expect(toastError).not.toHaveBeenCalled()
+        retrieve.mockRestore()
+        logic.mount()
     })
 
     it('remembers a delivered test, for the address it went to, until the email changes', async () => {

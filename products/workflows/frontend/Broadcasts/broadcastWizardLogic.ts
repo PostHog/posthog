@@ -21,7 +21,6 @@ import { LemonDialog, lemonToast } from '@posthog/lemon-ui'
 import { dayjs } from 'lib/dayjs'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { humanFriendlyDuration } from 'lib/utils/durations'
-import { isUUIDLike } from 'lib/utils/guards'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { objectsEqual } from 'lib/utils/objects'
 import { withEmailEditorOpen } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
@@ -2864,19 +2863,24 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 push,
                 tags,
             } = values
+            // breakpoint() throws once the wizard unmounts or Send again runs again.
+            const wizardClosed = (): boolean => {
+                try {
+                    breakpoint()
+                    return false
+                } catch {
+                    return true
+                }
+            }
             try {
                 // A fresh broadcast with this one's audience and email, so sending again goes through
                 // the wizard's review and launch like any other send.
+                const category =
+                    channel === 'push' ? null : await currentCategory(projectId, emailSettings?.messageCategoryId)
                 const copiedSettings =
                     channel === 'push'
                         ? emailSettings
-                        : {
-                              ...emailSettings,
-                              ...copiedEmailCategory(
-                                  emailSettings?.messageCategoryId,
-                                  await currentCategoryType(projectId, emailSettings?.messageCategoryId)
-                              ),
-                          }
+                        : { ...emailSettings, ...copiedEmailCategory(category?.id, category?.categoryType) }
                 breakpoint()
                 const copy = await hogFlowsCreate(
                     projectId,
@@ -2898,7 +2902,7 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 actions.duplicateBroadcastFinished()
                 router.actions.push(urls.broadcast(copy.id))
             } catch (error: any) {
-                if (isBreakpoint(error)) {
+                if (isBreakpoint(error) || wizardClosed()) {
                     return
                 }
                 actions.duplicateBroadcastFinished()
@@ -3435,16 +3439,21 @@ function messageAction(
 
 const MESSAGE_ACTION_TYPES = Object.values(BROADCAST_MESSAGE_ACTION_TYPES)
 
-// Serializes the wizard state into the HogFlow the broadcast is stored as: a batch trigger
-// (the audience), one email or push action, and an exit node.
-// The type a category has now. A missing or malformed id reads as no category. Other failures throw, so a copy
+// The category as the server has it now, under its canonical id. Django reads a UUID with or without hyphens, so
+// both spellings can be stored. A missing or malformed id reads as no category. Other failures throw, so a copy
 // never silently loses a category that people opted out of.
-async function currentCategoryType(projectId: string, categoryId: string | null | undefined): Promise<string | null> {
-    if (!categoryId || !isUUIDLike(categoryId)) {
+async function currentCategory(
+    projectId: string,
+    categoryId: string | null | undefined
+): Promise<{ id: string; categoryType: string | null } | null> {
+    const hex = categoryId?.replace(/-/g, '') ?? ''
+    if (!/^[0-9a-f]{32}$/i.test(hex)) {
         return null
     }
+    const uuid = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
     try {
-        return (await messagingCategoriesRetrieve(projectId, categoryId)).category_type ?? null
+        const category = await messagingCategoriesRetrieve(projectId, uuid)
+        return { id: category.id, categoryType: category.category_type ?? null }
     } catch (error: any) {
         if (error?.status === 404) {
             return null
@@ -3453,6 +3462,8 @@ async function currentCategoryType(projectId: string, categoryId: string | null 
     }
 }
 
+// Serializes the wizard state into the HogFlow the broadcast is stored as: a batch trigger
+// (the audience), one email or push action, and an exit node.
 export function buildBroadcastPayload(values: {
     name: string
     audienceProperties: AnyPropertyFilter[]
