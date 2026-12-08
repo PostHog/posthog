@@ -38,8 +38,8 @@ With TLS on:
 
 1. The router rejects a request body above `MAX_REQUEST_BYTES` (1 MiB) with `INVALID_ARGUMENT`.
 2. The router rejects, with `INVALID_ARGUMENT`, an action that the [contract table](#contract-table) does not list, in the Flight action type or in `x-connector-action`.
-   It also rejects a body whose `contract_version` is outside the window that the table accepts.
 3. The `TokenGate` admits or refuses the call (`src/gate.rs`, [Authentication](#authentication), [Team caps](#team-caps)).
+   Only then does the router parse the body: it rejects a `contract_version` outside the window that the table accepts with `INVALID_ARGUMENT`.
 4. The router sets the deadline (`src/deadline.rs`).
    The budget is `grpc-timeout`, then `x-connector-deadline-ms`, then the action's default timeout from the contract table.
    The action's hard cap and `MAX_DEADLINE_MS` both limit it.
@@ -122,6 +122,8 @@ Django mints one token per call with `ScopedServiceJwtPurpose`, and the worker c
 
 - `authorization: Bearer <token>`. The scheme is case-insensitive.
 - HS256, signed with one of the keys in `CONNECTOR_GATEWAY_JWT_SECRETS`. Any listed key verifies, so a key can rotate.
+  The router refuses to start with a key shorter than 32 bytes. Make every key, rotation keys too, from at least 32 random bytes.
+- A second value of `authorization`, `x-connector-action` or `x-request-id` is refused, because the router forwards every value.
 - Audience `posthog:connector_gateway`, as a string or in a list.
 - No leeway: the token has expired when `exp <= now`. An `nbf` or `iat` in the future is refused.
 - The claims `exp`, `aud`, `team_id` (an integer), `action`, `request_id` and `body_sha256` (strings) are required.
@@ -139,6 +141,8 @@ The token check, the team caps and the retry rules do not depend on the transpor
 Each replica counts the calls each team has in flight.
 A call holds its slot from admission until the worker's stream has ended and the caller has read every result, or until the deadline.
 A caller that disconnects does not free the slot early: the router reads and drops the rest of the worker's stream first.
+Those dropped results count against `MAX_RESPONSE_BYTES`. Above it the router stops reading and frees the worker, but the slot stays taken until the deadline.
+A caller that stops reading cannot keep the slot past the deadline either: the response body holds no slot.
 The cap of a team is `TEAM_CONCURRENCY_CAP` divided by `ROUTER_REPLICAS`, rounded down.
 `TEAM_CONCURRENCY_OVERRIDES` sets other regional caps for single teams. A cap of 0 refuses every call of the team.
 A positive cap below `ROUTER_REPLICAS` is refused at startup, so the replicas together never admit more than the regional cap.
@@ -233,7 +237,7 @@ In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` 
 - `connector_router_response_bytes{method}`.
 - `connector_router_retries_total{reason}`: attempts after the first, by the outcome of the attempt before (`bounced_*` or `possibly_applied`).
 - `connector_router_auth_failures_total{reason}`: calls refused with `UNAUTHENTICATED`, by check (`missing_token`, `bad_signature`, `expired`, `body_mismatch` and so on).
-- `connector_router_cap_rejections_total`: calls refused at a team cap. It has no team label, to keep the series count fixed. The log line names the team.
+- `connector_router_cap_rejections_total`: calls refused at a team cap. It has no team label, to keep the series count fixed. A warning names the team, at most once a second.
 - The registry metrics from `common-worker-routing`, with the prefix `connector_router`.
 - `grpc_server_*` from `common-grpc`. The router removes `x-client-name` and maps any path that is not a Flight method to one `unknown` path first, so callers cannot add series.
 

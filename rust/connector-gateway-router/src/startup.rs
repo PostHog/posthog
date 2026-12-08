@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tokio_rustls::rustls::ServerConfig;
 use tonic::transport::{Certificate, ClientTlsConfig};
 
-use crate::auth::TokenVerifier;
+use crate::auth::{TokenVerifier, MIN_KEY_BYTES};
 use crate::config::Config;
 use crate::gate::{CallGate, OpenGate, TokenGate};
 use crate::pool::tls_uri;
@@ -49,6 +49,11 @@ impl Security {
 fn call_gate(config: &Config, insecure_dev: bool) -> Result<(Arc<dyn CallGate>, bool), String> {
     let keys = &config.connector_gateway_jwt_secrets;
     if !keys.is_empty() {
+        if !keys.all_long_enough() {
+            return Err(format!(
+                "every key in CONNECTOR_GATEWAY_JWT_SECRETS must be at least {MIN_KEY_BYTES} bytes"
+            ));
+        }
         let gate = TokenGate::new(TokenVerifier::new(keys), Arc::new(config.team_limits()));
         return Ok((Arc::new(gate), true));
     }
@@ -117,6 +122,9 @@ mod tests {
     use envconfig::Envconfig;
 
     use super::*;
+
+    /// A token key of the length the router requires.
+    const KEY: &str = "startup-test-key-of-32-bytes-ok!";
 
     fn config(pairs: &[(&str, &str)]) -> Config {
         let env: HashMap<String, String> = pairs
@@ -193,7 +201,7 @@ mod tests {
 
             // With token keys it starts with the token gate in every case.
             let mut with_keys = pairs.clone();
-            with_keys.push(("CONNECTOR_GATEWAY_JWT_SECRETS", "key"));
+            with_keys.push(("CONNECTOR_GATEWAY_JWT_SECRETS", KEY));
             let security = Security::from_config(&config(&with_keys)).unwrap();
             assert!(security.checks_callers, "{pairs:?}");
             assert_eq!(security.server_tls.is_some(), listener, "{pairs:?}");
@@ -272,6 +280,21 @@ mod tests {
     }
 
     #[test]
+    fn test_short_token_keys_refuse_to_start() {
+        let short = "k".repeat(MIN_KEY_BYTES - 1);
+        for keys in [short.clone(), format!("{KEY},{short}")] {
+            let error = startup_error(&[("CONNECTOR_GATEWAY_JWT_SECRETS", keys.as_str())]);
+            assert!(error.contains("at least 32 bytes"), "{error}");
+        }
+        let exact = "k".repeat(MIN_KEY_BYTES);
+        assert!(Security::from_config(&config(&[(
+            "CONNECTOR_GATEWAY_JWT_SECRETS",
+            exact.as_str()
+        )]))
+        .is_ok());
+    }
+
+    #[test]
     fn test_insecure_dev_flag_values_open_the_gate() {
         for value in ["1", "true", "yes"] {
             let security =
@@ -307,7 +330,7 @@ mod tests {
     fn test_plaintext_with_token_keys_starts_with_the_token_gate_and_caps() {
         let mut pairs = PLAINTEXT.to_vec();
         pairs.extend([
-            ("CONNECTOR_GATEWAY_JWT_SECRETS", "key"),
+            ("CONNECTOR_GATEWAY_JWT_SECRETS", KEY),
             ("TEAM_CONCURRENCY_CAP", "6"),
             ("ROUTER_REPLICAS", "3"),
         ]);
@@ -324,7 +347,7 @@ mod tests {
     fn test_token_keys_select_the_token_gate_also_in_insecure_dev() {
         let security = Security::from_config(&config(&[
             ("CONNECTOR_GATEWAY_INSECURE_DEV", "1"),
-            ("CONNECTOR_GATEWAY_JWT_SECRETS", "key"),
+            ("CONNECTOR_GATEWAY_JWT_SECRETS", KEY),
         ]))
         .unwrap();
         assert!(security.checks_callers);

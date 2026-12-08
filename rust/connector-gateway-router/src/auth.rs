@@ -43,6 +43,17 @@ impl SigningKeys {
     }
 }
 
+/// The shortest key the router accepts: 32 bytes, the HS256 output size
+/// (RFC 7518, section 3.2).
+pub const MIN_KEY_BYTES: usize = 32;
+
+impl SigningKeys {
+    /// Whether every key is at least [`MIN_KEY_BYTES`] long.
+    pub fn all_long_enough(&self) -> bool {
+        self.0.iter().all(|k| k.len() >= MIN_KEY_BYTES)
+    }
+}
+
 impl FromStr for SigningKeys {
     type Err = String;
 
@@ -88,6 +99,7 @@ pub enum AuthFailure {
     ActionMismatch,
     RequestIdMismatch,
     BodyMismatch,
+    DuplicateHeader,
 }
 
 impl AuthFailure {
@@ -104,6 +116,7 @@ impl AuthFailure {
             AuthFailure::ActionMismatch => "action_mismatch",
             AuthFailure::RequestIdMismatch => "request_id_mismatch",
             AuthFailure::BodyMismatch => "body_mismatch",
+            AuthFailure::DuplicateHeader => "duplicate_header",
         }
     }
 
@@ -121,6 +134,9 @@ impl AuthFailure {
             AuthFailure::ActionMismatch => "the token was minted for another action",
             AuthFailure::RequestIdMismatch => "the token was minted for another request id",
             AuthFailure::BodyMismatch => "the token was minted for another body",
+            AuthFailure::DuplicateHeader => {
+                "the call repeats the authorization, action or request id header"
+            }
         }
     }
 }

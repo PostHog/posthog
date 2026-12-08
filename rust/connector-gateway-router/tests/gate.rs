@@ -10,7 +10,7 @@ use connector_gateway_router::contract::LIST_ACTIONS_SCOPE;
 use connector_gateway_router::gate::{CallGate, TokenGate};
 use connector_gateway_router::limits::{TeamCapOverrides, TeamLimits};
 use connector_gateway_router::proto::{Action, Empty};
-use connector_gateway_router::service::ATTEMPT_HEADER;
+use connector_gateway_router::service::{RouterSettings, ATTEMPT_HEADER};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::{json, Value};
 use support::{eventually, Behavior, FakeWorker, Harness, Options};
@@ -133,6 +133,23 @@ async fn test_refused_tokens_never_reach_a_worker() {
         r
     };
     let unchanged = |r: Request<Action>| r;
+    // A second value of a checked header, so the worker could read another
+    // one than the router checked.
+    let second_authorization = |mut r: Request<Action>| {
+        r.metadata_mut()
+            .append("authorization", "Bearer other".parse().unwrap());
+        r
+    };
+    let second_action = |mut r: Request<Action>| {
+        r.metadata_mut()
+            .append("x-connector-action", "webhook.create".parse().unwrap());
+        r
+    };
+    let second_request_id = |mut r: Request<Action>| {
+        r.metadata_mut()
+            .append("x-request-id", "req-999".parse().unwrap());
+        r
+    };
 
     #[allow(clippy::type_complexity)]
     let cases: Vec<(
@@ -140,6 +157,21 @@ async fn test_refused_tokens_never_reach_a_worker() {
         Request<Action>,
         fn(Request<Action>) -> Request<Action>,
     )> = vec![
+        (
+            "second authorization",
+            request(Some(&valid), BODY),
+            second_authorization,
+        ),
+        (
+            "second action header",
+            request(Some(&valid), BODY),
+            second_action,
+        ),
+        (
+            "second request id",
+            request(Some(&valid), BODY),
+            second_request_id,
+        ),
         (
             "expired",
             request(Some(&with("exp", json!(unix_now() as i64 - 1))), BODY),
@@ -416,4 +448,74 @@ async fn test_refused_and_bounced_calls_release_their_permit() {
         }
         assert_eq!(limits.in_flight(7), 0, "{behavior:?}");
     }
+}
+
+#[tokio::test]
+async fn test_cap_permit_ends_at_the_deadline_when_the_caller_stops_reading() {
+    let a = FakeWorker::start("a").await;
+    let limits = Arc::new(TeamLimits::new(1, &TeamCapOverrides::default(), 1));
+    let router = harness(&[&a], Arc::clone(&limits)).await;
+    // More than the HTTP/2 window, so the router queues results for a caller
+    // that reads nothing.
+    a.set(Behavior::Big {
+        count: 64,
+        size: 64 * 1024,
+    });
+
+    let mut call = signed(7);
+    call.metadata_mut()
+        .insert("x-connector-deadline-ms", "500".parse().unwrap());
+    let mut client = router.client.clone();
+    // The caller keeps the stream open and never reads it.
+    let stream = client.do_action(call).await.unwrap().into_inner();
+    assert_eq!(limits.in_flight(7), 1);
+    assert!(
+        eventually(Duration::from_secs(3), || limits.in_flight(7) == 0).await,
+        "the team's slot ends at the deadline, not when the caller reads"
+    );
+    drop(stream);
+}
+
+#[tokio::test]
+async fn test_drain_after_the_caller_leaves_stops_at_the_response_limit() {
+    let a = FakeWorker::start("a").await;
+    let limits = Arc::new(TeamLimits::new(1, &TeamCapOverrides::default(), 1));
+    let gate = gate(&[KEY], Arc::clone(&limits), unix_now);
+    let options = Options {
+        settings: RouterSettings {
+            max_response_bytes: 256 * 1024,
+            ..RouterSettings::default()
+        },
+        customize: Box::new(move |router| router.with_gate(gate)),
+        ..Options::default()
+    };
+    let router = Harness::start_with(&[&a], options).await;
+    // The worker sends more than the limit only after the caller left.
+    a.set(Behavior::FirstThenHoldThenBig {
+        count: 64,
+        size: 16 * 1024,
+    });
+
+    let mut call = signed(7);
+    call.metadata_mut()
+        .insert("x-connector-deadline-ms", "1500".parse().unwrap());
+    let mut client = router.client.clone();
+    let mut stream = client.do_action(call).await.unwrap().into_inner();
+    stream.message().await.unwrap().unwrap();
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    a.release(1);
+
+    // The router stops reading the worker above the limit and frees it ...
+    assert!(
+        eventually(Duration::from_secs(1), || router
+            .pool
+            .backends()
+            .in_flight(&a.url)
+            == 0)
+        .await
+    );
+    // ... but keeps the team's slot until the deadline.
+    assert_eq!(limits.in_flight(7), 1);
+    assert!(eventually(Duration::from_secs(3), || limits.in_flight(7) == 0).await);
 }

@@ -164,3 +164,28 @@ async fn test_action_default_and_hard_cap_set_the_worker_deadline() {
         }
     }
 }
+
+#[tokio::test]
+async fn test_body_is_parsed_only_after_the_token_check() {
+    let a = FakeWorker::start("a").await;
+    let router = Harness::start_with_token_gate(&[&a]).await;
+    // An unsigned call with a body the version check would refuse gets
+    // `UNAUTHENTICATED`: the gate runs before the router parses the body.
+    let mut request = router.action(b"not json".to_vec());
+    request.metadata_mut().remove("authorization");
+    let status = router.call(request).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
+
+    // A signed call with a bad version passes the gate, then gets
+    // `INVALID_ARGUMENT`.
+    let body = format!(
+        r#"{{"contract_version":99,"action":"{}"}}"#,
+        support::DEFAULT_ACTION
+    );
+    let status = router
+        .call(signed_action(support::DEFAULT_ACTION, body.as_bytes()))
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument, "{status:?}");
+    assert_eq!(a.call_count(), 0);
+}

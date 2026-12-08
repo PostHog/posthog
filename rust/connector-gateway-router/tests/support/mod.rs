@@ -83,6 +83,9 @@ pub enum Behavior {
     FirstThenHang,
     /// Send one result, then wait for [`FakeWorker::release`] and finish.
     FirstThenHold,
+    /// Send one result, wait for [`FakeWorker::release`], then send `count`
+    /// results of `size` bytes each.
+    FirstThenHoldThenBig { count: usize, size: usize },
     /// Send `count` results of `size` bytes each.
     Big { count: usize, size: usize },
     /// Wait, then answer with this status.
@@ -164,6 +167,18 @@ impl FlightService for FakeService {
                     Err::<proto::Result, Status>(Status::ok("unreachable"))
                 })
                 .filter_map(|_| async { None });
+                Box::pin(futures::StreamExt::chain(
+                    futures::stream::iter([Ok(first)]),
+                    rest,
+                ))
+            }
+            Behavior::FirstThenHoldThenBig { count, size } => {
+                let first = result(name);
+                let rest = futures::stream::once(async move {
+                    state.release.acquire().await.unwrap().forget();
+                    futures::stream::iter((0..count).map(move |_| Ok(result(vec![b'x'; size]))))
+                })
+                .flatten();
                 Box::pin(futures::StreamExt::chain(
                     futures::stream::iter([Ok(first)]),
                     rest,
