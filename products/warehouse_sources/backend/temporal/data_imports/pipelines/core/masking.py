@@ -27,8 +27,8 @@ from __future__ import annotations
 import hmac
 import asyncio
 import hashlib
-from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Protocol
 
 from django.conf import settings
 
@@ -134,7 +134,14 @@ def protected_masked_columns(masked_columns: list[str] | None, protected_columns
     return sorted({fold_column_name(column) for column in masked_columns or []} & protected)
 
 
-def masked_row_filter_columns(row_filters: Iterable[Any] | None, masked_columns: Iterable[str] | None) -> list[str]:
+class _HasColumn(Protocol):
+    @property
+    def column(self) -> str: ...
+
+
+def masked_row_filter_columns(
+    row_filters: Iterable[Mapping[str, object] | _HasColumn] | None, masked_columns: Iterable[str] | None
+) -> list[str]:
     """Folded filter column names that overlap with `masked_columns`.
 
     Filtering on a masked column lets callers test guesses against plaintext values before
@@ -145,14 +152,14 @@ def masked_row_filter_columns(row_filters: Iterable[Any] | None, masked_columns:
     masked = {fold_column_name(column) for column in masked_columns if column}
     overlapping: set[str] = set()
     for item in row_filters:
-        column = item.get("column") if isinstance(item, dict) else getattr(item, "column", None)
+        column = item.get("column") if isinstance(item, Mapping) else item.column
         if isinstance(column, str) and fold_column_name(column) in masked:
             overlapping.add(fold_column_name(column))
     return sorted(overlapping)
 
 
 def raise_if_row_filters_target_masked_columns(
-    row_filters: Iterable[Any] | None, masked_columns: Iterable[str] | None
+    row_filters: Iterable[Mapping[str, object] | _HasColumn] | None, masked_columns: Iterable[str] | None
 ) -> None:
     overlapping = masked_row_filter_columns(row_filters, masked_columns)
     if overlapping:
