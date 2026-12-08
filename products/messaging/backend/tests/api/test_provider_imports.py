@@ -662,6 +662,8 @@ class TestProviderImportOptions(APIBaseTest):
         ]
         for key in ("brevo", "customerio", "mailgun", "sendgrid"):
             assert {"contacts", "new_people"} <= {step["key"] for step in providers[key]["steps"]}, key
+        # Imported blocks and unsubscribes take a few minutes to reach every server that sends email.
+        assert any(step.startswith("Wait 5 minutes") for step in providers["brevo"]["next_steps"])
 
     def test_mailgun_needs_a_region(self) -> None:
         url = f"/api/projects/{self.team.id}/messaging_provider_imports/"

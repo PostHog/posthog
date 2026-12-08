@@ -175,6 +175,8 @@ class BrevoImportProvider(ImportProvider):
         "Brevo fills {{ contact.FIRSTNAME }} and other attributes from the contact. PostHog reads them from the person "
         "properties of the same name, and first_name and last_name for FIRSTNAME and LASTNAME. The Contacts step fills "
         "these in. Send them to PostHog for people who join later.",
+        "Wait 5 minutes after the import finishes before you send email through PostHog. Imported blocks and "
+        "unsubscribes take up to 5 minutes to reach every server that sends email.",
         "Make a template transactional and change your app to send it through PostHog. Start with a low-risk email "
         "and move the rest one at a time.",
         "If you send a lot of email, move it over several days. Mailbox providers slow down mail from a sender "
