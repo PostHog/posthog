@@ -58,7 +58,7 @@ export function RecordingTitleBlock({
 
     if (loading) {
         return compact ? (
-            <div data-quill className={clsx('flex items-center gap-2 px-2', stacked ? 'flex-wrap pt-2' : 'h-full')}>
+            <div data-quill className={clsx('flex items-center gap-2 px-2', stacked ? 'flex-wrap pt-2' : 'h-10')}>
                 <Skeleton className="w-6 h-6 rounded-full" />
                 <Skeleton className="w-1/3 h-4" />
                 {actionBar}
@@ -110,7 +110,7 @@ export function RecordingTitleBlock({
                 data-quill
                 className={clsx(
                     '@container/title-bar flex items-center gap-2 min-w-0 px-2 text-foreground',
-                    stacked ? 'flex-wrap pt-2' : 'h-full'
+                    stacked ? 'flex-wrap pt-2' : 'h-10'
                 )}
                 data-attr="watch-panel-collapsed"
             >

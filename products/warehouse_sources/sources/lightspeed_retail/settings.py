@@ -1,6 +1,10 @@
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
+from products.warehouse_sources.sources.lightspeed_retail.constants import (
+    LIGHTSPEED_RETAIL_API_VERSION_2_0,
+    LIGHTSPEED_RETAIL_API_VERSION_2026_01,
+)
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
 
 # X-Series v2.0 list pages cap at 200 items.
@@ -46,6 +50,12 @@ class LightspeedRetailEndpointConfig:
     nested_rows_field: Optional[str] = None
     nested_parent_key: Optional[str] = None
     nested_parent_id_field: str = "id"
+    # Pinned API versions that do not serve this endpoint, so a source on one of them does not list it.
+    unavailable_in_versions: tuple[str, ...] = ()
+
+
+# Purchase orders arrived in the 2026-04 snapshot; older pins answer 404.
+_PURCHASE_ORDER_UNAVAILABLE_VERSIONS = (LIGHTSPEED_RETAIL_API_VERSION_2_0, LIGHTSPEED_RETAIL_API_VERSION_2026_01)
 
 
 LIGHTSPEED_RETAIL_ENDPOINTS: dict[str, LightspeedRetailEndpointConfig] = {
@@ -202,9 +212,64 @@ LIGHTSPEED_RETAIL_ENDPOINTS: dict[str, LightspeedRetailEndpointConfig] = {
         nested_parent_key="customer_id",
         nested_parent_id_field="customer_id",
     ),
+    "tags": LightspeedRetailEndpointConfig(
+        name="tags",
+        path="/tags",
+    ),
+    "price_book_products": LightspeedRetailEndpointConfig(
+        name="price_book_products",
+        path="/price_book_products",
+        partition_key="created_at",
+    ),
+    "purchase_orders": LightspeedRetailEndpointConfig(
+        name="purchase_orders",
+        path="/purchase_orders",
+        partition_key="created_at",
+        unavailable_in_versions=_PURCHASE_ORDER_UNAVAILABLE_VERSIONS,
+    ),
+    "purchase_order_line_items": LightspeedRetailEndpointConfig(
+        name="purchase_order_line_items",
+        path="/purchase_orders/{purchase_order_id}/line_items",
+        primary_key=["purchase_order_id", "id"],
+        # Child versions only ascend within one purchase order, so a fan-out run can't drive a watermark.
+        incremental_fields=[],
+        partition_key="created_at",
+        fanout=DependentEndpointConfig(
+            parent_name="purchase_orders",
+            resolve_param="purchase_order_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "purchase_order_id"},
+        ),
+        unavailable_in_versions=_PURCHASE_ORDER_UNAVAILABLE_VERSIONS,
+    ),
+    "purchase_order_deliveries": LightspeedRetailEndpointConfig(
+        name="purchase_order_deliveries",
+        path="/purchase_orders/{purchase_order_id}/deliveries",
+        primary_key=["purchase_order_id", "id"],
+        incremental_fields=[],
+        partition_key="created_at",
+        fanout=DependentEndpointConfig(
+            parent_name="purchase_orders",
+            resolve_param="purchase_order_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "purchase_order_id"},
+        ),
+        unavailable_in_versions=_PURCHASE_ORDER_UNAVAILABLE_VERSIONS,
+    ),
 }
 
 ENDPOINTS = tuple(LIGHTSPEED_RETAIL_ENDPOINTS.keys())
+
+
+def endpoints_for_version(api_version: str) -> tuple[str, ...]:
+    return tuple(
+        name
+        for name, config in LIGHTSPEED_RETAIL_ENDPOINTS.items()
+        if api_version not in config.unavailable_in_versions
+    )
+
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in LIGHTSPEED_RETAIL_ENDPOINTS.items() if config.incremental_fields

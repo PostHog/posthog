@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use k8s_awareness::PeerTracker;
 
-use crate::aperture;
-use crate::routing::{Candidate, RoutingStrategy};
-use crate::worker_registry::{WorkerId, WorkerRegistry};
+use common_worker_routing::aperture;
+use common_worker_routing::routing::{Candidate, RoutingStrategy};
+use common_worker_routing::worker_registry::{WorkerId, WorkerRegistry};
 
 /// The routable workers for one action.
 #[derive(Clone, Debug, Default)]
@@ -102,7 +102,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::worker_registry::WorkerRegistryConfig;
+    use crate::registry_config::WorkerRegistryConfig;
 
     fn worker_url(n: usize) -> String {
         format!("http://10.1.0.{n}:6738")
