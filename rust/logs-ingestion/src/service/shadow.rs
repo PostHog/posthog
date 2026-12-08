@@ -91,6 +91,9 @@ impl ReqwestOtlpTransport {
     }
 }
 
+/// Drains a small response so the connection is reused, and drops a larger one unread.
+const MAX_DRAINED_RESPONSE_BYTES: usize = 64 * 1024;
+
 #[async_trait]
 impl OtlpTransport for ReqwestOtlpTransport {
     async fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> anyhow::Result<u16> {
@@ -100,7 +103,14 @@ impl OtlpTransport for ReqwestOtlpTransport {
         }
         let response = request.send().await?;
         let status = response.status().as_u16();
-        response.bytes().await?;
+        let mut response = response;
+        let mut read = 0;
+        while read < MAX_DRAINED_RESPONSE_BYTES {
+            match response.chunk().await? {
+                Some(chunk) => read += chunk.len(),
+                None => break,
+            }
+        }
         Ok(status)
     }
 }
