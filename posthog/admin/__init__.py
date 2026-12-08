@@ -4,7 +4,7 @@
 _registered_all_admin = False
 
 
-def register_all_admin():
+def register_all_admin() -> None:
     """Trigger every admin registration. Called lazily on first
     `admin.site._registry` access via `LazyAdminRegistry`, and directly from the
     admin URL conf in `ee/urls.py`. Runs its body at most once per process.
