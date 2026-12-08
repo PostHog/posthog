@@ -15,7 +15,7 @@ from posthog.dataclasses import frozen
 
 from products.metrics.backend.promql import CLAUSE_LABEL
 
-TokenKind = Literal["space", "string", "number", "ident", "variable", "punct"]
+TokenKind = Literal["space", "string", "unclosed", "number", "ident", "variable", "punct"]
 
 _TOKEN_RE = re.compile(
     r"""
@@ -24,6 +24,9 @@ _TOKEN_RE = re.compile(
   | (?P<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:[a-zA-Z]+\d*)*)
   | (?P<ident>[a-zA-Z_:][a-zA-Z0-9_:]*)
   | (?P<variable>\$\{[^}]*\}|\$[a-zA-Z_][a-zA-Z0-9_]*)
+    # A quote or `${` that never closes takes the rest of the text as one token, which no parser
+    # reads. Without it, every later quote or `${` rescans to the end, which is quadratic.
+  | (?P<unclosed>["'`].*|\$\{.*)
   | (?P<punct>=~|!~|!=|==|>=|<=|.)
     """,
     re.VERBOSE | re.DOTALL,

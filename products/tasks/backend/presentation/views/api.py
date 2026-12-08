@@ -694,6 +694,15 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     # request/response schema via @validated_request / @extend_schema.
     serializer_class = TaskSerializer
 
+    def handle_exception(self, exc: Exception) -> Response:
+        if isinstance(exc, tasks_facade.GitHubApiResumeUnavailable):
+            return Response(
+                TaskRunErrorResponseSerializer({"error": str(exc)}).data,
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={"Retry-After": "1"},
+            )
+        return super().handle_exception(exc)
+
     def initial(self, request: Request, *args: object, **kwargs: object) -> None:
         super().initial(request, *args, **kwargs)
         task_id = self.kwargs.get("pk")
