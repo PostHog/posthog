@@ -43,6 +43,8 @@ from posthog.hogql.database.postgres_table import PostgresTable, build_function_
 from posthog.hogql.database.schema.activity_log_visibility import (
     BOARDS_TABLE,
     CANVASES_TABLE,
+    CHECKS_NOT_ON_A_HIDDEN_VIEW,
+    CHECKS_NOT_ON_A_VIEW,
     SAVED_VIEWS_TABLE,
     activity_visibility_predicates,
 )
@@ -1702,6 +1704,26 @@ data_modeling_views: PostgresTable = PostgresTable(
         ),
         "created_at": DateTimeDatabaseField(name="created_at", description="When the view was created."),
         "updated_at": DateTimeDatabaseField(name="updated_at", description="When the view was last updated."),
+    },
+)
+
+
+class _VisibleDataQualityChecksTable(PostgresTable):
+    def get_predicates(self, context: Optional[HogQLContext] = None) -> list[Expr]:
+        saved_views_readable = (
+            context is not None and context.database is not None and context.database.has_table(SAVED_VIEWS_TABLE)
+        )
+        return [parse_expr(CHECKS_NOT_ON_A_HIDDEN_VIEW if saved_views_readable else CHECKS_NOT_ON_A_VIEW)]
+
+
+visible_data_quality_checks: _VisibleDataQualityChecksTable = _VisibleDataQualityChecksTable(
+    name="_data_quality_check_ids",
+    postgres_table_name="data_quality_dataqualitycheck",
+    description="Data quality checks whose view the caller may read, plus checks on other subjects, deleted ones included.",
+    fields={
+        "id": StringDatabaseField(name="id", description="Check UUID."),
+        "team_id": IntegerDatabaseField(name="team_id", hidden=True),
+        "saved_query_id": StringDatabaseField(name="saved_query_id", nullable=True, hidden=True),
     },
 )
 
@@ -5914,6 +5936,9 @@ class SystemTables(TableNode):
         "survey_response_archives": TableNode(name="survey_response_archives", table=survey_response_archives),
         "_task_public_channels": TableNode(name="_task_public_channels", table=task_public_channels, hidden=True),
         "_dashboard_v2_boards": TableNode(name="_dashboard_v2_boards", table=dashboard_v2_boards, hidden=True),
+        "_data_quality_check_ids": TableNode(
+            name="_data_quality_check_ids", table=visible_data_quality_checks, hidden=True
+        ),
         "_task_public_slack_tasks": TableNode(
             name="_task_public_slack_tasks", table=task_public_slack_tasks, hidden=True
         ),

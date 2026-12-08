@@ -176,6 +176,13 @@ class TestActivityLogsSqlRestrictions(BaseTest):
                     "and(equals(scope, 'DataWarehouseSavedQuery'), notIn(item_id, (SELECT toString(id) FROM data_modeling_views"
                 ],
             ),
+            (
+                "checks_on_saved_views",
+                [
+                    "and(equals(scope, 'DataQualityCheck'), notIn(item_id, (SELECT toString(id) FROM _data_quality_check_ids",
+                    "or(isNull(saved_query_id), in(saved_query_id, (SELECT id FROM data_modeling_views",
+                ],
+            ),
         ]
     )
     def test_rows_are_limited_to_readable_objects(self, _name: str, expected: list[str]):

@@ -104,10 +104,12 @@ class TestViewLinkAccessControl(WarehouseAccessControlTestMixin):
         self.assertEqual([row["id"] for row in listed.json()["results"]], [str(readable.id)])
         self.assertEqual(retrieved.status_code, status.HTTP_404_NOT_FOUND)
 
-    @parameterized.expand([("create",), ("retarget",), ("validate",)])
-    def test_a_join_cannot_name_a_table_the_member_cannot_read(self, write: str):
+    @parameterized.expand(
+        [("create", "denied"), ("retarget", "denied"), ("validate", "denied"), ("retarget", "missing")]
+    )
+    def test_a_join_cannot_name_a_table_the_member_cannot_read(self, write: str, target: str):
         self._create_access_control(self.editor_user, access_level="editor")
-        name = self._deny_join_target(self.editor_user, "table")
+        name = self._deny_join_target(self.editor_user, "table") if target == "denied" else "no_such_table"
         join = DataWarehouseJoin.objects.create(team=self.team, **self._join_payload())
         self.client.force_login(self.editor_user)
         payload = {**self._join_payload(), "joining_table_name": name, "field_name": "stripe"}
@@ -122,6 +124,7 @@ class TestViewLinkAccessControl(WarehouseAccessControlTestMixin):
             response = self.client.post(f"{self._list_url()}validate/", data=payload)
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(response.json()["detail"], f"Invalid table: {name}")
         join.refresh_from_db()
         self.assertEqual(join.joining_table_name, "persons")
         self.assertEqual(DataWarehouseJoin.objects.filter(team=self.team).count(), 1)

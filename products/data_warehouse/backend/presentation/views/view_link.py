@@ -59,10 +59,11 @@ class ViewLinkValidationMixin:
             self.context["database"] = database  # type: ignore[attr-defined]
         return database
 
-    def _refuse_unreadable_tables(self, *table_names: Optional[str]) -> None:
+    def _refuse_unavailable_tables(self, *table_names: str) -> None:
         unreadable = self.context["view"].unreadable_table_names  # type: ignore[attr-defined]
+        database = self._database(self.context["team_id"])  # type: ignore[attr-defined]
         for table_name in table_names:
-            if table_name in unreadable:
+            if table_name in unreadable or not database.has_table(table_name):
                 raise serializers.ValidationError({"non_field_errors": [f"Invalid table: {table_name}"]})
 
     def get_table_name(self, table_name: str) -> str:
@@ -145,9 +146,8 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
         }
 
     def validate(self, attrs):
-        self._refuse_unreadable_tables(
-            attrs.get("source_table_name", getattr(self.instance, "source_table_name", None)),
-            attrs.get("joining_table_name", getattr(self.instance, "joining_table_name", None)),
+        self._refuse_unavailable_tables(
+            *(attrs[field] for field in ("source_table_name", "joining_table_name") if attrs.get(field))
         )
         return attrs
 
@@ -198,7 +198,7 @@ class ViewLinkValidationSerializer(serializers.Serializer, ViewLinkValidationMix
 
     def run_validation(self, data=...):
         value = super().run_validation(data=data)
-        self._refuse_unreadable_tables(value["source_table_name"], value["joining_table_name"])
+        self._refuse_unavailable_tables(value["source_table_name"], value["joining_table_name"])
         value["source_table"] = self.get_table_name(value["source_table_name"])
         value["joining_table"] = self.get_table_name(value["joining_table_name"])
 

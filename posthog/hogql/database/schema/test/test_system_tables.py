@@ -99,6 +99,8 @@ from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
+from products.data_quality.backend.facade.enums import SubjectType
+from products.data_quality.backend.facade.models import DataQualityCheck
 from products.early_access_features.backend.models import EarlyAccessFeature
 from products.endpoints.backend.facade.models import Endpoint, EndpointVersion
 from products.error_tracking.backend.facade.testing import (
@@ -1037,6 +1039,15 @@ def _create_survey_response_archive(team: Team, label: str) -> SurveyResponseArc
     )
 
 
+def _create_data_quality_check(team: Team, label: str) -> DataQualityCheck:
+    view = DataWarehouseSavedQuery.objects.create(
+        team=team, name=f"checked_view_{label}", query={"kind": "HogQLQuery", "query": "select 1"}
+    )
+    return DataQualityCheck.objects.for_team(team.pk).create(
+        team=team, saved_query=view, subject_type=SubjectType.VIEW, check_type="row_count", config={}
+    )
+
+
 def _create_public_task_channel(team: Team, label: str) -> Channel:
     with team_scope(team.pk):
         return Channel.objects.create(team=team, name=f"channel_{label}")
@@ -1389,6 +1400,7 @@ SYSTEM_TABLE_FACTORIES = [
     ("surveys", _create_survey),
     ("_task_public_channels", _create_public_task_channel),
     ("_dashboard_v2_boards", _create_dashboard_v2_board),
+    ("_data_quality_check_ids", _create_data_quality_check),
     ("_task_public_slack_tasks", _create_public_slack_task),
     ("tags", _create_tag),
     ("task_artifacts", _create_task_artifact),

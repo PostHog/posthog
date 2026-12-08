@@ -5,6 +5,8 @@ from django.db.models import Q
 import structlog
 from rest_framework import serializers
 
+from posthog.hogql.database.database import models_namespace_chain
+
 from posthog.exceptions_capture import capture_exception
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import Detail, Trigger, log_activity
@@ -18,6 +20,12 @@ logger = structlog.get_logger(__name__)
 
 SAVED_QUERY_ACTIVITY_SCOPE = "DataWarehouseSavedQuery"
 DELETED_ACTIVITY = "deleted"
+
+
+def join_names(saved_query: DataWarehouseSavedQuery) -> list[str]:
+    """The names a join can store for the saved query: its stored name and its `models.` name."""
+    chain = models_namespace_chain(saved_query)
+    return [saved_query.name] if chain is None else [saved_query.name, ".".join(chain)]
 
 
 def delete_saved_query(saved_query: DataWarehouseSavedQuery) -> None:
@@ -34,9 +42,9 @@ def delete_saved_query(saved_query: DataWarehouseSavedQuery) -> None:
         capture_exception(e)
         logger.exception("Failed to check dependents of saved query", saved_query_name=saved_query.name)
 
+    names = join_names(saved_query)
     for join in DataWarehouseJoin.objects.filter(
-        Q(team_id=saved_query.team_id)
-        & (Q(source_table_name=saved_query.name) | Q(joining_table_name=saved_query.name))
+        Q(team_id=saved_query.team_id) & (Q(source_table_name__in=names) | Q(joining_table_name__in=names))
     ).exclude(deleted=True):
         join.soft_delete()
 

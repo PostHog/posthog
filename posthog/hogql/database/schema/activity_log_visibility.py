@@ -42,6 +42,13 @@ _SAVED_VIEW_ROWS_LIMITED_TO_READABLE_VIEWS = (
     f"NOT (scope = 'DataWarehouseSavedQuery' AND item_id NOT IN (SELECT toString(id) FROM {SAVED_VIEWS_TABLE}))"
 )
 
+VISIBLE_CHECKS_TABLE = "system._data_quality_check_ids"
+CHECKS_NOT_ON_A_VIEW = "isNull(saved_query_id)"
+CHECKS_NOT_ON_A_HIDDEN_VIEW = f"{CHECKS_NOT_ON_A_VIEW} OR saved_query_id IN (SELECT id FROM {SAVED_VIEWS_TABLE})"
+_CHECK_ROWS_LIMITED_TO_VISIBLE_CHECKS = (
+    f"NOT (scope = 'DataQualityCheck' AND item_id NOT IN (SELECT toString(id) FROM {VISIBLE_CHECKS_TABLE}))"
+)
+
 # Bumped whenever the compilation shape changes in a way the hashed inputs below cannot see, e.g. a rule
 # key starting to matter, or a predicate gaining a clause that reads a new column.
 _POLICY_SHAPE = 1
@@ -72,6 +79,9 @@ def activity_log_visibility_policy_version() -> str:
                 _BOARD_ROWS_LIMITED_TO_READABLE_BOARDS,
                 _SAVED_VIEW_ROWS_HIDDEN,
                 _SAVED_VIEW_ROWS_LIMITED_TO_READABLE_VIEWS,
+                _CHECK_ROWS_LIMITED_TO_VISIBLE_CHECKS,
+                CHECKS_NOT_ON_A_VIEW,
+                CHECKS_NOT_ON_A_HIDDEN_VIEW,
             ],
         },
         sort_keys=True,
@@ -123,4 +133,5 @@ def activity_visibility_predicates(
     compiled.append(
         parse_expr(_SAVED_VIEW_ROWS_LIMITED_TO_READABLE_VIEWS if saved_views_readable else _SAVED_VIEW_ROWS_HIDDEN)
     )
+    compiled.append(parse_expr(_CHECK_ROWS_LIMITED_TO_VISIBLE_CHECKS))
     return tuple(compiled)

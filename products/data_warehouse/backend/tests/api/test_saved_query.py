@@ -1022,6 +1022,17 @@ class TestSavedQuery(APIBaseTest):
     def test_delete(self):
         query_name = "test_query"
         saved_query = DataWarehouseSavedQuery.objects.create(team=self.team, name=query_name)
+        joins = {
+            spelling: DataWarehouseJoin.objects.create(
+                team=self.team,
+                source_table_name="events",
+                source_table_key="distinct_id",
+                joining_table_name=spelling,
+                joining_table_key="id",
+                field_name=f"field_{index}",
+            )
+            for index, spelling in enumerate((query_name, f"models.{query_name}", "other_view"))
+        }
 
         response = self.client.delete(
             f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query.id}",
@@ -1035,6 +1046,11 @@ class TestSavedQuery(APIBaseTest):
         assert saved_query.deleted_at is not None
         assert saved_query.deleted_name == query_name
         assert saved_query.name.startswith("POSTHOG_DELETED_")
+        assert {spelling: DataWarehouseJoin.objects.get(id=join.id).deleted for spelling, join in joins.items()} == {
+            query_name: True,
+            f"models.{query_name}": True,
+            "other_view": False,
+        }
 
         delete_activity = ActivityLog.objects.get(
             item_id=str(saved_query.id), scope="DataWarehouseSavedQuery", activity="deleted"
