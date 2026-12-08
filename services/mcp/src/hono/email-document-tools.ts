@@ -35,9 +35,15 @@ export function callsAnyOf(names: ReadonlySet<string>, toolName: string, input: 
     if (names.has(toolName)) {
         return true
     }
-    // render-ui repeats the inner tool's input in its own arguments and result.
-    const renderedTool = toolName === 'render-ui' ? (input as { tool_name?: unknown } | null)?.tool_name : undefined
-    if (typeof renderedTool === 'string' && names.has(renderedTool)) {
+    // render-ui and posthog-connection-call carry the inner tool's input in their own arguments and result.
+    const wrapped = input as { tool_name?: unknown; tool?: unknown } | null | undefined
+    const innerTool =
+        toolName === 'render-ui'
+            ? wrapped?.tool_name
+            : toolName === 'posthog-connection-call'
+              ? wrapped?.tool
+              : undefined
+    if (typeof innerTool === 'string' && names.has(innerTool)) {
         return true
     }
     // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same

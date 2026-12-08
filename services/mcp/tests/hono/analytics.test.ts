@@ -422,6 +422,12 @@ describe('Hono MCP analytics contexts', () => {
         ],
         ['an email document edit', 'workflows-patch-email-template', { id: 'template-id', operations: [] }, false],
         [
+            'an email document edit in a connected project',
+            'posthog-connection-call',
+            { connection_id: '1', tool: 'workflows-patch-email-template', arguments: { id: 'template-id' } },
+            false,
+        ],
+        [
             'an email document edit through exec',
             'exec',
             { command: 'call workflows-patch-action-email {"id":"workflow-id","action_id":"email_1"}' },
