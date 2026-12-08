@@ -1919,9 +1919,8 @@ tools:
             They count per personal API key, and are shared by the whole project for OAuth and MCP callers. This tool
             summarizes one trace at a time. To understand many traces, do not call it in a loop: use trace clustering
             (`llma-clustering-job-list` and the `exploring-llm-clusters` skill), which summarizes and groups traces in
-            the background. On HTTP 429, wait the number of seconds the error gives before retrying, and retry at most
-            twice. If it fails again, or you have hit the hourly or daily limit, stop and tell the user rather than
-            retrying.
+            the background. The server already retries a rate-limited call for you. If the call still fails with HTTP 429, do not
+            resubmit it: tell the user they hit the limit and when they can try again.
         requires_ai_consent: true
     llma-trace-review-create:
         operation: llm_analytics_trace_reviews_create
