@@ -204,6 +204,25 @@ class DeletionRequest:
 
 
 @frozen
+class ReplaySummarySeed:
+    """Summary metadata for a synthetic recording, written by demo and sample-data generators."""
+
+    session_id: str
+    distinct_id: str
+    first_timestamp: datetime
+    last_timestamp: datetime
+    first_url: str | None = None
+    click_count: int = 0
+    keypress_count: int = 0
+    mouse_activity_count: int = 0
+    active_milliseconds: int = 0
+    console_log_count: int = 0
+    console_warn_count: int = 0
+    console_error_count: int = 0
+    retention_period_days: int | None = None
+
+
+@frozen
 class RecordingFilters:
     date_from: str = ""
     date_to: str = ""
@@ -479,14 +498,6 @@ class PlaylistNotFoundError(LookupError):
 
 class PlaylistWriteRejectedError(ValueError):
     """The write breaks a playlist rule; the message is safe to show to the user."""
-
-
-class RateLimitedRequest(Protocol):
-    """The DRF request a recordings rate limit charges, opaque to the facade."""
-
-
-class RateLimitedView(Protocol):
-    """The DRF view serving that request; the rate limit reads the project from it."""
 
 
 @frozen

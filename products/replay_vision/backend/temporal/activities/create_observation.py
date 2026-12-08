@@ -126,7 +126,7 @@ def capture_scan_blocked(
 @activity.defn
 @track_activity()
 def create_observation_activity(inputs: CreateObservationInputs) -> CreateObservationOutput:
-    """Snapshot the full scanner state and INSERT the row in `pending`; UNIQUE conflicts return `was_created=False` unless the row is this workflow's own lost-result insert, which is reclaimed."""
+    """Snapshot the full scanner state and INSERT the row in `pending`; UNIQUE conflicts return no attempt unless the row is this workflow's own lost-result insert, which is reclaimed."""
     release_claim = True
     try:
         return _create_observation(inputs)
@@ -237,7 +237,7 @@ def _skip_for_quota(
         triggered_by=inputs.triggered_by,
         quota=quota,
     )
-    return CreateObservationOutput(observation_id=None, was_created=False, scanner_type=scanner.scanner_type)
+    return CreateObservationOutput(observation_id=None, scanner_type=scanner.scanner_type)
 
 
 def _admit_within_org_limit(
@@ -293,7 +293,6 @@ def _reclaim_own_pending_insert(inputs: CreateObservationInputs) -> CreateObserv
     existing_snapshot = ScannerSnapshot.load_for(existing.id, existing.scanner_snapshot)
     return CreateObservationOutput(
         observation_id=existing.id,
-        was_created=True,
         scanner_type=existing_snapshot.scanner_type,
         watches_experiment=experiment_id_of(existing_snapshot) is not None,
         attempt_created_at=existing.created_at,
@@ -359,7 +358,6 @@ def _retake_finished_row(
     existing_snapshot = ScannerSnapshot.load_for(existing.id, existing.scanner_snapshot)
     return CreateObservationOutput(
         observation_id=existing.id,
-        was_created=True,
         scanner_type=existing_snapshot.scanner_type,
         watches_experiment=experiment_id_of(existing_snapshot) is not None,
         attempt_created_at=existing.created_at,
@@ -388,7 +386,7 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
                 "Skipping observation: backfill cancelled",
                 extra={"backfill_id": str(inputs.backfill_id), "session_id": inputs.session_id},
             )
-            return CreateObservationOutput(observation_id=None, was_created=False, scanner_type=scanner.scanner_type)
+            return CreateObservationOutput(observation_id=None, scanner_type=scanner.scanner_type)
 
     # No AI processing of recordings without organization consent, even for scanners created earlier.
     if not scanner.team.organization.is_ai_data_processing_approved:
@@ -400,7 +398,6 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
         capture_scan_blocked(scanner=scanner, reason="consent", triggered_by=inputs.triggered_by)
         return CreateObservationOutput(
             observation_id=None,
-            was_created=False,
             scanner_type=scanner.scanner_type,
         )
 
@@ -513,7 +510,6 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
                     )
                     return CreateObservationOutput(
                         observation_id=None,
-                        was_created=False,
                         scanner_type=scanner.scanner_type,
                     )
             refused_quota = _admit_within_org_limit(organization_id, cost, cap, ceiling)
@@ -578,7 +574,6 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
         reclaimed = existing.workflow_id == inputs.workflow_id and existing.status == ObservationStatus.PENDING
         return CreateObservationOutput(
             observation_id=existing.id,
-            was_created=reclaimed,
             scanner_type=existing_snapshot.scanner_type,
             watches_experiment=experiment_id_of(existing_snapshot) is not None,
             attempt_created_at=existing.created_at if reclaimed else None,
@@ -591,7 +586,6 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
     frozen_snapshot = ScannerSnapshot.load_for(observation.id, snapshot_dict)
     return CreateObservationOutput(
         observation_id=observation.id,
-        was_created=True,
         scanner_type=frozen_snapshot.scanner_type,
         watches_experiment=experiment_id_of(frozen_snapshot) is not None,
         attempt_created_at=observation.created_at,

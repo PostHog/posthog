@@ -227,10 +227,10 @@ class ExternalDataSourceViewSet(
             return
         if "pk" in kwargs:
             # The normal lookup, so a missing or restricted source still answers 404 or 403.
-            source_type: object = self.get_object().source_type
+            helpers.refuse_if_source_type_paused(self.team_id, self.get_object().source_type)
         else:
             source_type = request.data.get("source_type") if isinstance(request.data, dict) else None
-        helpers.refuse_if_source_type_paused(self.team_id, source_type)
+            helpers.refuse_if_source_type_paused(self.team_id, source_type, new_source=True)
 
     def check_object_permissions(self, request: Request, obj: Any) -> None:
         super().check_object_permissions(request, obj)
