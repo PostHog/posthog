@@ -26,7 +26,9 @@ from posthog.llm.system_one import JsonValue, NoulAnswer, NoulQuestion
 from posthog.llm.system_one_client import GATEWAY_MAX_QUESTIONS, build_system_one_client
 from posthog.models.scoping import team_scope
 from posthog.models.user import User
+from posthog.permissions import posthog_feature_flag_enabled
 
+from products.context_layer.backend.facade.api import is_context_layer_enabled
 from products.context_layer.backend.posthog_skills import MAX_SKILL_START_CHARS, PostHogSkill, posthog_skills
 from products.tasks.backend.facade.api import is_current_task_run_actor
 from products.tasks.backend.models import Task, TaskRun
@@ -41,17 +43,21 @@ MAX_PROMPT_CHARS = 20_000
 MAX_HISTORY_CHARS = 12_000
 MAX_CONTEXT_CHARS = 8_000
 MAX_SOURCE_TEXT = 2_800
-CONFIG_VERSION = "context-selection-v18"
+CONFIG_VERSION = "context-selection-v19"
 SELECTION_FLAG = "phai-context-selection"
 POSTHOG_SKILLS_FLAG = "phai-context-selection-posthog-skills"
 LEARN_SKILLS_FLAG = "mcp-exec-skills"
+# Turns the wiki source off on its own, so selection can drop it where the context layer stays on.
+WIKI_SOURCE_FLAG = "phai-context-selection-wiki"
 DEFAULT_DECISION_MODEL = settings.HOGQL_PROMPT_JEV_MODEL
 # The Slack app renders the thread in a tagged block before the request and puts the closing tag on a line of its
 # own. Participants' text inside the block is indented or ends in ":", and the request comes after the block, so the
 # first line that is exactly a closing tag is the real one.
 _SLACK_THREAD_CLOSINGS = ("</slack_thread_context>", "</slack_thread_context_update>")
 _SLACK_EMPTY_REQUEST = "Task from Slack"
-type SourceKind = Literal["skill", "posthog_skill", "metric", "certification", "relationship", "business_knowledge"]
+type SourceKind = Literal[
+    "skill", "posthog_skill", "metric", "certification", "relationship", "business_knowledge", "wiki"
+]
 # The skills API rejects longer names and name lists (skill_serializers); importing its limits would close a product cycle.
 MAX_SKILL_NAME_LENGTH = 64
 MAX_NAMED_SKILL_LOOKUPS = 1_000
@@ -73,6 +79,7 @@ SOURCES: dict[SourceName, Source] = {
     "relationship": Source(kind="relationship", path="data_catalog/relationship_proposals/", limit=3),
     "business_knowledge": Source(kind="business_knowledge", path="business_knowledge/documents/search/", limit=8),
     "named_skill": Source(kind="skill", path="llm_skills/by_names/", limit=MAX_NAMED_SKILL_LOOKUPS),
+    "wiki": Source(kind="wiki", path="context_layer/agent/search/", limit=5),
 }
 SOURCE_DESCRIPTIONS: dict[SourceKind, str] = {
     "skill": "A written procedure the organization's agents follow for one kind of task. Useful when the request is that task.",
@@ -84,6 +91,11 @@ SOURCE_DESCRIPTIONS: dict[SourceKind, str] = {
         "Documentation about the product or service the organization offers: how it works and how its customers use it, "
         "its policies and processes, and answers from its support. Useful for explaining, using or supporting that product. "
         "Not evidence about how the organization's own code, data or systems are built, even when the topic matches."
+    ),
+    "wiki": (
+        "A shared page of the organization's context wiki: its decisions, owners, and product areas. "
+        "Useful when the request depends on why something was decided, who owns it, or how a team works. "
+        "A page with status superseded or historical no longer applies. Current code and data outrank it."
     ),
 }
 GATE = NoulQuestion(
@@ -115,6 +127,8 @@ _MAX_SKILL_TASKS = _MAX_REQUESTS * 8
 _SKILL_WORKERS = ThreadPoolExecutor(max_workers=_MAX_SKILL_TASKS, thread_name_prefix="context-posthog-skill")
 # A selection reserves a worker for each of its catalog tasks or skips the source, so the pool never queues.
 _SKILL_CAPACITY = BoundedSemaphore(_MAX_SKILL_TASKS)
+# Rerank runs inside a `_REQUESTS` worker, so its extra gateway calls need their own pool to avoid waiting on themselves.
+_RERANK_WORKERS = ThreadPoolExecutor(max_workers=_MAX_REQUESTS, thread_name_prefix="context-rerank")
 
 
 @frozen
@@ -352,6 +366,7 @@ class ContextSelector:
         self.mode = "disabled"
         self.model = DEFAULT_DECISION_MODEL
         self.explicit: frozenset[str] = frozenset()
+        self.rerank_batch_error: str | None = None
         self.posthog_skills: tuple[PostHogSkill, ...] = ()
         self.request = selection.prompt
         self.thread = ""
@@ -411,6 +426,11 @@ class ContextSelector:
             payload = {"description": row["description"], "matches": row.get("matches", [])}
             reference = f"skill-get: skill_name={title}"
             url = f"{app_root}skills/{quote(title, safe='')}"
+        elif kind == "wiki":
+            identifier = str(row["path"])
+            title = str(row["title"])
+            payload = {"path": identifier, "status": row["status"], "excerpt": row["excerpt"]}
+            reference = f"task-context-wiki-page-retrieve: path={identifier}"
         elif kind == "business_knowledge":
             identifier = str(row["chunk_id"])
             title = str(row["document_title"])
@@ -462,6 +482,8 @@ class ContextSelector:
         pending: dict[Future[list[Candidate]], SourceName] = {}
         errors: dict[str, str] = {}
         for name in SOURCES:
+            if name == "wiki" and not self.wiki_enabled():
+                continue
             if not _SOURCE_CAPACITY.acquire(blocking=False):
                 errors[name] = "CapacityError"
                 continue
@@ -488,6 +510,17 @@ class ContextSelector:
         if errors:
             logger.info("context_selection_source_errors", selection_id=self.selection_id, errors=errors)
         return list(candidates.values())
+
+    def wiki_enabled(self) -> bool:
+        # Without this, every organization outside the rollout would spend a request on a refused search.
+        organization_id, distinct_id = str(self.run.team.organization_id), str(self.actor.distinct_id)
+        if not is_context_layer_enabled(organization_id=organization_id, distinct_id=distinct_id):
+            return False
+        try:
+            return posthog_feature_flag_enabled(WIKI_SOURCE_FLAG, distinct_id, organization_id=organization_id)
+        except Exception:
+            logger.warning("context_selection_wiki_flag_unavailable", exc_info=True)
+            return False
 
     def decision_client(
         self, deadline: float, step: Literal["gate", "rerank", "rerank_posthog_skills"]
@@ -553,6 +586,53 @@ class ContextSelector:
                 raise ValueError("invalid_selector_answer")
             scored.append((candidate, answer.probability))
         return scored
+
+    def rerank_candidates(self, candidates: list[Candidate], deadline: float) -> list[tuple[Candidate, float]]:
+        # The gateway takes a bounded number of questions per request, and each candidate is one question. The
+        # requests run at the same time, so a long candidate list costs one round trip, not one per batch.
+        batches = [
+            candidates[start : start + GATEWAY_MAX_QUESTIONS]
+            for start in range(0, len(candidates), GATEWAY_MAX_QUESTIONS)
+        ]
+        if len(batches) <= 1:
+            return self.rerank(candidates, deadline)
+        extra = {
+            _RERANK_WORKERS.submit(copy_context().run, self.rerank_in_worker, batch, deadline): index
+            for index, batch in enumerate(batches[1:], start=1)
+        }
+        scored: dict[int, list[tuple[Candidate, float]]] = {}
+        errors: list[BaseException] = []
+        try:
+            scored[0] = self.rerank(batches[0], deadline)
+        except Exception as error:
+            errors.append(error)
+        done, unfinished = wait(extra, timeout=max(0, deadline - time.monotonic()))
+        for future in done:
+            try:
+                scored[extra[future]] = future.result()
+            except Exception as error:
+                errors.append(error)
+        for future in unfinished:
+            future.cancel()
+            errors.append(TimeoutError("selector_deadline"))
+        if errors and not scored:
+            raise errors[0]
+        if errors:
+            # The batches that answered still rank their candidates, so one failed request costs only its own.
+            self.rerank_batch_error = "TimeoutError" if is_timeout(errors[0]) else type(errors[0]).__name__
+            logger.warning(
+                "context_selection_rerank_batch_failed",
+                selection_id=self.selection_id,
+                failed=len(errors),
+                error_type=self.rerank_batch_error,
+            )
+        return [pair for index in sorted(scored) for pair in scored[index]]
+
+    def rerank_in_worker(self, candidates: list[Candidate], deadline: float) -> list[tuple[Candidate, float]]:
+        try:
+            return self.rerank(candidates, deadline)
+        finally:
+            connections.close_all()
 
     def posthog_skill_candidate(self, skill: PostHogSkill, payload: dict[str, object]) -> Candidate:
         return Candidate(
@@ -658,12 +738,12 @@ class ContextSelector:
         scored = [(c, 1.0) for c in named]
         rerank_error: Exception | None = None
         try:
-            scored += self.timed("rerank", lambda: self.rerank(rest, deadline))
+            scored += self.timed("rerank", lambda: self.rerank_candidates(rest, deadline))
         except Exception as error:
             rerank_error = error
         scored += self.finish_posthog_skills(pending_skills, deadline)
         context = self.render(scored)
-        error_type = None
+        error_type = self.rerank_batch_error
         if rerank_error:
             # A named skill or a PostHog skill does not depend on the rerank, so it still reaches the agent.
             if not context:
@@ -732,9 +812,10 @@ class ContextSelector:
         return elapsed_ms(started)
 
     def candidate_ref(self, candidate: Candidate) -> str:
-        if candidate.kind != "skill":
+        if candidate.kind not in ("skill", "wiki"):
             return candidate.id
-        # A skill's id is its customer-written name, so only a team-scoped digest leaves the process.
+        # A skill's id is its customer-written name and a wiki page's is its path, so only a team-scoped digest
+        # leaves the process.
         digest = hashlib.sha256(f"{self.run.team_id}:{candidate.id}".encode()).hexdigest()
         return f"sha256:{digest[:16]}"
 

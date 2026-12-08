@@ -4,7 +4,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from threading import BoundedSemaphore, Event
+from threading import Barrier, BoundedSemaphore, Event
 from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
@@ -29,6 +29,7 @@ from posthog.llm.system_one import (
     SystemOneResult,
     parse_system_one_response,
 )
+from posthog.llm.system_one_client import GATEWAY_MAX_QUESTIONS, GatewaySystemOneClient
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -107,6 +108,12 @@ class TestSelection(SimpleTestCase):
                 "products.context_layer.backend.selection.posthoganalytics.get_all_flags",
                 return_value={"mcp-exec-skills": True},
             )
+        )
+        self.wiki_enabled = self.enterContext(
+            patch("products.context_layer.backend.selection.is_context_layer_enabled", return_value=False)
+        )
+        self.wiki_flag = self.enterContext(
+            patch("products.context_layer.backend.selection.posthog_feature_flag_enabled", return_value=True)
         )
         self.client_factory = self.enterContext(
             patch("products.context_layer.backend.selection.build_system_one_client")
@@ -393,6 +400,134 @@ class TestSelection(SimpleTestCase):
             [record["url"] for record in rendered if record["kind"] == "business_knowledge"],
             [] if injected_url is None else [injected_url],
         )
+
+    @parameterized.expand(
+        [
+            ("enabled", True, True),
+            ("outside_the_rollout", False, True),
+            ("wiki_source_off", True, False),
+        ]
+    )
+    def test_wiki_pages_are_searched_only_where_the_context_layer_and_its_source_flag_are_on(
+        self, _name: str, context_layer: bool, wiki_source: bool
+    ) -> None:
+        enabled = context_layer and wiki_source
+        self.rows["context_layer/agent/search/"] = [
+            {
+                "path": "decisions/2026-11-01-activation.md",
+                "title": "Activation",
+                "excerpt": "Activation means a run.",
+                "status": "superseded",
+            }
+        ]
+        self.wiki_enabled.return_value = context_layer
+        self.wiki_flag.return_value = wiki_source
+        with patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture:
+            result = self.selector.prepare(time.monotonic() + 60)
+
+        self.assertEqual(len(self.requests), 7 if enabled else 6)
+        rendered = {
+            record["kind"]: record
+            for record in (json.loads(line) for line in result.context.splitlines() if line.startswith("{"))
+        }
+        self.assertEqual("wiki" in rendered, enabled)
+        if enabled:
+            self.assertEqual(
+                rendered["wiki"]["reference"],
+                "task-context-wiki-page-retrieve: path=decisions/2026-11-01-activation.md",
+            )
+            self.assertEqual(json.loads(rendered["wiki"]["text"])["status"], "superseded")
+        self.assertNotIn("2026-11-01-activation", json.dumps(capture.call_args.kwargs["properties"]["candidates"]))
+
+    @parameterized.expand([("all_answer", False), ("one_batch_fails", True)])
+    def test_more_candidates_than_one_gateway_request_takes_are_reranked_in_parallel_batches(
+        self, _name: str, small_batch_fails: bool
+    ) -> None:
+        gateway = GatewaySystemOneClient(
+            url="https://gateway.example.com", api_key="key", headers={}, model="m", timeout=5
+        )
+        questions_per_call: list[int] = []
+        # Each rerank call waits for the other, so a run that sends the batches one after another breaks the barrier.
+        both_batches_in_flight = Barrier(2, timeout=10)
+
+        def decide(*, state: dict[str, JsonValue], questions: dict[str, Question]) -> SystemOneResult:
+            gateway._validate_questions(questions)
+            questions_per_call.append(len(questions))
+            if "useful" not in questions:
+                both_batches_in_flight.wait()
+                if small_batch_fails and len(questions) < GATEWAY_MAX_QUESTIONS:
+                    raise httpx.ReadTimeout("Timed out")
+            return self.decide(state=state, questions=questions)
+
+        self.model.decide.side_effect = decide
+        self.wiki_enabled.return_value = True
+        self.rows["llm_skills/search/"] = [{"name": f"skill-{i}", "description": "Activation"} for i in range(10)]
+        self.rows["business_knowledge/documents/search/"] = [
+            {
+                "chunk_id": f"chunk-{i}",
+                "document_title": "Activation",
+                "content": f"Activation {i}",
+                "is_generated": False,
+                "document_id": f"doc-{i}",
+                "ordinal": i,
+            }
+            for i in range(8)
+        ]
+        self.rows["context_layer/agent/search/"] = [
+            {
+                "path": f"areas/activation-{i}.md",
+                "title": "Activation",
+                "excerpt": f"Activation {i}",
+                "status": "active",
+            }
+            for i in range(5)
+        ]
+        self.rows["data_catalog/metrics/"] = [
+            {
+                "id": f"metric-{i}",
+                "name": f"activation-{i}",
+                "description": "Activation",
+                "definition": "count()",
+                "unit": "users",
+                "status": "approved",
+                "is_drifted": False,
+            }
+            for i in range(8)
+        ]
+        self.rows["data_catalog/certifications/"] = [
+            {
+                "id": f"cert-{i}",
+                "target_name": f"events-{i}",
+                "notes": "Activation",
+                "proposed_status": "trusted",
+                "status": "approved",
+            }
+            for i in range(3)
+        ]
+        self.rows["data_catalog/relationship_proposals/"] = [
+            {
+                "id": f"join-{i}",
+                "source_table_name": f"events-{i}",
+                "joining_table_name": "accounts",
+                "source_table_key": "id",
+                "joining_table_key": "id",
+                "reasoning": "Activation",
+                "status": "proposed",
+            }
+            for i in range(3)
+        ]
+
+        with patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture:
+            result = self.selector.prepare(time.monotonic() + 60)
+
+        self.assertEqual(result.reason, "selected")
+        self.assertTrue(result.context)
+        rerank_calls = questions_per_call[1:]
+        self.assertEqual(sum(rerank_calls), 37)
+        self.assertTrue(all(count <= GATEWAY_MAX_QUESTIONS for count in rerank_calls))
+        properties = capture.call_args.kwargs["properties"]
+        self.assertEqual(len(properties["candidates"]), 32 if small_batch_fails else 37)
+        self.assertEqual(properties["error_type"], "TimeoutError" if small_batch_fails else None)
 
     @parameterized.expand([(403,), (404,), (429,), (503,), (302,)])
     def test_denied_or_failed_sources_preserve_other_results(self, status: int) -> None:
