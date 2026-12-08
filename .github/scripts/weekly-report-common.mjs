@@ -5,6 +5,7 @@
 // only its signal and its table.
 
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 
 export const HOST = (process.env.POSTHOG_HOST || 'https://us.posthog.com').replace(/\/$/, '')
 export const PROJECT_ID = process.env.POSTHOG_PROJECT_ID || ''
@@ -105,9 +106,7 @@ export function repoPathResolver(trackedPaths = trackedTestPaths()) {
     }
 }
 
-// The resolver exits with code 0 and answers every path as unowned when the checkout holds no
-// ownership files. The root ownership file has an owner, so its answer tells the two cases apart.
-const OWNERSHIP_PROBE = 'owners.yaml'
+const ROOT_OWNERS_FILE = 'owners.yaml'
 
 // Ambiguous suffix matches only count when every candidate agrees on the owner.
 // `slack` is the owning team's notifications channel, only set when the owner is unambiguous.
@@ -122,18 +121,19 @@ export function resolveOwners(items, toRepoPaths = repoPathResolver(), producer 
     const allPaths = [...new Set([...candidates.values()].flat())]
     let resolved = {}
     if (allPaths.length > 0) {
-        // A resolver failure must stop the report. With an empty result every item reads as
-        // unowned, and a report that posts per team sends no team its rows.
+        // A lookup that cannot answer must stop the report. With no owners every item reads as
+        // unowned, and a report that posts per team sends no team its rows. Without the root
+        // ownership file the resolver exits with code 0 and answers every path as unowned.
+        if (!existsSync(ROOT_OWNERS_FILE)) {
+            throw new Error(`${ROOT_OWNERS_FILE} is not in the checkout, so no path resolves to an owner`)
+        }
         const producerArgs = producer ? ['--producer', producer] : []
         const out = runResolver('python3', ['-m', 'owners_yaml', '--purpose', 'notifications', ...producerArgs], {
             encoding: 'utf8',
-            input: [...allPaths, OWNERSHIP_PROBE].join('\n'),
+            input: allPaths.join('\n'),
             env: { ...process.env, PYTHONPATH: 'packages/owners-yaml' },
         })
         resolved = JSON.parse(out)
-        if (!resolved[OWNERSHIP_PROBE]?.owners?.length) {
-            throw new Error(`owners resolution read no ownership files: ${OWNERSHIP_PROBE} has no owner`)
-        }
     }
     return (item) => {
         const selectorPath = item.selector.split('::')[0]
