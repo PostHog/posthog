@@ -93,7 +93,6 @@ __all__ = [
     "navigation_from_export_context",
     "normalize_date_filter",
     "parse_feature_to_entitlement",
-    "parse_recordings_query",
     "rasterization_input_from_context",
     "read_stuck_session_ids",
     "recording_access_ref",
@@ -112,7 +111,6 @@ __all__ = [
     "recordings_metadata",
     "recordings_query_from_filters",
     "recordings_query_from_params",
-    "recordings_query_has_event_filters",
     "recordings_viewed_count",
     "replay_blocks_token",
     "replay_proxy_token",
@@ -267,19 +265,15 @@ def recordings_query_from_filters(filters: dict[str, JsonValue]) -> RecordingsQu
 
 
 def recordings_query_from_params(params: Mapping[str, JsonValue]) -> RecordingsQuery:
+    """The recordings query that query params describe, each value parsed as JSON where it parses.
+
+    Raises DRF's ValidationError for params that describe no query.
+    """
     from products.session_replay.backend.logic.recordings_query_params import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         filter_from_params_to_query,
     )
 
     return filter_from_params_to_query(dict(params))
-
-
-def recordings_query_has_event_filters(query: RecordingsQuery) -> bool:
-    from products.session_replay.backend.logic.recordings_query_params import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
-        recordings_query_has_event_filters as has_event_filters,
-    )
-
-    return has_event_filters(query)
 
 
 def ensure_recording(team_id: int, session_id: str) -> None:
@@ -471,22 +465,11 @@ def commented_session_ids(*, team: Team, query: RecordingsQuery) -> list[str] | 
     return recording_listing.commented_session_ids(team, query)
 
 
-def parse_recordings_query(params: Mapping[str, JsonValue]) -> RecordingsQuery:
-    """The recordings query that query params describe, each value parsed as JSON where it parses.
-
-    Raises pydantic's ValidationError for params that describe no query.
-    """
-    from products.session_replay.backend.logic.recordings_query_params import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
-        query_as_params_to_dict,
-    )
-
-    return RecordingsQuery.model_validate(query_as_params_to_dict(dict(params)))
-
-
 def matching_events(*, team: Team, query: RecordingsQuery) -> MatchedEvents:
     """The events in the query's one session that match its event filters.
 
-    Raises ClickHouseAtCapacity when ClickHouse fails in a way a retry can fix.
+    Raises MatchingEventsQueryRejectedError when the query names no single session or holds no event
+    filter, and ClickHouseAtCapacity when ClickHouse fails in a way a retry can fix.
     """
     from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         matching_events as matching,

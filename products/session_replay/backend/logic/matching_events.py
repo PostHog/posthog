@@ -10,7 +10,8 @@ from posthog.errors import CH_TRANSIENT_ERRORS, CHQueryErrorQueryWasCancelled
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.models import Team
 
-from products.session_replay.backend.facade.contracts import MatchedEvents
+from products.session_replay.backend.facade.contracts import MatchedEvents, MatchingEventsQueryRejectedError
+from products.session_replay.backend.logic.recordings_query_params import recordings_query_has_event_filters
 from products.session_replay.backend.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
 
 logger = structlog.get_logger(__name__)
@@ -29,6 +30,12 @@ def _is_retryable_matching_events_error(error: Exception) -> bool:
 
 def matching_events(team: Team, query: RecordingsQuery) -> MatchedEvents:
     """Raises ClickHouseAtCapacity for a ClickHouse error the client can retry."""
+    if not query.session_ids or len(query.session_ids) != 1:
+        raise MatchingEventsQueryRejectedError("Must specify exactly one session_id")
+    if not recordings_query_has_event_filters(query):
+        raise MatchingEventsQueryRejectedError(
+            "Must specify at least one event or action filter, or event properties filter"
+        )
     try:
         query_result = ReplayFiltersEventsSubQuery(query=query, team=team).get_event_ids_for_session()
     except Exception as e:

@@ -62,6 +62,7 @@ from products.authorization.backend.facade.contracts import CheckRequest, Resour
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.session_replay.backend.facade import api as session_replay_api
 from products.session_replay.backend.facade.contracts import (
+    MatchingEventsQueryRejectedError,
     Recording,
     RecordingBlock,
     RecordingBlockFetchError,
@@ -297,19 +298,11 @@ class SessionRecordingViewSet(
     @action(methods=["GET"], detail=False)
     def matching_events(self, request: request.Request, *args: Any, **kwargs: Any) -> JsonResponse:
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY)
-        query = session_replay_api.parse_recordings_query(request.GET.dict())
-
-        if not query.session_ids or len(query.session_ids) != 1:
-            raise exceptions.ValidationError(
-                "Must specify exactly one session_id",
-            )
-
-        if not session_replay_api.recordings_query_has_event_filters(query):
-            raise exceptions.ValidationError(
-                "Must specify at least one event or action filter, or event properties filter",
-            )
-
-        matched = session_replay_api.matching_events(team=self.team, query=query)
+        query = session_replay_api.recordings_query_from_params(request.GET.dict())
+        try:
+            matched = session_replay_api.matching_events(team=self.team, query=query)
+        except MatchingEventsQueryRejectedError as e:
+            raise exceptions.ValidationError(str(e))
 
         response = JsonResponse(data=MatchingEventsResponse(results=matched.events).model_dump())
 

@@ -500,6 +500,10 @@ class PlaylistWriteRejectedError(ValueError):
     """The write breaks a playlist rule; the message is safe to show to the user."""
 
 
+class MatchingEventsQueryRejectedError(ValueError):
+    """The query cannot be matched against one session; the message is safe to show to the user."""
+
+
 @frozen
 class RecordingPerson:
     """The person a recording belongs to, with the fields the recordings API shows."""
