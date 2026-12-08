@@ -866,8 +866,15 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
         step = _document_step("email_1", AGENT_DOC)
         step["type"] = "function"
 
-        (rendered,) = _prerender_email_documents(None, [step], from_draft=False).values()
+        ((rendered, _size),) = _prerender_email_documents(None, [step], from_draft=False).values()
         assert rendered["html"] == fake_render_email_document(AGENT_DOC).html
+
+    def test_a_step_id_that_is_not_a_string_is_rendered_without_a_stored_email(self, renderer) -> None:
+        step = _document_step("email_1", AGENT_DOC)
+        step["id"] = ["not", "an", "id"]
+        workflow = SimpleNamespace(actions=[_email_action(), {**_email_action(), "id": ["x"]}], draft=None)
+
+        assert len(_prerender_email_documents(workflow, [step], from_draft=False)) == 1
 
     def test_too_many_documents_are_refused_before_rendering_past_the_cap(self, renderer) -> None:
         steps = [
