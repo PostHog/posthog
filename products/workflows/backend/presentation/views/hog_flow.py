@@ -2667,11 +2667,12 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if depth_problem:
                         raise serializers.ValidationError({"inputs": depth_problem})
                     rendered_documents = self.context.setdefault("_rendered_documents", {})
-                    if not rendered_documents:
+                    if "_document_render_count" not in self.context:
                         initial = getattr(self.root, "initial_data", None)
-                        _refuse_too_many_document_renders(
-                            _document_render_count(initial.get("actions") if isinstance(initial, dict) else initial)
+                        self.context["_document_render_count"] = _document_render_count(
+                            initial.get("actions") if isinstance(initial, dict) else initial
                         )
+                    _refuse_too_many_document_renders(self.context["_document_render_count"])
                     key = _prerender_key(email, previous_email)
                     if key not in rendered_documents:
                         _refuse_too_many_document_renders(len(rendered_documents) + 1)
