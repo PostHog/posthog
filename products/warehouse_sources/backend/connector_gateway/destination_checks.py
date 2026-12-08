@@ -8,7 +8,7 @@ also holds the messages the user sees.
 import socket
 import tempfile
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -135,10 +135,10 @@ def probe_postgres(config: Mapping[str, Any], team_id: int) -> str | None:
     return None
 
 
-def probe_motherduck(config: Mapping[str, Any]) -> str | None:
+def probe_motherduck(config: Mapping[str, Any], team_id: int) -> str | None:
     """Connect to the destination's MotherDuck database and check that a writer can create tables.
 
-    `config` holds `access_token`, `database` and `schema`.
+    `config` holds `access_token`, `database` and `schema`. The probe does not use `team_id`.
     """
     return probe_motherduck_destination(
         config["access_token"],
@@ -146,3 +146,21 @@ def probe_motherduck(config: Mapping[str, Any]) -> str | None:
         config["schema"],
         timeout_seconds=MOTHERDUCK_CONNECT_TIMEOUT_SECONDS,
     )
+
+
+class UnsupportedDestinationTypeError(ValueError):
+    pass
+
+
+# Keyed by the destination type, which is the `ExternalDataDestination.Type` value.
+DESTINATION_PROBES: dict[str, Callable[[Mapping[str, Any], int], str | None]] = {
+    "Postgres": probe_postgres,
+    "MotherDuck": probe_motherduck,
+}
+
+
+def check_connection(destination_type: str, config: Mapping[str, Any], team_id: int) -> str | None:
+    probe = DESTINATION_PROBES.get(destination_type)
+    if probe is None:
+        raise UnsupportedDestinationTypeError(f"Destination type {destination_type} has no connection check")
+    return probe(config, team_id)

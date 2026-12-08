@@ -4,6 +4,7 @@ from posthog.integrations import IntegrationRecord
 from posthog.models.integration import MotherDuckIntegration, PostgreSQLIntegration
 
 from products.warehouse_sources.backend.facade.connector_executor import get_executor
+from products.warehouse_sources.backend.facade.models import ExternalDataDestination
 
 DEFAULT_DATABASE = "postgres"
 DEFAULT_SCHEMA = "public"
@@ -57,7 +58,8 @@ def check_postgres_destination(integration: IntegrationRecord, config: dict[str,
     authority = postgres.authority()
     tls = postgres.tls()
 
-    failure = get_executor(integration.team_id).destination_check_postgres(
+    failure = get_executor(integration.team_id).destination_check_connection(
+        ExternalDataDestination.Type.POSTGRES,
         {
             "host": authority.host,
             "port": authority.port,
@@ -105,7 +107,8 @@ def check_motherduck_destination(integration: IntegrationRecord, config: dict[st
     if not token:
         raise _motherduck_failure(CheckFailure.AUTHENTICATION)
 
-    failure = get_executor(integration.team_id).destination_check_motherduck(
+    failure = get_executor(integration.team_id).destination_check_connection(
+        ExternalDataDestination.Type.MOTHERDUCK,
         {
             "access_token": token,
             "database": str(config.get("database") or "").strip(),

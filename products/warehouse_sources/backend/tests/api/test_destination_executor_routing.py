@@ -29,7 +29,6 @@ POSTGRES = (
     Integration.IntegrationKind.POSTGRESQL,
     {"host": "db.example.com", "port": 5432, "user": "writer", "ssl_mode": "require"},
     {"password": "hunter2"},
-    "destination_check_postgres",
     FAILURE_MESSAGES,
 )
 MOTHERDUCK = (
@@ -37,7 +36,6 @@ MOTHERDUCK = (
     Integration.IntegrationKind.MOTHERDUCK,
     {"name": "warehouse"},
     {"access_token": "md-token"},
-    "destination_check_motherduck",
     MOTHERDUCK_FAILURE_MESSAGES,
 )
 
@@ -53,8 +51,7 @@ class TestDestinationExecutorRouting(APIBaseTest):
         flag_patcher.start()
         self.addCleanup(flag_patcher.stop)
         executor = MagicMock()
-        executor.destination_check_postgres.return_value = None
-        executor.destination_check_motherduck.return_value = None
+        executor.destination_check_connection.return_value = None
         self.executor = executor
         for module in (CHECK_MODULE, TESTING_MODULE):
             patcher = patch(f"{module}.get_executor", return_value=executor)
@@ -80,8 +77,8 @@ class TestDestinationExecutorRouting(APIBaseTest):
     def test_creating_a_destination_validates_through_the_executor(
         self, _name: str, destination: tuple, failure: str | None, expected_status: int, expected_field: str | None
     ) -> None:
-        destination_type, kind, config, sensitive_config, method, messages = destination
-        getattr(self.executor, method).return_value = failure
+        destination_type, kind, config, sensitive_config, messages = destination
+        self.executor.destination_check_connection.return_value = failure
 
         response = self.client.post(
             self.base,
@@ -98,8 +95,8 @@ class TestDestinationExecutorRouting(APIBaseTest):
         if failure is not None:
             assert response.json()["attr"] == expected_field
             assert response.json()["detail"] == messages[CheckFailure(failure)]
-        sent_config, sent_team_id = getattr(self.executor, method).call_args.args
-        assert sent_team_id == self.team.pk
+        sent_type, sent_config, sent_team_id = self.executor.destination_check_connection.call_args.args
+        assert (sent_type, sent_team_id) == (destination_type, self.team.pk)
         assert (sent_config["database"], sent_config["schema"]) == ("analytics", "synced")
 
     @parameterized.expand(
@@ -113,7 +110,7 @@ class TestDestinationExecutorRouting(APIBaseTest):
     def test_test_connection_checks_through_the_executor(
         self, _name: str, destination: tuple, failure: str | None, expected_status: str
     ) -> None:
-        destination_type, kind, config, sensitive_config, method, messages = destination
+        destination_type, kind, config, sensitive_config, messages = destination
         integration = self._integration(kind, config, sensitive_config)
         created = self.client.post(
             self.base,
@@ -122,15 +119,16 @@ class TestDestinationExecutorRouting(APIBaseTest):
         )
         assert created.status_code == status.HTTP_201_CREATED, created.json()
         saved_id = created.json()["id"]
-        getattr(self.executor, method).reset_mock()
-        getattr(self.executor, method).return_value = failure
+        self.executor.destination_check_connection.reset_mock()
+        self.executor.destination_check_connection.return_value = failure
 
         response = self.client.post(f"{self.base}/{saved_id}/test_connection")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [step["status"] for step in response.json()["steps"]] == [expected_status]
-        getattr(self.executor, method).assert_called_once()
-        assert getattr(self.executor, method).call_args.args[1] == self.team.pk
+        self.executor.destination_check_connection.assert_called_once()
+        sent_type, _, sent_team_id = self.executor.destination_check_connection.call_args.args
+        assert (sent_type, sent_team_id) == (destination_type, self.team.pk)
 
     def test_batch_exports_test_steps_run_through_the_executor(self) -> None:
         integration = self._integration(Integration.IntegrationKind.AWS_S3, {}, {})
@@ -141,8 +139,12 @@ class TestDestinationExecutorRouting(APIBaseTest):
             result=DestinationTestStepResult(status="Failed" if step == 1 else "Passed", message="no access"),
         )
 
-        with patch(
-            f"{TESTING_MODULE}.batch_exports_api.describe_destination_test", return_value=DestinationTest(steps)
+        resolved = {"bucket_name": "exports", "resolved": True}
+        with (
+            patch(f"{TESTING_MODULE}.batch_exports_api.describe_destination_test", return_value=DestinationTest(steps)),
+            patch(
+                f"{TESTING_MODULE}.batch_exports_api.resolve_destination_test_config", return_value=resolved
+            ) as resolve,
         ):
             response = self.client.post(
                 self.base,
@@ -157,9 +159,10 @@ class TestDestinationExecutorRouting(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["detail"] == "Step 1: no access"
+        resolve.assert_called_once()
+        assert resolve.call_args.kwargs["integration_id"] == integration.pk
         calls = self.executor.destination_run_test_step.call_args_list
-        assert [(call.args[0], call.args[2], call.kwargs["step"]) for call in calls] == [
-            ("AwsS3", self.team.pk, 0),
-            ("AwsS3", self.team.pk, 1),
+        assert [(call.args, call.kwargs) for call in calls] == [
+            (("AwsS3", resolved, self.team.pk), {"step": 0}),
+            (("AwsS3", resolved, self.team.pk), {"step": 1}),
         ]
-        assert calls[0].args[1]["bucket_name"] == "exports"
