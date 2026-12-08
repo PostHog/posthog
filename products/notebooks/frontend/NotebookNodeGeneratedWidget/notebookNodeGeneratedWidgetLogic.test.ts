@@ -81,7 +81,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         notebookShortId: 'notebook-1',
         nodeId: 'globe',
         prompt: 'Render a globe',
-        model: 'claude-sonnet-4-6' as const,
+        model: 'claude-sonnet-5-5' as const,
         isEditable: true,
         persistNotebook: jest.fn(async () => undefined),
         getContent: jest.fn(() => null),
@@ -119,6 +119,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             String(MOCK_TEAM_ID),
             'notebook-1',
             'globe',
+            undefined,
             expect.objectContaining({ signal: expect.anything() })
         )
         expect(notebooksWidgetGenerate).not.toHaveBeenCalled()
@@ -262,7 +263,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
     it('times out a status request instead of leaving the widget loading forever', async () => {
         jest.useFakeTimers()
         jest.mocked(notebooksWidgetStatus).mockImplementation(
-            (_projectId, _shortId, _nodeId, options) =>
+            (_projectId, _shortId, _nodeId, _params, options) =>
                 new Promise((_resolve, reject) => {
                     options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true })
                 })
@@ -331,7 +332,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
     it('aborts outstanding widget requests when the node unmounts', async () => {
         let requestSignal: AbortSignal | undefined
         jest.mocked(notebooksWidgetStatus).mockImplementation(
-            (_projectId, _shortId, _nodeId, options) =>
+            (_projectId, _shortId, _nodeId, _params, options) =>
                 new Promise((_resolve, reject) => {
                     requestSignal = options?.signal ?? undefined
                     requestSignal?.addEventListener('abort', () => reject(requestSignal?.reason), { once: true })
@@ -359,7 +360,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
         const statusCallsBeforeUnmount = jest.mocked(notebooksWidgetStatus).mock.calls.length
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'regenerate')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5-5', 'regenerate')
         await expectLogic(logic).toDispatchActions(['generationRequestStarted'])
 
         logic.unmount()
@@ -392,7 +393,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget.html',
@@ -444,7 +445,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget.html',
@@ -490,7 +491,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget-v1.html',
@@ -806,7 +807,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget-old.html',
@@ -866,7 +867,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget-v1.html',
@@ -921,7 +922,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget-v1.html',
@@ -1006,7 +1007,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'queued',
                 phase: 'queued',
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5-5',
                 created_at: '2026-08-26T12:00:00Z',
                 started_at: null,
             },
@@ -1017,7 +1018,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget(prompt, 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget(prompt, 'claude-sonnet-5-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(notebooksWidgetGenerate).toHaveBeenCalledTimes(1)
@@ -1028,7 +1029,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             expect.objectContaining({
                 prompt: expectedPrompt,
                 generation_id: expect.any(String),
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5-5',
                 generation_operation: 'initial',
             }),
             expect.objectContaining({ signal: expect.anything() })
@@ -1045,7 +1046,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'queued',
                 phase: 'queued',
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5-5',
                 created_at: '2026-08-26T12:00:00Z',
                 started_at: null,
             },
@@ -1066,7 +1067,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
 
         logic.actions.loadStatus()
         await expectLogic(logic, () =>
-            logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+            logic.actions.generateWidget('Render a globe', 'claude-sonnet-5-5', 'initial')
         ).toDispatchActions(['generationRequestStarted', 'statusReceived', 'generationRequestFinished'])
 
         expect(logic.values.status?.active_job?.status).toBe('queued')
@@ -1219,80 +1220,84 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         expect(logic.values.dataRefreshInFlight).toBe(false)
     })
 
-    it('loads the selected version source and queues an improvement from it', async () => {
-        const versionId = '00000000-0000-0000-0000-000000000009'
-        const prepareInsightDataframes = jest.fn().mockResolvedValue(undefined)
-        jest.mocked(notebooksWidgetStatus).mockResolvedValue(
-            status({
-                lifecycle_status: 'ready',
-                current_version_id: versionId,
-                has_versions: true,
-                frame_names: ['points'],
-                input_bindings: { points: { source: 'insight_df' } },
+    it.each(['claude-sonnet-5-5', 'claude-haiku-4-5', 'claude-sonnet-4-6'])(
+        'improves a source generated with %s using an available model',
+        async (model) => {
+            const versionId = '00000000-0000-0000-0000-000000000009'
+            const prepareInsightDataframes = jest.fn().mockResolvedValue(undefined)
+            jest.mocked(notebooksWidgetStatus).mockResolvedValue(
+                status({
+                    lifecycle_status: 'ready',
+                    current_version_id: versionId,
+                    has_versions: true,
+                    frame_names: ['points'],
+                    input_bindings: { points: { source: 'insight_df' } },
+                })
+            )
+            jest.mocked(notebooksWidgetVersions).mockResolvedValue({
+                results: [
+                    {
+                        id: versionId,
+                        parent_version_id: null,
+                        version: 1,
+                        version_operation: 'initial',
+                        prompt_delta: 'Render a globe',
+                        effective_prompt: 'Render a globe',
+                        model,
+                        created_at: '2026-08-26T12:00:00Z',
+                        build_status: 'ready',
+                        artifact_url: null,
+                        frame_names: [],
+                        is_current: true,
+                        security_review: null,
+                        build_hash: null,
+                    },
+                ],
+                count: 1,
+                next: null,
+                previous: null,
+                next_offset: null,
             })
-        )
-        jest.mocked(notebooksWidgetVersions).mockResolvedValue({
-            results: [
-                {
-                    id: versionId,
-                    parent_version_id: null,
-                    version: 1,
-                    version_operation: 'initial',
-                    prompt_delta: 'Render a globe',
-                    effective_prompt: 'Render a globe',
-                    model: 'claude-sonnet-4-6',
-                    created_at: '2026-08-26T12:00:00Z',
-                    build_status: 'ready',
-                    artifact_url: null,
-                    frame_names: [],
-                    is_current: true,
-                    security_review: null,
-                    build_hash: null,
-                },
-            ],
-            count: 1,
-            next: null,
-            previous: null,
-            next_offset: null,
-        })
-        jest.mocked(notebooksWidgetSource).mockResolvedValue({ source: 'export default function Widget() {}' })
-        jest.mocked(notebooksWidgetGenerate).mockResolvedValue(status({ lifecycle_status: 'generating' }))
-        logic = notebookNodeGeneratedWidgetLogic({ ...props, prepareInsightDataframes })
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
+            jest.mocked(notebooksWidgetSource).mockResolvedValue({ source: 'export default function Widget() {}' })
+            jest.mocked(notebooksWidgetGenerate).mockResolvedValue(status({ lifecycle_status: 'generating' }))
+            logic = notebookNodeGeneratedWidgetLogic({ ...props, prepareInsightDataframes })
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.openSourceModal()
-        await expectLogic(logic).toFinishAllListeners()
+            logic.actions.openSourceModal()
+            await expectLogic(logic).toFinishAllListeners()
 
-        expect(notebooksWidgetStatus).toHaveBeenCalledTimes(2)
-        expect(notebooksWidgetSource).toHaveBeenCalledWith(
-            String(MOCK_TEAM_ID),
-            'notebook-1',
-            'globe',
-            { version_id: versionId },
-            expect.objectContaining({ signal: expect.anything() })
-        )
-        expect(logic.values.source).toBe('export default function Widget() {}')
-        expect(logic.values.sourceModalOpen).toBe(true)
+            expect(notebooksWidgetStatus).toHaveBeenCalledTimes(2)
+            expect(notebooksWidgetSource).toHaveBeenCalledWith(
+                String(MOCK_TEAM_ID),
+                'notebook-1',
+                'globe',
+                { version_id: versionId },
+                expect.objectContaining({ signal: expect.anything() })
+            )
+            expect(logic.values.source).toBe('export default function Widget() {}')
+            expect(logic.values.sourceModalOpen).toBe(true)
 
-        logic.actions.setSourceChangePrompt('Use a darker background')
-        logic.actions.improveSource()
-        await expectLogic(logic).toFinishAllListeners()
+            logic.actions.setSourceChangePrompt('Use a darker background')
+            logic.actions.improveSource()
+            await expectLogic(logic).toFinishAllListeners()
 
-        expect(notebooksWidgetGenerate).toHaveBeenCalledWith(
-            String(MOCK_TEAM_ID),
-            'notebook-1',
-            'globe',
-            expect.objectContaining({
-                prompt: 'Use a darker background',
-                generation_operation: 'improve',
-                expected_current_version_id: versionId,
-            }),
-            expect.objectContaining({ signal: expect.anything() })
-        )
-        expect(logic.values.sourceModalOpen).toBe(false)
-        expect(prepareInsightDataframes.mock.calls).toEqual([[['insight_df']], []])
-    })
+            expect(notebooksWidgetGenerate).toHaveBeenCalledWith(
+                String(MOCK_TEAM_ID),
+                'notebook-1',
+                'globe',
+                expect.objectContaining({
+                    prompt: 'Use a darker background',
+                    generation_operation: 'improve',
+                    model: 'claude-sonnet-5-5',
+                    expected_current_version_id: versionId,
+                }),
+                expect.objectContaining({ signal: expect.anything() })
+            )
+            expect(logic.values.sourceModalOpen).toBe(false)
+            expect(prepareInsightDataframes.mock.calls).toEqual([[['insight_df']], []])
+        }
+    )
 
     it('stops an improvement when a required insight cannot be prepared', async () => {
         const versionId = '00000000-0000-0000-0000-000000000009'
@@ -1304,7 +1309,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        await logic.asyncActions.generateWidget('Use a darker background', 'claude-sonnet-4-6', 'improve', versionId)
+        await logic.asyncActions.generateWidget('Use a darker background', 'claude-sonnet-5-5', 'improve', versionId)
 
         expect(prepareInsightDataframes).toHaveBeenCalledWith(['insight_df'])
         expect(notebooksWidgetGenerate).not.toHaveBeenCalled()
@@ -1412,7 +1417,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'queued',
                 phase: 'queued',
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5-5',
                 created_at: '2026-08-26T12:00:00Z',
                 started_at: null,
             },
@@ -1430,7 +1435,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(props.persistNotebook).toHaveBeenCalledTimes(2)
@@ -1451,7 +1456,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                           id: generationId,
                           status: 'queued',
                           phase: 'queued',
-                          model: 'claude-sonnet-4-6',
+                          model: 'claude-sonnet-5-5',
                           created_at: '2026-08-26T12:00:00Z',
                           started_at: null,
                       },
@@ -1463,7 +1468,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.status?.active_job?.status).toBe('queued')
@@ -1482,7 +1487,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(notebooksWidgetStatus).toHaveBeenCalledTimes(1)
@@ -1501,7 +1506,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.generationError).toBe('Keep widget instructions to 20,000 characters or fewer.')
@@ -1583,7 +1588,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'generating',
                 phase: 'generating',
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5-5',
                 created_at: '2026-08-26T12:00:00Z',
                 started_at: '2026-08-26T12:00:01Z',
             },
@@ -1614,7 +1619,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                     id: '00000000-0000-0000-0000-000000000001',
                     status: 'generating',
                     phase: 'generating',
-                    model: 'claude-sonnet-4-6',
+                    model: 'claude-sonnet-5-5',
                     created_at: '2026-08-26T12:00:00Z',
                     started_at: '2026-08-26T12:00:01Z',
                 },
@@ -1639,7 +1644,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             getWidgetWorkingStatus({
                 elapsedSeconds: 30,
                 hasVersions: false,
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5-5',
                 phase: 'reviewing_source',
             })
         ).toEqual({
@@ -1665,7 +1670,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                     id: '00000000-0000-0000-0000-000000000001',
                     status: 'generating',
                     phase: 'generating_source',
-                    model: 'claude-sonnet-4-6',
+                    model: 'claude-sonnet-5-5',
                     created_at: '2026-08-26T12:00:00Z',
                     started_at: '2026-08-26T12:00:00Z',
                 },

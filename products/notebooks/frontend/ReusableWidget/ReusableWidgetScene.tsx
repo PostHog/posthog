@@ -27,7 +27,7 @@ import { NotebookWidgetBetaNotice } from '../NotebookNodeGeneratedWidget/Noteboo
 import { NotebookWidgetGenerationCost } from '../NotebookNodeGeneratedWidget/NotebookWidgetGenerationCost'
 import { NotebookWidgetTrustControls } from '../NotebookNodeGeneratedWidget/NotebookWidgetTrustControls'
 import { WidgetArtifactFrame } from '../NotebookNodeGeneratedWidget/WidgetArtifactFrame'
-import { WIDGET_MODEL_OPTIONS } from '../NotebookNodeGeneratedWidget/widgetModels'
+import { useWidgetModelOptions } from '../NotebookNodeGeneratedWidget/widgetModels'
 import { ReusableWidgetDemoDataModal } from './ReusableWidgetDemoDataModal'
 import { ReusableWidgetLogicProps, reusableWidgetLogic } from './reusableWidgetLogic'
 import { ReusableWidgetSourceModal } from './ReusableWidgetSourceModal'
@@ -61,6 +61,7 @@ export function ReusableWidgetScene({ widgetId }: ReusableWidgetLogicProps): JSX
         updateModel,
         updateOperation,
     } = useValues(logic)
+    const modelOptions = useWidgetModelOptions(updateModel)
     const {
         approveDemoBuild,
         loadReusableWidget,
@@ -299,7 +300,7 @@ export function ReusableWidgetScene({ widgetId }: ReusableWidgetLogicProps): JSX
                                     <LemonSelect
                                         id={`reusable-widget-model-${widgetId}`}
                                         value={updateModel}
-                                        options={WIDGET_MODEL_OPTIONS}
+                                        options={modelOptions}
                                         onChange={setUpdateModel}
                                         disabled={updateInFlight}
                                         fullWidth

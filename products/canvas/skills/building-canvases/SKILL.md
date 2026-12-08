@@ -33,6 +33,8 @@ implementation companions below.
 
 ## Resolve the target canvas
 
+For a new analytical app with notebook sources, filtered aggregates, or explicit dataframe exports, check for the feature-flagged `notebooks-app-update` tool. When available, use `building-notebook-apps` to create the notebook and its linked React app. An existing canvas ID, grid, home canvas, or channel canvas stays on its current authoring path.
+
 - If the task names a canvas id (canvas-initiated tasks do), that is the target. Do not create another.
 - Otherwise the target channel is the one the task was created in — named in the task's context
   (the `channel_context` block or the generation instructions). List that channel's canvases with

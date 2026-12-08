@@ -20,15 +20,43 @@ Generate or improve the widget with a request such as “Add a lookback slider t
 
 ## Notebook apps and variables
 
+### Canvas apps
+
+With the notebook app builder enabled, choose **Create app** on a notebook to save its first app draft. The generated design lives in the app layout alongside the notebook content. Creating or improving it does not append a Widget cell. The notebook keeps the queries, variables, and analysis that supply the app's data.
+
+When organization AI data processing is off, new apps and **Blank slate** start in **Notebook grid**. Templates, manual editing, preview, and publishing remain available. The builder hides AI prompts and disables creating an interactive canvas. Existing canvases remain viewable, and editors can switch to a grid to edit manually without changing the saved app until they save the draft.
+
+Describe a new canvas under **Build an app with AI** and choose **Generate or improve app**. After its first version is generated, the prompt changes to **Ask AI to change this app**. Notebook grids use the change prompt even before cards are added. Opus 5.5 generates the first React version or edits the draft's current source using the selected dataframe schemas. Saving changes to the draft keeps your unsent prompt. Choose **Ask AI about notebook data** for requests that need changes to queries, variables, or other cells. PostHog AI and external MCP agents edit the same saved app root.
+
+Expand **App data and controls** to choose the native SQL dataframes the app can read and the variables viewers can change. Preview uses the viewer's query permissions and separate input values. Review and publish when the app is ready. Publishing freezes the generated version as well as the notebook sources and defaults. Later design edits stay in the draft until republished; restoring a release also restores its generated version.
+
+Published app-owned canvas frame reads require the current release's exported slot, generated version, and saved source run. Omitting a run ID still selects that release's run. Draft frame reads require notebook write access. Inline notebook widgets retain access to their own declared dataframes. Adding an exported slot that the generated version does not declare requires generating a new app version before publishing.
+
+Canvas refresh commands have a ten-second cooldown. Unchanged query results keep their frame generation stable, including after a forced refresh, so a frame subscription cannot sustain a refresh loop. Runtime errors stay visible until the viewer chooses **Retry** or a new generated version becomes available.
+
+The **App type** selector at the top of the builder switches between **Interactive canvas** and **Notebook grid**. Interactive canvas builds a full-page app from a prompt; Notebook grid arranges notebook cells into cards and tabs. Switching replaces the draft layout after confirmation, keeping notebook content and input controls. Use **Edit history → Undo** to restore the previous design. Existing apps that reference a notebook Widget cell still work, and inline notebook widgets remain available.
+
+Each export binds a widget slot to one SQL cell ID, including when the slot has a different name from its source dataframe. The source and its dependencies must be native SQL cells. Write a final projection containing just the columns the canvas needs. The published URL requires notebook access. Published exports keep their source cell and approved run even if the draft renames, removes, or rebinds that source. Review changed draft exports before publishing again.
+
+Canvas apps require direct dataframe bindings. Move any existing widget Hog transformation into its SQL source before using that widget as a canvas. Publication checks each exported source's columns and types against the selected generated version. If the schema changes, generate a new app version before publishing.
+
+Controls live inside the canvas. A generated React component can subscribe to an input with `ph.watchInput(name, callback)` and change its viewer-local value with `ph.setInput(name, value)`. Each selected variable also has a built-in control when the React source does not supply one. Subscribe to each result with `ph.watchFrame(slot, onFrame, onError)` and return its unsubscribe function from the React effect. The notebook host reruns changed queries and sends updates to the affected slots. The iframe stays mounted so focus, selected tabs, and other local state survive. Regenerate older one-shot widgets to subscribe to changes.
+
+The canvas includes auto-update, manual apply, refresh, and retry controls. Older artifacts remain runnable and use external controls when they lack the built-in toolbar. Slow queries show progress inside the app while its last results remain visible. For a custom data toolbar, subscribe with `ph.watchRefresh(listener)` from a React effect and return its unsubscribe function. The listener receives `{ auto, busy, dirty, failed }`. Call `ph.setAutoRefresh(boolean)` to change modes and `ph.refresh()` to apply pending inputs or refresh current results. These commands acknowledge the request; observe the next state for completion. The built-in toolbar returns when the last subscriber unmounts.
+
+For agent authors, a canvas root uses `kind: "widget"` and a stable `node_id` beginning with `app-widget-`. Save it in `app_draft` before generating with that ID. The generation tool's optional `dataframes` parameter limits the schemas the generator sees, including when improving a widget that previously used more sources. The layout's `canvas_exports` list separately limits data delivered to the running app. An empty list grants no data at either step. Existing grid apps retain their own layout and widget behavior.
+
 Drag the bottom-right corner of an app card to resize it. In **Component settings**, you can also adjust **Width** in grid columns and enter a **Height** in pixels. Clear the height to restore automatic sizing. Publishing includes these sizes in the app release.
 
 To filter on several values, add a **List of text** notebook variable, then bind an app input to it. Choose **Multi-select dropdown** and enter one option per line. The variable holds the selected strings, including an empty list when cleared. For a variable named `regions`, use `WHERE region IN {regions}` in a native SQL cell. To show all regions when the selection is empty, use `WHERE empty({regions}) OR region IN {regions}`. A Python cell receives `regions` as a list.
+
+In a canvas, a list's built-in text control accepts a JSON array, such as `["New York, NY", "London"]`, so commas within values remain intact. Clearing a date sets its value to null. Query dropdowns update their choices when the source query refreshes, keep unavailable selections visible, and offer **Clear selection**.
 
 Choose **Dropdown from query** to fill an input from a native SQL cell. Select the cell and the column that contains the choices. The cell can stay off the app canvas. Reference another input in its SQL to create cascading choices. The dropdown shows up to 100 distinct values from the available rows. A viewer can replace or clear a selection that falls outside the refreshed choices.
 
 **Preview** opens the draft with a separate set of inputs. Authors can filter results and switch tabs as a viewer would. Returning to the builder discards those preview inputs and preserves the notebook defaults. Expand **Data dependencies** in the publication checks to inspect output dataframes and open their source cells. Widget previews read the same declared source dataframes as published apps.
 
-Choose **Review and publish** to check the sources and default inputs against the draft layout. The preview lists missing sources, failed or stale calculations, and outputs still waiting to save. For a widget it follows the selected version’s mapped dataframe inputs, including cells outside the layout. **Run all** refreshes the notebook’s calculations from the draft preview. The preview checks them again after the notebook saves. Undoing or redoing a layout change opens a fresh preview of that layout.
+Choose **Review and publish** to check the sources and default inputs against the draft layout. The preview lists missing sources, failed or stale calculations, and outputs still waiting to save. For a widget it follows the selected version’s mapped dataframe inputs, including cells outside the layout. **Run all** refreshes the notebook’s calculations from the draft preview. Exported SQL sources save their completed results even when they have no visible card. The preview checks them again after the notebook saves. Undoing or redoing a layout change opens a fresh preview of that layout.
 
 Python cells can look up any notebook variable at runtime. Changing any default requires a new run for Python outputs in the app and results that depend on them. DuckDB cells need a new run when one of their bound parameters changes. Older single-cell results without an input snapshot may need one new run before publication.
 
@@ -37,6 +65,10 @@ Python cells can look up any notebook variable at runtime. Changing any default 
 The app builder requires `notebook-app-builder`. When the notebook API cannot resolve the flag locally, it checks the flag service and reuses the result for that user and project for 30 seconds. An app can display the notebook's generated Widget cells alongside standard charts, calculated metrics, text, and variable inputs.
 
 Choose **Create app** beside the notebook title to build a layout from text, inputs, and notebook cells. Choose **App builder** to edit an existing app.
+
+On the notebooks index, **Build an app** opens the template chooser on the list page. No notebook is created until you choose **Blank slate** or save a configured **Feature launch review** template. Closing the chooser leaves the list unchanged. **App settings** in the overflow menu opens the title, description, width, and app data controls for either presentation. Settings apply together when you choose **Done**, creating one undo step; closing the dialog discards them. The canvas full-screen control sits in its top-right corner.
+
+Local and self-hosted installations can enable the builder with `notebook-app-builder` in `PERSISTED_FEATURE_FLAGS`. The browser and backend honor that setting; cloud installations still evaluate the project rollout.
 
 To review a rollout, choose **Start from a template** in an empty app, or **Add from template…** under **More app actions** in a populated app. Choose **Feature launch review**, a project flag and value, and either two events or a funnel from the notebook. **Save to draft** adds the flag, an adoption funnel, and a recordings playlist. In a populated app they appear on a new tab.
 
@@ -110,7 +142,7 @@ The dashboard keeps the selected generated version; generating a new version in 
 - A preview without dataframe inputs runs immediately when its automated review found no potential issues. Previews with dataframe access, flagged reviews, and legacy unreviewed versions require exact-build consent at a gate that links to the source.
 - Every ready build exposes the SHA-256 of its frozen Canvas artifact manifest. Choosing “Run widget” at a gate records consent for that exact hash. A later gated build with different artifact contents requires a new decision. A build with identical contents reuses the earlier consent.
 - “View source” remains available before a widget runs and reads the source belonging to the selected historical version.
-- Generation uses dataframes with completed runs and skips cells that have not run. Each preview load pins permission-checked pages to one run and reads at most 5,000 rows per connected dataframe without sending values to the model. Across all its dataframes, one preview reads at most 200 pages and 32 MiB of response data. For live widgets with a granted input or an active dataframe subscription, the read budget renews each minute. A live connection accepts at most 216 bridge messages per second, including input changes.
+- Generation uses dataframes with completed runs and skips cells that have not run. Each preview load pins permission-checked pages to one run and reads at most 5,000 rows per connected dataframe without sending values to the model. Across all its dataframes, one preview reads at most 200 pages and 32 MiB of response data. For live widgets with a granted input or an active dataframe subscription, the read budget renews each minute. A live connection accepts at most 216 bridge messages per second, including input changes, and 60 host commands per minute.
 - Improving a notebook widget requires completed results for its existing inputs, including renamed connections, and preserves their slots and schemas. Unrelated cells without completed results are still skipped.
 - Notebook-managed Canvas artifacts use a restricted source policy. Signed artifact URLs can render them, but the ordinary Canvas API cannot list or edit them.
 - `<Widget>` is the only notebook markdown tag for generated widgets.
@@ -183,7 +215,7 @@ Reusable widgets preserve the generated-code trust gate described below. Catalog
 
 ## Agent access
 
-New widgets default to Claude Sonnet 5. An explicitly selected model stays selected.
+New notebook widgets default to Claude Sonnet 5.5. The widget editor also offers Claude Haiku 5.5 and Claude Sonnet 5. Claude 4 models and Claude Opus 5 are no longer available for generation; existing versions remain viewable. The notebook app builder uses Claude Opus 5.5 for its notebook agent and canvas design edits. Projects with the app builder enabled can also select Opus 5.5 in the widget editor. The generation APIs enforce the same model rollout for notebook and reusable widgets. An explicitly selected supported model stays selected. The automated source review uses Claude Haiku 5.5.
 Widget IDs are saved when their settings, title, or panel visibility change, so editing a widget keeps its generation history attached.
 
 New SQL cells receive a unique name beginning with `sql_df_`; Python cells receive one beginning with `df_`.
@@ -239,6 +271,7 @@ The user clicks **Generate widget** in the inserted block's settings to start ge
 SQLV2 and PythonV2 cells use the notebook's access and query permissions.
 
 The MCP tools `notebooks-widget-generate`, `notebooks-widget-status`, and `notebooks-widget-cancel` are available to authenticated users with their required notebook and query scopes.
+Widget status includes dataframe schemas and requires query viewer access and the `query:read` token scope, including when inspecting an older version.
 Generation also requires the organization's AI data processing consent and the `notebook:write` and `query:read` scopes.
 
 An agent inserts a `Widget` component through `notebooks-add-cell`, then calls `notebooks-widget-generate` with its returned `node_id`.

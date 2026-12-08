@@ -17,6 +17,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
 
+from products.notebooks.backend.app_widgets import notebook_app_widget_ids, published_app_frame_source
 from products.notebooks.backend.models import (
     MAX_WIDGET_NODE_ID_LENGTH,
     GeneratedWidget,
@@ -298,7 +299,7 @@ def widget_node_ids(content: object) -> set[str]:
 def assert_widget_node_exists(notebook: Notebook, node_id: str) -> None:
     if len(node_id) > MAX_WIDGET_NODE_ID_LENGTH:
         raise WidgetError("This widget identifier is invalid.", "invalid_node_id")
-    if node_id in widget_node_ids(notebook.content):
+    if node_id in widget_node_ids(notebook.content) or node_id in notebook_app_widget_ids(notebook):
         return
     raise WidgetError("This generated widget is no longer in the notebook.", "node_not_found")
 
@@ -327,6 +328,10 @@ def _row_count_from_metadata(raw_row_count: object, raw_first_page: object) -> i
     if isinstance(raw_row_count, int) and raw_row_count >= 0:
         return raw_row_count
     return len(raw_first_page) if isinstance(raw_first_page, list) else 0
+
+
+def widget_frame_schema_hash(raw_types: object, raw_columns: object) -> str:
+    return _json_hash({"columns": _columns_from_metadata(raw_types, raw_columns)})
 
 
 def inspect_widget_inputs(
@@ -536,10 +541,17 @@ def _validate_generation_retry(
     model: str,
     operation: str,
     expected_current_version_id: UUID | None,
+    requested_frames: list[str] | None,
 ) -> None:
     if job.team_id != notebook.team_id or job.instance.notebook_id != notebook.id or job.instance.node_id != node_id:
         raise WidgetConflictError("This generation identifier belongs to another widget.", "generation_id_conflict")
     expected_operation = operation
+    if requested_frames is not None and set(requested_frames) != {
+        item.get("sourceName") or item["slot"] for item in job.input_contract
+    }:
+        raise WidgetConflictError(
+            "This generation identifier was already used with different dataframes.", "generation_id_conflict"
+        )
     if job.base_version_id is None:
         expected_operation = GeneratedWidgetVersion.Operation.INITIAL
     elif operation == GeneratedWidgetVersion.Operation.INITIAL:
@@ -624,6 +636,7 @@ def _improvement_input_contract(
     instance: NotebookWidgetInstance,
     base_version: GeneratedWidgetVersion,
     inspection: WidgetInputInspection,
+    requested_frames: list[str] | None,
 ) -> list[dict[str, object]]:
     available = {item.name: item.contract for item in inspection.resolved_inputs}
     bindings = instance.input_bindings if isinstance(instance.input_bindings, dict) else {}
@@ -636,6 +649,8 @@ def _improvement_input_contract(
             if isinstance(binding, dict) and isinstance(binding.get("source"), str)
             else str(item.get("sourceName") or slot)
         )
+        if requested_frames is not None and source not in requested_frames:
+            continue
         if source not in available:
             raise WidgetConflictError(
                 f'Run the cell that creates "{source}" before improving this widget.',
@@ -661,6 +676,7 @@ def start_widget_generation(
     allow_reusable: bool = False,
     origin: str = "server",
     input_contract_override: list[dict[str, object]] | None = None,
+    requested_frames: list[str] | None = None,
 ) -> WidgetStatus:
     assert_widget_node_exists(notebook, node_id)
     normalized_prompt = normalize_widget_prompt(prompt, operation)
@@ -679,6 +695,7 @@ def start_widget_generation(
             model=model,
             operation=operation,
             expected_current_version_id=expected_current_version_id,
+            requested_frames=requested_frames,
         )
         _dispatch_widget_generation(existing_job.id, existing_job.team_id)
         return get_widget_status(notebook=notebook, node_id=node_id)
@@ -701,6 +718,7 @@ def start_widget_generation(
                 model=model,
                 operation=operation,
                 expected_current_version_id=expected_current_version_id,
+                requested_frames=requested_frames,
             )
             return get_widget_status(notebook=notebook, node_id=node_id)
         _fail_stale_generation_jobs(notebook.team_id)
@@ -777,7 +795,7 @@ def start_widget_generation(
         input_contract = input_contract_override if input_contract_override is not None else inspection.contract
         if operation == GeneratedWidgetVersion.Operation.IMPROVE and input_contract_override is None:
             assert base_version is not None
-            input_contract = _improvement_input_contract(locked_instance, base_version, inspection)
+            input_contract = _improvement_input_contract(locked_instance, base_version, inspection, requested_frames)
         job = GeneratedWidgetGenerationJob.objects.for_team(notebook.team_id).create(
             idempotency_key=generation_id,
             team_id=notebook.team_id,
@@ -1358,7 +1376,7 @@ def _latest_job(instance: NotebookWidgetInstance) -> GeneratedWidgetGenerationJo
     return job
 
 
-def get_widget_status(*, notebook: Notebook, node_id: str) -> WidgetStatus:
+def get_widget_status(*, notebook: Notebook, node_id: str, version_id: UUID | None = None) -> WidgetStatus:
     from products.canvas.backend.facade import (  # noqa: PLC0415 — keeps Canvas build imports off notebook startup
         notebooks as canvas_facade,
     )
@@ -1390,7 +1408,7 @@ def get_widget_status(*, notebook: Notebook, node_id: str) -> WidgetStatus:
             failure_phase=None,
             build_hash=None,
         )
-    job = _latest_job(instance)
+    job = _latest_job(instance) if version_id is None else None
     if job is not None:
         _reconcile_stale_generation_job(job)
     active_job = (
@@ -1406,6 +1424,14 @@ def get_widget_status(*, notebook: Notebook, node_id: str) -> WidgetStatus:
         else None
     )
     current_version = instance.pinned_version or instance.widget.current_version
+    if version_id is not None:
+        current_version = (
+            GeneratedWidgetVersion.objects.for_team(notebook.team_id)
+            .filter(widget=instance.widget, id=version_id)
+            .first()
+        )
+        if current_version is None:
+            raise WidgetError("This app version is unavailable. Reload the app.", "version_not_found")
     if current_version is None:
         lifecycle = (
             "generating"
@@ -1830,6 +1856,7 @@ def read_widget_frame(
     frame_name: str,
     authorize_run: Callable[[NotebookNodeRun], None],
     user: User | None,
+    draft: bool = False,
     version_id: UUID | None = None,
     run_id: UUID | None = None,
     offset: int = 0,
@@ -1845,8 +1872,18 @@ def read_widget_frame(
     source_name = widget_source_name(instance, contract_item)
     bindings = instance.input_bindings if isinstance(instance.input_bindings, dict) else {}
     binding = bindings.get(frame_name)
-    owners = _dataframe_owners(notebook)
-    node_id_for_frame = owners.get(source_name)
+    app_owned = node_id in notebook_app_widget_ids(notebook)
+    grant = (
+        published_app_frame_source(notebook, node_id, version.id, frame_name, run_id)
+        if not draft and (app_owned or run_id is not None)
+        else None
+    )
+    if not draft and app_owned and grant is None:
+        raise WidgetError("This dataframe is not available in the published app.", "frame_not_allowed")
+    released_source = None
+    if grant is not None:
+        released_source, run_id = grant
+    node_id_for_frame = released_source or _dataframe_owners(notebook).get(source_name)
     if node_id_for_frame is None:
         raise WidgetConflictError(f'Dataframe "{source_name}" is no longer in this notebook.', "frame_missing")
     run_queryset = NotebookNodeRun.objects.for_team(notebook.team_id).filter(
@@ -1860,8 +1897,15 @@ def read_widget_frame(
     authorize_run(run)
     envelope = run.envelope if isinstance(run.envelope, dict) else {}
     columns = _columns_from_metadata(envelope.get("types"), envelope.get("columns"))
-    expected_schema_hash = None if isinstance(binding, dict) and binding.get("hog") else contract_item.get("schemaHash")
-    if expected_schema_hash and _json_hash({"columns": columns}) != expected_schema_hash:
+    expected_schema_hash = (
+        None
+        if not released_source and isinstance(binding, dict) and binding.get("hog")
+        else contract_item.get("schemaHash")
+    )
+    if (
+        expected_schema_hash
+        and widget_frame_schema_hash(envelope.get("types"), envelope.get("columns")) != expected_schema_hash
+    ):
         raise WidgetConflictError(
             f'The columns in "{source_name}" changed. Generate a new widget version to use the new schema.',
             "frame_schema_changed",

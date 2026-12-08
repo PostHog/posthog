@@ -1,29 +1,10 @@
 import { combineUrl } from 'kea-router'
 
-import { type NotebookVariable, type NotebookVariableValue } from 'scenes/notebooks/Notebook/notebookVariables'
+import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
 import { urls } from 'scenes/urls'
 
 import type { NotebookAppBlockApi } from '../generated/api.schemas'
-import { acceptsNotebookInputValue } from '../notebookInputValue'
-
-function validSliderValue(block: NotebookAppBlockApi, value: NotebookVariableValue): boolean {
-    const min = block.min ?? 0
-    const max = block.max ?? 100
-    const step = block.step ?? 1
-    if (typeof value !== 'number' || value < min || value > max || step <= 0) {
-        return false
-    }
-    const tick = (value - min) / step
-    return Math.abs(tick - Math.round(tick)) < 1e-8
-}
-
-function allowedByInput(block: NotebookAppBlockApi, value: NotebookVariableValue): boolean {
-    if (block.input_kind === 'select') {
-        const options = block.options ?? []
-        return (Array.isArray(value) ? value : [value]).every((item) => options.includes(String(item)))
-    }
-    return block.input_kind !== 'slider' || validSliderValue(block, value)
-}
+import { acceptsNotebookInputValue, allowedByInput } from '../notebookInputValue'
 
 export function restoreAppInputs(
     defaults: NotebookVariable[],

@@ -14,6 +14,7 @@ from products.notebooks.backend.app_widget_sources import (
     approved_widget_sources,
     widget_source_slots,
 )
+from products.notebooks.backend.app_widgets import app_widget_node_ids
 from products.notebooks.backend.facade.contracts import AppRelease, AppViewerQuery
 from products.notebooks.backend.markdown_conversion import build_markdown_notebook_content
 from products.notebooks.backend.sql_v2_references import SQLV2ReferenceError, resolve_sql_v2_references
@@ -62,9 +63,24 @@ def _plan_layout_queries(
     visible = {
         block["node_id"]
         for block in release.layout["blocks"]
-        if block["kind"] == "cell" and block.get("display") != "source"
+        if block["kind"] in ("cell", "widget") and block.get("display") != "source"
     }
-    slots = widget_source_slots(team_id, notebook_id, release.markdown, visible)
+    canvas = next((block for block in release.layout["blocks"] if "canvas_exports" in block), None)
+    exports = {item["slot"]: item["source_node_id"] for item in canvas["canvas_exports"]} if canvas else None
+    versions = {
+        block["node_id"]: block["widget_version_id"]
+        for block in release.layout["blocks"]
+        if block.get("widget_version_id")
+    }
+    slots = widget_source_slots(
+        team_id,
+        notebook_id,
+        release.markdown,
+        visible,
+        canvas_exports=exports,
+        app_widgets=app_widget_node_ids(release.layout),
+        versions=versions,
+    )
     approved = approved_widget_sources(team_id, notebook_id, release.markdown, slots)
     return resolve_viewer_queries(release, inputs, approved)
 

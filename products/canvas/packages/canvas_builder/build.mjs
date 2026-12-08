@@ -7,6 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { compile } from 'tailwindcss'
 
+import { installNotebookRefresh } from './notebook-refresh.mjs'
 import { runtime } from './runtime.mjs'
 
 // The platform contract (pinned dependencies, CSP, size limits) is shared with
@@ -35,25 +36,217 @@ const notebookFrameKeyPrefix = '__posthog_notebook_frame__:'
 // load-bearing controls. Navigation interception is defense in depth: the Navigation
 // API covers Chromium, while click, submit, and window.open guards reduce accidental
 // navigation in other browsers.
-function installNotebookControls(port, frames, write) {
+function installNotebookAppRuntime(port, allowedFrames, stateSet) {
     const inputs = new Map()
+    const pendingInputs = new Map()
     const inputListeners = new Map()
+    const frameListeners = new Map()
     const loadingListeners = new Map()
     let pending = new Set()
-    const frameListeners = new Map()
-    function subscribe(group, name, listener) {
-        const listeners = group.get(name) ?? new Set()
-        group.set(name, listeners)
-        listeners.add(listener)
+    const fallbackControls = new Map()
+    const frameReadQueue = []
+    let activeFrameReads = 0
+    let form
+
+    function drainFrameReads() {
+        while (activeFrameReads < 4 && frameReadQueue.length) {
+            frameReadQueue.shift()()
+        }
+    }
+
+    function readFrame(name, options, current) {
+        return new Promise((resolve, reject) => {
+            const read = () => {
+                if (!current()) {
+                    resolve(undefined)
+                    return
+                }
+                ++activeFrameReads
+                ph.readFrame(name, options)
+                    .then(resolve, reject)
+                    .finally(() => {
+                        --activeFrameReads
+                        drainFrameReads()
+                    })
+            }
+            if (activeFrameReads < 4) {
+                read()
+            } else {
+                frameReadQueue.push(read)
+            }
+        })
+    }
+
+    function subscribe(listeners, name, fn) {
+        const callbacks = listeners.get(name) ?? new Set()
+        listeners.set(name, callbacks)
+        callbacks.add(fn)
         return () => {
-            listeners.delete(listener)
-            if (!listeners.size) {
-                group.delete(name)
+            callbacks.delete(fn)
+            if (!callbacks.size) {
+                listeners.delete(name)
             }
         }
     }
+
+    function notifyInput(name) {
+        updateControl(name)
+        const value = pendingInputs.has(name) ? pendingInputs.get(name).value : inputs.get(name)?.value
+        inputListeners.get(name)?.forEach((listener) => listener(value))
+    }
+
+    async function setInput(name, value) {
+        if (!inputs.has(name)) {
+            throw new Error('This input is unavailable for this canvas')
+        }
+        const edit = { value }
+        pendingInputs.set(name, edit)
+        notifyInput(name)
+        try {
+            const result = await stateSet('__posthog_notebook_input__:' + name, value, { scope: 'user' })
+            if (inputs.has(name)) {
+                inputs.set(name, { ...inputs.get(name), value: result ? result.value : value })
+            }
+        } finally {
+            if (pendingInputs.get(name) === edit) {
+                pendingInputs.delete(name)
+                if (JSON.stringify(inputs.get(name)?.value) !== JSON.stringify(value)) {
+                    notifyInput(name)
+                }
+            }
+        }
+    }
+
+    function updateControl(name) {
+        const input = inputs.has(name) ? { ...inputs.get(name), ...pendingInputs.get(name) } : undefined
+        let control = fallbackControls.get(name)
+        if (!input?.label || inputListeners.has(name)) {
+            control?.label.remove()
+            fallbackControls.delete(name)
+            if (!fallbackControls.size) {
+                form?.remove()
+                form = undefined
+            }
+            return
+        }
+        if (!control) {
+            if (!form) {
+                form = document.createElement('div')
+                form.setAttribute('role', 'group')
+                form.setAttribute('aria-label', 'App controls')
+                form.style.cssText = 'display:flex;flex-wrap:wrap;gap:1rem;padding:1rem;font:inherit'
+                document.body.prepend(form)
+            }
+            const label = document.createElement('label')
+            label.textContent = input.label + ' '
+            const field = document.createElement(['select', 'query_select'].includes(input.kind) ? 'select' : 'input')
+            if (field.tagName === 'SELECT') {
+                field.multiple = input.type === 'list'
+            } else {
+                field.type =
+                    input.kind === 'slider'
+                        ? 'range'
+                        : ({ number: 'number', boolean: 'checkbox', date: 'date' }[input.type] ?? 'text')
+                if (field.type === 'range') {
+                    field.min = input.min ?? 0
+                    field.max = input.max ?? 100
+                    field.step = input.step ?? 1
+                }
+            }
+            field.addEventListener('change', () => {
+                let value = field.value
+                if (input.type === 'boolean') {
+                    value = field.type === 'checkbox' ? field.checked : value === 'true'
+                }
+                if (input.type === 'number') {
+                    value = value === '' ? null : Number(value)
+                }
+                if (input.type === 'date' && value === '') {
+                    value = null
+                }
+                if (input.type === 'list') {
+                    if (field.multiple) {
+                        value = Array.from(field.selectedOptions, (option) => option.value)
+                    } else {
+                        try {
+                            value = JSON.parse(value)
+                            if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+                                throw new Error('Enter a JSON array of strings, such as ["London", "Berlin"].')
+                            }
+                        } catch {
+                            field.setCustomValidity('Enter a JSON array of strings, such as ["London", "Berlin"].')
+                            field.reportValidity()
+                            return
+                        }
+                    }
+                }
+                field.setCustomValidity('')
+                setInput(name, value).catch((error) => field.setCustomValidity(error.message))
+            })
+            const status = document.createElement('span')
+            status.setAttribute('role', 'status')
+            const clear = document.createElement('button')
+            clear.type = 'button'
+            clear.textContent = 'Clear selection'
+            clear.addEventListener('click', () => {
+                setInput(name, input.type === 'list' ? [] : null).catch((error) =>
+                    field.setCustomValidity(error.message)
+                )
+            })
+            label.append(field, status, clear)
+            form.append(label)
+            control = { field, label, status, clear }
+            fallbackControls.set(name, control)
+        }
+        const { field } = control
+        if (field.tagName === 'SELECT') {
+            const options = input.options ?? []
+            const values = Array.isArray(input.value) ? input.value : input.value == null ? [] : [String(input.value)]
+            const missing = values.filter((value) => !options.includes(value))
+            const displayed = [...options, ...missing]
+            if (
+                JSON.stringify(Array.from(field.options, (option) => [option.value, option.disabled])) !==
+                JSON.stringify(displayed.map((value) => [value, missing.includes(value)]))
+            ) {
+                field.replaceChildren(
+                    ...displayed.map((value) => {
+                        const option = new Option(missing.includes(value) ? value + ' (unavailable)' : value, value)
+                        option.disabled = missing.includes(value)
+                        return option
+                    })
+                )
+            }
+            control.status.textContent = missing.length ? 'Selection is outside the available choices. ' : ''
+            control.clear.hidden = !missing.length
+        } else {
+            control.clear.hidden = true
+        }
+        if (field.type === 'checkbox') {
+            field.checked = input.value === true
+        } else if (field.multiple) {
+            for (const option of field.options) {
+                option.selected = input.value?.includes(option.value) ?? false
+            }
+        } else {
+            const value = Array.isArray(input.value) ? JSON.stringify(input.value) : String(input.value ?? '')
+            if (field.value !== value) {
+                field.value = value
+            }
+        }
+    }
+
+    function watchInput(name, listener) {
+        const remove = subscribe(inputListeners, name, listener)
+        updateControl(name)
+        listener(pendingInputs.has(name) ? pendingInputs.get(name).value : inputs.get(name)?.value)
+        return () => {
+            remove()
+            updateControl(name)
+        }
+    }
+
     function watchFrame(name, onFrame, onError, options) {
-        if (!frames.has(name)) {
+        if (!allowedFrames.has(name)) {
             throw new Error('This dataframe is unavailable.')
         }
         let revision = 0
@@ -64,7 +257,7 @@ function installNotebookControls(port, frames, write) {
             reading = true
             updateLoading()
             const requested = ++revision
-            ph.readFrame(name, options)
+            readFrame(name, options, () => requested === revision)
                 .then(
                     (frame) => requested === revision && onFrame(frame),
                     (error) => requested === revision && onError?.(error)
@@ -90,18 +283,21 @@ function installNotebookControls(port, frames, write) {
             return
         }
         if (data.inputs) {
-            const next = new Map(data.inputs.map(({ name, value }) => [name, value]))
+            const next = new Map(data.inputs.map((input) => [input.name, input]))
             for (const name of new Set([...inputs.keys(), ...next.keys()])) {
-                const value = next.get(name)
-                if (JSON.stringify(value) === JSON.stringify(inputs.get(name))) {
+                const input = next.get(name)
+                if (JSON.stringify(inputs.get(name)) === JSON.stringify(input)) {
                     continue
                 }
-                if (next.has(name)) {
-                    inputs.set(name, value)
+                if (input) {
+                    inputs.set(name, input)
                 } else {
                     inputs.delete(name)
+                    pendingInputs.delete(name)
                 }
-                inputListeners.get(name)?.forEach((fn) => fn(value))
+                if (!pendingInputs.has(name)) {
+                    notifyInput(name)
+                }
             }
         }
         for (const name of data.frames ?? []) {
@@ -118,24 +314,14 @@ function installNotebookControls(port, frames, write) {
         }
     })
     Object.defineProperties(ph, {
+        setInput: { value: setInput },
+        watchInput: { value: watchInput },
         watchFrame: { value: watchFrame },
-        watchInput: {
-            value(name, listener) {
-                const unsubscribe = subscribe(inputListeners, name, listener)
-                listener(inputs.get(name))
-                return unsubscribe
-            },
-        },
-        setInput: {
-            value(name, value) {
-                return write('__posthog_notebook_input__:' + name, value, { scope: 'user' })
-            },
-        },
     })
 }
 
 const notebookRuntime = (allowedFrameNames) =>
-    `(()=>{const channel="posthog-canvas",bridge=new MessageChannel,allowedFrames=new Set(${JSON.stringify(allowedFrameNames)}),stateGet=ph.state.get,stateSet=ph.state.set;delete ph.state;dispatchEvent(new MessageEvent("message",{data:{channel,type:"connect"},source:parent,ports:[bridge.port1]}));parent.postMessage({channel,type:"notebook-connect"},"*",[bridge.port2]);const preventDefault=Event.prototype.preventDefault;const blockNavigation=event=>preventDefault.call(event);globalThis.navigation?.addEventListener("navigate",blockNavigation);globalThis.addEventListener("click",event=>{if(event.target instanceof Element&&event.target.closest("a"))blockNavigation(event)},true);globalThis.addEventListener("submit",blockNavigation,true);Object.defineProperty(globalThis,"open",{value:()=>null,writable:false,configurable:false});Object.defineProperty(ph,"readFrame",{value:(name,options={})=>{if(typeof name!=="string"||!allowedFrames.has(name))throw new Error("Notebook dataframe is not available");return stateGet(${JSON.stringify(notebookFrameKeyPrefix)}+encodeURIComponent(name)+":"+(options.offset??0)+":"+(options.limit??100),{scope:"user"})},writable:false,configurable:false});(${installNotebookControls.toString()})(bridge.port1,allowedFrames,stateSet);})();`
+    `(()=>{const channel="posthog-canvas",bridge=new MessageChannel,allowedFrames=new Set(${JSON.stringify(allowedFrameNames)}),stateGet=ph.state.get,stateSet=ph.state.set;delete ph.state;dispatchEvent(new MessageEvent("message",{data:{channel,type:"connect"},source:parent,ports:[bridge.port1]}));parent.postMessage({channel,type:"notebook-connect",notebookApp:1,notebookRefresh:1},"*",[bridge.port2]);const preventDefault=Event.prototype.preventDefault;const blockNavigation=event=>preventDefault.call(event);globalThis.navigation?.addEventListener("navigate",blockNavigation);globalThis.addEventListener("click",event=>{if(event.target instanceof Element&&event.target.closest("a"))blockNavigation(event)},true);globalThis.addEventListener("submit",blockNavigation,true);Object.defineProperty(globalThis,"open",{value:()=>null,writable:false,configurable:false});Object.defineProperty(ph,"readFrame",{value:(name,options={})=>{if(typeof name!=="string"||!allowedFrames.has(name))throw new Error("Notebook dataframe is not available");return stateGet(${JSON.stringify(notebookFrameKeyPrefix)}+encodeURIComponent(name)+":"+(options.offset??0)+":"+(options.limit??100),{scope:"user"})},writable:false,configurable:false});(${installNotebookAppRuntime.toString()})(bridge.port1,allowedFrames,stateSet);(${installNotebookRefresh.toString()})(bridge.port1,stateSet);})();`
 // A published canvas runs the runtime baked into its artifact by this builder,
 // while an unpublished one runs the desktop's sandbox document — two copies of
 // the same selection behavior. The pair below is ported from the desktop's

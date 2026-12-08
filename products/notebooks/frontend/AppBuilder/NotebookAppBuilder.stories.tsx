@@ -1,3 +1,5 @@
+import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+
 import { Meta, StoryObj } from '@storybook/react'
 import { fireEvent, waitFor, within } from '@testing-library/dom'
 import { combineUrl, router } from 'kea-router'
@@ -25,6 +27,8 @@ import {
     appBuilderDemoResults,
     appBuilderDemoVariables,
 } from './notebookAppBuilderFixtures'
+import { newCanvasAppLayout } from './notebookAppLayout'
+import { notebookAppLogic } from './notebookAppLogic'
 
 const SHORT_ID = 'app-builder-demo'
 const savedChartRun = '00000000-0000-4000-8000-000000000061'
@@ -124,6 +128,11 @@ const meta: Meta = {
                 '/api/oauth/connected-apps': [],
                 '/api/organizations/:id/product_push_campaign/active': () => [204, null],
                 '/api/projects/:team_id/notebooks/app-builder-demo': () => [200, currentNotebook()],
+                '/api/projects/:team_id/notebooks/app-builder-demo/widgets/:node_id/status': {
+                    lifecycle_status: 'awaiting_generation',
+                    input_contract: [],
+                    input_bindings: {},
+                },
                 '/api/projects/:team_id/notebooks/app-builder-demo/app_release': () => [
                     200,
                     {
@@ -278,6 +287,78 @@ export const Builder: Story = {
         await waitFor(() => expect(saved.app_draft.blocks.at(-1)?.text).toContain('Review notes'))
         expect(saved.app_draft.blocks.at(-1)).toMatchObject({ width: 5, height: 240 })
         expect(saved.app_published.blocks).toHaveLength(layout.blocks.length)
+    },
+}
+
+export const NewAppSettings: Story = {
+    parameters: {
+        pageUrl: `${urls.notebook(SHORT_ID)}?view=builder&template=choose`,
+        testOptions: { waitForSelector: '[aria-label="App title"]' },
+    },
+    beforeEach: () => {
+        launchNotebook = {
+            ...structuredClone(notebook),
+            content: buildMarkdownNotebookContent(''),
+            variables: [],
+            app_draft: newCanvasAppLayout(),
+            app_published: null,
+        }
+    },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const body = within(document.body)
+        const chooser = within(await body.findByRole('dialog', {}, { timeout: 60000 }))
+        await waitFor(() => expect(chooser.getByRole('button', { name: 'Feature launch review' })).toBeVisible())
+        await userEvent.click(chooser.getByRole('button', { name: /Blank slate/ }))
+        await waitFor(() => expect(body.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(router.values.searchParams.template).toBeUndefined()
+        expect(await canvas.findByText('Describe your app above to generate its first version.')).toBeVisible()
+        expect(canvas.getByRole('textbox', { name: 'Build an app with AI' })).toHaveAttribute(
+            'placeholder',
+            'Describe the app you want to build…'
+        )
+        const appType = within(canvas.getByRole('group', { name: 'App type' }))
+        await userEvent.click(appType.getByRole('button', { name: 'Notebook grid' }))
+        await userEvent.click(within(await body.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+        expect(canvas.getByText('Describe your app above to generate its first version.')).toBeVisible()
+        await userEvent.click(appType.getByRole('button', { name: 'Notebook grid' }))
+        await userEvent.click(within(await body.findByRole('dialog')).getByRole('button', { name: 'Switch to grid' }))
+        expect(await canvas.findByLabelText('App components')).toBeVisible()
+        expect(canvas.getByRole('textbox', { name: 'Ask AI to change this app' })).toHaveAttribute(
+            'placeholder',
+            'What would you like to change?'
+        )
+        await userEvent.click(appType.getByRole('button', { name: 'Interactive canvas' }))
+        expect(await canvas.findByText('Save the draft to start building your canvas.')).toBeVisible()
+        await userEvent.type(canvas.getByRole('textbox', { name: 'Build an app with AI' }), 'Build an example app')
+        expect(canvas.getByRole('button', { name: /^Preview$/ })).toHaveAttribute('aria-disabled', 'true')
+        await userEvent.click(canvas.getByRole('button', { name: 'More app actions' }))
+        await userEvent.click(await body.findByText('App settings', { exact: true }))
+        const settings = within(await body.findByRole('dialog'))
+        const appLogic = notebookAppLogic({ shortId: SHORT_ID })
+        const originalLayout = appLogic.values.layout
+        const historyLength = appLogic.values.history.past.length
+        await userEvent.clear(settings.getByRole('textbox', { name: 'App title' }))
+        await userEvent.type(settings.getByRole('textbox', { name: 'App title' }), 'My first app')
+        expect(appLogic.values.layout).toBe(originalLayout)
+        expect(appLogic.values.history.past).toHaveLength(historyLength)
+        await userEvent.click(settings.getByRole('button', { name: 'Done' }))
+        expect(appLogic.values.history.past).toHaveLength(historyLength + 1)
+        await userEvent.click(canvas.getByRole('button', { name: 'Save draft' }))
+        await waitFor(() => expect(launchNotebook?.app_draft?.title).toBe('My first app'))
+        expect(canvas.getByRole('textbox', { name: 'Build an app with AI' })).toHaveValue('Build an example app')
+        expect(await canvas.findByText('Describe your app above to generate its first version.')).toBeVisible()
+        await userEvent.click(canvas.getByRole('button', { name: 'More app actions' }))
+        await userEvent.click(await body.findByText('App settings', { exact: true }))
+        expect(within(await body.findByRole('dialog')).getByRole('textbox', { name: 'App title' })).toHaveValue(
+            'My first app'
+        )
+        await userEvent.type(within(body.getByRole('dialog')).getByRole('textbox', { name: 'App title' }), ' canceled')
+        await userEvent.keyboard('{Escape}')
+        await waitFor(() => expect(body.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(appLogic.values.layout.title).toBe('My first app')
+        await userEvent.click(canvas.getByRole('button', { name: 'More app actions' }))
+        await userEvent.click(await body.findByText('App settings', { exact: true }))
     },
 }
 
@@ -585,14 +666,21 @@ const demoFlag = {
     surveys: [],
 }
 const launchEvents = ['checkout opened', 'order placed']
-export const LaunchReview: Story = {
-    parameters: { pageUrl: urls.notebook(SHORT_ID) },
-    beforeEach: () => {
-        launchNotebook = { ...structuredClone(notebook), app_draft: null, app_published: null }
-    },
+export const LaunchReview = {
+    parameters: { pageUrl: urls.notebooks() },
     decorators: [
         mswDecorator({
             get: {
+                '/api/projects/:team_id/notebooks': () => [
+                    200,
+                    {
+                        results: [
+                            { ...notebook, id: 'existing-notebook', short_id: 'existing-notebook' },
+                            ...(launchNotebook ? [launchNotebook] : []),
+                        ],
+                        count: launchNotebook ? 2 : 1,
+                    },
+                ],
                 '/api/projects/:team_id/feature_flags': { results: [demoFlag], count: 1 },
                 '/api/projects/:team_id/feature_flags/42': demoFlag,
                 '/api/projects/:team_id/feature_flags/42/status': {
@@ -618,6 +706,15 @@ export const LaunchReview: Story = {
                 },
             },
             post: {
+                '/api/projects/:team_id/notebooks': async ({ request }) => {
+                    if (failNextDraftSave) {
+                        failNextDraftSave = false
+                        return [503, { detail: 'Could not create the app. Try again.' }]
+                    }
+                    const body = (await request.json()) as Partial<NotebookFixture>
+                    launchNotebook = { ...structuredClone(notebook), ...body, app_published: null }
+                    return [201, launchNotebook]
+                },
                 '/api/projects/:team_id/query/:kind': async ({ request }) => {
                     const { query } = (await request.json()) as { query: ActorsQuery | FunnelsQuery }
                     const source = query.kind === NodeKind.ActorsQuery ? query.source : undefined
@@ -674,11 +771,18 @@ export const LaunchReview: Story = {
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
         const body = within(document.body)
-        await userEvent.click(await canvas.findByRole('button', { name: 'Create app' }, { timeout: 60000 }))
-        const start = await canvas.findByRole('button', { name: 'Start from a template' }, { timeout: 60000 })
-        expect(canvas.queryByRole('button', { name: 'Feature launch review' })).not.toBeInTheDocument()
-        await userEvent.click(start)
-        const dialog = within(await body.findByRole('dialog'))
+        const buildAppButton = await canvas.findByRole('button', { name: 'Build an app' }, { timeout: 60000 })
+        const listPath = router.values.location.pathname
+        await userEvent.click(buildAppButton)
+        let dialog = within(await body.findByRole('dialog'))
+        expect(router.values.location.pathname).toBe(listPath)
+        expect(launchNotebook).toBeNull()
+        await userEvent.click(dialog.getByRole('button', { name: 'Feature launch review' }))
+        await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+        expect(launchNotebook).toBeNull()
+        expect(router.values.location.pathname).toBe(listPath)
+        await userEvent.click(canvas.getByRole('button', { name: 'Build an app' }))
+        dialog = within(await body.findByRole('dialog'))
         await waitFor(() => expect(dialog.getByRole('heading', { name: 'Choose a template' })).toBeVisible())
         expect(dialog.queryByRole('button', { name: 'Feature flag' })).not.toBeInTheDocument()
         await userEvent.click(dialog.getByRole('button', { name: 'Feature launch review' }))
@@ -693,12 +797,13 @@ export const LaunchReview: Story = {
             await waitFor(() => expect(option).not.toBeInTheDocument())
             expect(dialog.getByRole('button', { name: field })).toHaveTextContent(value)
         }
-        expect(launchNotebook?.app_draft).toBeNull()
+        expect(launchNotebook).toBeNull()
+        expect(router.values.location.pathname).toBe(listPath)
         failNextDraftSave = true
         await userEvent.click(dialog.getByRole('button', { name: 'Save to draft' }))
-        expect(await dialog.findByText('The notebook changed. Try saving the draft again.')).toBeVisible()
+        expect(await dialog.findByText('Could not create the app. Try again.')).toBeVisible()
         expect(dialog.getByRole('button', { name: 'Feature flag' })).toHaveTextContent(demoFlag.key)
-        expect(launchNotebook?.app_draft).toBeNull()
+        expect(launchNotebook).toBeNull()
         await userEvent.click(dialog.getByRole('button', { name: 'Save to draft' }))
         await waitFor(() => expect(launchNotebook?.app_draft?.blocks).toHaveLength(3))
         expect(launchNotebook?.app_published).toBeNull()
@@ -706,7 +811,79 @@ export const LaunchReview: Story = {
             timeout: 60000,
         })
     },
+} satisfies Story
+const aiOff = mswDecorator({
+    get: {
+        '/api/organizations/@current/': {
+            ...MOCK_DEFAULT_ORGANIZATION,
+            is_ai_data_processing_approved: false,
+            is_ai_data_processing_locked: true,
+        },
+    },
+})
+
+export const AIUnavailableBlankSlate: Story = {
+    parameters: { pageUrl: urls.notebooks() },
+    decorators: [...(LaunchReview.decorators ?? []), aiOff],
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const body = within(document.body)
+        await userEvent.click(await canvas.findByRole('button', { name: 'Build an app' }, { timeout: 60000 }))
+        const chooser = within(await body.findByRole('dialog'))
+        expect(chooser.getByRole('button', { name: 'Feature launch review' })).toBeEnabled()
+        await waitFor(() => expect(chooser.getByText('Arrange notebook cells into cards and tabs.')).toBeVisible())
+        await userEvent.click(chooser.getByRole('button', { name: /Blank slate/ }))
+        expect(await canvas.findByLabelText('App components', {}, { timeout: 60000 })).toBeVisible()
+        expect(canvas.queryByRole('region', { name: 'Canvas instructions' })).not.toBeInTheDocument()
+        expect(canvas.getByRole('button', { name: 'Interactive canvas' })).toHaveAttribute('aria-disabled', 'true')
+        fireEvent.click(canvasElement.querySelector('[data-attr="notebook-app-add-text"]')!)
+        fireEvent.change(await canvas.findByLabelText('Component text'), {
+            target: { value: '## Team notes\n\nCreated without AI.' },
+        })
+        await userEvent.click(canvas.getByRole('button', { name: 'Save draft' }))
+        await waitFor(() => expect(launchNotebook?.app_draft?.blocks.at(-1)?.text).toContain('Created without AI.'))
+        expect(launchNotebook?.app_draft?.presentation ?? 'grid').toBe('grid')
+        await userEvent.click(canvas.getByRole('button', { name: /^Preview$/ }))
+        expect(await canvas.findByText('Created without AI.')).toBeVisible()
+        await waitFor(() =>
+            expect(canvas.getByRole('button', { name: 'Publish release' })).not.toHaveAttribute('aria-disabled', 'true')
+        )
+        await userEvent.click(canvas.getByRole('button', { name: 'Publish release' }))
+        await waitFor(() => expect(launchNotebook?.app_published?.blocks.at(-1)?.text).toContain('Created without AI.'))
+    },
 }
+
+export const AIUnavailableCanvas: Story = {
+    decorators: [aiOff],
+    parameters: { testOptions: { waitForSelector: '[data-attr="notebook-app-builder"]' } },
+    beforeEach: () => {
+        launchNotebook = { ...structuredClone(notebook), app_draft: newCanvasAppLayout(), app_published: null }
+    },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const original = structuredClone(launchNotebook)
+        expect(
+            await canvas.findByText(
+                'This canvas has no generated version. AI is turned off for this organization.',
+                {},
+                { timeout: 60000 }
+            )
+        ).toBeVisible()
+        expect(canvas.queryByRole('region', { name: 'Canvas instructions' })).not.toBeInTheDocument()
+        expect(launchNotebook).toEqual(original)
+        await userEvent.click(canvas.getByRole('button', { name: 'Notebook grid' }))
+        const confirmation = within(await within(document.body).findByRole('dialog'))
+        await userEvent.click(confirmation.getByRole('button', { name: 'Switch to grid' }))
+        expect(await canvas.findByLabelText('App components')).toBeVisible()
+        expect(launchNotebook).toEqual(original)
+    },
+}
+
+export const AIUnavailableTemplate: Story = {
+    ...LaunchReview,
+    decorators: [...(LaunchReview.decorators ?? []), aiOff],
+}
+
 export const FlagDisabled: Story = {
     parameters: { featureFlags: [], testOptions: { waitForSelector: '.MarkdownNotebook' } },
     play: async ({ canvasElement }) => {

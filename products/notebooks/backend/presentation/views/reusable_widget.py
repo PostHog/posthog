@@ -34,6 +34,7 @@ from products.notebooks.backend.facade.widgets import (
     start_reusable_widget_generation,
     update_reusable_widget_demo_data,
 )
+from products.notebooks.backend.presentation.app_serializers import notebook_app_builder_enabled
 from products.notebooks.backend.presentation.reusable_widget_serializers import (
     ReusableWidgetCatalogQuerySerializer,
     ReusableWidgetDemoDataRequestSerializer,
@@ -305,6 +306,10 @@ class ReusableWidgetViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise PermissionDenied("A user is required to change a reusable widget.")
         serializer = ReusableWidgetGenerateRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if serializer.validated_data["model"] == "claude-opus-5-5" and not notebook_app_builder_enabled(
+            user, self.team
+        ):
+            raise PermissionDenied("This model requires access to the notebook app builder.")
         if serializer.validated_data["generation_operation"] == "initial":
             return self._error_response(
                 WidgetError("Reusable widgets can only be improved or regenerated.", "operation_invalid")

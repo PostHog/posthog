@@ -39,7 +39,7 @@ const snapshot = {
         severity: 'none',
         summary: 'No security issues found.',
         findings: [],
-        model: 'claude-haiku-4-5',
+        model: 'claude-haiku-5-5',
         review_version: '1',
         reviewed_at: '2026-09-01T10:00:00Z',
     },

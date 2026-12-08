@@ -14,6 +14,7 @@ export interface AiPromptRequest {
     userId: string | null
     prompt: string
     autoSubmit: boolean
+    model?: string
     target?: AiPromptTarget
     mode?: AgentMode | null
     uiContext?: Partial<MaxUIContext>

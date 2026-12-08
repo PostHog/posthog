@@ -124,6 +124,10 @@ export const notebooksPartialUpdateBodyAppDraftOneBlocksItemHeightMax = 1600
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
+export const notebooksPartialUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksPartialUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemTextDefault = ``
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemTextMax = 20000
 
@@ -187,6 +191,10 @@ export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemHeightMax = 1600
 
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdMax = 160
+
+export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
 
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemTextDefault = ``
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemTextMax = 20000
@@ -277,6 +285,13 @@ export const NotebooksPartialUpdateBody = () => zod.object({
     app_draft: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksPartialUpdateBodyAppDraftOneTitleMax)
@@ -313,12 +328,12 @@ export const NotebooksPartialUpdateBody = () => zod.object({
                                 .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -345,7 +360,34 @@ export const NotebooksPartialUpdateBody = () => zod.object({
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .string()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksPartialUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksPartialUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemTextMax)
@@ -456,6 +498,13 @@ export const NotebooksPartialUpdateBody = () => zod.object({
     app_published: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksPartialUpdateBodyAppPublishedOneTitleMax)
@@ -492,12 +541,12 @@ export const NotebooksPartialUpdateBody = () => zod.object({
                                 .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -524,7 +573,34 @@ export const NotebooksPartialUpdateBody = () => zod.object({
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .string()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksPartialUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksPartialUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemTextMax)
@@ -810,8 +886,11 @@ export const NotebooksWidgetGenerateParams = () => zod.object({
 
 export const notebooksWidgetGenerateBodyPromptMax = 50000
 
-export const notebooksWidgetGenerateBodyModelDefault = `claude-sonnet-5`
+export const notebooksWidgetGenerateBodyModelDefault = `claude-sonnet-5-5`
 export const notebooksWidgetGenerateBodyGenerationOperationDefault = `regenerate`
+export const notebooksWidgetGenerateBodyDataframesItemMax = 128
+
+export const notebooksWidgetGenerateBodyDataframesMax = 32
 
 export const NotebooksWidgetGenerateBody = () => zod.object({
     prompt: zod
@@ -822,13 +901,13 @@ export const NotebooksWidgetGenerateBody = () => zod.object({
         ),
     generation_id: zod.string().describe('Idempotency key for this generation job.'),
     model: zod
-        .enum(['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-5'])
+        .enum(['claude-haiku-5-5', 'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5-5'])
         .describe(
-            '\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5'
+            '\* `claude-haiku-5-5` - claude-haiku-5-5\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-sonnet-5-5` - claude-sonnet-5-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         )
         .default(notebooksWidgetGenerateBodyModelDefault)
         .describe(
-            'AI model used to generate the widget.\n\n\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5'
+            'AI model used to generate the widget.\n\n\* `claude-haiku-5-5` - claude-haiku-5-5\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-sonnet-5-5` - claude-sonnet-5-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         ),
     generation_operation: zod
         .enum(['initial', 'regenerate', 'improve'])
@@ -841,6 +920,13 @@ export const NotebooksWidgetGenerateBody = () => zod.object({
         .string()
         .optional()
         .describe('Current widget version the improvement is based on. Required for improve operations.'),
+    dataframes: zod
+        .array(zod.string().max(notebooksWidgetGenerateBodyDataframesItemMax))
+        .max(notebooksWidgetGenerateBodyDataframesMax)
+        .optional()
+        .describe(
+            'Exact source dataframe names to inspect for this generation. Use [] for a canvas without data. Omit to use completed notebook dataframes.'
+        ),
 })
 
 /**
@@ -854,6 +940,13 @@ export const NotebooksWidgetStatusParams = () => zod.object({
             "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
         ),
     short_id: zod.string(),
+})
+
+export const NotebooksWidgetStatusQueryParams = () => zod.object({
+    version_id: zod
+        .string()
+        .optional()
+        .describe('Immutable widget version to read. Defaults to the displayed version.'),
 })
 
 /**
