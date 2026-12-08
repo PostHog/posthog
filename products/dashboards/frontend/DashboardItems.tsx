@@ -598,8 +598,7 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
         const dashboardId = dashboard?.id
         finishLayoutGesture(
             dashboardId && input !== 'canceled'
-                ? (gesturePerformance) =>
-                      reportDashboardTileRepositioned(dashboardId, 'resized', input, gesturePerformance)
+                ? (gesturePerformance) => reportDashboardTileRepositioned(dashboardId, 'resized', gesturePerformance)
                 : null,
             releasedAt
         )
@@ -728,8 +727,7 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
             const dashboardId = dashboard?.id
             finishLayoutGesture(
                 dashboardId && input !== 'canceled'
-                    ? (gesturePerformance) =>
-                          reportDashboardTileRepositioned(dashboardId, 'moved', input, gesturePerformance)
+                    ? (gesturePerformance) => reportDashboardTileRepositioned(dashboardId, 'moved', gesturePerformance)
                     : null,
                 releasedAt
             )
