@@ -1217,11 +1217,26 @@ class TestTable(BaseTest):
         definition = table.hogql_definition()
         assert definition.top_level_settings is None
 
-    def test_remove_named_tuples_backtick_quoted(self):
+    @parameterized.expand(
+        [
+            (
+                "backtick_quoted",
+                "Array(Tuple(`1` String, `2` String, `3` Nullable(String)))",
+                "Array(Tuple( String,  String,  Nullable(String)))",
+            ),
+            ("escaped_backtick_in_name", r"Array(Tuple(`a\` Int64, b` String))", "Array(Tuple( String))"),
+            (
+                "escaped_backslash_ends_name",
+                r"Array(Tuple(`a\\` String, `b` Nullable(DateTime64(6, 'UTC'))))",
+                "Array(Tuple( String,  Nullable(DateTime64(6, 'UTC'))))",
+            ),
+            ("datetime_timezone", "Array(Tuple(`a` DateTime('UTC')))", "Array(Tuple( DateTime('UTC')))"),
+        ]
+    )
+    def test_remove_named_tuples(self, _name: str, clickhouse_type: str, expected: str):
         from products.warehouse_sources.backend.facade.models import remove_named_tuples
 
-        result = remove_named_tuples("Array(Tuple(`1` String, `2` String, `3` Nullable(String)))")
-        assert result == "Array(Tuple( String,  String,  Nullable(String)))"
+        assert remove_named_tuples(clickhouse_type) == expected
 
     @parameterized.expand(
         [
