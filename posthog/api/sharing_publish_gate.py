@@ -355,22 +355,44 @@ def notebook_edit_access_error(user: User, notebook: Any, new_content: dict[str,
     changed_queries = [
         query for node_id, query in extract_inline_query_nodes(new_content or {}) if old_inline.get(node_id) != query
     ]
-
     added_short_ids = set(extract_referenced_insight_short_ids(new_content or {})) - set(
         extract_referenced_insight_short_ids(old_content)
     )
-    added_insights = (
-        live_insights_in_team_by_short_ids(team_id=notebook.team_id, short_ids=added_short_ids)
-        if added_short_ids
-        else []
+    denied_resources, denied_insight_count = _denied_in_notebook_content(
+        user, notebook, changed_queries, added_short_ids
     )
-    changed_queries.extend(insight.query for insight in added_insights if isinstance(insight.query, dict))
-    denied_resources = denied_query_resources(user, notebook.team, changed_queries)
-    denied_insights = insights_denied_to(user, added_insights)
-    if not denied_resources and not denied_insights:
+    if not denied_resources and not denied_insight_count:
         return None
-    denied = _describe_denied(denied_resources, _count_insights(len(denied_insights)))
+    denied = _describe_denied(denied_resources, _count_insights(denied_insight_count))
     return (
         f"Can't save: you don't have access to {denied} that your changes use, and this notebook is publicly "
-        f"shared. Ask an admin for access, or remove {_pronoun(denied_resources, len(denied_insights))} first."
+        f"shared. Ask an admin for access, or remove {_pronoun(denied_resources, denied_insight_count)} first."
     )
+
+
+def notebook_restore_access_error(user: User, notebook: Any, content: dict[str, Any] | None) -> str | None:
+    """The message that stops restoring a deleted, publicly shared notebook, or None when the restore
+    may go ahead. A deleted notebook connects no insights, so enabling its share checks none of its
+    content. The restore makes the whole content public, so every query and insight in it is checked."""
+    queries = [query for _node_id, query in extract_inline_query_nodes(content or {})]
+    short_ids = set(extract_referenced_insight_short_ids(content or {}))
+    denied_resources, denied_insight_count = _denied_in_notebook_content(user, notebook, queries, short_ids)
+    if not denied_resources and not denied_insight_count:
+        return None
+    denied = _describe_denied(denied_resources, _count_insights(denied_insight_count))
+    return (
+        f"Can't restore: you don't have access to {denied} that this notebook uses, and this notebook is "
+        "publicly shared. Ask an admin for access, or turn off sharing first."
+    )
+
+
+def _denied_in_notebook_content(
+    user: User, notebook: Any, queries: list[dict[str, Any]], insight_short_ids: set[str]
+) -> tuple[list[str], int]:
+    insights = (
+        live_insights_in_team_by_short_ids(team_id=notebook.team_id, short_ids=insight_short_ids)
+        if insight_short_ids
+        else []
+    )
+    queries = [*queries, *(insight.query for insight in insights if isinstance(insight.query, dict))]
+    return denied_query_resources(user, notebook.team, queries), len(insights_denied_to(user, insights))

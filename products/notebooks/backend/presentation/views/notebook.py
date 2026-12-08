@@ -41,7 +41,11 @@ from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.pagination import offset_page_links
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
-from posthog.api.sharing_publish_gate import is_publicly_shared, notebook_edit_access_error
+from posthog.api.sharing_publish_gate import (
+    is_publicly_shared,
+    notebook_edit_access_error,
+    notebook_restore_access_error,
+)
 from posthog.api.streaming import sse_streaming_response
 from posthog.api.utils import action
 from posthog.auth import SessionAuthentication
@@ -605,6 +609,18 @@ class NotebookSerializer(NotebookMinimalSerializer):
 
         return notebook
 
+    def _gated_by_public_share(self, notebook: Notebook) -> bool:
+        return (
+            notebook.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
+            # org admins have full access, so skip the gate for a faster save
+            and not authorization.check(
+                resource=Resource.organization(notebook.team.organization_id),
+                action=Action.EDIT,
+                subject=request_subject(self.context["request"]),
+            )
+            and is_publicly_shared(notebook)
+        )
+
     def update(self, instance: Notebook, validated_data: dict, **kwargs) -> Notebook:
         try:
             before_update = Notebook.objects.get(pk=instance.id)
@@ -640,16 +656,7 @@ class NotebookSerializer(NotebookMinimalSerializer):
                     # changes, so the editor must be able to run them. Only changed queries are
                     # checked, and only when a share exists - normal autosave on unshared
                     # notebooks does no access work at all.
-                    if (
-                        locked_instance.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
-                        # org admins have full access, so skip the gate for a faster save
-                        and not authorization.check(
-                            resource=Resource.organization(locked_instance.team.organization_id),
-                            action=Action.EDIT,
-                            subject=request_subject(self.context["request"]),
-                        )
-                        and is_publicly_shared(locked_instance)
-                    ):
+                    if self._gated_by_public_share(locked_instance):
                         if message := notebook_edit_access_error(
                             self.context["request"].user, locked_instance, validated_data.get("content")
                         ):
@@ -659,6 +666,20 @@ class NotebookSerializer(NotebookMinimalSerializer):
                         locked_instance.content, validated_data.get("content")
                     )
                     should_publish_update = True
+
+                # A share can be enabled while the notebook is deleted, and then no content is checked,
+                # so the restore checks the whole content that it makes public.
+                if (
+                    locked_instance.deleted
+                    and validated_data.get("deleted") is False
+                    and self._gated_by_public_share(locked_instance)
+                ):
+                    if message := notebook_restore_access_error(
+                        self.context["request"].user,
+                        locked_instance,
+                        validated_data.get("content", locked_instance.content),
+                    ):
+                        raise serializers.ValidationError(message)
 
                 updated_notebook = super().update(locked_instance, validated_data)
                 if validated_data.get("app_published") is not None:

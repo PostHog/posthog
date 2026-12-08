@@ -2535,22 +2535,45 @@ class TestSharingBlockedForInsightsWithoutViewAccess(APIBaseTest):
             assert "Can't add this insight: you don't have access to this insight" in str(response.json())
         assert not DashboardTile.objects.filter(dashboard=dashboard, deleted=False).exclude(insight=None).exists()
 
-    def test_embedding_an_insight_the_editor_cannot_view_in_a_shared_notebook_is_blocked(self):
+    @parameterized.expand(
+        [
+            (
+                "embed",
+                False,
+                "Can't save: you don't have access to 1 insight that your changes use, and this notebook is publicly "
+                "shared. Ask an admin for access, or remove it first.",
+            ),
+            (
+                "restore",
+                True,
+                "Can't restore: you don't have access to 1 insight that this notebook uses, and this notebook is "
+                "publicly shared. Ask an admin for access, or turn off sharing first.",
+            ),
+        ]
+    )
+    def test_exposing_an_insight_the_editor_cannot_view_in_a_shared_notebook_is_blocked(
+        self, _path: str, deleted: bool, expected_detail: str
+    ):
         notebook = Notebook.objects.create(
-            team=self.team, created_by=self.user, content=self._notebook_content(), version=1
+            team=self.team,
+            created_by=self.user,
+            content=self._notebook_content(self.restricted, self.visible) if deleted else self._notebook_content(),
+            version=1,
+            deleted=deleted,
         )
         SharingConfiguration.objects.create(team=self.team, notebook=notebook, enabled=True)
 
-        response = self.client.patch(
-            f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/",
-            {"content": self._notebook_content(self.restricted, self.visible), "version": notebook.version},
+        body = (
+            {"deleted": False}
+            if deleted
+            else {"content": self._notebook_content(self.restricted, self.visible), "version": notebook.version}
         )
+        response = self.client.patch(f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/", body)
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
-        assert response.json()["detail"] == (
-            "Can't save: you don't have access to 1 insight that your changes use, and this notebook is publicly "
-            "shared. Ask an admin for access, or remove it first."
-        )
+        assert response.json()["detail"] == expected_detail
+        notebook.refresh_from_db()
+        assert notebook.deleted is deleted
 
 
 @patch("posthoganalytics.feature_enabled", new=Mock(return_value=True))
