@@ -1611,6 +1611,7 @@ class InsightSerializer(InsightBasicSerializer):
     def planned_insight_result(self, insight: Insight, planned: PlannedQuery) -> InsightResult:
         """`insight_result` for a query planned with `plan_query` in this request: runs the planned runner instead of
         planning it again."""
+        self._enforce_replay_scopes(insight)
         return self._calculated_insight_result(insight, self.context.get("dashboard"), planned=planned)
 
     def _calculated_insight_result(

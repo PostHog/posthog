@@ -10,6 +10,7 @@ from typing import Any
 import structlog
 
 from posthog.api.services.query import PlannedQuery
+from posthog.exceptions import InsufficientScope
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.query_cache import prefetched_entries
@@ -53,7 +54,11 @@ def read_cached_tiles(
                 if tile_id in forbidden_tile_ids:
                     results.append(CachedTileResult(id=tile_id, status=CachedTileStatus.FORBIDDEN))
                     continue
-                insight_data = serialize_tile(tile_id)
+                try:
+                    insight_data = serialize_tile(tile_id)
+                except InsufficientScope:
+                    results.append(CachedTileResult(id=tile_id, status=CachedTileStatus.FORBIDDEN))
+                    continue
                 if not insight_data.get("is_cached"):
                     results.append(CachedTileResult(id=tile_id, status=CachedTileStatus.MISS))
                     continue

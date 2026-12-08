@@ -20,6 +20,8 @@ from posthog.api.test.dashboards import DashboardAPI
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
@@ -211,6 +213,31 @@ class TestDashboardCachedTiles(APIBaseTest):
         self.assertEqual(
             self.client.get(f"/api/projects/{self.team.id}/insights/{insight_id}/").status_code,
             status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_a_key_without_the_replay_scope_gets_no_recordings_tile(self) -> None:
+        _, recordings_tile_id = self._add_insight_tile("recordings", {"kind": "RecordingsQuery"})
+        insight_id, tile_id = self._add_insight_tile("$pageview")
+        self._per_tile(insight_id, "blocking")
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="dashboards",
+            user=self.user,
+            secure_value=hash_key_value(value),
+            scopes=["dashboard:read", "insight:read"],
+        )
+        self.client.logout()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/dashboards/{self.dashboard_id}/cached_tiles/",
+            {"tile_ids": f"{recordings_tile_id},{tile_id}"},
+            HTTP_AUTHORIZATION=f"Bearer {value}",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(
+            [(tile["id"], tile["status"]) for tile in response.json()["results"]],
+            [(recordings_tile_id, "forbidden"), (tile_id, "hit")],
         )
 
     def test_a_user_who_cannot_view_the_dashboard_gets_nothing(self) -> None:
