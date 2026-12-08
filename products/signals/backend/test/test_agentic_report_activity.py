@@ -2843,12 +2843,13 @@ async def test_run_multi_turn_research_survives_a_failed_supersede_turn(
         ],
     )
     presentation = ReportPresentationOutput(title="New title", summary="New summary")
+    verification = FixVerificationOutput(current_state="Confirm the issue.", outcome="Confirm the fix.")
     by_label = {
         "signal_2_of_2": SignalFinding(signal_id="sig-2", relevant_code_paths=[], data_queried="", verified=True),
         "actionability": ActionabilityUpdate(previous_assessment_correct=True),
         "priority": PriorityUpdate(previous_assessment_correct=True),
         "presentation": presentation,
-        "fix_verification": FixVerificationOutput(current_state="Confirm the issue.", outcome="Confirm the fix."),
+        "fix_verification": verification,
         "supersede": supersede_outcome,
     }
 
@@ -2897,7 +2898,7 @@ async def test_run_multi_turn_research_survives_a_failed_supersede_turn(
         )
 
     assert (result.title, result.summary) == ("New title", "New summary")
-    assert result.verification_note == by_label["fix_verification"].to_note()
+    assert result.verification_note == verification.to_note()
     session.end.assert_awaited_once()
     assert "status" not in session.end.await_args.kwargs
     decided = result.effective_implementation_decision()
