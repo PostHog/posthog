@@ -47,13 +47,13 @@ export interface AccessDetailSubject {
     subjectId: string
 }
 
-/** Parses the side panel's `member:<id>` / `role:<id>` options, used for deep links into the panel. */
+/** Parses the side panel's `member:<id>`, `service_account:<id>` and `role:<id>` options, used for deep links into the panel. */
 export function parseAccessDetailOptions(options: string | null): AccessDetailSubject | null {
     const [scope, subjectId] = (options ?? '').split(':')
     if (!subjectId) {
         return null
     }
-    return { scopeType: scope === 'role' ? 'role' : 'member', subjectId }
+    return { scopeType: scope === 'role' || scope === 'service_account' ? scope : 'member', subjectId }
 }
 
 interface ObjectRuleResourceConfig {
