@@ -468,6 +468,22 @@ def tile_filters_overrides(*, dashboard_id: int, insight_id: int) -> dict[str, J
     )
 
 
+def removed_tile_filters_overrides(*, dashboard_id: int, insight_id: int) -> dict[str, JsonValue] | None:
+    """The filter overrides of the soft-deleted tile that placing this insight on this dashboard brings back.
+
+    None when there is no such tile, or the tile carries no overrides.
+    """
+    # The caller holds both ids from one of its own team-scoped rows.
+    # nosemgrep: idor-lookup-without-team
+    return (
+        DashboardTile.objects_including_soft_deleted.filter(
+            dashboard_id=dashboard_id, insight_id=insight_id, deleted=True
+        )
+        .values_list("filters_overrides", flat=True)
+        .first()
+    )
+
+
 def dashboards_by_insight(insight_ids: Collection[int], *, team_id: int) -> dict[int, tuple[DashboardRef, ...]]:
     """The listed dashboards each insight of this team sits on, oldest tile first, in one query.
 
@@ -783,17 +799,39 @@ def restore_tiles_for_insights(insight_ids: Collection[int], *, user_access_cont
     Tiles removed before the delete may also reappear; acceptable for the immediate-undo case
     this backs.
     """
+    from posthog.api.sharing_publish_gate import (
+        DashboardTileQuery,
+        check_dashboard_renders,
+        dashboard_shared_or_delivered,
+    )
+
     candidate_tiles = list(
         DashboardTile.objects_including_soft_deleted.filter(
             insight_id__in=insight_ids, deleted=True, dashboard__deleted=False
-        ).select_related("dashboard")
+        ).select_related("dashboard", "insight")
     )
     access_by_team = _dashboard_edit_access_by_team([tile.dashboard for tile in candidate_tiles], user_access_control)
-    restorable_tile_ids = [
-        tile.id
+    restorable_tiles = [
+        tile
         for tile in candidate_tiles
         if access_by_team[tile.dashboard.team_id].check_access_level_for_object(tile.dashboard, "editor")
     ]
+    for tile in restorable_tiles:
+        # A restored tile goes live on the dashboard's public link and in every subscription that delivers the
+        # dashboard, including one that selects only this insight.
+        if tile.insight is None or not isinstance(tile.insight.query, dict):
+            continue
+        check_dashboard_renders(
+            "restore this insight",
+            user_access_control.user,
+            _to_summary(tile.dashboard),
+            lambda tile=tile: [DashboardTileQuery(query=tile.insight.query, filters_overrides=tile.filters_overrides)],
+            filters=tile.dashboard.filters,
+            variables=tile.dashboard.variables,
+            exposure_of=dashboard_shared_or_delivered,
+            user_access_control=access_by_team[tile.dashboard.team_id],
+        )
+    restorable_tile_ids = [tile.id for tile in restorable_tiles]
     if restorable_tile_ids:
         insight_membership_logic.restore_tiles(restorable_tile_ids)
 
@@ -887,11 +925,7 @@ def _place_insight_tile(
     from posthog.api.sharing_publish_gate import check_can_add_insight_to_dashboard
 
     # A removed tile is restored with the overrides it stored.
-    removed_tile_overrides = (
-        DashboardTile.objects_including_soft_deleted.filter(dashboard=dashboard, insight_id=insight_id, deleted=True)
-        .values_list("filters_overrides", flat=True)
-        .first()
-    )
+    removed_tile_overrides = removed_tile_filters_overrides(dashboard_id=dashboard.id, insight_id=insight_id)
     check_can_add_insight_to_dashboard(
         user, _to_summary(dashboard), query, user_access_control, filters_overrides=removed_tile_overrides
     )
@@ -1417,6 +1451,7 @@ __all__ = [
     "live_tile_insight_ids",
     "plan_insight_tile_placement",
     "recently_accessed_dashboards",
+    "removed_tile_filters_overrides",
     "restore_tiles_for_insights",
     "restore_tiles_for_insights_without_access_check",
     "tile_filters_overrides",

@@ -9,7 +9,7 @@ public link.
 
 import copy
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import replace
 from typing import Any, Protocol
 
 from django.db.models import Q
@@ -24,6 +24,7 @@ from posthog.hogql.escape_sql import backquote_escape_chars_map
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
 from posthog.api.query_access_check import denied_query_resources, with_current_variable_ids
 from posthog.constants import AvailableFeature
+from posthog.dataclasses import frozen
 from posthog.hogql_queries.apply_dashboard_filters import (
     apply_dashboard_filters_to_dict,
     apply_dashboard_variables_to_dict,
@@ -117,12 +118,13 @@ def insight_query_access_error(
     if exposure is None:
         return None
     # A shared or subscribed dashboard renders the insight with its own filters, the tile's overrides and its
-    # saved variable values.
+    # saved variable values. A deleted tile counts too, because a single tile undelete does not check a
+    # subscription that selects only some insights.
     exposing_tiles = [
         tile
-        for tile in insight.dashboard_tiles.exclude(deleted=True)
-        .filter(dashboard__deleted=False)
-        .select_related("dashboard")
+        for tile in insight.dashboard_tiles.model.objects_including_soft_deleted.filter(
+            insight_id=insight.id, dashboard__deleted=False
+        ).select_related("dashboard")
         if (tile.dashboard.variables or tile.dashboard.filters or tile.filters_overrides)
         and dashboard_shared_or_delivered(tile.dashboard)
     ]
@@ -187,9 +189,9 @@ def check_can_save_dashboard_variables(
     user: User, dashboard: GatedDashboard, variables: Any, user_access_control: UserAccessControl | None = None
 ) -> None:
     """Raise if the dashboard's tiles, rendered with these variable values, read what the editor can't, while the
-    dashboard is shared or delivered by any subscription. Deleted tiles count too, because a restore brings them back
-    with these values and does not check a subscription that delivers only some tiles. No-op when the org lacks the
-    access control entitlement or the editor is an org admin."""
+    dashboard is shared or delivered by any subscription. Deleted tiles count too, because a single tile undelete
+    brings them back with these values and does not check a subscription that delivers only some tiles. No-op when
+    the org lacks the access control entitlement or the editor is an org admin."""
     check_dashboard_renders(
         "save these variables",
         user,
@@ -221,13 +223,7 @@ def check_can_save_dashboard_filters(
 
     def tiles() -> list[DashboardTileQuery]:
         return [
-            DashboardTileQuery(
-                query=tile.query,
-                filters_overrides=tile_filters_overrides.get(tile.tile_id, tile.filters_overrides)
-                if tile.tile_id is not None
-                else tile.filters_overrides,
-                tile_id=tile.tile_id,
-            )
+            replace(tile, filters_overrides=tile_filters_overrides.get(tile.tile_id, tile.filters_overrides))
             for tile in live_and_deleted_tile_queries(dashboard.id)
             if not only_overridden_tiles or tile.tile_id in tile_filters_overrides
         ]
@@ -276,7 +272,7 @@ def check_dashboard_renders(
         )
 
 
-@dataclass(frozen=True)
+@frozen
 class DashboardTileQuery:
     query: dict[str, Any]
     filters_overrides: Any = None

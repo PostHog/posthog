@@ -127,8 +127,9 @@ A shared or subscribed dashboard renders each tile with the insight's variables 
 The share, add-insight, insight query and restore gates compile each tile that way, and saving new filters or variable values on such a dashboard compiles every tile with them, because a filter can name a variable.
 Those saves compile the deleted tiles too, because a restore brings them back with the saved values. A save that changes only tile overrides compiles only those tiles.
 `denied_query_resources` also compiles each insight query with its saved variables keyed by the team's current variable ids, as the insight serializer renders it, so a saved variable under a stale id can't hide the cohort it names.
-A subscription that delivers only some tiles, or is paused, counts for the filters, tile overrides and variable values saves and for the dashboard renders in the insight query gate, because its delivery applies the variables to each tile it renders.
-The add-insight and restore gates run when the dashboard is publicly shared or an active subscription delivers the whole dashboard. A paused subscription, or one that delivers only some tiles, doesn't trigger them.
+A subscription that delivers only some tiles, or is paused, counts for the filters, tile overrides and variable values saves, for the dashboard restore, for an insight's bulk restore, and for the dashboard renders in the insight query gate, because its delivery applies the variables to each tile it renders.
+The insight query gate also compiles the renders of the insight's deleted tiles, because a single tile undelete doesn't count such a subscription.
+The add-insight gate, which a single tile undelete, move or copy also runs, runs when the dashboard is publicly shared or an active subscription delivers the whole dashboard. A paused subscription, or one that delivers only some tiles, doesn't trigger it.
 A materialization run compiles a view's query with no user, so its table holds the members of every cohort the query reads.
 So `assert_user_can_read_sql` (`posthog/rbac/query_access.py`), which every materialize, run and cadence request calls, refuses a query that reads a hidden cohort by the rules above.
 The check compiles with the team's query modifiers, as the run does, so a team that forces cohort inlining is checked as inlining.

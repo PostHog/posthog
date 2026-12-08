@@ -3328,26 +3328,33 @@ class TestCohortPublishGate(APIBaseTest):
         )
 
     def _slow_cohort_on_action(
-        self, step_properties: list[dict[str, Any]], action_key: Callable[[int], Any] = lambda action_id: action_id
+        self,
+        step_properties: list[dict[str, Any]],
+        action_key: Callable[[int], Any] = lambda action_id: action_id,
+        *,
+        as_sequence_step: bool = False,
     ) -> dict[str, Any]:
         action = self._action(step_properties)
+        behavioral_filter: dict[str, Any] = {
+            "key": action_key(action.id),
+            "type": "behavioral",
+            "value": "performed_event",
+            "event_type": "actions",
+            "time_value": 30,
+            "time_interval": "day",
+        }
+        if as_sequence_step:
+            behavioral_filter.update(
+                key="$pageview",
+                event_type="events",
+                value="performed_event_sequence",
+                seq_event=action_key(action.id),
+                seq_event_type="actions",
+                seq_time_value=1,
+                seq_time_interval="day",
+            )
         outer = Cohort.objects.create(
-            team=self.team,
-            name="Performed the action",
-            groups=[
-                {
-                    "properties": [
-                        {
-                            "key": action_key(action.id),
-                            "type": "behavioral",
-                            "value": "performed_event",
-                            "event_type": "actions",
-                            "time_value": 30,
-                            "time_interval": "day",
-                        }
-                    ]
-                }
-            ],
+            team=self.team, name="Performed the action", groups=[{"properties": [behavioral_filter]}]
         )
         return self._slow_cohort_query(outer)
 
@@ -3500,6 +3507,13 @@ class TestCohortPublishGate(APIBaseTest):
                 ["cohort"],
             ),
             (
+                "too_slow_to_inline_with_hidden_cohort_in_a_sequence_action_step",
+                lambda t: t._slow_cohort_on_action(
+                    [{"type": "cohort", "key": "id", "value": t.hidden.pk}], as_sequence_step=True
+                ),
+                ["cohort"],
+            ),
+            (
                 "too_slow_to_inline_with_hidden_read_in_an_action_step_hogql_filter",
                 lambda t: t._slow_cohort_on_action([{"type": "hogql", "key": f"person_id IN COHORT {t.hidden.pk}"}]),
                 ["cohort"],
@@ -3593,7 +3607,9 @@ class TestCohortPublishGate(APIBaseTest):
                 "filters_and_variables_save",
                 "tile_overrides_save_naming_a_variable",
                 "tile_undelete_with_overrides_naming_a_variable",
+                "tile_undelete_with_stored_overrides_naming_a_variable",
                 "tile_copy_with_overrides_naming_a_variable",
+                "tile_copy_group_with_overrides_naming_a_variable",
                 "tile_move_with_overrides_naming_a_variable",
                 "tile_readd_with_overrides_naming_a_variable",
                 "share_insight_value_naming_the_cohort",
@@ -3603,6 +3619,8 @@ class TestCohortPublishGate(APIBaseTest):
                 "subscription_create",
                 "restore_partial_subscription",
                 "restore_with_tile_override",
+                "insight_edit_deleted_tile_partial_subscription",
+                "insight_bulk_restore",
             )
             for reference in ("hidden", "visible")
         ]
@@ -3635,7 +3653,10 @@ class TestCohortPublishGate(APIBaseTest):
         }
         visible_overrides = {variable_id: {"variableId": variable_id, "code_name": "target", "value": self.visible.pk}}
         insight = Insight.objects.create(
-            team=self.team, query=None if path.startswith("insight_edit") else query, created_by=self.user
+            team=self.team,
+            query=None if path.startswith("insight_edit") else query,
+            created_by=self.user,
+            deleted=path == "insight_bulk_restore",
         )
         dashboard = Dashboard.objects.create(
             team=self.team,
@@ -3649,10 +3670,14 @@ class TestCohortPublishGate(APIBaseTest):
             filters=filters_naming_a_variable if path == "tile_override_cleared" else {},
             deleted=path.startswith("restore"),
         )
-        if path in ("tile_copy_with_overrides_naming_a_variable", "tile_move_with_overrides_naming_a_variable"):
+        if path in (
+            "tile_copy_with_overrides_naming_a_variable",
+            "tile_move_with_overrides_naming_a_variable",
+            "tile_copy_group_with_overrides_naming_a_variable",
+        ):
             source = Dashboard.objects.create(team=self.team, created_by=self.user)
             tile = DashboardTile.objects.create(
-                dashboard=source, insight=insight, filters_overrides=filters_naming_a_variable
+                dashboard=source, insight=insight, filters_overrides=filters_naming_a_variable, group_key="group"
             )
         elif path != "add_insight":
             tile = DashboardTile.objects.create(
@@ -3660,11 +3685,21 @@ class TestCohortPublishGate(APIBaseTest):
                 insight=insight,
                 deleted=path.startswith("restore")
                 or path
-                in ("tile_undelete_with_overrides_naming_a_variable", "tile_readd_with_overrides_naming_a_variable"),
+                in (
+                    "tile_undelete_with_overrides_naming_a_variable",
+                    "tile_undelete_with_stored_overrides_naming_a_variable",
+                    "tile_readd_with_overrides_naming_a_variable",
+                    "insight_edit_deleted_tile_partial_subscription",
+                    "insight_bulk_restore",
+                ),
                 filters_overrides={"properties": [{"type": "hogql", "key": "1 = 1"}]}
                 if path == "tile_override_cleared"
                 else filters_naming_a_variable
-                if path == "tile_readd_with_overrides_naming_a_variable"
+                if path
+                in (
+                    "tile_readd_with_overrides_naming_a_variable",
+                    "tile_undelete_with_stored_overrides_naming_a_variable",
+                )
                 else {},
             )
         if path == "insight_edit_unshared_dashboard":
@@ -3673,6 +3708,7 @@ class TestCohortPublishGate(APIBaseTest):
             "variables_save_partial_subscription",
             "restore_with_variables_partial_subscription",
             "restore_partial_subscription",
+            "insight_edit_deleted_tile_partial_subscription",
         ):
             create_subscription(
                 team_id=self.team.id, dashboard_id=dashboard.id, dashboard_export_insight_ids=[insight.id]
@@ -3753,6 +3789,22 @@ class TestCohortPublishGate(APIBaseTest):
                 {"tiles": [{"id": tile.id, "deleted": False, "filters_overrides": filters_naming_a_variable}]},
                 format="json",
             )
+        elif path == "tile_undelete_with_stored_overrides_naming_a_variable":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+                {"tiles": [{"id": tile.id, "deleted": False}]},
+                format="json",
+            )
+        elif path == "tile_copy_group_with_overrides_naming_a_variable":
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/copy_group",
+                {"fromDashboardId": source.id, "groupKey": "group"},
+                format="json",
+            )
+        elif path == "insight_bulk_restore":
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/insights/bulk_restore", {"ids": [insight.id]}, format="json"
+            )
         elif path == "tile_copy_with_overrides_naming_a_variable":
             response = self.client.post(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/copy_tile",
@@ -3775,7 +3827,7 @@ class TestCohortPublishGate(APIBaseTest):
         else:
             assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_403_FORBIDDEN), response.content
             assert "`cohort`" in str(response.json())
-        if path.startswith("restore"):
+        if path.startswith("restore") or path == "insight_bulk_restore":
             tile.refresh_from_db()
             assert tile.deleted == (reference == "hidden")
 

@@ -2680,7 +2680,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 DashboardSerializer._validated_filters(filters), dashboard.team.test_account_filters
             )
         ]
-        # Clearing a filter or an override changes the render too: a tile's own hidden-cohort filter can return.
+        # Clearing a filter or an override changes the render too, because the insight's own filter that it
+        # replaced applies again.
         if request_filters is None and not any("filters_overrides" in tile for tile in tile_list):
             return False
         exposure = dashboard_shared_or_delivered(dashboard)
@@ -3120,10 +3121,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
     def _check_restored_tiles_access(
         instance: Dashboard, user: User, user_access_control: UserAccessControl, *, filters: Any, variables: Any
     ) -> None:
-        """A dashboard restore brings every tile back without a tile write, so the check that
-        gates a single tile restore runs here, once over every insight the restore shows again.
-        An insight can be edited while its dashboard is deleted, so its query may have changed
-        since. The exposure is decided once and the queries compile against one schema, so a
+        """A dashboard restore brings every tile back without a tile write, so this method checks the
+        tiles, once over every insight the restore shows again. Unlike a single tile undelete, it
+        counts a paused subscription or one that delivers only some tiles. An insight can be
+        edited while its dashboard is deleted, so its query may have changed since. The exposure is decided once and the queries compile against one schema, so a
         restore costs one check rather than one per tile."""
         # The restored tiles render with the dashboard's filters and variable values as this request leaves them.
         # Those values can change while the tiles are deleted and no tile query is checked.

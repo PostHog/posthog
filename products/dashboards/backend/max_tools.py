@@ -25,6 +25,7 @@ from posthog.event_usage import EventSource, report_user_action
 from posthog.sync import database_sync_to_async
 from posthog.utils import pluralize
 
+from products.dashboards.backend.facade.api import removed_tile_filters_overrides
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.dashboards.backend.presentation.views.dashboard import DashboardSerializer
@@ -515,17 +516,12 @@ class UpsertDashboardTool(MaxTool):
             else:
                 insight = resolved
 
-            removed_tile_overrides = (
-                DashboardTile.objects_including_soft_deleted.filter(dashboard=dashboard, insight=insight, deleted=True)
-                .values_list("filters_overrides", flat=True)
-                .first()
-            )
             check_can_add_insight_to_dashboard(
                 self._user,
                 dashboard,
                 insight.query,
                 self.user_access_control,
-                filters_overrides=removed_tile_overrides,
+                filters_overrides=removed_tile_filters_overrides(dashboard_id=dashboard.id, insight_id=insight.id),
             )
 
             tile, created = DashboardTile.objects_including_soft_deleted.get_or_create(
