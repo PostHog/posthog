@@ -120,8 +120,35 @@ export function parseToolbarAuthHash(rawHash: string): ToolbarAuthParams | null 
     }
 }
 
-/** Whether a code that `issuer` issued may go to `uiHost`. */
-export function issuerMatchesUiHost(issuer: string, uiHost: string): boolean {
+// Hostnames we trust enough to skip the authentication confirmation modal
+// and the reachability check, and to accept legacy (pre-uiHost-binding) tokens on.
+// Extend this set when a new Cloud region ships — stale toolbar bundles served
+// from the CDN will not learn about new regions automatically, so users on a new
+// region keep seeing the confirm modal (safe) but any legacy tokens on that region
+// would be silently rejected until the toolbar is rebuilt and deployed.
+const TRUSTED_POSTHOG_CLOUD_HOSTNAMES = new Set([
+    'us.posthog.com',
+    'eu.posthog.com',
+    'app.posthog.com', // legacy canonical — kept for customers who pinned to it
+])
+
+export function isPostHogCloudHost(uiHost: string): boolean {
+    try {
+        const { protocol, hostname, port } = new URL(uiHost)
+        return protocol === 'https:' && port === '' && TRUSTED_POSTHOG_CLOUD_HOSTNAMES.has(hostname)
+    } catch {
+        return false
+    }
+}
+
+/**
+ * Whether a code that `issuer` issued may go to `uiHost`. A self-hosted PostHog new enough for this toolbar names
+ * itself in the callback, so only Cloud, mid-deploy, may omit the issuer.
+ */
+export function isIssuerAccepted(issuer: string | null, uiHost: string): boolean {
+    if (issuer === null) {
+        return isPostHogCloudHost(uiHost)
+    }
     try {
         return new URL(issuer).origin === new URL(uiHost).origin
     } catch {

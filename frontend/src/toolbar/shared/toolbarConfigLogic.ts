@@ -29,7 +29,8 @@ import {
     LOCALSTORAGE_KEY,
     OAUTH_LOCALSTORAGE_KEY,
     PKCE_STORAGE_KEY,
-    issuerMatchesUiHost,
+    isIssuerAccepted,
+    isPostHogCloudHost,
     readToolbarAuthHash,
     requestOAuthTokens,
     safeFetch,
@@ -563,27 +564,6 @@ export function toolbarAppUrl(path: string): string {
     return joinWithUiHost(values?.uiHost ?? '', toolbarAppPath(values?.project ?? null, path))
 }
 
-// Hostnames we trust enough to skip the authentication confirmation modal
-// and the reachability check, and to accept legacy (pre-uiHost-binding) tokens on.
-// Extend this set when a new Cloud region ships — stale toolbar bundles served
-// from the CDN will not learn about new regions automatically, so users on a new
-// region keep seeing the confirm modal (safe) but any legacy tokens on that region
-// would be silently rejected until the toolbar is rebuilt and deployed.
-const TRUSTED_POSTHOG_CLOUD_HOSTNAMES = new Set([
-    'us.posthog.com',
-    'eu.posthog.com',
-    'app.posthog.com', // legacy canonical — kept for customers who pinned to it
-])
-
-export function isPostHogCloudHost(uiHost: string): boolean {
-    try {
-        const { protocol, hostname, port } = new URL(uiHost)
-        return protocol === 'https:' && port === '' && TRUSTED_POSTHOG_CLOUD_HOSTNAMES.has(hostname)
-    } catch {
-        return false
-    }
-}
-
 /**
  * Sanitize a uiHost candidate: returns the canonical `origin` (lowercased hostname,
  * no trailing slash, no path/query/hash) when valid, or null when invalid.
@@ -1007,10 +987,8 @@ async function exchangeCodeForTokens(
         lemonToast.error('Authentication failed. Please try again.')
         return false
     }
-    // A uiHost can forward the sign-in to another PostHog, so the code only goes to the PostHog that issued it. A
-    // self-hosted PostHog that serves this toolbar names itself in the callback, so only Cloud, mid-deploy, may omit it.
-    const issuerAccepted = issuer === null ? isPostHogCloudHost(uiHost) : issuerMatchesUiHost(issuer, uiHost)
-    if (!issuerAccepted) {
+    // A uiHost can forward the sign-in to another PostHog, so the code only goes to the PostHog that issued it.
+    if (!isIssuerAccepted(issuer, uiHost)) {
         toolbarPosthogJS.capture('toolbar oauth exchange', { status: 'error', error: 'issuer_mismatch' })
         toolbarLogger.error('auth', 'The OAuth code was issued by a different host, cannot exchange code')
         lemonToast.error('Authentication failed. Please try again.')
