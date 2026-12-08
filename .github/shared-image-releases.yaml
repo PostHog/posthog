@@ -1271,7 +1271,8 @@ filters:
         - products/experiments/backend/temporal/recalculation/routing.py
         - 'products/experiments/backend/temporal/canary_*.py'
         - 'products/experiments/backend/temporal/enrollment_census_*.py'
-        - 'products/experiments/backend/temporal/scheduled_recalculation_*.py'
+        - 'products/experiments/backend/temporal/scheduled_recalculation/**'
+        - '!products/experiments/backend/temporal/scheduled_recalculation/test_*.py'
         - 'products/experiments/backend/temporal/timeseries/**'
         - '!products/experiments/backend/temporal/timeseries/test_*.py'
         - 'products/experiments/backend/hogql_queries/**'
@@ -1968,7 +1969,7 @@ filters:
         - '!products/session_replay/backend/queries/test/**'
         - products/session_replay/backend/data_retention.py
         - products/session_replay/backend/playlist_filters.py
-        - products/session_replay/backend/api/session_recording_api.py
+        - 'products/session_replay/backend/presentation/**'
         - products/session_replay/backend/utils.py
         - products/session_replay/backend/models/metadata.py
         - products/session_replay/backend/models/__init__.py

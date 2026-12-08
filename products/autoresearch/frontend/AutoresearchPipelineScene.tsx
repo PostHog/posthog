@@ -16,6 +16,7 @@ import {
 } from './autoresearchPipelineLogic'
 import { AgentResearchTab } from './pipeline/AgentResearchTab'
 import { LifecycleStrip } from './pipeline/LifecycleStrip'
+import { NeedsAttentionBanner } from './pipeline/NeedsAttentionBanner'
 import { OnlinePerformanceTab } from './pipeline/OnlinePerformanceTab'
 import { PipelineActions } from './pipeline/PipelineActions'
 import { PipelineSummary } from './pipeline/PipelineSummary'
@@ -87,6 +88,7 @@ export function AutoresearchPipelineScene(): JSX.Element {
                 <>
                     <PipelineSummary />
                     {lifecycleSteps && <LifecycleStrip steps={lifecycleSteps} />}
+                    {pipeline && <NeedsAttentionBanner pipeline={pipeline} />}
                     {notLive && (
                         <LemonBanner type="warning">
                             <div>{notLive}</div>

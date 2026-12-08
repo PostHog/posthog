@@ -31,12 +31,12 @@ from products.session_replay.backend.facade.contracts import (
     PlaylistFileSystemEntry,
     PlaylistListFilters,
     PlaylistNotFoundError,
-    PlaylistRecordingsPage,
     PlaylistType,
     PlaylistUser,
     PlaylistWithCounts,
     PlaylistWrite,
     PlaylistWriteRejectedError,
+    RecordingsPage,
 )
 from products.session_replay.backend.logic import playlist_counts, recording_listing
 from products.session_replay.backend.models import (
@@ -600,7 +600,7 @@ def update_playlist(
 
 def playlist_recordings(
     *, team: Team, user: User, playlist: Playlist, params: Mapping[str, str], limit: int, offset: int
-) -> PlaylistRecordingsPage:
+) -> RecordingsPage:
     _require_project(playlist, team.id)
     if playlist.is_synthetic:
         synthetic_def = get_synthetic_playlist(playlist.short_id)
@@ -613,10 +613,6 @@ def playlist_recordings(
             .values_list("recording_id", flat=True)
         )
 
-    from products.session_replay.backend.api import (  # noqa: PLC0415 -- the recordings API imports the facade through presentation, so a module-level import breaks a cold import of the routes
-        session_recording_api,
-    )
-
     # For collections, create a minimal query with only session_ids
     if playlist.type == PlaylistType.COLLECTION:
         query = RecordingsQuery(session_ids=playlist_items, date_from="-1y", date_to=None, limit=limit)
@@ -625,13 +621,7 @@ def playlist_recordings(
         query = RecordingsQuery.model_validate(data_dict)
         query.session_ids = playlist_items
 
-    # No list-view marker in the context, so each recording loads its linked issues as it did from this endpoint.
-    response = session_recording_api.list_recordings_response(
-        recording_listing.list_recordings_from_query(query, user, team=team), context={"get_team": lambda: team}
-    )
-    return PlaylistRecordingsPage(
-        payload=cast(dict[str, JsonValue], response.data), timings_header=response.headers["Server-Timing"]
-    )
+    return recording_listing.list_recordings(query, user, team)
 
 
 def _require_project(playlist: Playlist, team_id: int) -> None:
