@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import OperationalError
 from django.utils import timezone
 
 import jwt
@@ -31,6 +32,7 @@ import structlog
 from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePublicKey
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from jwt import PyJWK
+from redis.exceptions import RedisError
 from rest_framework import status
 
 from posthog.api.id_jag import get_allowed_audiences, get_allowed_resources, sign_access_token
@@ -50,7 +52,7 @@ from posthog.models.workload_trust_policy import (
 from posthog.rate_limit import IPThrottle
 from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
-from posthog.utils import get_trusted_client_ip
+from posthog.utils import get_trusted_client_ip, safe_cache_delete
 from posthog.workload_identity.providers import (
     WorkloadClaim,
     WorkloadGrant,
@@ -78,7 +80,7 @@ REGISTRY_JWKS_MAX_KEYS = 32
 WORKLOAD_IDENTITY_DOCS_URL = "https://posthog.com/docs/api/oidc"
 
 _RESOURCE_PATH = re.compile(r"^/api/projects/(\d+)/?$")
-_AUD_TENANT_PATH = re.compile(r"^/project/(\d+)/?$")
+_AUD_TENANT_PATH = re.compile(r"^/project/(\d{1,18})/?$")
 
 _ADD_POLICY_HINT = "Ask an organization admin to add it as a trusted workload in the project's settings."
 # An authorization grant is single use, so only its own short lifetime bounds how long its jti stays in the cache.
@@ -87,6 +89,9 @@ AUTHORIZATION_GRANT_MAX_LIFETIME_SECONDS = 300
 # Per policy, so the jobs of one policy can't crowd out the jobs of another. A CI run exchanges once per
 # hog process and again every few minutes, so a large matrix stays well inside it.
 WORKLOAD_EXCHANGE_BUDGET = Budget(burst=300, per_hour=3600)
+# Charged for every authorization grant before PostHog looks up a policy or verifies a signature, keyed by the
+# project and issuer the grant names. It is twice one policy's budget, because a refused grant counts too.
+WORKLOAD_GRANT_ATTEMPT_BUDGET = Budget(burst=600, per_hour=7200)
 
 
 # Charged per caller IP before the token is verified, so tokens no policy trusts can't make PostHog verify
@@ -398,21 +403,25 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
     return workload, claims
 
 
-def _charge_exchange(policy: WorkloadTrustPolicy) -> None:
-    """Charged per policy once a policy matched, so a run the policy doesn't trust, such as another branch of
-    the same repository, can't use up the budget of the runs it does trust."""
-    decision = consume(f"workload_exchange_rate:{policy.pk}", WORKLOAD_EXCHANGE_BUDGET)
+def _charge(key: str, budget: Budget, refusal: str) -> None:
+    decision = consume(key, budget)
     match decision:
         case BucketUnavailable():
             logger.warning("workload_exchange_rate_limit_unavailable", error=decision.error)
         case BucketDecision(allowed=False):
             raise WorkloadExchangeError(
                 WorkloadExchangeErrorCode.RATE_LIMITED,
-                f"This workload exchanged too many tokens. Try again in {decision.retry_after} seconds.",
+                f"{refusal} Try again in {decision.retry_after} seconds.",
                 oauth_error="temporarily_unavailable",
                 http_status=status.HTTP_429_TOO_MANY_REQUESTS,
                 retry_after=decision.retry_after,
             )
+
+
+def _charge_exchange(policy: WorkloadTrustPolicy) -> None:
+    """Charged per policy once a policy matched, so a run the policy doesn't trust, such as another branch of
+    the same repository, can't use up the budget of the runs it does trust."""
+    _charge(f"workload_exchange_rate:{policy.pk}", WORKLOAD_EXCHANGE_BUDGET, "This workload exchanged too many tokens.")
 
 
 def check_exchange_attempts(request: Request, view: APIView) -> None:
@@ -491,6 +500,7 @@ def _mint(
     workload: VerifiedWorkload,
     expires_at_most: int,
     no_policy_hint: str,
+    scope_ceiling: frozenset[str] | None = None,
 ) -> IssuedWorkloadAccessToken:
     team = Team.objects.select_related("organization").filter(pk=team_id).first()
     if team is not None and team.project_id != team.id:
@@ -521,6 +531,14 @@ def _mint(
     # Checked again at mint time so a scope that became ungrantable after the policy was saved is never issued.
     grantable = workload_trust_policy_grantable_scopes()
     scopes = sorted(scope for scope in translate_renamed_scopes(policy.scopes) if scope in grantable)
+    if scope_ceiling is not None:
+        scopes = _within_ceiling(scopes, scope_ceiling)
+        if not scopes:
+            raise WorkloadExchangeError(
+                WorkloadExchangeErrorCode.NO_USABLE_SCOPES,
+                "None of the scopes the grant or the request names are in the matching workload trust policy.",
+                details={"policy_id": str(policy.pk)},
+            )
     if not scopes:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.NO_USABLE_SCOPES,
@@ -606,6 +624,29 @@ def team_id_from_aud_tenant(aud_tenant: str) -> int:
     return int(match.group(1))
 
 
+def _within_ceiling(scopes: list[str], ceiling: frozenset[str]) -> list[str]:
+    """The policy's scopes that the ceiling allows. A ceiling that names `x:read` where the policy grants
+    `x:write` gets `x:read`."""
+    allowed: set[str] = set()
+    for scope in scopes:
+        if scope in ceiling:
+            allowed.add(scope)
+        elif scope.endswith(":write") and f"{scope.removesuffix(':write')}:read" in ceiling:
+            allowed.add(f"{scope.removesuffix(':write')}:read")
+    return sorted(allowed)
+
+
+def _scope_ceiling(granted: Any, requested: str) -> frozenset[str] | None:
+    """The scopes both the grant's signed `scope` claim and the request's `scope` parameter allow, when either
+    names any. Neither can widen what the policy grants."""
+    ceilings = [
+        frozenset(translate_renamed_scopes(value.split()))
+        for value in (granted if isinstance(granted, str) else "", requested)
+        if value.strip()
+    ]
+    return frozenset.intersection(*ceilings) if ceilings else None
+
+
 def _check_resource(resource: str) -> None:
     """The resource the platform asked for, when it named one, must be served by this deployment's tokens."""
     if resource and resource.rstrip("/") not in get_allowed_resources():
@@ -616,7 +657,7 @@ def _check_resource(resource: str) -> None:
         )
 
 
-def _consume_assertion(provider: WorkloadProvider, workload: VerifiedWorkload, claims: dict[str, Any]) -> None:
+def _consume_assertion(provider: WorkloadProvider, workload: VerifiedWorkload, claims: dict[str, Any]) -> str:
     """An authorization grant is good for one token request, so a captured one can't be presented again."""
     issued_at, expires_at = claims["iat"], claims["exp"]
     if not isinstance(issued_at, int | float) or expires_at - issued_at > AUTHORIZATION_GRANT_MAX_LIFETIME_SECONDS:
@@ -628,6 +669,7 @@ def _consume_assertion(provider: WorkloadProvider, workload: VerifiedWorkload, c
     key = f"workload_grant_jti:{provider.key}:{workload.subject}:{claims['jti']}"
     if not cache.add(key, "1", ttl):
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The token has already been used.")
+    return key
 
 
 def is_workload_authorization_grant(assertion: str) -> bool:
@@ -643,7 +685,20 @@ def is_workload_authorization_grant(assertion: str) -> bool:
     )
 
 
-def exchange_workload_authorization_grant(*, assertion: str, resource: str) -> IssuedWorkloadAccessToken:
+def _unverifiable_grant(team_id: int) -> WorkloadExchangeError:
+    # One refusal for a project without a policy for the issuer and for a grant that fails verification, so a
+    # caller without a real grant can't learn which projects trust which issuers.
+    return WorkloadExchangeError(
+        WorkloadExchangeErrorCode.NO_MATCHING_POLICY,
+        f"The grant could not be verified, or no workload trust policy in project {team_id} trusts its issuer. "
+        f"{_ADD_POLICY_HINT}",
+        details={"project_id": team_id},
+    )
+
+
+def exchange_workload_authorization_grant(
+    *, assertion: str, resource: str, scope: str = ""
+) -> IssuedWorkloadAccessToken:
     """A Workload Authorization Grant presented as an RFC 7523 jwt-bearer assertion. Like the CI exchange it takes
     no client authentication: the signed assertion, checked against a trust policy, is the only credential."""
     if not assertion:
@@ -657,6 +712,12 @@ def exchange_workload_authorization_grant(*, assertion: str, resource: str) -> I
     unverified = jwt.decode(assertion, options={"verify_signature": False})
     team_id = team_id_from_aud_tenant(str(unverified.get("aud_tenant") or ""))
     subject = _unverified_issuer_subject(provider, assertion)
+    # Charged before the lookup, so a project with a policy and one without refuse a flood the same way.
+    _charge(
+        f"workload_grant_attempts:{team_id}:{subject}",
+        WORKLOAD_GRANT_ATTEMPT_BUDGET,
+        "Too many authorization grants named this project and issuer.",
+    )
     trusted = (
         # Canonical, so a missing project or an environment id reads as a project without a policy, as in `_mint`.
         WorkloadTrustPolicy.objects.for_team(team_id, canonical=True)
@@ -664,22 +725,34 @@ def exchange_workload_authorization_grant(*, assertion: str, resource: str) -> I
         .exists()
     )
     if not trusted:
-        raise WorkloadExchangeError(
-            WorkloadExchangeErrorCode.NO_MATCHING_POLICY,
-            f"No workload trust policy in project {team_id} matches this workload. {_ADD_POLICY_HINT}",
-            details={"project_id": team_id},
-        )
+        raise _unverifiable_grant(team_id)
 
-    workload, claims = _verify_subject_token(assertion, provider)
+    try:
+        workload, claims = _verify_subject_token(assertion, provider)
+    except WorkloadExchangeError as error:
+        if error.code == WorkloadExchangeErrorCode.TOKEN_INVALID:
+            raise _unverifiable_grant(team_id) from error
+        raise
     if team_id_from_aud_tenant(str(claims.get("aud_tenant") or "")) != team_id:
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The token could not be verified.")
     _check_resource(resource)
-    _consume_assertion(provider, workload, claims)
-    # The grant lives for seconds and is used once, so it doesn't bound the token's lifetime.
-    return _mint(
-        team_id=team_id,
-        provider=provider,
-        workload=workload,
-        expires_at_most=int(time.time()) + WORKLOAD_ACCESS_TOKEN_MAX_LIFETIME_SECONDS,
-        no_policy_hint=_ADD_POLICY_HINT,
-    )
+    scope_ceiling = _scope_ceiling(claims.get("scope"), scope)
+    redemption = _consume_assertion(provider, workload, claims)
+    try:
+        # The grant lives for seconds and is used once, so it doesn't bound the token's lifetime.
+        return _mint(
+            team_id=team_id,
+            provider=provider,
+            workload=workload,
+            expires_at_most=int(time.time()) + WORKLOAD_ACCESS_TOKEN_MAX_LIFETIME_SECONDS,
+            no_policy_hint=_ADD_POLICY_HINT,
+            scope_ceiling=scope_ceiling,
+        )
+    except WorkloadExchangeError as error:
+        # No token was issued, so a refusal the caller can retry leaves the grant usable for the retry.
+        if error.code == WorkloadExchangeErrorCode.RATE_LIMITED:
+            safe_cache_delete(redemption)
+        raise
+    except (OperationalError, RedisError):
+        safe_cache_delete(redemption)
+        raise

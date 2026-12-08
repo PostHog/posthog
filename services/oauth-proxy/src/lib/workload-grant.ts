@@ -22,7 +22,7 @@ function decodeSegment(segment: string | undefined): Record<string, unknown> | n
  * trusted: the regional server verifies the grant and refuses an `aud_tenant` for another region.
  */
 export function regionOfWorkloadGrant(assertion: string | null): Region | null {
-    const [header, payload] = (assertion ?? '').split('.')
+    const [header, payload] = (assertion ?? '').split('.', 2)
     if (decodeSegment(header)?.typ !== WORKLOAD_AUTHORIZATION_GRANT_TYPE) {
         return null
     }
