@@ -69,10 +69,12 @@ class ManagedWarehouseDatasetStatusSerializer(serializers.Serializer):
 
 
 class ManagedWarehouseHoglakeTargetStatusSerializer(serializers.Serializer):
+    # nosemgrep: choices-need-a-class -- the same list as the table status fields below, so both share one generated enum
     readiness_state = serializers.ChoiceField(
         choices=READINESS_STATE_CHOICES, help_text="User-facing readiness state of this table in Hoglake."
     )
     detail = serializers.CharField(help_text="Human-readable explanation of the table's state in Hoglake.")
+    # nosemgrep: choices-need-a-class -- the same list as the table status fields below, so both share one generated enum
     workflow_status = serializers.ChoiceField(
         choices=WORKFLOW_STATUS_CHOICES,
         allow_null=True,
