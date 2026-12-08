@@ -223,19 +223,11 @@ export const MembersListParams = () => zod.object({
         ),
 })
 
-export const membersListQueryExcludeServiceAccountsDefault = false
-
 export const MembersListQueryParams = () => zod.object({
     email_domain: zod
         .string()
         .optional()
         .describe('Only return members whose email address is on this domain (case-insensitive).'),
-    exclude_service_accounts: zod
-        .boolean()
-        .default(membersListQueryExcludeServiceAccountsDefault)
-        .describe(
-            'Exclude service accounts from the member list. By default, active humans and service accounts are included.'
-        ),
     levels: zod
         .string()
         .optional()
@@ -254,6 +246,12 @@ export const MembersListQueryParams = () => zod.object({
         .optional()
         .describe(
             "Match against member `first_name`, `last_name`, and `email`. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, prefix-as-you-type) matches instead. Each result's `search_match_type` is `exact` or `similar`. Capped at 200 characters."
+        ),
+    user_type: zod
+        .enum(['human', 'service_account'])
+        .optional()
+        .describe(
+            'Filter members by user type. Omit to include both humans and service accounts.\n\n\* `human` - Human\n\* `service_account` - Service account'
         ),
 })
 

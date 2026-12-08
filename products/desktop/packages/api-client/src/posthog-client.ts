@@ -4467,14 +4467,14 @@ export class PostHogAPIClient {
   }
 
   async listOrganizationMembers(options?: {
-    excludeServiceAccounts?: boolean;
+    userType?: "human" | "service_account";
   }): Promise<OrganizationMemberBasic[]> {
     const result = await this.listOrganizationMembersWithStatus(options);
     return result.members;
   }
 
   async listOrganizationMembersWithStatus(options?: {
-    excludeServiceAccounts?: boolean;
+    userType?: "human" | "service_account";
   }): Promise<{
     members: OrganizationMemberBasic[];
     isComplete: boolean;
@@ -4483,7 +4483,7 @@ export class PostHogAPIClient {
     const ORG_MEMBERS_PAGE_SIZE = 200;
     const all: OrganizationMemberBasic[] = [];
     let urlPath = await this.organizationPath(
-      `members/?limit=${ORG_MEMBERS_PAGE_SIZE}${options?.excludeServiceAccounts ? "&exclude_service_accounts=true" : ""}`,
+      `members/?limit=${ORG_MEMBERS_PAGE_SIZE}${options?.userType ? `&user_type=${options.userType}` : ""}`,
     );
     for (let i = 0; i < ORG_MEMBERS_MAX_PAGES; i++) {
       const response = await this.api.fetcher.fetch({

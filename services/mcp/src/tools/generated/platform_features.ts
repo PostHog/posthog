@@ -836,13 +836,13 @@ const orgMembersList = (): ToolBase<
             path: `/api/organizations/${encodeURIComponent(String(orgId))}/members/`,
             query: {
                 email_domain: params.email_domain,
-                exclude_service_accounts: params.exclude_service_accounts,
                 levels: params.levels,
                 limit: params.limit,
                 offset: params.offset,
                 order: params.order,
                 outside_verified_domains: params.outside_verified_domains,
                 search: params.search,
+                user_type: params.user_type,
             },
         })
         return result

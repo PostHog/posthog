@@ -59,7 +59,7 @@ export function HandoffTaskDialog({
   const [acknowledged, setAcknowledged] = useState(false);
 
   const { members, isLoading: membersLoading } = useOrgMembers({
-    excludeServiceAccounts: true,
+    userType: "human",
   });
   const { channels } = useChannels();
   // A personal-space task moves into the recipient's personal space on handoff,

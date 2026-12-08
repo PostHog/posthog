@@ -15872,6 +15872,10 @@ export namespace Schemas {
         read_only_mcp_access?: (boolean | null) | undefined;
         member_notice?: (OrganizationMemberNotice | null) | undefined;
         member_count: number;
+        /**
+         * Number of active human members, excluding service accounts and internal bots.
+         */
+        human_member_count: number;
         is_ai_data_processing_approved?: (boolean | null) | undefined;
         /**
          * When True, AI data processing cannot be turned on through the UI or API, and members cannot ask admins to turn it on. Set at the organization's request.

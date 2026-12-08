@@ -9,13 +9,13 @@ const ORG_MEMBERS_STALE_MS = 5 * 60_000;
 
 const orgMembersQueryKey = (
   orgId: string | null,
-  excludeServiceAccounts: boolean,
-) => ["org-members", orgId, excludeServiceAccounts] as const;
+  userType: "human" | "service_account" | undefined,
+) => ["org-members", orgId, userType] as const;
 
 /** Members of the current organization, sorted by display name. */
 export function useOrgMembers(options?: {
   enabled?: boolean;
-  excludeServiceAccounts?: boolean;
+  userType?: "human" | "service_account";
 }): {
   members: UserBasic[];
   error: Error | null;
@@ -25,11 +25,10 @@ export function useOrgMembers(options?: {
   refetch: () => void;
 } {
   const currentOrgId = useAuthStateValue((state) => state.currentOrgId);
-  const excludeServiceAccounts = options?.excludeServiceAccounts ?? false;
+  const userType = options?.userType;
   const query = useAuthenticatedQuery(
-    orgMembersQueryKey(currentOrgId, excludeServiceAccounts),
-    (client) =>
-      client.listOrganizationMembersWithStatus({ excludeServiceAccounts }),
+    orgMembersQueryKey(currentOrgId, userType),
+    (client) => client.listOrganizationMembersWithStatus({ userType }),
     {
       enabled: options?.enabled ?? true,
       staleTime: ORG_MEMBERS_STALE_MS,

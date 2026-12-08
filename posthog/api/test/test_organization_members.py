@@ -18,10 +18,8 @@ from posthog.models.webauthn_credential import WebauthnCredential
 
 
 class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
-    @parameterized.expand([(None, True), ("false", True), ("true", False)])
-    def test_list_organization_members(
-        self, exclude_service_accounts: str | None, includes_service_account: bool
-    ) -> None:
+    @parameterized.expand([(None,), ("human",), ("service_account",)])
+    def test_list_organization_members(self, user_type: str | None) -> None:
         member = User.objects.create_and_join(self.organization, "member@example.com", None)
         User.objects.create_and_join(self.organization, "2@posthog.com", None, is_active=False)
         service_account = User.objects.create_and_join(
@@ -34,15 +32,17 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         User.objects.create_and_join(other_org, "other-service@example.com", None, type=UserType.SERVICE_ACCOUNT)
 
         params: dict[str, int | str] = {"limit": 10}
-        if exclude_service_accounts is not None:
-            params["exclude_service_accounts"] = exclude_service_accounts
+        if user_type is not None:
+            params["user_type"] = user_type
         response = self.client.get("/api/organizations/@current/members/", params)
         response_data = response.json()["results"]
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         instance = OrganizationMembership.objects.get(id=response_data[0]["id"])
         expected_types = {str(self.user.uuid): UserType.HUMAN, str(member.uuid): UserType.HUMAN}
-        if includes_service_account:
+        if user_type == "service_account":
+            expected_types.clear()
+        if user_type != "human":
             expected_types[str(service_account.uuid)] = UserType.SERVICE_ACCOUNT
         self.assertEqual(response.json()["count"], len(expected_types))
         self.assertIsNone(response.json()["next"])
@@ -55,7 +55,7 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         )
 
     def test_list_organization_members_rejects_invalid_account_filter(self) -> None:
-        response = self.client.get("/api/organizations/@current/members/", {"exclude_service_accounts": "invalid"})
+        response = self.client.get("/api/organizations/@current/members/", {"user_type": "invalid"})
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
@@ -560,7 +560,7 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         mock_sync_delay.assert_not_called()
 
     @parameterized.expand(
-        [(method, query) for method in ("patch", "delete") for query in ("", "?exclude_service_accounts=false")]
+        [(method, query) for method in ("patch", "delete") for query in ("", "?user_type=service_account")]
     )
     def test_service_accounts_are_not_found_through_the_members_api(self, method: str, query: str) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER

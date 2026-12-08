@@ -29,7 +29,7 @@ export function CanvasSelectionCommentAction({
   versionId: string | null;
   onDismiss: () => void;
 }) {
-  const { members } = useOrgMembers({ excludeServiceAccounts: true });
+  const { members } = useOrgMembers({ userType: "human" });
   const openComments = useCanvasChatPanelStore((state) => state.openComments);
   const target = { scope: "canvas" as const, itemId: dashboardId };
   const createComment = useCreateComment(target, taskId ?? undefined);

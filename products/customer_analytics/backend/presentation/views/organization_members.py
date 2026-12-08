@@ -8,6 +8,7 @@ from rest_framework import mixins, serializers, viewsets
 
 from posthog.api.organization_member import organization_members_base_queryset
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.constants import UserType
 from posthog.helpers.trigram_search import MAX_SEARCH_LENGTH, normalize_search_term
 from posthog.models import OrganizationMembership
 from posthog.permissions import IsStaffUserOrImpersonating, PostHogFeatureFlagPermission
@@ -48,7 +49,7 @@ class OrganizationMembersForAccountViewSet(
         # `-joined_at` is served by the (organization, -joined_at) composite index when
         # filtering by organization_id.
         queryset = (
-            organization_members_base_queryset(exclude_service_accounts=True)
+            organization_members_base_queryset(user_type=UserType.HUMAN)
             .filter(organization_id=organization_id)
             .annotate(last_login=F("user__last_login"))
             .order_by(*self._ordering())

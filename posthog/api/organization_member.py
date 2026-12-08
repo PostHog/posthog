@@ -63,7 +63,7 @@ ALLOWED_ORDERINGS: dict[str, tuple[str, str]] = {
 DEFAULT_ORDERING = "-joined_at"
 
 
-def organization_members_base_queryset(*, exclude_service_accounts: bool = False) -> QuerySet:
+def organization_members_base_queryset(*, user_type: UserType | None = None) -> QuerySet:
     """Active organization memberships with their user prefetched.
 
     Shared base for organization-member listings (core admin view and the
@@ -76,7 +76,7 @@ def organization_members_base_queryset(*, exclude_service_accounts: bool = False
         .select_related("user")
     )
 
-    return queryset.filter(user__type=UserType.HUMAN) if exclude_service_accounts else queryset
+    return queryset.filter(user__type=user_type) if user_type is not None else queryset
 
 
 class OrganizationMemberObjectPermissions(BasePermission):
@@ -227,10 +227,10 @@ class MemberOffboardingResourceSerializer(serializers.Serializer):
 
 
 class OrganizationMemberListFilterSerializer(serializers.Serializer):
-    exclude_service_accounts = serializers.BooleanField(
+    user_type = serializers.ChoiceField(
+        choices=UserType.choices,
         required=False,
-        default=False,
-        help_text="Exclude service accounts from the member list. By default, active humans and service accounts are included.",
+        help_text="Filter members by user type. Omit to include both humans and service accounts.",
     )
 
 
@@ -333,13 +333,13 @@ class OrganizationMemberViewSet(
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         organization = self.organization
-        exclude_service_accounts = True
+        user_type = UserType.HUMAN
         if self.action == "list":
             filters = OrganizationMemberListFilterSerializer(data=self.request.query_params)
             filters.is_valid(raise_exception=True)
-            exclude_service_accounts = filters.validated_data["exclude_service_accounts"]
-        if exclude_service_accounts:
-            queryset = queryset.filter(user__type=UserType.HUMAN)
+            user_type = filters.validated_data.get("user_type")
+        if user_type is not None:
+            queryset = queryset.filter(user__type=user_type)
 
         if not organization.members_can_see_org_members:
             requesting_membership = OrganizationMembership.objects.filter(

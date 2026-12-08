@@ -314,7 +314,7 @@ export function TaskCommentsList({
   const taskKey = taskId ?? "";
   const focusKey = onlySource ? commentTargetKey(onlySource.target) : taskKey;
   const { runs } = useTaskRuns(onlySource ? undefined : (taskId ?? undefined));
-  const { members } = useOrgMembers({ excludeServiceAccounts: true });
+  const { members } = useOrgMembers({ userType: "human" });
   const openArtifactTab = usePanelLayoutStore((state) => state.openArtifactTab);
   const activeArtifactId = useActiveArtifactId(taskKey);
   const requestCommentFocus = useCommentNavigationStore(

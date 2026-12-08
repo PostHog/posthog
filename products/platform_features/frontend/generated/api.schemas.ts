@@ -1628,10 +1628,6 @@ export type MembersListParams = {
      */
     email_domain?: string
     /**
-     * Exclude service accounts from the member list. By default, active humans and service accounts are included.
-     */
-    exclude_service_accounts?: boolean
-    /**
      * Comma-separated membership levels to return, e.g. `1,8`. Levels are 1 member, 8 admin, 15 owner.
      */
     levels?: string
@@ -1655,7 +1651,22 @@ export type MembersListParams = {
      * Match against member `first_name`, `last_name`, and `email`. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, prefix-as-you-type) matches instead. Each result's `search_match_type` is `exact` or `similar`. Capped at 200 characters.
      */
     search?: string
+    /**
+     * Filter members by user type. Omit to include both humans and service accounts.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account
+     * @minLength 1
+     */
+    user_type?: MembersListUserType
 }
+
+export type MembersListUserType = (typeof MembersListUserType)[keyof typeof MembersListUserType]
+
+export const MembersListUserType = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
 
 export type PersonalApiKeysListParams = {
     /**

@@ -6,12 +6,13 @@ import { describe, expect, it, vi } from "vitest";
 const { listOrganizationMembersWithStatus } = vi.hoisted(() => ({
   listOrganizationMembersWithStatus: vi.fn(
     async ({
-      excludeServiceAccounts,
+      userType,
     }: {
-      excludeServiceAccounts: boolean;
+      userType: "human" | "service_account" | undefined;
     }) => ({
       members: [
         {
+          type: "human",
           user: {
             id: 1,
             uuid: "human",
@@ -19,19 +20,16 @@ const { listOrganizationMembersWithStatus } = vi.hoisted(() => ({
             first_name: "Alex",
           },
         },
-        ...(!excludeServiceAccounts
-          ? [
-              {
-                user: {
-                  id: 2,
-                  uuid: "automation",
-                  email: "automation@example.com",
-                  first_name: "Automation",
-                },
-              },
-            ]
-          : []),
-      ],
+        {
+          type: "service_account",
+          user: {
+            id: 2,
+            uuid: "automation",
+            email: "automation@example.com",
+            first_name: "Automation",
+          },
+        },
+      ].filter((member) => !userType || member.type === userType),
       isComplete: true,
     }),
   ),
@@ -60,7 +58,8 @@ describe("useOrgMembers", () => {
     const { result, unmount } = renderHook(
       () => ({
         all: useOrgMembers(),
-        humans: useOrgMembers({ excludeServiceAccounts: true }),
+        humans: useOrgMembers({ userType: "human" }),
+        services: useOrgMembers({ userType: "service_account" }),
       }),
       { wrapper },
     );
@@ -68,6 +67,7 @@ describe("useOrgMembers", () => {
     await waitFor(() => {
       expect(result.current.all.members.map(({ id }) => id)).toEqual([1, 2]);
       expect(result.current.humans.members.map(({ id }) => id)).toEqual([1]);
+      expect(result.current.services.members.map(({ id }) => id)).toEqual([2]);
     });
     expect(result.current.all.isComplete).toBe(true);
     expect(result.current.humans.isComplete).toBe(true);

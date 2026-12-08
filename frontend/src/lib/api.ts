@@ -3587,14 +3587,14 @@ const api = {
         ): Promise<CountedPaginatedResponse<OrganizationMemberType>> {
             return await new ApiRequest()
                 .organizationMembers()
-                .withQueryString({ exclude_service_accounts: true, ...params })
+                .withQueryString({ user_type: 'human', ...params })
                 .get()
         },
 
         async listAll(params: ListOrganizationMembersParams = {}): Promise<OrganizationMemberType[]> {
             const url = new ApiRequest()
                 .organizationMembers()
-                .withQueryString({ exclude_service_accounts: true, ...params })
+                .withQueryString({ user_type: 'human', ...params })
                 .assembleFullUrl()
             return api.loadPaginatedResults<OrganizationMemberType>(url)
         },

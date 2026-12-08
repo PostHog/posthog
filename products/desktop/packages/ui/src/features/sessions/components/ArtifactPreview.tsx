@@ -191,7 +191,7 @@ export function ArtifactPreview({
   const commentsQuery = useCommentsQuery(commentTarget, taskId, {
     enabled: !isObjectPreview,
   });
-  const { members } = useOrgMembers({ excludeServiceAccounts: true });
+  const { members } = useOrgMembers({ userType: "human" });
   const createComment = useCreateComment(commentTarget, taskId);
   const requestCommentFocus = useCommentNavigationStore(
     (state) => state.requestCommentFocus,

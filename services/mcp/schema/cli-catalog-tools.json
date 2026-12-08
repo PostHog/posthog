@@ -41506,11 +41506,6 @@
                     "csv": false
                 },
                 {
-                    "param": "exclude_service_accounts",
-                    "key": "exclude_service_accounts",
-                    "csv": false
-                },
-                {
                     "param": "levels",
                     "key": "levels",
                     "csv": false
@@ -41538,6 +41533,11 @@
                 {
                     "param": "search",
                     "key": "search",
+                    "csv": false
+                },
+                {
+                    "param": "user_type",
+                    "key": "user_type",
                     "csv": false
                 }
             ],
