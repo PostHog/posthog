@@ -1,4 +1,3 @@
-import os
 import json
 import uuid
 import hashlib
@@ -399,7 +398,7 @@ def capture_evaluation_run_usage(
         sync_mode=True,
         max_retries=SYNC_SEND_MAX_RETRIES,
         timeout=SYNC_SEND_TIMEOUT_SECONDS,
-        disabled=bool(settings.TEST or os.environ.get("OPT_OUT_CAPTURE", False)),
+        disabled=bool(settings.TEST or settings.OPT_OUT_CAPTURE),
     )
     ph_client.capture(
         distinct_id=f"org-{organization_id}",
