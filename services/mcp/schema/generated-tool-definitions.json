@@ -5710,6 +5710,134 @@
             "readOnlyHint": true
         }
     },
+    "data-modeling-alerts-create": {
+        "description": "Alert a team when a materialized view fails to materialize. The alert checks every 5 minutes, opens one thread per failing view, and resolves it when the view materializes again. The message says why: the run failed, the view was suspended after 5 failures in a row, or failing data quality checks blocked the publish. First list all pages with data-modeling-alerts-list and check that no alert already watches the same views, because a project can have at most 20 of these alerts.\nsource_config scopes what the alert watches. Send {} to watch every materialized view, including views added later. To route one team's views to its own channel, send the team's tags in source_config.tags (for example [\"payments\"]), or view IDs from view-list in source_config.saved_query_ids. A view matches when it matches either list. The alert reports only views the person who saves it can read, and saving it makes that person its creator.\nExample: {name: \"Payments views -> #payments-data\", source_config: {tags: [\"payments\"]}}. Leave grouping out: the default groups by saved_query_id with at most 25 threads. A new alert notifies nobody until a destination is attached, so follow this call with data-modeling-alerts-destinations-create using the returned id. Do not retry an uncertain create blindly: list alerts first.",
+        "category": "Materialization failure alerts",
+        "feature": "data_modeling",
+        "summary": "Create a materialization failure alert",
+        "title": "Create a materialization failure alert",
+        "required_scopes": ["alert:write", "warehouse_view:write"],
+        "api_operations": ["POST /api/projects/{project_id}/platform_alerts/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-data-modeling"
+    },
+    "data-modeling-alerts-delete": {
+        "description": "Permanently delete a materialization failure alert and its destinations. Confirm with the user first. To stop messages for a while, use data-modeling-alerts-partial-update with enabled=false instead. Find the ID with data-modeling-alerts-list.",
+        "category": "Materialization failure alerts",
+        "feature": "data_modeling",
+        "summary": "Delete a materialization failure alert",
+        "title": "Delete a materialization failure alert",
+        "required_scopes": ["alert:write", "warehouse_view:write"],
+        "api_operations": ["DELETE /api/projects/{project_id}/platform_alerts/{id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-data-modeling"
+    },
+    "data-modeling-alerts-destinations-create": {
+        "description": "Attach a Slack channel, Microsoft Teams, Discord, or an HTTPS webhook to a materialization failure alert. An alert has at most five destinations. First list existing destinations to avoid duplicates, and ask the user which channel they want, because a wrong guess sends failures to the wrong team. For Slack, pick the workspace with integrations-list and the channel with integrations-channels-retrieve. A private channel must invite the PostHog app first. Do not echo webhook paths or query parameters: they can hold credentials. Success configures delivery; it does not prove a message was sent.",
+        "category": "Materialization failure alerts",
+        "feature": "data_modeling",
+        "summary": "Add a materialization failure alert destination",
+        "title": "Add a materialization failure alert destination",
+        "required_scopes": ["alert:write", "warehouse_view:write"],
+        "api_operations": ["POST /api/projects/{project_id}/platform_alerts/{id}/destinations/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-data-modeling"
+    },
+    "data-modeling-alerts-destinations-delete": {
+        "description": "Remove destinations from a materialization failure alert. The id is the alert ID; destination_ids come from data-modeling-alerts-destinations-list. Confirm with the user first. Removing the last destination leaves the alert sending nothing. The alert itself is kept.",
+        "category": "Materialization failure alerts",
+        "feature": "data_modeling",
+        "summary": "Remove materialization failure alert destinations",
+        "title": "Remove materialization failure alert destinations",
+        "required_scopes": ["alert:write", "warehouse_view:write"],
+        "api_operations": ["POST /api/projects/{project_id}/platform_alerts/{id}/destinations/delete/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-data-modeling"
+    },
+    "data-modeling-alerts-destinations-list": {
+        "description": "List where a materialization failure alert sends its messages. Pass the alert ID, not a view ID. Webhook URLs are redacted. No destinations means the alert notifies nobody.",
+        "category": "Materialization failure alerts",
+        "feature": "data_modeling",
+        "summary": "List materialization failure alert destinations",
+        "title": "List materialization failure alert destinations",
+        "required_scopes": ["alert:read", "warehouse_view:read"],
+        "api_operations": ["GET /api/projects/{project_id}/platform_alerts/{id}/destinations/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "platform-alerts-source-data-modeling"
+    },
+    "data-modeling-alerts-list": {
+        "description": "List the project's materialization failure alerts, with their enabled state, source_config (the view IDs and tags each one watches; empty watches every view), cooldown, and destination_types. Follow every page before you decide that an alert does not exist. An empty destination_types means the alert notifies nobody.",
+        "category": "Materialization failure alerts",
+        "feature": "data_modeling",
+        "summary": "List materialization failure alerts",
+        "title": "List materialization failure alerts",
+        "required_scopes": ["alert:read", "warehouse_view:read"],
+        "api_operations": ["GET /api/projects/{project_id}/platform_alerts/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "platform-alerts-source-data-modeling"
+    },
+    "data-modeling-alerts-partial-update": {
+        "description": "Pause or enable a materialization failure alert with enabled, rename it, change its cooldown, or replace source_config. Omitted settings stay unchanged. source_config replaces the whole scope, so read the alert first and send every view ID and tag to keep. Saving the alert makes the current user its creator, so it then reports only views that user can read. Change destinations with the data-modeling-alerts-destinations tools.",
+        "category": "Materialization failure alerts",
+        "feature": "data_modeling",
+        "summary": "Update a materialization failure alert",
+        "title": "Update a materialization failure alert",
+        "required_scopes": ["alert:write", "warehouse_view:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/platform_alerts/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-data-modeling"
+    },
+    "data-modeling-alerts-retrieve": {
+        "description": "Read one materialization failure alert by its ID, with its settings and the state of each failing view. An alert that shows as errored usually lost its creator; saving it with data-modeling-alerts-partial-update makes the current user the creator. Use data-modeling-alerts-destinations-list to inspect delivery.",
+        "category": "Materialization failure alerts",
+        "feature": "data_modeling",
+        "summary": "Get a materialization failure alert",
+        "title": "Get a materialization failure alert",
+        "required_scopes": ["alert:read", "warehouse_view:read"],
+        "api_operations": ["GET /api/projects/{project_id}/platform_alerts/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "platform-alerts-source-data-modeling"
+    },
     "data-quality-check-create": {
         "description": "Add a dbt-test-style assertion to a warehouse table, a saved query (view or materialized view), a data\ncatalog metric, or a PostHog table (events, persons, groups). Name the subject with subject_type\n('table', 'view', 'metric' or 'posthog_table') and subject_uuid, both from data-quality-subjects. A check\npasses when it finds zero failing rows.\n\nQuery `system.information_schema.data_quality_checks` first — re-creating an identical check is a no-op,\nbut a near-duplicate with different config is noise for whoever reviews the results.\n\nOn a table or a view, prefer a generic type over custom_sql. Config per type:\n  - not_null, unique: no config; set column_name.\n  - accepted_values: {\"values\": [\"paid\", \"refunded\"]}; set column_name.\n  - relationships: {\"to_subject_type\": \"table\", \"to_subject_uuid\": \"<uuid>\", \"to_column\": \"id\"}; set\n    column_name. to_subject_type takes 'table', 'view' or 'posthog_table'. Add \"to_lookback_hours\" to look\n    for a match only among the referenced subject's recent rows, which only a target with a time column\n    accepts.\n  - row_count: {\"min\": 1} and/or {\"max\": 1000000}; no column_name.\n  - freshness: {\"max_age_minutes\": 60}; set column_name to a timestamp column.\n  - custom_sql: {\"query\": \"select 1 from orders where total < 0\"}; every row it returns is a failure.\n\nAdd \"lookback_hours\" to any config to check only the rows from the last N hours, by the subject's own time\ncolumn: timestamp on events, created_at on persons and groups. Optional, and only for a subject that has\none -- a warehouse table, a view and a metric do not. Without it the check reads the whole table, which on\nevents is expensive. custom_sql takes no lookback_hours; put the time filter in the query. Changing the\nwindow creates a new check, so update the existing one to keep its history.\n\nA metric supports custom_sql only, and takes no column_name. Its query must read the {metric} relation\nexactly once and cannot use CTEs: {\"query\": \"select * from {metric} where orders < 100\"}. Call\ndata-quality-check-types with the subject_type to see which types that kind of subject supports.\n\nUse severity 'error' when bad data should block trusting the model, 'warn' when it is worth surfacing but\nnot acting on. A check on a warehouse table runs after each sync of it, a check on a view when the view\nrefreshes, and a check on a metric or a PostHog table on that subject's schedule.",
         "category": "Data quality",

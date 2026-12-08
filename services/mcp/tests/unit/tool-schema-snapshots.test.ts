@@ -135,6 +135,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'ui-customization': true,
         'platform-alerts-source-warehouse': true,
         'platform-alerts-source-error-tracking': true,
+        'platform-alerts-source-data-modeling': true,
         'logs-agent-tools': true,
         'signals-source-filters': true,
         'release-objects': true,

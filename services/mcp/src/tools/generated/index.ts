@@ -23,6 +23,7 @@ import { GENERATED_TOOLS as cross_project_dashboards } from './cross_project_das
 import { GENERATED_TOOLS as customer_analytics } from './customer_analytics'
 import { GENERATED_TOOLS as dashboards } from './dashboards'
 import { GENERATED_TOOLS as data_catalog } from './data_catalog'
+import { GENERATED_TOOLS as data_modeling_alerts } from './data_modeling_alerts'
 import { GENERATED_TOOLS as data_quality } from './data_quality'
 import { GENERATED_TOOLS as data_warehouse } from './data_warehouse'
 import { GENERATED_TOOLS as docs } from './docs'
@@ -102,6 +103,7 @@ export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = 
     ...customer_analytics,
     ...dashboards,
     ...data_catalog,
+    ...data_modeling_alerts,
     ...data_quality,
     ...data_warehouse,
     ...docs,

@@ -1,0 +1,84 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "cooldown_minutes": {
+            "description": "Minimum minutes between messages for the same failing view. 0 means no cooldown.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+        },
+        "enabled": {
+            "description": "Set true to enable the alert, or false to pause it. New alerts default to enabled.",
+            "type": "boolean"
+        },
+        "grouping": {
+            "default": {
+                "keys": ["saved_query_id"],
+                "max_instances": 25,
+                "mode": "by_result_labels"
+            },
+            "description": "Always one group per view. max_instances caps how many failing views get their own thread, at most 25.",
+            "properties": {
+                "keys": {
+                    "items": {
+                        "const": "saved_query_id",
+                        "type": "string"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                },
+                "max_instances": {
+                    "maximum": 25,
+                    "minimum": 1,
+                    "type": "integer"
+                },
+                "mode": {
+                    "const": "by_result_labels",
+                    "type": "string"
+                }
+            },
+            "required": ["mode", "keys", "max_instances"],
+            "type": "object"
+        },
+        "name": {
+            "description": "A descriptive name, such as \"Payments views -> #payments-data\".",
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+        },
+        "source_config": {
+            "additionalProperties": false,
+            "description": "Which materialized views to watch. Send {} to watch every materialized view in the project, including views added later. A view matches when its ID is in saved_query_ids or it has any of the tags. On update this replaces the whole source_config.",
+            "properties": {
+                "saved_query_ids": {
+                    "description": "IDs of the views to watch, from view-list.",
+                    "items": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                    },
+                    "maxItems": 100,
+                    "type": "array"
+                },
+                "tags": {
+                    "description": "Also watch every view with any of these tags. Case is ignored.",
+                    "items": {
+                        "minLength": 1,
+                        "type": "string"
+                    },
+                    "maxItems": 100,
+                    "type": "array"
+                }
+            },
+            "type": "object"
+        },
+        "source_kind": {
+            "const": "data_modeling",
+            "default": "data_modeling",
+            "type": "string"
+        }
+    },
+    "required": ["name", "source_config"],
+    "type": "object"
+}

@@ -1,0 +1,164 @@
+# MCP tool definitions. Tools are opt-in: an operation is exposed only when it has an entry here.
+# List operations without an entry: pnpm --filter=@posthog/mcp run scaffold-yaml -- --candidates --product alerts_platform
+# Add one: pnpm --filter=@posthog/mcp run scaffold-yaml -- --add <operationId> --product alerts_platform --file ../../products/data_modeling/mcp/data_modeling_alerts.yaml
+# To keep an operation off on purpose, set enabled: false and give a disabled_reason.
+category: Materialization failure alerts
+feature: data_modeling
+url_prefix: /models
+feature_flag: platform-alerts-source-data-modeling
+ui_apps: {}
+tools:
+    data-modeling-alerts-create:
+        operation: platform_alerts_create
+        enabled: true
+        scopes:
+            - alert:write
+            - warehouse_view:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        input_schema: DataModelingPlatformAlertCreateInputSchema
+        title: Create a materialization failure alert
+        description: >
+            Alert a team when a materialized view fails to materialize. The alert checks every 5 minutes, opens one
+            thread per failing view, and resolves it when the view materializes again. The message says why: the run
+            failed, the view was suspended after 5 failures in a row, or failing data quality checks blocked the
+            publish. First list all pages with data-modeling-alerts-list and check that no alert already watches the
+            same views, because a project can have at most 20 of these alerts.
+
+            source_config scopes what the alert watches. Send {} to watch every materialized view, including views
+            added later. To route one team's views to its own channel, send the team's tags in source_config.tags (for
+            example ["payments"]), or view IDs from view-list in source_config.saved_query_ids. A view matches when it
+            matches either list. The alert reports only views the person who saves it can read, and saving it makes
+            that person its creator.
+
+            Example: {name: "Payments views -> #payments-data", source_config: {tags: ["payments"]}}. Leave grouping
+            out: the default groups by saved_query_id with at most 25 threads. A new alert notifies nobody until a
+            destination is attached, so follow this call with data-modeling-alerts-destinations-create using the
+            returned id. Do not retry an uncertain create blindly: list alerts first.
+    data-modeling-alerts-delete:
+        operation: platform_alerts_destroy
+        enabled: true
+        scopes:
+            - alert:write
+            - warehouse_view:write
+        input_schema: DataModelingPlatformAlertIdInputSchema
+        title: Delete a materialization failure alert
+        description: >
+            Permanently delete a materialization failure alert and its destinations. Confirm with the user first. To
+            stop messages for a while, use data-modeling-alerts-partial-update with enabled=false instead. Find the ID
+            with data-modeling-alerts-list.
+        hooks: dataModeling/platformAlertHooks
+    data-modeling-alerts-destinations-create:
+        operation: platform_alerts_destinations_create
+        enabled: true
+        scopes:
+            - alert:write
+            - warehouse_view:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        input_schema: DataModelingPlatformAlertDestinationCreateSchema
+        title: Add a materialization failure alert destination
+        description: >
+            Attach a Slack channel, Microsoft Teams, Discord, or an HTTPS webhook to a materialization failure alert.
+            An alert has at most five destinations. First list existing destinations to avoid duplicates, and ask the
+            user which channel they want, because a wrong guess sends failures to the wrong team. For Slack, pick the
+            workspace with integrations-list and the channel with integrations-channels-retrieve. A private channel
+            must invite the PostHog app first. Do not echo webhook paths or query parameters: they can hold
+            credentials. Success configures delivery; it does not prove a message was sent.
+        hooks: dataModeling/platformAlertHooks
+    data-modeling-alerts-destinations-delete:
+        operation: platform_alerts_destinations_delete_create
+        enabled: true
+        scopes:
+            - alert:write
+            - warehouse_view:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: true
+        input_schema: DataModelingPlatformAlertDestinationDeleteSchema
+        title: Remove materialization failure alert destinations
+        description: >
+            Remove destinations from a materialization failure alert. The id is the alert ID; destination_ids come
+            from data-modeling-alerts-destinations-list. Confirm with the user first. Removing the last destination
+            leaves the alert sending nothing. The alert itself is kept.
+        hooks: dataModeling/platformAlertHooks
+    data-modeling-alerts-destinations-list:
+        operation: platform_alerts_destinations_list
+        enabled: true
+        scopes:
+            - alert:read
+            - warehouse_view:read
+        input_schema: DataModelingPlatformAlertIdInputSchema
+        title: List materialization failure alert destinations
+        description: >
+            List where a materialization failure alert sends its messages. Pass the alert ID, not a view ID. Webhook
+            URLs are redacted. No destinations means the alert notifies nobody.
+        hooks: dataModeling/platformAlertHooks
+    data-modeling-alerts-list:
+        operation: platform_alerts_list
+        enabled: true
+        scopes:
+            - alert:read
+            - warehouse_view:read
+        list: true
+        title: List materialization failure alerts
+        description: >
+            List the project's materialization failure alerts, with their enabled state, source_config (the view IDs
+            and tags each one watches; empty watches every view), cooldown, and destination_types. Follow every page
+            before you decide that an alert does not exist. An empty destination_types means the alert notifies
+            nobody.
+        include_params:
+            - source_kind
+            - limit
+            - offset
+        param_overrides:
+            source_kind:
+                input_schema: DataModelingPlatformAlertSourceKindSchema
+                required: true
+        response:
+            include:
+                - id
+                - name
+                - enabled
+                - source_kind
+                - source_config
+                - grouping
+                - cooldown_minutes
+                - destination_types
+    data-modeling-alerts-partial-update:
+        operation: platform_alerts_partial_update
+        enabled: true
+        scopes:
+            - alert:write
+            - warehouse_view:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        input_schema: DataModelingPlatformAlertUpdateInputSchema
+        title: Update a materialization failure alert
+        description: >
+            Pause or enable a materialization failure alert with enabled, rename it, change its cooldown, or replace
+            source_config. Omitted settings stay unchanged. source_config replaces the whole scope, so read the alert
+            first and send every view ID and tag to keep. Saving the alert makes the current user its creator, so it
+            then reports only views that user can read. Change destinations with the data-modeling-alerts-destinations
+            tools.
+        hooks: dataModeling/platformAlertHooks
+    data-modeling-alerts-retrieve:
+        operation: platform_alerts_retrieve
+        enabled: true
+        scopes:
+            - alert:read
+            - warehouse_view:read
+        input_schema: DataModelingPlatformAlertIdInputSchema
+        title: Get a materialization failure alert
+        description: >
+            Read one materialization failure alert by its ID, with its settings and the state of each failing view. An
+            alert that shows as errored usually lost its creator; saving it with data-modeling-alerts-partial-update
+            makes the current user the creator. Use data-modeling-alerts-destinations-list to inspect delivery.
+        hooks: dataModeling/platformAlertReadHooks

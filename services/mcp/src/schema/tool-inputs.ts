@@ -94,79 +94,170 @@ export const ErrorTrackingPlatformAlertUpdateInputSchema = z.object({
 
 export const ErrorTrackingPlatformAlertIdInputSchema = z.object({ id: ErrorTrackingPlatformAlertIdSchema })
 
-export const ErrorTrackingPlatformAlertDestinationCreateSchema = z
-    .object({
-        id: ErrorTrackingPlatformAlertIdSchema,
-        type: z
-            .enum(['slack', 'teams', 'discord', 'webhook'])
-            .describe(
-                'Notification destination. Email, in-app, PagerDuty, and incident.io are not supported by this tool.'
-            ),
-        slack_workspace_id: z
-            .number()
-            .int()
-            .positive()
-            .optional()
-            .describe('For Slack: the integration ID from integrations-list.'),
-        slack_channel_id: z
-            .string()
-            .min(1)
-            .optional()
-            .describe('For Slack: the channel ID from integrations-channels-retrieve.'),
-        slack_channel_name: z.string().optional().describe('Optional Slack channel name, without the # prefix.'),
-        webhook_url: z
-            .url()
-            .refine((value) => {
-                try {
-                    const url = new URL(value)
-                    return url.protocol === 'https:' && !url.username && !url.password
-                } catch {
-                    return false
-                }
-            }, 'Use an https URL without a username or password.')
-            .optional()
-            .describe(
-                'For Teams, Discord, or webhook: the URL supplied by the user. It can contain credentials; do not echo it in summaries.'
-            ),
-    })
-    .superRefine((data, ctx) => {
-        if (data.type === 'slack') {
-            if (!data.slack_workspace_id || !data.slack_channel_id) {
-                ctx.addIssue({
-                    code: 'custom',
-                    message: 'A Slack destination needs slack_workspace_id and slack_channel_id.',
-                })
+const PlatformAlertDestinationFields = {
+    type: z
+        .enum(['slack', 'teams', 'discord', 'webhook'])
+        .describe(
+            'Notification destination. Email, in-app, PagerDuty, and incident.io are not supported by this tool.'
+        ),
+    slack_workspace_id: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe('For Slack: the integration ID from integrations-list.'),
+    slack_channel_id: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('For Slack: the channel ID from integrations-channels-retrieve.'),
+    slack_channel_name: z.string().optional().describe('Optional Slack channel name, without the # prefix.'),
+    webhook_url: z
+        .url()
+        .refine((value) => {
+            try {
+                const url = new URL(value)
+                return url.protocol === 'https:' && !url.username && !url.password
+            } catch {
+                return false
             }
-            if (data.webhook_url) {
-                ctx.addIssue({
-                    code: 'custom',
-                    path: ['webhook_url'],
-                    message: 'Slack uses a workspace and channel, not a webhook URL.',
-                })
-            }
-        } else {
-            if (!data.webhook_url) {
-                ctx.addIssue({
-                    code: 'custom',
-                    path: ['webhook_url'],
-                    message: 'This destination needs a webhook URL.',
-                })
-            }
-            if (data.slack_workspace_id || data.slack_channel_id || data.slack_channel_name) {
-                ctx.addIssue({ code: 'custom', message: 'Slack fields apply only to Slack destinations.' })
-            }
-        }
-    })
+        }, 'Use an https URL without a username or password.')
+        .optional()
+        .describe(
+            'For Teams, Discord, or webhook: the URL supplied by the user. It can contain credentials; do not echo it in summaries.'
+        ),
+}
 
-export const ErrorTrackingPlatformAlertDestinationDeleteSchema = z.object({
-    id: ErrorTrackingPlatformAlertIdSchema,
-    destination_ids: z
+function validatePlatformAlertDestination(
+    data: {
+        type: 'slack' | 'teams' | 'discord' | 'webhook'
+        slack_workspace_id?: number | undefined
+        slack_channel_id?: string | undefined
+        slack_channel_name?: string | undefined
+        webhook_url?: string | undefined
+    },
+    ctx: z.RefinementCtx
+): void {
+    if (data.type === 'slack') {
+        if (!data.slack_workspace_id || !data.slack_channel_id) {
+            ctx.addIssue({
+                code: 'custom',
+                message: 'A Slack destination needs slack_workspace_id and slack_channel_id.',
+            })
+        }
+        if (data.webhook_url) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['webhook_url'],
+                message: 'Slack uses a workspace and channel, not a webhook URL.',
+            })
+        }
+    } else {
+        if (!data.webhook_url) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['webhook_url'],
+                message: 'This destination needs a webhook URL.',
+            })
+        }
+        if (data.slack_workspace_id || data.slack_channel_id || data.slack_channel_name) {
+            ctx.addIssue({ code: 'custom', message: 'Slack fields apply only to Slack destinations.' })
+        }
+    }
+}
+
+function platformAlertDestinationIdsSchema(listTool: string): z.ZodArray<z.ZodString> {
+    return z
         .array(z.string().uuid())
         .min(1)
         .max(100)
+        .describe(`Destination IDs from ${listTool}. These are not configuration IDs.`)
+}
+
+export const ErrorTrackingPlatformAlertDestinationCreateSchema = z
+    .object({ id: ErrorTrackingPlatformAlertIdSchema, ...PlatformAlertDestinationFields })
+    .superRefine(validatePlatformAlertDestination)
+
+export const ErrorTrackingPlatformAlertDestinationDeleteSchema = z.object({
+    id: ErrorTrackingPlatformAlertIdSchema,
+    destination_ids: platformAlertDestinationIdsSchema('error-tracking-platform-alerts-destinations-list'),
+})
+
+const MAX_DATA_MODELING_ALERT_SCOPED_ITEMS = 100
+const MAX_FAILING_VIEWS_PER_DATA_MODELING_ALERT = 25
+
+export const DataModelingPlatformAlertSourceKindSchema = z.literal('data_modeling').default('data_modeling')
+const DataModelingPlatformAlertSourceConfigSchema = z
+    .strictObject({
+        saved_query_ids: z
+            .array(z.string().uuid())
+            .max(MAX_DATA_MODELING_ALERT_SCOPED_ITEMS)
+            .optional()
+            .describe('IDs of the views to watch, from view-list.'),
+        tags: z
+            .array(z.string().min(1))
+            .max(MAX_DATA_MODELING_ALERT_SCOPED_ITEMS)
+            .optional()
+            .describe('Also watch every view with any of these tags. Case is ignored.'),
+    })
+    .describe(
+        'Which materialized views to watch. Send {} to watch every materialized view in the project, including views added later. A view matches when its ID is in saved_query_ids or it has any of the tags. On update this replaces the whole source_config.'
+    )
+const DataModelingPlatformAlertSettings = {
+    source_kind: DataModelingPlatformAlertSourceKindSchema,
+    name: z.string().trim().min(1).max(255).describe('A descriptive name, such as "Payments views -> #payments-data".'),
+    enabled: z
+        .boolean()
+        .optional()
+        .describe('Set true to enable the alert, or false to pause it. New alerts default to enabled.'),
+    source_config: DataModelingPlatformAlertSourceConfigSchema,
+    cooldown_minutes: z
+        .number()
+        .int()
+        .min(0)
+        .max(2147483647)
+        .optional()
+        .describe('Minimum minutes between messages for the same failing view. 0 means no cooldown.'),
+}
+const DataModelingPlatformAlertIdSchema = z
+    .string()
+    .uuid()
+    .describe('Configuration ID from data-modeling-alerts-list or data-modeling-alerts-create.')
+
+export const DataModelingPlatformAlertCreateInputSchema = z.object({
+    ...DataModelingPlatformAlertSettings,
+    grouping: z
+        .object({
+            mode: z.literal('by_result_labels'),
+            keys: z.array(z.literal('saved_query_id')).length(1),
+            max_instances: z.number().int().min(1).max(MAX_FAILING_VIEWS_PER_DATA_MODELING_ALERT),
+        })
+        .default({
+            mode: 'by_result_labels',
+            keys: ['saved_query_id'],
+            max_instances: MAX_FAILING_VIEWS_PER_DATA_MODELING_ALERT,
+        })
         .describe(
-            'Destination IDs from error-tracking-platform-alerts-destinations-list. These are not configuration IDs.'
+            'Always one group per view. max_instances caps how many failing views get their own thread, at most 25.'
         ),
+})
+
+export const DataModelingPlatformAlertUpdateInputSchema = z.object({
+    id: DataModelingPlatformAlertIdSchema,
+    ...DataModelingPlatformAlertSettings,
+    name: DataModelingPlatformAlertSettings.name.optional(),
+    source_config: DataModelingPlatformAlertSourceConfigSchema.optional(),
+})
+
+export const DataModelingPlatformAlertIdInputSchema = z.object({ id: DataModelingPlatformAlertIdSchema })
+
+export const DataModelingPlatformAlertDestinationCreateSchema = z
+    .object({ id: DataModelingPlatformAlertIdSchema, ...PlatformAlertDestinationFields })
+    .superRefine(validatePlatformAlertDestination)
+
+export const DataModelingPlatformAlertDestinationDeleteSchema = z.object({
+    id: DataModelingPlatformAlertIdSchema,
+    destination_ids: platformAlertDestinationIdsSchema('data-modeling-alerts-destinations-list'),
 })
 
 export const CanvasStateReadLimitSchema = z.number().int().min(1).max(100).default(20)
