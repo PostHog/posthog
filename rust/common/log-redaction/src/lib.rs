@@ -529,10 +529,10 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
         after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
     });
     let unspaced = !bytes[from..at].iter().any(u8::is_ascii_whitespace)
-        && !bytes[at + close.len()..]
+        && bytes[at + close.len()..]
             .iter()
             .find(|&&b| b.is_ascii_whitespace() || matches!(b, b';' | b',' | b'"' | b'\\'))
-            .is_some_and(|&b| b == b'"');
+            .is_none_or(|&b| b != b'"');
     (bytes[at..].starts_with(close) && (ends_value || unspaced)).then_some(end)
 }
 
