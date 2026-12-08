@@ -14,6 +14,7 @@ as it is.
 
 import re
 import html
+import bisect
 from collections.abc import Iterable, Iterator
 from dataclasses import field
 
@@ -31,6 +32,7 @@ _OPENING = re.compile(r"\{[{%]")
 # Brevo also reads `{# ... #}` as a comment, which Liquid doesn't.
 _TAG_OPENING = re.compile(r"\{[{%#]")
 _MAX_COMMENT = 10_000
+_BLOCK_END = re.compile(rf"\{{%-?\s*end(comment|verbatim)\b[^%]{{0,{_MAX_TAG_BODY}}}%\}}")
 # Blocks that change how their content prints, which PostHog doesn't convert, so the whole block is hidden.
 _HIDDEN_BLOCKS = frozenset({"for", "filter", "with", "autoescape", "spaceless", "ifchanged", "block"})
 _BLOCKS = _HIDDEN_BLOCKS | {"comment", "verbatim"}
@@ -605,6 +607,9 @@ def _rebinds_a_value(tag: _Tag) -> bool:
 
 def _scan(text: str) -> Iterator[_Tag]:
     position = 0
+    # Where each comment and verbatim block could end, found in one pass, so an opening that never closes doesn't
+    # search the rest of the text again.
+    block_ends: dict[str, list[re.Match[str]]] | None = None
     while (opening := _TAG_OPENING.search(text, position)) is not None:
         if opening.group(0) == "{#":
             # A comment prints nothing, and a tag inside it is part of the comment.
@@ -638,9 +643,11 @@ def _scan(text: str) -> Iterator[_Tag]:
         )
         keyword = tag.keyword
         # Nothing inside a comment or verbatim block is a tag, so it ends at the first closing tag after it.
-        if keyword in ("comment", "verbatim") and (
-            closing := re.compile(rf"\{{%-?\s*end{keyword}\b[^%]{{0,{_MAX_TAG_BODY}}}%\}}").search(text, end)
-        ):
+        if keyword in ("comment", "verbatim") and block_ends is None:
+            block_ends = {"comment": [], "verbatim": []}
+            for found in _BLOCK_END.finditer(text):
+                block_ends[found.group(1)].append(found)
+        if block_ends is not None and keyword in block_ends and (closing := _first_after(block_ends[keyword], end)):
             yield _Tag(
                 start=tag.start,
                 end=closing.end(),
@@ -653,6 +660,11 @@ def _scan(text: str) -> Iterator[_Tag]:
             continue
         yield tag
         position = end
+
+
+def _first_after(matches: list[re.Match[str]], position: int) -> re.Match[str] | None:
+    index = bisect.bisect_left(matches, position, key=lambda match: match.start())
+    return matches[index] if index < len(matches) else None
 
 
 def _tag_end(text: str, start: int, closer: str) -> int | None:

@@ -1,3 +1,5 @@
+from typing import Any
+
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -127,6 +129,21 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         notes = " ".join(converted.notes)
         assert "secret" not in notes
         assert "{{ … }}" in notes and "{% if %}" in notes and "{{ params.K | aes_256 }}" in notes
+
+    def test_comment_openings_that_never_close_read_the_text_once(self) -> None:
+        searches: list[int] = []
+        real = brevo_templates._BLOCK_END
+
+        class CountingPattern:
+            def finditer(self, text: str) -> Any:
+                searches.append(len(text))
+                return real.finditer(text)
+
+        with patch.object(brevo_templates, "_BLOCK_END", CountingPattern()):
+            converted = convert_text("{% comment %}" * 300 + "{{ params.A }}")
+
+        assert converted.text.endswith("{{ variables.A }}")
+        assert len(searches) == 1
 
     def test_text_the_send_puts_into_html_as_it_is_keeps_safe_values_escaped(self) -> None:
         assert convert_text("{{ params.B | safe }}", allows_raw=False).text == "{{ variables.B }}"

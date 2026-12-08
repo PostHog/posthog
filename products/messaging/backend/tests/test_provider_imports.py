@@ -1,4 +1,5 @@
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -385,7 +386,8 @@ class TestSuppressionImport(BaseTest):
         [
             ("new_address", None, SuppressionSource.COMPLAINT),
             ("added_by_hand", SuppressionSource.MANUAL, SuppressionSource.MANUAL),
-            ("copied_from_the_global_list", SuppressionSource.BOUNCE, SuppressionSource.BOUNCE),
+            # A copy of a global hold goes when the hold lapses, so the imported record replaces it.
+            ("copied_from_the_global_list", SuppressionSource.BOUNCE, SuppressionSource.COMPLAINT),
         ]
     )
     def test_a_record_that_blocks_transactional_email_blocks_it_and_keeps_the_rows_reason(
@@ -414,9 +416,37 @@ class TestSuppressionImport(BaseTest):
 
         row = MessageSuppression.objects.for_team(self.team.id).get(identifier="a@example.com")
         assert (row.source, row.hard_bounced_at is not None) == (source, True)
-        assert row.reason == ("Imported complaint" if existing is None else "Kept")
+        assert row.reason == ("Kept" if existing == SuppressionSource.MANUAL else "Imported complaint")
         # A copy of the global list is released when that hold ends, so it becomes the team's own block.
         assert row.last_bounce_diagnostic != GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
+
+    def test_a_row_written_while_the_import_saves_still_gets_the_block(self) -> None:
+        real_now = timezone.now
+
+        def soft_bounce_arrives() -> Any:
+            # The send path records a soft bounce after the import read the rows and before it inserts its own.
+            rows = MessageSuppression.objects.for_team(self.team.id)
+            if not rows.filter(identifier="a@example.com").exists():
+                rows.create(
+                    team=self.team, identifier="a@example.com", source=SuppressionSource.BOUNCE, suppressed=False
+                )
+            return real_now()
+
+        record = ImportedSuppression(
+            identifier="a@example.com",
+            source=SuppressionSource.COMPLAINT,
+            reason="Imported complaint",
+            blocks_transactional=True,
+        )
+        with patch.object(imported_data, "timezone", SimpleNamespace(now=soft_bounce_arrives)):
+            imported_data.import_suppressions(self.team.id, [record], created_by_id=None)
+
+        row = MessageSuppression.objects.for_team(self.team.id).get(identifier="a@example.com")
+        assert (row.suppressed, row.source, row.hard_bounced_at is not None) == (
+            True,
+            SuppressionSource.COMPLAINT,
+            True,
+        )
 
 
 class TestCategoryImport(BaseTest):
