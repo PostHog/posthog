@@ -96,13 +96,8 @@ def classify_postgres_cdc_error(exc: BaseException) -> CDCErrorCategory | None:
     Returns None when the exception isn't a recognizable Postgres CDC failure, so the
     shared classifier can keep walking the cause chain and fall back to ``unknown``.
     """
-    # struct.error => the pgoutput binary stream couldn't be unpacked.
-    if isinstance(exc, struct.error):
-        return CDCErrorCategory.WAL_DECODE_ERROR
-
-    # The server sends the same binary-format result on every retry. Checked before the
-    # `OperationalError` fallback below, which would otherwise retry it as a connection failure.
-    if isinstance(exc, BinaryResultRefusedError):
+    # The pgoutput stream couldn't be unpacked, or the server sent a refused result. Both repeat on retry.
+    if isinstance(exc, struct.error | BinaryResultRefusedError):
         return CDCErrorCategory.WAL_DECODE_ERROR
 
     # sshtunnel's own exception, not a psycopg one — must be checked before the psycopg guard below.
