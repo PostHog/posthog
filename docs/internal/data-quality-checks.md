@@ -102,7 +102,7 @@ Previously saved definitions that cannot be enumerated remain hidden and unrunna
 
 ## History and discovery
 
-A run is authorized using the subject identities recorded when it executed. A run records every warehouse table and saved query its query read, including tables reached through a join, a saved expression, or the source query of a view. Editing a check does not authorize its earlier results. Deleted subjects, unreadable recorded references, and runs without recorded references remain inaccessible, whatever the check type. An authorized edit can return the updated check with historical status fields redacted.
+A run is authorized using the subject identities recorded when it executed. A run records every warehouse table and saved query its query read, including tables reached through a join, a saved expression, or the source query of a view. Editing a check does not authorize its earlier results. Deleted subjects, unreadable recorded references, and runs without recorded references remain inaccessible, whatever the check type. Older runner versions took a run's references from the check's config alone, so those runs count as runs without recorded references. An authorized edit can return the updated check with historical status fields redacted.
 
 The REST endpoints and `information_schema.data_quality_checks`, `information_schema.data_quality_check_runs`, and `information_schema.data_quality_health` share visibility rules. Their query-cache boundary includes catalog, warehouse, and source permissions.
 

@@ -415,11 +415,11 @@ def unreadable_runs_q(context: DenialContext) -> Q:
     hard-deleted, and a surface can exclude before a window or a page count. Three ways out of reach:
 
     - the subject the run declared is not readable, which covers denied and deleted alike;
-    - it recorded no references, so what it read cannot be established at all;
+    - it recorded no references, or took them from the check's config alone, so what it read is unknown;
     - it recorded references that are not all readable.
     """
     unreadable_declared = ~_readable_subject_q(context.readable)
-    unknowable_references = Q(referenced_subjects__isnull=True)
+    unknowable_references = Q(referenced_subjects__isnull=True) | Q(referenced_subjects_complete=False)
     unreadable_references = ~Q(referenced_subjects__isnull=True) & ~Q(
         referenced_subjects__contained_by=_readable_identities(context.readable)
     )

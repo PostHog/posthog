@@ -22,7 +22,7 @@ from posthog.schema import HogQLQueryResponse
 
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
-from posthog.hogql.errors import BaseHogQLError
+from posthog.hogql.errors import BaseHogQLError, CompilationBudgetExceededError
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.printer import prepare_ast_for_printing
 from posthog.hogql.query import execute_hogql_query, names_a_missing_column
@@ -302,7 +302,11 @@ def _execute(
             error=str(err),
             compiled_query=compiled.printed_failing_rows_query,
         )
-        read = _reads_resolved_without_access_control(compiled, subject, team, staged, database_cache)
+        read = (
+            None
+            if isinstance(err, CompilationBudgetExceededError)
+            else _reads_resolved_without_access_control(compiled, subject, team, staged, database_cache)
+        )
     return replace(outcome, referenced_subjects=merge_references(referenced_subjects, read))
 
 

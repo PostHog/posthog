@@ -277,7 +277,9 @@ def _blocking_executed_references(team_id: int, job_id: str) -> list[dict[str, s
     recorded = DataQualityCheckRun.objects.for_team(team_id).filter(
         suite_run__data_modeling_job_id=job_id, status=CheckRunStatus.FAILED
     )
-    return merge_references(*recorded.values_list("referenced_subjects", flat=True))
+    return merge_references(
+        *(run.known_referenced_subjects for run in recorded.only("referenced_subjects", "referenced_subjects_complete"))
+    )
 
 
 def _blocking_referenced_names(team_id: int, saved_query_id: str, job_id: str) -> list[str]:

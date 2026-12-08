@@ -134,6 +134,14 @@ class DataQualityCheckRun(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFie
             "Null when what the run read is unknown."
         ),
     )
+    referenced_subjects_complete = models.BooleanField(
+        default=True,
+        db_default=False,
+        help_text=(
+            "False for runs whose runner took referenced_subjects from the check's config alone. "
+            "Their references count as unknown."
+        ),
+    )
 
     status = models.CharField(max_length=16, choices=[(s.value, s.value) for s in CheckRunStatus])
     failed_row_count = models.BigIntegerField(
@@ -167,3 +175,7 @@ class DataQualityCheckRun(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFie
 
     def __str__(self) -> str:
         return f"{self.check_type} on {self.subject_name}: {self.status}"
+
+    @property
+    def known_referenced_subjects(self) -> list[dict[str, str]] | None:
+        return self.referenced_subjects if self.referenced_subjects_complete else None

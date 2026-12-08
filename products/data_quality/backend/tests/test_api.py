@@ -1880,11 +1880,17 @@ class TestDataQualityCheckAPI(APIBaseTest):
         assert listed.json()["results"] == []
         assert retrieved.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_a_run_whose_references_are_unknown_is_withheld_whatever_its_type(self) -> None:
+    @parameterized.expand([("not_recorded", None, True), ("recorded_from_config_alone", [], False)])
+    def test_a_run_whose_references_are_unknown_is_withheld_whatever_its_type(
+        self, _name: str, referenced_subjects: list[dict[str, str]] | None, referenced_subjects_complete: bool
+    ) -> None:
         allowed = self._make_view("customers")
         suite = self._suite_with_two_runs(allowed)
         DataQualityCheckRun.objects.for_team(self.team.id).filter(suite_run=suite).update(
-            check_config=None, referenced_subjects=None, quality_check=None
+            check_config=None,
+            referenced_subjects=referenced_subjects,
+            referenced_subjects_complete=referenced_subjects_complete,
+            quality_check=None,
         )
         self._deny_the_view()
 

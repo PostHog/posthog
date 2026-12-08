@@ -45,7 +45,7 @@ def _notify_failing_checks(inputs: NotifyFailingChecksInputs) -> None:
         recipients = notify_check_started_failing(
             check,
             run.failed_row_count,
-            executed_references=run.referenced_subjects,
+            executed_references=run.known_referenced_subjects,
             idempotency_key=failing_streak_key(str(check.id), check.failing_since),
             access_cache=access_cache,
         )

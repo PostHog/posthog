@@ -14,6 +14,7 @@ from parameterized import parameterized
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.errors import CompilationTimeLimitExceededError
 from posthog.hogql.printer import prepare_ast_for_printing
 
 from posthog.constants import AvailableFeature
@@ -564,6 +565,18 @@ class TestMetricSubjectAccess(BaseTest):
         check.refresh_from_db()
 
         outcome = run_check(check, self._scheduled_suite(), self.team)
+
+        assert outcome.status == "errored"
+        assert DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check).referenced_subjects is None
+
+    def test_a_run_that_ran_out_of_compilation_time_records_unknown_references(self) -> None:
+        check = self._column_check_beyond_subject("table", "revenue.amount")
+
+        with patch(
+            "products.data_quality.backend.logic.runner.execute_hogql_query",
+            side_effect=CompilationTimeLimitExceededError("Query compilation took too long."),
+        ):
+            outcome = run_check(check, self._scheduled_suite(), self.team)
 
         assert outcome.status == "errored"
         assert DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check).referenced_subjects is None
