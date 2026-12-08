@@ -42,6 +42,7 @@ from products.data_modeling.backend.facade.api import (
     get_declared_target,
     is_declared_pin,
     load_node_descriptions,
+    lock_saved_query,
     node_lineage,
     node_lineage_counts,
     parse_warehouse_table_id,
@@ -499,15 +500,6 @@ class NodeSerializer(serializers.ModelSerializer):
             return super().update(instance, validated_data)
 
 
-def _lock_saved_query(saved_query: DataWarehouseSavedQuery) -> DataWarehouseSavedQuery:
-    try:
-        return (
-            DataWarehouseSavedQuery.objects.select_for_update(no_key=True).exclude(deleted=True).get(pk=saved_query.pk)
-        )
-    except DataWarehouseSavedQuery.DoesNotExist:
-        raise NotFound()
-
-
 def _write_cadence(
     request: request.Request, node: Node, frequency: str | None, pinned: bool | None, visible_names: dict[str, str]
 ) -> None:
@@ -525,7 +517,7 @@ def _write_cadence(
         raise serializers.ValidationError(PIN_NEEDS_A_CADENCE)
     if target is not None:
         # Scheduling a view is the same grant as materializing it directly.
-        assert_user_can_read_saved_query(_lock_saved_query(saved_query), cast(User, request.user))
+        assert_user_can_read_saved_query(lock_saved_query(saved_query), cast(User, request.user))
     try:
         apply_saved_query_frequency_target(
             saved_query, target, visible_names=visible_names, pinned=pinned, keep_target=keep_target
@@ -1054,10 +1046,10 @@ class NodeViewSet(
         self._require_view_edit_access(node.saved_query)
         if not suspension_state(node):
             return response.Response({"resumed": False}, status=status.HTTP_200_OK)
-        if node.saved_query is not None:
-            assert_user_can_read_saved_query(node.saved_query, cast(User, req.user))
-
-        resumed = unsuspend_nodes([node], by="api")
+        with transaction.atomic():
+            if node.saved_query is not None:
+                assert_user_can_read_saved_query(lock_saved_query(node.saved_query), cast(User, req.user))
+            resumed = unsuspend_nodes([node], by="api")
 
         return response.Response({"resumed": bool(resumed)}, status=status.HTTP_200_OK)
 

@@ -819,6 +819,43 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         node.refresh_from_db()
         self.assertNotEqual(suspension_state(node), {})
 
+    @parameterized.expand(
+        [
+            ("view_resume", lambda base, team_id, view: (f"{base}/resume/", {})),
+            (
+                "resume_schedules",
+                lambda base, team_id, view: (
+                    f"/api/environments/{team_id}/warehouse_saved_queries/resume_schedules/",
+                    {"view_ids": [str(view.id)]},
+                ),
+            ),
+        ]
+    )
+    def test_resume_checks_the_query_stored_when_it_clears_the_suspension(self, _name, resume_request):
+        denied_query = self.view.query
+        self.view.query = {"kind": "HogQLQuery", "query": "select event from events"}
+        self.view.save()
+        node = Node.objects.create(
+            team=self.team,
+            dag=DAG.objects.create(team=self.team, name="dag"),
+            name=self.view.name,
+            saved_query=self.view,
+            type=NodeType.MAT_VIEW,
+        )
+        mark_node_suspended(node, engine="clickhouse", reason="boom", job_id=str(uuid.uuid4()))
+        node.save()
+        path, body = resume_request(self._base(), self.team.pk, self.view)
+
+        def edited_by_someone_else(*_args, **_kwargs) -> bool:
+            DataWarehouseSavedQuery.objects.filter(pk=self.view.pk).update(query=denied_query)
+            return True
+
+        with patch.object(modeling_api, "is_saved_query_suspended", side_effect=edited_by_someone_else):
+            self.client.post(path, body, format="json")
+
+        node.refresh_from_db()
+        self.assertNotEqual(suspension_state(node), {})
+
     def test_scheduling_is_refused_when_the_query_changes_during_the_check(self):
         self.view.query = {"kind": "HogQLQuery", "query": "select event from events"}
         self.view.save()
@@ -888,6 +925,18 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         ):
             with self.assertRaises(ValidationError):
                 assert_user_can_read_saved_query(self.view, self.editor_user)
+
+    @parameterized.expand([("a_dashboard_denied", True), ("nothing_denied", False)])
+    def test_read_check_refuses_rows_the_worker_would_publish(self, _name, dashboard_denied):
+        if dashboard_denied:
+            self._create_access_control(self.editor_user, resource="dashboard", resource_id="1", access_level="none")
+        self.view.query = {"kind": "HogQLQuery", "query": "select id, name from system.dashboards"}
+
+        if dashboard_denied:
+            with self.assertRaises(PermissionDenied):
+                assert_user_can_read_saved_query(self.view, self.editor_user)
+        else:
+            assert_user_can_read_saved_query(self.view, self.editor_user)
 
     def _view_node(self, dag: DAG, name: str, sql: str, *, reads: Node | None = None) -> Node:
         saved_query = DataWarehouseSavedQuery.objects.create(

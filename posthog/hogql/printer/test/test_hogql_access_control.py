@@ -207,7 +207,13 @@ class TestAccessControlGuard(BaseTest):
             assert raw not in rendered
         assert "[HIDDEN]" in rendered
 
-    def test_filtering_records_restricted_resource(self):
+    @parameterized.expand(
+        [
+            ("dashboards", "dashboard", "SELECT id FROM system.dashboards"),
+            ("insight_alerts", "insight", "SELECT id FROM system.alerts"),
+        ]
+    )
+    def test_filtering_records_restricted_resource(self, _name, resource, sql):
         # The guard silently drops rows in SQL; recording the resource is what lets the response warn
         # that results may be partial. Regression guard for the context recording.
         from posthog.hogql.parser import parse_select
@@ -225,16 +231,14 @@ class TestAccessControlGuard(BaseTest):
         membership.level = OrganizationMembership.Level.MEMBER
         membership.save()
 
-        AccessControl.objects.create(team=self.team, resource="dashboard", resource_id="dash-1", access_level="none")
+        AccessControl.objects.create(team=self.team, resource=resource, resource_id="1", access_level="none")
 
         context = HogQLContext(team_id=self.team.pk, team=self.team, user=self.user, enable_select_queries=True)
-        prepared = prepare_ast_for_printing(
-            parse_select("SELECT id FROM system.dashboards"), context=context, dialect="clickhouse"
-        )
+        prepared = prepare_ast_for_printing(parse_select(sql), context=context, dialect="clickhouse")
         assert prepared is not None
         print_prepared_ast(prepared, context=context, dialect="clickhouse")
 
-        assert context.access_control_restricted_resources == {"dashboard"}
+        assert context.access_control_restricted_resources == {resource}
 
     def test_no_warning_when_nothing_filtered(self):
         # Admins have no deny set, so no guard and no warning - otherwise every query would nag.

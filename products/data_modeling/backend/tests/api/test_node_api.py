@@ -1582,7 +1582,13 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertFalse(WarehouseColumnAnnotation.objects.for_team(self.team.id).filter(table=table).exists())
 
-    def test_cadence_write_checks_the_query_stored_when_it_writes(self):
+    @parameterized.expand(
+        [
+            ("cadence_write", get_declared_target, "patch", "", {"sync_frequency": "24hour"}),
+            ("resume", suspension_state, "post", "resume/", None),
+        ]
+    )
+    def test_write_checks_the_query_stored_when_it_writes(self, _name, read_before_the_check, method, action, body):
         table = DataWarehouseTable.objects.create(
             team=self.team,
             name="restricted_table",
@@ -1599,22 +1605,24 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         self._create_access_control(
             self.editor_user, resource="warehouse_table", resource_id=str(table.id), access_level="none"
         )
+        mark_node_suspended(node, engine="clickhouse", reason="boom", job_id=str(uuid4()), fingerprint=None)
+        node.save()
         self.client.force_login(self.editor_user)
 
         def edited_by_someone_else(read_node: Node):
             DataWarehouseSavedQuery.objects.filter(pk=saved_query.pk).update(
                 query={"query": "SELECT id FROM restricted_table", "kind": "HogQLQuery"}
             )
-            return get_declared_target(read_node)
+            return read_before_the_check(read_node)
 
         with (
             patch("posthoganalytics.feature_enabled", return_value=True),
             patch(
-                "products.data_modeling.backend.presentation.views.node.get_declared_target",
+                f"products.data_modeling.backend.presentation.views.node.{read_before_the_check.__name__}",
                 side_effect=edited_by_someone_else,
             ),
         ):
-            response = self.client.patch(f"{self._list_url()}{node.id}/", {"sync_frequency": "24hour"}, format="json")
+            response = getattr(self.client, method)(f"{self._list_url()}{node.id}/{action}", body, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
 

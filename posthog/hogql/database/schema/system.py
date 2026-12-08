@@ -346,7 +346,11 @@ class _InsightReadGatedTable(PostgresTable):
         guard = _insight_read_guard(
             parse_expr(self.insight_id_expr), user_access_control, context.team_id if context else None
         )
-        return [*self.predicates, guard] if guard is not None else list(self.predicates)
+        if guard is None:
+            return list(self.predicates)
+        if context is not None:
+            context.access_control_restricted_resources.add("insight")
+        return [*self.predicates, guard]
 
 
 def _insight_read_guard(

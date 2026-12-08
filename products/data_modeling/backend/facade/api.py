@@ -180,6 +180,8 @@ _LAZY = {
     "inject_incremental_filter": "logic.incremental_filter",
     "apply_incremental_filter": "logic.incremental_filter",
     "assert_user_can_read_query_properties": "logic.read_access",
+    "resume_saved_query": "logic.read_access",
+    "lock_saved_query": "logic.read_access",
     "assert_user_can_read_saved_query": "logic.read_access",
     "bind_window_start": "logic.incremental_filter",
     "parse_model_query": "logic.incremental_filter",

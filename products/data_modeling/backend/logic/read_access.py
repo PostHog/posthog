@@ -1,5 +1,7 @@
 """The read-access check a run or a cadence change makes on a saved query's sources."""
 
+from django.db import transaction
+
 from rest_framework import exceptions
 
 from posthog.schema import HogQLQueryModifiers
@@ -19,11 +21,14 @@ from posthog.models import Team, User
 from posthog.rbac.query_access import assert_user_can_read_sql
 
 from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
+from products.data_modeling.backend.facade.contracts import MaterializationEngine
 
 from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from .incremental_filter import bind_window_start_sql
+from .node_suspension import unsuspend_saved_query
 
 PROPERTY_DENIED = "You don't have access to a property this query reads."
+ROWS_DENIED = "You don't have access to some rows this query reads."
 
 
 def assert_user_can_read_saved_query(
@@ -40,27 +45,49 @@ def assert_user_can_read_saved_query(
     """
     sql = bind_window_start_sql(_stored_query_text(saved_query) if sql is None else sql)
     team_id = saved_query.team_id
-    denied_properties = _properties_denied_only_to(user, team_id)
-    if denied_properties and database is None:
+    if database is None:
         database = Database.create_for(team_id=team_id, user=user)
     assert_user_can_read_sql(sql, team_id, user, database=database)
-    if denied_properties:
-        _assert_reads_no_denied_property(sql, saved_query.team, user, database, denied_properties)
+    _assert_reads_nothing_hidden_from(user, sql, saved_query.team, database, _properties_denied_only_to(user, team_id))
+
+
+def lock_saved_query(saved_query: DataWarehouseSavedQuery) -> DataWarehouseSavedQuery:
+    """Re-read the saved query under a row lock, so its query can't change until the transaction ends."""
+    try:
+        return (
+            DataWarehouseSavedQuery.objects.select_for_update(no_key=True).exclude(deleted=True).get(pk=saved_query.pk)
+        )
+    except DataWarehouseSavedQuery.DoesNotExist:
+        raise exceptions.NotFound()
+
+
+def resume_saved_query(
+    saved_query: DataWarehouseSavedQuery, user: User, *, engine: MaterializationEngine | None = None
+) -> int:
+    """Clear the saved query's suspension once `user` can read the query stored when it is cleared."""
+    with transaction.atomic():
+        assert_user_can_read_saved_query(lock_saved_query(saved_query), user)
+        return unsuspend_saved_query(saved_query, engine=engine)
 
 
 def assert_user_can_read_query_properties(sql: str, team_id: int, user: User, *, database: Database) -> None:
     """Raise PermissionDenied when `sql` reads a property denied to `user` but not to the whole team."""
     denied_properties = _properties_denied_only_to(user, team_id)
     if denied_properties:
-        _assert_reads_no_denied_property(sql, Team.objects.get(pk=team_id), user, database, denied_properties)
+        _assert_reads_nothing_hidden_from(user, sql, Team.objects.get(pk=team_id), database, denied_properties)
 
 
-def _assert_reads_no_denied_property(
-    sql: str, team: Team, user: User, database: Database | None, denied_properties: set[RestrictedProperty]
+def _assert_reads_nothing_hidden_from(
+    user: User, sql: str, team: Team, database: Database, denied_properties: set[RestrictedProperty]
 ) -> None:
     modifiers = create_default_modifiers_for_team(team)
-    masked_sql = _clickhouse_sql(sql, _print_context(team.pk, user, database, modifiers, denied_properties))
-    if masked_sql != _clickhouse_sql(sql, _print_context(team.pk, user, database, modifiers, set())):
+    user_context = _print_context(team.pk, user, database, modifiers, denied_properties)
+    user_sql = _clickhouse_sql(sql, user_context)
+    if user_context.access_control_restricted_resources:
+        raise exceptions.PermissionDenied(ROWS_DENIED)
+    if denied_properties and user_sql != _clickhouse_sql(
+        sql, _print_context(team.pk, user, database, modifiers, set())
+    ):
         raise exceptions.PermissionDenied(PROPERTY_DENIED)
 
 
@@ -80,7 +107,7 @@ def _properties_denied_only_to(user: User, team_id: int) -> set[RestrictedProper
 def _print_context(
     team_id: int,
     user: User,
-    database: Database | None,
+    database: Database,
     modifiers: HogQLQueryModifiers,
     masked_properties: set[RestrictedProperty],
 ) -> HogQLContext:

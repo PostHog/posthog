@@ -627,11 +627,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         Scheduled runs skip a suspended model and everything downstream of it, so it cannot succeed
         its way back on its own.
         """
-        from products.data_modeling.backend.facade.api import (
-            assert_user_can_read_saved_query,
-            is_saved_query_suspended,
-            unsuspend_saved_query,
-        )
+        from products.data_modeling.backend.facade.api import is_saved_query_suspended, resume_saved_query
 
         body = SavedQueryResumeRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
@@ -639,8 +635,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         saved_query = self.get_object()
         if not is_saved_query_suspended(saved_query.team_id, saved_query.id, engine=engine):
             return response.Response({"resumed": False}, status=status.HTTP_200_OK)
-        assert_user_can_read_saved_query(saved_query, cast(User, request.user))
-        resumed = unsuspend_saved_query(saved_query, engine=engine)
+        resumed = resume_saved_query(saved_query, cast(User, request.user), engine=engine)
 
         return response.Response({"resumed": bool(resumed)}, status=status.HTTP_200_OK)
 
@@ -728,11 +723,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         Accepts a list of view IDs in the request body: {"view_ids": ["id1", "id2", ...]}
         This endpoint is idempotent - calling it on models that are already running is safe.
         """
-        from products.data_modeling.backend.facade.api import (
-            assert_user_can_read_saved_query,
-            is_saved_query_suspended,
-            unsuspend_saved_query,
-        )
+        from products.data_modeling.backend.facade.api import is_saved_query_suspended, resume_saved_query
 
         serializer = SavedQueryResumeSchedulesRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -754,10 +745,9 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             if not is_saved_query_suspended(saved_query.team_id, saved_query.id):
                 continue
             try:
-                assert_user_can_read_saved_query(saved_query, cast(User, request.user))
-            except (exceptions.PermissionDenied, exceptions.ValidationError):
+                resume_saved_query(saved_query, cast(User, request.user))
+            except (exceptions.PermissionDenied, exceptions.ValidationError, exceptions.NotFound):
                 continue
-            unsuspend_saved_query(saved_query)
         return response.Response(status=status.HTTP_202_ACCEPTED)
 
     @extend_schema(
