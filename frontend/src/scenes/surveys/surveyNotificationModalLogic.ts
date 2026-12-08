@@ -146,8 +146,12 @@ function getQuestionLabelLiteral(question: SurveyQuestionForNotification, index:
 
 type QuestionWithResponseToken = SurveyQuestionForNotification & { id: string }
 
+function collectsResponses<Q extends SurveyQuestionForNotification>(question: Q): question is Q & { id: string } {
+    return !!question.id && question.type !== SurveyQuestionType.Link
+}
+
 export function hasResponseToken<Q extends SurveyQuestionForNotification>(question: Q): question is Q & { id: string } {
-    return question.type !== SurveyQuestionType.Link && /^[\w-]+$/.test(question.id ?? '')
+    return collectsResponses(question) && !/['"`\\{}]/.test(question.id)
 }
 
 function getQuestionLine(question: QuestionWithResponseToken, index: number): string {
@@ -506,7 +510,7 @@ function getSurveyResponseKeysInOrder(value: unknown): string[] {
 
     const collectKeys = (candidate: unknown): void => {
         if (typeof candidate === 'string') {
-            const responseKeyRegex = /\$survey_response_[^'"\]\s,}:]+/g
+            const responseKeyRegex = /\$survey_response_[^'"\]\s,}:\\{]+/g
             for (const match of candidate.matchAll(responseKeyRegex)) {
                 const key = match[0]
                 if (!seenKeys.has(key)) {
@@ -559,8 +563,8 @@ function replaceSurveyResponseKeys(
 
 export function remapSurveyResponseProperties<T>(value: T, survey: SurveyNotificationContext): T {
     const targetResponseKeys = survey.questions
-        .filter(hasResponseToken)
-        .map((question) => getSurveyIdBasedResponseKey(question.id))
+        .filter(collectsResponses)
+        .map((question) => (hasResponseToken(question) ? getSurveyIdBasedResponseKey(question.id) : undefined))
     const sourceResponseKeys = getSurveyResponseKeysInOrder(value)
     const responseKeyMap = new Map<string, string>()
     const unmappedResponseKeys = new Set<string>()
