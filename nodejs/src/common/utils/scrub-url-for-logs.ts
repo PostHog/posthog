@@ -69,7 +69,6 @@ const NAME_PREFIX = /^%(?:3F|26|23)$/i
 const MAX_SCHEME_LENGTH = 32
 const MAX_NAME_UNITS = 49
 const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
-// A scheme word followed by `name:` or `name=` has no credential after it.
 const FIELD_START = /^\s+[\w.-]+[:=]/
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/

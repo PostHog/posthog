@@ -367,7 +367,6 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
     }))
 }
 
-/// A scheme word followed by `name:` or `name=` has no credential after it.
 fn starts_field(rest: &str) -> bool {
     let rest = rest.trim_start();
     let name = rest.len()
