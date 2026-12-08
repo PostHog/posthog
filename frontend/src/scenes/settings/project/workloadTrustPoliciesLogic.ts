@@ -422,7 +422,7 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
         serviceAccounts: [
             null as ServiceAccountApi[] | null,
             {
-                loadServiceAccounts: async (_, breakpoint) => {
+                loadServiceAccounts: async (_: void, breakpoint) => {
                     const accounts: ServiceAccountApi[] = []
                     let hasNextPage = true
                     while (hasNextPage) {
@@ -459,7 +459,7 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
             null as ResolvedWorkloadSubjectApi | null,
             {
                 lookUpSubject: async (): Promise<ResolvedWorkloadSubjectApi | null> => {
-                    cache.lookedUpName = values.editingPolicy.subject_name.trim()
+                    cache.lookedUpName = values.editingPolicy.subject_name?.trim()
                     try {
                         return await workloadTrustPolicyRequestsResolveSubjectRetrieve(String(values.currentTeamId), {
                             issuer: values.editingPolicy.issuer,
@@ -650,7 +650,7 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
         },
         lookUpSubjectSuccess: ({ subjectLookup }) => {
             // The answer may spell the name differently, so only an edit made while the lookup ran makes it stale.
-            if (subjectLookup && values.editingPolicy.subject_name.trim() === cache.lookedUpName) {
+            if (subjectLookup && values.editingPolicy.subject_name?.trim() === cache.lookedUpName) {
                 // The provider's spelling is the one the token carries, so it replaces what was typed.
                 actions.setEditingPolicyValues({
                     subject: subjectLookup.subject,

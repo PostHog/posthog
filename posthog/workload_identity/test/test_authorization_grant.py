@@ -19,7 +19,7 @@ from posthog.models.workload_trust_policy import WorkloadTrustPolicy
 from posthog.redis import TEST_clear_clients
 from posthog.service_accounts import operations as service_account_operations
 from posthog.settings.utils import generate_rsa_private_key_pem
-from posthog.token_bucket import TEST_reset_scripts
+from posthog.token_bucket import Budget, TEST_reset_scripts
 
 from products.annotations.backend.facade.api import get_annotation
 
@@ -135,7 +135,13 @@ class TestWorkloadAuthorizationGrant(APIBaseTest):
             ),
             ("no_aud_tenant", {"aud_tenant": None}, {}, "workload_aud_tenant_invalid"),
             ("another_workspace", {"workspace": "wrkspc_other"}, {}, "workload_no_matching_policy"),
-            ("tenant_claim_disagrees_with_issuer", {"tenant": "iss_other"}, {}, "workload_token_invalid"),
+            ("tenant_claim_disagrees_with_issuer", {"tenant": "iss_other"}, {}, "workload_no_matching_policy"),
+            (
+                "project_id_too_long_to_be_one",
+                {"aud_tenant": f"{_SITE_URL}/project/{'1' * 5000}"},
+                {},
+                "workload_aud_tenant_invalid",
+            ),
             ("another_audience", {"aud": ["https://as.example.com"]}, {}, "workload_audience_mismatch"),
             ("lives_too_long", {"exp": int(time.time()) + 3600}, {}, "workload_token_invalid"),
             ("another_resource", {}, {"resource": "https://api.example.com"}, "workload_invalid_request"),
@@ -147,10 +153,73 @@ class TestWorkloadAuthorizationGrant(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["error_code"] == error_code
 
-    def test_grant_signed_by_another_key_is_refused(self) -> None:
-        response = self._exchange(self._grant(signing_key=_OTHER_KEY))
+    def test_a_forged_grant_is_refused_like_a_grant_no_policy_trusts(self) -> None:
+        forged = self._exchange(self._grant(signing_key=_OTHER_KEY))
+        untrusted = self._exchange(
+            self._grant(iss="https://identity.anthropic.com/issuers/iss_unknown", tenant="iss_unknown")
+        )
 
-        assert response.json()["error_code"] == "workload_token_invalid"
+        assert forged.status_code == untrusted.status_code == status.HTTP_400_BAD_REQUEST
+        assert forged.json() == untrusted.json()
+        assert forged.json()["error_code"] == "workload_no_matching_policy"
+
+    @parameterized.expand(
+        [
+            ("grant_names_read", {"scope": "annotation:read"}, {}, "annotation:read"),
+            ("request_names_read", {}, {"scope": "annotation:read"}, "annotation:read"),
+            ("both_name_write", {"scope": "annotation:write"}, {"scope": "annotation:write"}, "annotation:write"),
+            ("request_cannot_widen_the_grant", {"scope": "annotation:read"}, {"scope": "annotation:write"}, None),
+        ]
+    )
+    def test_the_grant_and_the_request_can_narrow_the_policy_scopes(
+        self, _name: str, claims: dict[str, Any], params: dict[str, str], expected_scope: str | None
+    ) -> None:
+        response = self._exchange(self._grant(**claims), **params)
+
+        if expected_scope is None:
+            assert response.json()["error_code"] == "workload_no_usable_scopes"
+        else:
+            assert response.json()["scope"] == expected_scope, response.json()
+
+    def test_a_grant_refused_for_the_rate_limit_can_be_retried(self) -> None:
+        # Imported here, because importing the exchange before the OAuth views is a circular import.
+        from posthog.workload_identity.token_exchange import (  # noqa: PLC0415
+            WorkloadExchangeError,
+            WorkloadExchangeErrorCode,
+        )
+
+        assertion = self._grant()
+        rate_limited = WorkloadExchangeError(
+            WorkloadExchangeErrorCode.RATE_LIMITED,
+            "This workload exchanged too many tokens.",
+            oauth_error="temporarily_unavailable",
+            http_status=status.HTTP_429_TOO_MANY_REQUESTS,
+            retry_after=1,
+        )
+
+        with patch("posthog.workload_identity.token_exchange._charge_exchange", side_effect=[rate_limited, None]):
+            limited, retried = self._exchange(assertion), self._exchange(assertion)
+
+        assert limited.json()["error_code"] == "workload_rate_limited"
+        assert retried.status_code == status.HTTP_200_OK, retried.json()
+
+    def test_grants_are_rate_limited_per_project_and_issuer_whether_or_not_a_policy_trusts_it(self) -> None:
+        untrusted: dict[str, Any] = {
+            "iss": "https://identity.anthropic.com/issuers/iss_unknown",
+            "tenant": "iss_unknown",
+        }
+
+        with patch(
+            "posthog.workload_identity.token_exchange.WORKLOAD_GRANT_ATTEMPT_BUDGET", Budget(burst=1, per_hour=60)
+        ):
+            responses = [self._exchange(self._grant(**claims)) for claims in ({}, {}, untrusted, untrusted)]
+
+        assert [response.json().get("error_code") for response in responses] == [
+            None,
+            "workload_rate_limited",
+            "workload_no_matching_policy",
+            "workload_rate_limited",
+        ]
 
     def test_grant_can_be_used_once(self) -> None:
         assertion = self._grant()
@@ -180,7 +249,7 @@ class TestWorkloadAuthorizationGrant(APIBaseTest):
     def test_a_human_owner_cannot_be_the_identity_behind_a_claude_policy(self) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
-        WorkloadTrustPolicy.objects.for_team(self.team.id).filter(pk=self.policy.pk).update(service_account=None)
+        WorkloadTrustPolicy.objects.for_team(self.team.id).filter(pk=self.policy.pk).update(service_account=self.user)
 
         response = self._exchange()
 

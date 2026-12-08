@@ -30,9 +30,16 @@ const providers: WorkloadProvidersResponseApi = {
             can_resolve_subject: false,
             subject_lookup_conditions: {},
             setup_snippet: '',
+            grant: 'token_exchange',
+            subject_name_is_subject: false,
         },
     ],
-    job_settings: { host: 'https://us.posthog.com', project_id: 997, host_in_posthog_json: true },
+    job_settings: {
+        host: 'https://us.posthog.com',
+        project_id: 997,
+        aud_tenant: 'https://us.posthog.com/project/997',
+        host_in_posthog_json: true,
+    },
     grantable_scopes: ['annotation:read', 'annotation:write', 'error_tracking:read', 'error_tracking:write'],
     risky_scopes: {},
 }
