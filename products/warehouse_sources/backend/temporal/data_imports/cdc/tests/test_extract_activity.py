@@ -1223,7 +1223,7 @@ class TestCleanupOrphanSlotsRetentionCap:
     """The sweeper's auto-drop must fire below the engine's own retention cap
     (max_slot_wal_keep_size), otherwise the engine invalidates the slot first."""
 
-    def _setup(self, mock_get_adapter, MockSourceModel, lag_mb, cap_mb):
+    def _setup(self, mock_get_adapter, MockSourceModel, lag_mb, retained_mb, cap_mb, critical_mb):
         source = _make_source()
         MockSourceModel.objects.filter.return_value.iterator.return_value = [source]
 
@@ -1234,15 +1234,31 @@ class TestCleanupOrphanSlotsRetentionCap:
         cdc_config.management_mode = "posthog"
         cdc_config.auto_drop_slot = True
         cdc_config.lag_warning_threshold_mb = 1024
-        cdc_config.lag_critical_threshold_mb = 10240
+        cdc_config.lag_critical_threshold_mb = critical_mb
 
         mock_adapter = MagicMock()
         mock_adapter.parse_cdc_config.return_value = cdc_config
-        mock_adapter.get_lag.return_value = CDCLag(behind_bytes=lag_mb * 1024 * 1024, retention_cap_mb=cap_mb)
+        mock_adapter.get_lag.return_value = CDCLag(
+            behind_bytes=lag_mb * 1024 * 1024,
+            retention_cap_mb=cap_mb,
+            retained_bytes=None if retained_mb is None else retained_mb * 1024 * 1024,
+        )
         mock_adapter.stream_exists.return_value = False
         mock_get_adapter.return_value = mock_adapter
         return source, mock_adapter
 
+    @parameterized.expand(
+        [
+            # The cap's 80% line (800 MB) is under the configured critical line, so the lag alone trips it.
+            ("lag_near_the_cap", 900, None, 1000, 10240, True),
+            ("unlimited_retention_keeps_the_configured_threshold", 900, None, None, 10240, False),
+            # restart_lsn trails on every slot, so retained WAL past the configured line is normal.
+            ("retained_wal_past_the_configured_line_but_under_the_cap", 1000, 2500, 4096, 2048, False),
+            ("retained_wal_near_the_cap_while_the_lag_is_low", 1000, 3400, 4096, 10240, True),
+            ("retained_wal_without_a_cap", 1000, 3000, None, 2048, False),
+            ("lag_past_the_configured_line_under_the_cap", 2100, 2500, 4096, 2048, True),
+        ]
+    )
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.cdc.activities.restore_missing_extraction_schedule",
         return_value=False,
@@ -1257,8 +1273,14 @@ class TestCleanupOrphanSlotsRetentionCap:
     @patch("products.warehouse_sources.backend.temporal.data_imports.cdc.activities.ExternalDataSource")
     @patch("products.warehouse_sources.backend.temporal.data_imports.cdc.activities.close_old_connections")
     @patch("products.warehouse_sources.backend.temporal.data_imports.cdc.activities.mark_cdc_broken")
-    def test_retention_cap_lowers_critical_threshold(
+    def test_drop_decision(
         self,
+        _name,
+        lag_mb,
+        retained_mb,
+        cap_mb,
+        critical_mb,
+        dropped,
         mock_mark_broken,
         mock_close_conns,
         MockSourceModel,
@@ -1268,47 +1290,15 @@ class TestCleanupOrphanSlotsRetentionCap:
         _billing,
         _restore,
     ):
-        # Configured critical is 10240 MB, but the engine caps retention at 1000 MB:
-        # at 900 MB of lag (>= 80% of the cap) the sweeper must already act.
-        _source, mock_adapter = self._setup(mock_get_adapter, MockSourceModel, lag_mb=900, cap_mb=1000)
+        _source, mock_adapter = self._setup(
+            mock_get_adapter, MockSourceModel, lag_mb, retained_mb, cap_mb=cap_mb, critical_mb=critical_mb
+        )
 
         cleanup_orphan_slots_activity()
 
         # Dropping + marking broken is the "act" — the broken-state details are covered in test_broken.
-        mock_adapter.drop_stream.assert_called_once()
-        mock_mark_broken.assert_called_once()
-
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.cdc.activities.restore_missing_extraction_schedule",
-        return_value=False,
-    )
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.cdc.activities.blocked_past_buffer_retention",
-        return_value=False,
-    )
-    @patch("products.warehouse_sources.backend.temporal.data_imports.cdc.activities.HeartbeaterSync")
-    @patch("products.warehouse_sources.backend.temporal.data_imports.cdc.activities.activity")
-    @patch("products.warehouse_sources.backend.temporal.data_imports.cdc.activities.get_cdc_adapter")
-    @patch("products.warehouse_sources.backend.temporal.data_imports.cdc.activities.ExternalDataSource")
-    @patch("products.warehouse_sources.backend.temporal.data_imports.cdc.activities.close_old_connections")
-    @patch("products.warehouse_sources.backend.temporal.data_imports.cdc.activities.mark_cdc_broken")
-    def test_unlimited_retention_keeps_configured_threshold(
-        self,
-        mock_mark_broken,
-        mock_close_conns,
-        MockSourceModel,
-        mock_get_adapter,
-        mock_activity,
-        mock_heartbeater,
-        _billing,
-        _restore,
-    ):
-        source, mock_adapter = self._setup(mock_get_adapter, MockSourceModel, lag_mb=900, cap_mb=None)
-
-        cleanup_orphan_slots_activity()
-
-        mock_adapter.drop_stream.assert_not_called()
-        mock_mark_broken.assert_not_called()
+        assert mock_adapter.drop_stream.called is dropped
+        assert mock_mark_broken.called is dropped
 
 
 class TestFailureVisibilityJobs:

@@ -570,20 +570,29 @@ class TestGetStatus:
 
 
 class TestGetLag:
-    @parameterized.expand([("slot_reports_a_position", 4096, 2048), ("slot_missing", None, None)])
+    @parameterized.expand(
+        [
+            ("capped_slot", 4096, 2048, 8192, CDCLag(behind_bytes=4096, retention_cap_mb=2048, retained_bytes=8192)),
+            # Without a cap nothing reads the retained WAL, so the adapter skips that query.
+            ("uncapped_slot", 4096, None, 8192, CDCLag(behind_bytes=4096, retention_cap_mb=None, retained_bytes=None)),
+            ("slot_missing", None, 2048, None, None),
+        ]
+    )
+    @patch(f"{_ADAPTER}.get_slot_retained_wal_bytes")
     @patch(f"{_ADAPTER}.get_max_slot_wal_keep_size_mb")
     @patch(f"{_ADAPTER}.get_slot_lag_bytes")
     def test_reads_the_lag_and_the_retention_cap_of_the_stored_slot(
-        self, _name, lag_bytes, cap_mb, mock_lag, mock_cap
+        self, _name, lag_bytes, cap_mb, retained_bytes, expected, mock_lag, mock_cap, mock_retained
     ) -> None:
         mock_lag.return_value = lag_bytes
         mock_cap.return_value = cap_mb
+        mock_retained.return_value = retained_bytes
         conn = object()
 
         lag = PostgresCDCAdapter().get_lag(conn, _source(cdc_enabled=True, cdc_slot_name="slot"))
 
         mock_lag.assert_called_once_with(conn, "slot")
-        assert lag == (None if lag_bytes is None else CDCLag(behind_bytes=lag_bytes, retention_cap_mb=cap_mb))
+        assert lag == expected
 
     @patch(f"{_ADAPTER}.get_max_slot_wal_keep_size_mb", return_value=None)
     def test_a_lag_query_the_server_never_answers_ends_at_the_deadline(self, _cap) -> None:

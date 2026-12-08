@@ -21,6 +21,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.c
     get_max_slot_wal_keep_size_mb,
     get_publication_tables,
     get_slot_lag_bytes,
+    get_slot_retained_wal_bytes,
     get_visible_wal_lsn,
     is_slot_invalidation_error,
     remove_table_from_publication,
@@ -135,29 +136,40 @@ class TestGetMaxSlotWalKeepSizeMb:
         assert get_max_slot_wal_keep_size_mb(conn) == expected
 
 
-class TestGetSlotLagBytes:
+class TestSlotWalQueries:
     @parameterized.expand(
         [
-            ("held_wal", (3_221_225_472,), 3_221_225_472),
-            ("no_confirmed_position", (None,), None),
-            ("missing_slot", None, None),
+            ("lag_reported", get_slot_lag_bytes, (3_221_225_472,), 3_221_225_472),
+            ("lag_without_a_confirmed_position", get_slot_lag_bytes, (None,), None),
+            ("lag_of_a_missing_slot", get_slot_lag_bytes, None, None),
+            ("retained_reported", get_slot_retained_wal_bytes, (3_221_225_472,), 3_221_225_472),
+            # An invalidated slot keeps its row with a NULL restart_lsn, and that must not read as no WAL held.
+            ("retained_of_an_invalidated_slot", get_slot_retained_wal_bytes, (None,), None),
+            ("retained_of_a_missing_slot", get_slot_retained_wal_bytes, None, None),
         ]
     )
-    def test_parsing(self, _name, row, expected):
+    def test_parsing(self, _name, query, row, expected):
         conn, cursor = _mock_conn()
         cursor.fetchone.return_value = row
 
-        assert get_slot_lag_bytes(conn, "slot") == expected
+        assert query(conn, "slot") == expected
 
-    def test_measures_from_restart_lsn(self):
+    @parameterized.expand(
+        [
+            # The configured thresholds and the lag metric read confirmed_flush_lsn. The cap check reads
+            # restart_lsn, which trails it by about one advance on every slot.
+            ("lag", get_slot_lag_bytes, "pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)"),
+            ("retained", get_slot_retained_wal_bytes, "pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)"),
+        ]
+    )
+    def test_measures_from_the_slot_position(self, _name, query, expected_measure):
         # CI has no logical-replication Postgres, so the query text is all this level can check.
         conn, cursor = _mock_conn()
         cursor.fetchone.return_value = (0,)
 
-        get_slot_lag_bytes(conn, "slot")
+        query(conn, "slot")
 
-        sql_str = str(cursor.execute.call_args[0][0])
-        assert "LEAST(restart_lsn, confirmed_flush_lsn)" in sql_str
+        assert expected_measure in str(cursor.execute.call_args[0][0])
 
 
 @pytest.mark.django_db

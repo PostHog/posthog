@@ -37,6 +37,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.c
     get_max_slot_wal_keep_size_mb,
     get_publication_tables,
     get_slot_lag_bytes,
+    get_slot_retained_wal_bytes,
     get_visible_wal_lsn,
     is_slot_invalidation_error,
     publication_exists,
@@ -240,12 +241,15 @@ class PostgresCDCAdapter:
     def get_lag(self, conn: Any, source: ExternalDataSource) -> CDCLag | None:
         # The connect timeout ends at the handshake, and a server that then stops answering would hold
         # the caller past its activity heartbeat.
+        slot_name = self.parse_cdc_config(source).slot_name
         with client_side_deadline(conn, LAG_CHECK_CLIENT_DEADLINE_SECONDS):
-            lag_bytes = get_slot_lag_bytes(conn, self.parse_cdc_config(source).slot_name)
+            lag_bytes = get_slot_lag_bytes(conn, slot_name)
+            if lag_bytes is None:
+                return None
             retention_cap_mb = get_max_slot_wal_keep_size_mb(conn)
-        if lag_bytes is None:
-            return None
-        return CDCLag(behind_bytes=lag_bytes, retention_cap_mb=retention_cap_mb)
+            # Only the cap check reads the retained WAL, so a server without a cap skips the query.
+            retained_bytes = get_slot_retained_wal_bytes(conn, slot_name) if retention_cap_mb is not None else None
+        return CDCLag(behind_bytes=lag_bytes, retention_cap_mb=retention_cap_mb, retained_bytes=retained_bytes)
 
     def is_slot_invalidation_error(self, exc: BaseException) -> bool:
         return is_slot_invalidation_error(exc)

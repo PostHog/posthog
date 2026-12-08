@@ -343,18 +343,36 @@ def get_visible_wal_lsn(conn: psycopg.Connection, *, timeout: float = VISIBLE_WA
 
 
 def get_slot_lag_bytes(conn: psycopg.Connection, slot_name: str) -> int | None:
-    """Get the WAL in bytes that a replication slot holds back.
+    """Get the WAL lag in bytes for a replication slot.
 
     Returns None if the slot doesn't exist or has no confirmed_flush_lsn.
     """
-    # Postgres applies max_slot_wal_keep_size to restart_lsn, which an open transaction holds behind
-    # confirmed_flush_lsn, so the older of the two measures how close the slot is to invalidation.
-    # LEAST skips a NULL restart_lsn, which an invalidated slot has.
     with conn.cursor() as cur:
         cur.execute(
             sql.SQL(
-                "SELECT CASE WHEN confirmed_flush_lsn IS NOT NULL THEN "
-                "pg_wal_lsn_diff(pg_current_wal_lsn(), LEAST(restart_lsn, confirmed_flush_lsn))::bigint END "
+                "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)::bigint "
+                "FROM pg_replication_slots WHERE slot_name = {}"
+            ).format(sql.Literal(slot_name))
+        )
+        row = cur.fetchone()
+        if row is None or row[0] is None:
+            return None
+        return int(row[0])
+
+
+def get_slot_retained_wal_bytes(conn: psycopg.Connection, slot_name: str) -> int | None:
+    """Get the WAL in bytes that a replication slot keeps on the server, measured from restart_lsn.
+
+    Returns None if the slot doesn't exist or has no restart_lsn, which is the case for a slot that
+    Postgres invalidated.
+    """
+    # Postgres applies max_slot_wal_keep_size to restart_lsn, not confirmed_flush_lsn. restart_lsn
+    # trails confirmed_flush_lsn by about one advance even on a healthy slot, and further while a
+    # transaction is open, so this reads higher than get_slot_lag_bytes.
+    with conn.cursor() as cur:
+        cur.execute(
+            sql.SQL(
+                "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint "
                 "FROM pg_replication_slots WHERE slot_name = {}"
             ).format(sql.Literal(slot_name))
         )

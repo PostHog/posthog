@@ -83,6 +83,9 @@ class CDCLag:
     # Engine cap on retained backlog in MB (PG: max_slot_wal_keep_size). None when unlimited or
     # unknown. Past the cap the engine discards the stream itself, so safety nets act below it.
     retention_cap_mb: int | None
+    # Backlog the engine keeps for the stream, which the cap applies to (PG: WAL from restart_lsn).
+    # It can exceed behind_bytes. None when there is no cap or the engine cannot report it.
+    retained_bytes: int | None = None
 
 
 class CDCPosition(Protocol):

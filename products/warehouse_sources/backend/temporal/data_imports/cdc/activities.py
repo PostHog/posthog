@@ -1983,12 +1983,23 @@ def cleanup_orphan_slots_activity() -> None:
             lag_mb = lag.behind_bytes / (1024 * 1024)
             retention_cap_mb = lag.retention_cap_mb
 
+            # The engine applies its cap to the retained backlog, which on Postgres trails the lag by about
+            # one capture interval on every slot. So only the cap check reads it, and the configured
+            # thresholds stay on the lag.
+            retained_mb = lag_mb
+            if lag.retained_bytes is not None:
+                retained_mb = max(lag_mb, lag.retained_bytes / (1024 * 1024))
             critical_threshold_mb = cdc_config.lag_critical_threshold_mb
+            near_retention_cap = False
             if retention_cap_mb is not None:
-                critical_threshold_mb = min(critical_threshold_mb, int(retention_cap_mb * RETENTION_CAP_SAFETY_FACTOR))
+                cap_threshold_mb = int(retention_cap_mb * RETENTION_CAP_SAFETY_FACTOR)
+                near_retention_cap = retained_mb >= cap_threshold_mb
+                if near_retention_cap and lag_mb < critical_threshold_mb:
+                    critical_threshold_mb = cap_threshold_mb
+            lag_critical = near_retention_cap or lag_mb >= critical_threshold_mb
 
             will_auto_drop = (
-                lag_mb >= critical_threshold_mb
+                lag_critical
                 and cdc_config.management_mode == "posthog"
                 and cdc_config.auto_drop_slot
                 and retention_cap_mb is None
@@ -1998,7 +2009,7 @@ def cleanup_orphan_slots_activity() -> None:
             if not will_auto_drop:
                 try:
                     schedule_restored = restore_missing_extraction_schedule(
-                        source, lagging=lag_mb >= min(cdc_config.lag_warning_threshold_mb, critical_threshold_mb)
+                        source, lagging=lag_critical or lag_mb >= cdc_config.lag_warning_threshold_mb
                     )
                     if schedule_restored:
                         source_log.warning("cdc_extraction_schedule_restored", lag_mb=round(lag_mb, 1))
@@ -2007,10 +2018,11 @@ def cleanup_orphan_slots_activity() -> None:
                     metrics.get_sweeper_source_errors_metric().add(1)
                     sources_errored += 1
 
-            if lag_mb >= critical_threshold_mb:
+            if lag_critical:
                 source_log.error(
                     "slot_lag_critical",
                     lag_mb=round(lag_mb, 1),
+                    retained_mb=round(retained_mb, 1),
                     threshold_mb=critical_threshold_mb,
                     retention_cap_mb=retention_cap_mb,
                 )
@@ -2088,6 +2100,7 @@ def cleanup_orphan_slots_activity() -> None:
             source_log.info(
                 "slot_lag_checked",
                 lag_mb=round(lag_mb, 1),
+                retained_mb=round(retained_mb, 1),
                 duration_ms=round((dt.datetime.now(tz=dt.UTC) - source_started).total_seconds() * 1000),
             )
 
