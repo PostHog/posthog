@@ -25,6 +25,10 @@ CDC_SEQ_COLUMN = "_ph_cdc_seq"
 # Marks CDC_SEQ_COLUMN as engine-produced, so readers can tell it from a source column of the same
 # name.
 CDC_SEQ_PROVENANCE = {b"posthog_cdc": b"engine_position"}
+# Each change's own position (Postgres: its WAL record's LSN), so a history table can drop exact redeliveries.
+# Rows of one multi-insert (COPY) share a record, so the value is unique per key only where the key is enforced.
+CDC_CHANGE_SEQ_COLUMN = "_ph_cdc_change_seq"
+CDC_CHANGE_SEQ_PROVENANCE = {b"posthog_cdc": b"change_position"}
 
 
 @frozen
@@ -98,9 +102,18 @@ def is_history_table_mode(cdc_table_mode: object) -> bool:
     return isinstance(cdc_table_mode, str) and cdc_table_mode in CDC_HISTORY_TABLE_MODES
 
 
-# Every column capture stamps onto a change row. The consolidated table and the history table both store them.
+# Every column capture stamps onto a change row. The consolidated table and the history table both store them,
+# except CDC_CHANGE_SEQ_COLUMN, which only the history table keeps.
 CAPTURE_COLUMNS: frozenset[str] = frozenset(
-    {CDC_OP_COLUMN, CDC_TIMESTAMP_COLUMN, CDC_SEQ_COLUMN, DELETED_COLUMN, DELETED_AT_COLUMN, TOAST_OMITTED_COLUMN}
+    {
+        CDC_OP_COLUMN,
+        CDC_TIMESTAMP_COLUMN,
+        CDC_SEQ_COLUMN,
+        CDC_CHANGE_SEQ_COLUMN,
+        DELETED_COLUMN,
+        DELETED_AT_COLUMN,
+        TOAST_OMITTED_COLUMN,
+    }
 )
 
 
@@ -181,6 +194,7 @@ class ChangeEventBatcher:
         max_bytes: int = CDC_FLUSH_MAX_BYTES,
         max_filled_events: int = CDC_FLUSH_MAX_FILLED_EVENTS,
         position_to_seq: Callable[[str], int] | None = None,
+        writes_change_positions: bool = False,
     ) -> None:
         self._events: defaultdict[str, list[ChangeEvent]] = defaultdict(list)
         self._table_bytes: defaultdict[str, int] = defaultdict(int)
@@ -193,6 +207,7 @@ class ChangeEventBatcher:
         # Engine adapter's position_serialized → int converter. When set, flushed
         # tables carry CDC_SEQ_COLUMN; when None the column is absent entirely.
         self._position_to_seq = position_to_seq
+        self._writes_change_positions = writes_change_positions
         # Tables the last flush could not build, because a source column collides with a capture column.
         # The caller raises for them only once it knows the table is not waiting for a reset, because a
         # reset discards the table's changes.
@@ -228,7 +243,11 @@ class ChangeEventBatcher:
             if not events:
                 continue
             try:
-                result[table_name] = _events_to_table(events, position_to_seq=self._position_to_seq)
+                result[table_name] = _events_to_table(
+                    events,
+                    position_to_seq=self._position_to_seq,
+                    writes_change_positions=self._writes_change_positions,
+                )
             except CDCReservedColumnError as error:
                 self.reserved_collisions[table_name] = error
 
@@ -622,7 +641,12 @@ def _dedupe_case_colliding_field_names(column_names: list[str]) -> dict[str, str
     return renamed
 
 
-def _events_to_table(events: list[ChangeEvent], position_to_seq: Callable[[str], int] | None = None) -> pa.Table:
+def _events_to_table(
+    events: list[ChangeEvent],
+    position_to_seq: Callable[[str], int] | None = None,
+    *,
+    writes_change_positions: bool = False,
+) -> pa.Table:
     """Convert a list of ChangeEvents (same table) to a PyArrow table with CDC metadata."""
     # Collect all column names across all events (order-preserving). Omitted
     # (unchanged-TOAST) columns are included so the batch table always carries a
@@ -713,6 +737,13 @@ def _events_to_table(events: list[ChangeEvent], position_to_seq: Callable[[str],
         seq_values = [position_to_seq(event.position_serialized) for event in events]
         arrays.append(pa.array(seq_values, type=pa.int64()))
         fields.append(pa.field(CDC_SEQ_COLUMN, pa.int64(), metadata=CDC_SEQ_PROVENANCE))
+        change_positions = [event.change_position_serialized for event in events]
+        # A null proves nothing, so a change without its own position is never taken for a redelivery.
+        if writes_change_positions and any(position is not None for position in change_positions):
+            arrays.append(
+                pa.array([None if p is None else position_to_seq(p) for p in change_positions], type=pa.int64())
+            )
+            fields.append(pa.field(CDC_CHANGE_SEQ_COLUMN, pa.int64(), metadata=CDC_CHANGE_SEQ_PROVENANCE))
 
     schema = pa.schema(fields)
     return pa.table(arrays, schema=schema)

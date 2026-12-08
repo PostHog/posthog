@@ -241,6 +241,7 @@ const ADDITIONAL_COLUMN_DEFINITIONS: CustomPropertyDefinitionApi[] = (
     ] satisfies Pick<CustomPropertyDefinitionApi, 'name' | 'display_type'>[]
 ).map((definition, index) => ({
     ...definition,
+    key: null,
     id: `00000000-0000-0000-0000-00000000000${index}`,
     is_canonical: false,
     source: null,
@@ -541,13 +542,13 @@ export const Empty: Story = {
 }
 
 // CUSTOMER_ANALYTICS must stay enabled (the outer scene gate) so we get past it;
-// without CUSTOMER_ANALYTICS_CSP the accounts URL is treated as a 404.
+// without CUSTOMER_ANALYTICS_CSP the accounts URL redirects to the Overview tab.
 export const FeatureGateOff: Story = {
     render: () => <App />,
     parameters: {
         featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS],
         testOptions: {
-            waitForSelector: '[data-attr="not-found-page"]',
+            waitForSelector: '[data-attr="customer-analytics-configure-activity-event"]',
         },
     },
     decorators: [
@@ -575,6 +576,7 @@ const PINNED_PROPERTY_DEFINITIONS: CustomPropertyDefinitionApi[] = PINNED_PROPER
         id,
         name,
         display_type,
+        key: null,
         target_type: 'account',
         is_canonical: false,
         source: null,

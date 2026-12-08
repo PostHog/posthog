@@ -7,6 +7,26 @@ synced table. Columns absent here fall back to LLM enrichment.
 
 from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
+_QUOTE_COLUMNS: dict[str, str] = {
+    "quoteNumber": "Reference number of the quote.",
+    "date": "Quote issue date.",
+    "dueDate": "Date the quote is due for payment if it becomes an invoice.",
+    "currency": "Quote currency (ISO 4217 code).",
+    "exchangeRate": "Exchange rate between the quote currency and the base currency.",
+    "netAmount": "Total amount before taxes and discounts, in the quote currency.",
+    "netAmountInBaseCurrency": "Total amount before taxes and discounts, in the base currency.",
+    "grossAmount": "Total amount after taxes and discounts, in the quote currency.",
+    "grossAmountInBaseCurrency": "Total amount after taxes and discounts, in the base currency.",
+    "marginInBaseCurrency": "Difference between the cost price of the items and the net quote amount, in the base currency.",
+    "marginPercentage": "Margin as a percentage of the net quote amount.",
+    "vatAmount": "Total VAT on the quote, in the quote currency.",
+    "costPriceInBaseCurrency": "Total cost of the items on the quote, in the base currency.",
+    "customer": "The customer the quote is for.",
+    "paymentTerms": "Payment terms applied to the quote.",
+    "recipient": "The actual recipient of the quote.",
+    "lastUpdated": "Timestamp of the last modification to the quote.",
+}
+
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "customers": {
         "description": "A debtor (customer) you sell to. Holds billing details, payment terms and the customer's running balance.",
@@ -407,6 +427,71 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "totalInBaseCurrency": "Total of the entries on the account in the period, in the base currency.",
             "fromDate": "First date of the period.",
             "toDate": "Last date of the period.",
+        },
+    },
+    "quotes_drafts": {
+        "description": "A draft sales quote that has not been sent to the customer yet.",
+        "docs_url": "https://restdocs.e-conomic.com/#get-quotes-drafts",
+        "columns": _QUOTE_COLUMNS,
+    },
+    "quotes_sent": {
+        "description": "A sales quote that has been sent to the customer but not yet archived.",
+        "docs_url": "https://restdocs.e-conomic.com/#get-quotes-sent",
+        "columns": _QUOTE_COLUMNS,
+    },
+    "quotes_archived": {
+        "description": "An archived sales quote, for example one that became an order or an invoice.",
+        "docs_url": "https://restdocs.e-conomic.com/#get-quotes-archived",
+        "columns": _QUOTE_COLUMNS,
+    },
+    "invoices_unpaid": {
+        "description": "A booked invoice that still has an amount outstanding.",
+        "docs_url": "https://restdocs.e-conomic.com/#get-invoices-unpaid",
+        "columns": {
+            "bookedInvoiceNumber": "Reference number of the booked invoice.",
+            "date": "Invoice issue date.",
+            "dueDate": "Date the invoice is due for payment.",
+            "currency": "Invoice currency (ISO 4217 code).",
+            "grossAmount": "Total invoice amount after taxes and discounts, in the invoice currency.",
+            "grossAmountInBaseCurrency": "Total invoice amount after taxes and discounts, in the base currency.",
+            "remainder": "Amount still outstanding on the invoice, in the invoice currency.",
+            "remainderInBaseCurrency": "Amount still outstanding on the invoice, in the base currency.",
+            "customer": "The customer the invoice is for.",
+            "paymentTerms": "Payment terms applied to the invoice.",
+        },
+    },
+    "invoices_sent": {
+        "description": "A record of a booked invoice sent electronically to its recipient, with its delivery status.",
+        "docs_url": "https://restdocs.e-conomic.com/#get-invoices-sent",
+        "columns": {
+            "id": "Unique identifier of the sent-invoice record.",
+            "invoice": "The booked invoice that was sent.",
+            "status": "Delivery status of the sent invoice.",
+            "sentBy": "Channel the invoice was sent through, for example `ean`.",
+            "creationDate": "Date the invoice was sent.",
+            "createdBy": "The e-conomic user that booked and sent the invoice.",
+            "recipient": "The recipient of the invoice, such as the EAN number or phone number it was sent to.",
+        },
+    },
+    "customer_contacts": {
+        "description": "A contact person at a customer.",
+        "docs_url": "https://restdocs.e-conomic.com/#get-customers-customernumber-contacts",
+        "columns": {
+            "customerNumber": "The customer this contact belongs to.",
+            "customerContactNumber": "Unique identifier of the contact.",
+            "name": "Contact name.",
+            "email": "Contact email address.",
+            "phone": "Contact phone number.",
+        },
+    },
+    "accounting_periods": {
+        "description": "An accounting period of a financial year. Entries and totals are bucketed by period.",
+        "docs_url": "https://restdocs.e-conomic.com/#get-accounting-years-accountingyear-periods",
+        "columns": {
+            "accountingYear": "The accounting year the period belongs to.",
+            "periodNumber": "Number of the period within its accounting year.",
+            "fromDate": "First day of the period.",
+            "toDate": "Last day of the period.",
         },
     },
 }

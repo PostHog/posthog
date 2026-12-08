@@ -134,6 +134,21 @@ class TestLoopReturnsPaginator:
         # The ASN report doesn't accept the `filter` param, so it must not be sent.
         assert all("filter" not in params for params in sent)
 
+    def test_page_numbers_walk_each_window_and_reset_for_the_next(self) -> None:
+        def page(next_page: int | None) -> dict[str, Any]:
+            link = f"https://api.loopreturns.com/api/v1/happy-returns/shipments?page={next_page}" if next_page else None
+            return {"data": [], "next_page_url": link}
+
+        sent = _walk(_paginator("happy_returns_shipments", days=100), [page(2), page(3), page(None), page(None)])
+
+        assert [(params["from"], params.get("page")) for params in sent] == [
+            ("2024-01-01T00:00:00.000Z", None),
+            ("2024-01-01T00:00:00.000Z", "2"),
+            ("2024-01-01T00:00:00.000Z", "3"),
+            ("2024-03-31T00:00:00.000Z", None),
+        ]
+        assert all("cursor" not in params and "filter" not in params for params in sent)
+
 
 class TestNextCursor:
     @pytest.mark.parametrize(
@@ -271,6 +286,72 @@ class TestLoopReturnsSource:
         assert isinstance(result.raised, ValueError)
         assert message in str(result.raised)
 
+    @pytest.mark.parametrize("endpoint", ["blocklists", "allowlists"])
+    def test_a_page_endpoint_follows_the_page_number_in_the_next_link(self, endpoint: str) -> None:
+        result = self._driver().run(
+            endpoint,
+            [
+                ScriptedResponse(
+                    json={
+                        "data": [{"id": 1}, {"id": 2}],
+                        "next_page_url": f"https://api.loopreturns.com/api/v1/{endpoint}?page=2",
+                    }
+                ),
+                ScriptedResponse(json={"data": [{"id": 3}], "next_page_url": None}),
+            ],
+            api_version=API_VERSION,
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == [1, 2, 3]
+        assert result.paths == [f"/api/v1/{endpoint}"] * 2
+        assert result.params("page") == [None, "2"]
+        assert result.saved_states == [LoopReturnsResumeConfig(cursor="2")]
+
+    @pytest.mark.parametrize(
+        ("label", "resume_state", "pages", "expected_offsets", "expected_saved_offsets"),
+        [
+            # A full page asks for the next one; a short page is the last.
+            ("walks_to_a_short_page", None, [250, 250, 3], ["0", "250", "500"], [250, 500]),
+            # An exactly full last page costs one more request that comes back empty.
+            ("ends_on_an_empty_page", None, [250, 0], ["0", "250"], [250]),
+            ("resumes_at_the_saved_offset", LoopReturnsResumeConfig(offset=500), [10], ["500"], []),
+        ],
+    )
+    def test_label_requests_page_by_offset(
+        self,
+        label: str,
+        resume_state: LoopReturnsResumeConfig | None,
+        pages: list[int],
+        expected_offsets: list[str],
+        expected_saved_offsets: list[int],
+    ) -> None:
+        responses = [
+            ScriptedResponse(json={"data": [{"id": str(n), "status": "issued"} for n in range(size)]}) for size in pages
+        ]
+        result = self._driver().run("label_requests", responses, resume_state=resume_state, api_version=API_VERSION)
+
+        assert result.raised is None
+        assert len(result.rows) == sum(pages)
+        assert result.params("offset") == expected_offsets
+        assert set(result.params("limit")) == {"250"}
+        assert result.saved_states == [LoopReturnsResumeConfig(offset=offset) for offset in expected_saved_offsets]
+
+    def test_an_incremental_happy_returns_run_starts_at_the_watermark(self) -> None:
+        result = self._driver().run(
+            "happy_returns_shipments",
+            always(ScriptedResponse(json={"data": [], "next_page_url": None})),
+            should_use_incremental_field=True,
+            db_incremental_field_last_value="2025-06-01T00:00:00Z",
+            incremental_field="created_at",
+            api_version=API_VERSION,
+        )
+
+        assert result.raised is None
+        assert result.paths[0] == "/api/v1/happy-returns/shipments"
+        assert result.requests[0].param("from") == "2025-06-01T00:00:00.000Z"
+        assert result.requests[0].param("page") is None
+
     def test_a_resumed_cursor_endpoint_starts_at_the_saved_cursor(self) -> None:
         result = self._driver().run(
             "customers",
@@ -369,11 +450,12 @@ class TestCredentialValidation:
             # A key scoped only for destinations still works, just for fewer tables.
             ("returns_denied_destinations_readable", [401, 200], True),
             # One probe per scope: returns, destinations, orders, products, customers, locations,
-            # then inventories.
+            # inventories, blocklists (Orders), label requests, then Happy Returns shipments.
             ("only_customers_readable", [401, 401, 401, 401, 200], True),
             ("only_inventories_readable", [401] * 6 + [200], True),
-            ("everything_denied", [401] * 7, False),
-            ("forbidden", [403] * 7, False),
+            ("only_happy_returns_readable", [401] * 9 + [200], True),
+            ("everything_denied", [401] * 10, False),
+            ("forbidden", [403] * 10, False),
             ("server_error", [500], False),
         ],
     )

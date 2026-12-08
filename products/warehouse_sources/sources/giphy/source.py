@@ -53,11 +53,11 @@ class GiphySource(ResumableSource[GiphySourceConfig, GiphyResumeConfig]):
             category=DataWarehouseSourceCategory.PRODUCTIVITY,
             label="Giphy",
             releaseStatus=ReleaseStatus.BETA,
-            caption="""Enter your GIPHY API key to pull trending content, search results, and the category taxonomy into the PostHog Data warehouse.
+            caption="""Enter your GIPHY API key to pull trending content, search results, emoji, and the category taxonomy into the PostHog Data warehouse.
 
 Create an API key in the [GIPHY Developer Dashboard](https://developers.giphy.com/dashboard/). All GIPHY content is full-refresh only — the API has no incremental sync filter.
 
-The search tables (`gifs_search`, `stickers_search`) only appear once you set a search query below.""",
+The search tables (`gifs_search`, `stickers_search`, `clips_search`, `channels_search`) only appear once you set a search query below. The Clips tables need an API key that GIPHY has approved for Clips.""",
             iconPath="/static/services/giphy.png",
             docsUrl="https://developers.giphy.com/docs/api",
             fields=cast(
@@ -100,7 +100,7 @@ The search tables (`gifs_search`, `stickers_search`) only appear once you set a 
             "403 Client Error: Forbidden for url: https://api.giphy.com": "Your GIPHY API key has been banned or lacks access. Check the key in the GIPHY Developer Dashboard, then reconnect.",
             # A search table syncing without a query (e.g. the query was cleared after setup) raises a
             # ValueError before any HTTP call. Retrying can't fix missing config, so fail fast.
-            "requires a search query": "The search tables (gifs_search, stickers_search) need a search query. Set one on the source and reconnect.",
+            "requires a search query": "The search tables (gifs_search, stickers_search, clips_search, channels_search) need a search query. Set one on the source and reconnect.",
         }
 
     def get_schemas(

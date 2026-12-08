@@ -1,7 +1,6 @@
 import datetime as dt
 
 import pytest
-from unittest.mock import patch
 
 from parameterized import parameterized
 
@@ -20,6 +19,7 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
     run_correlated_batch,
     session_in_predicates,
 )
+from products.session_replay.backend.facade.testing import stub_group_key_lookup
 
 _T0 = dt.datetime(2026, 5, 1, 12, 0, 0, tzinfo=dt.UTC)
 _SCANNER_ID = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000"
@@ -197,10 +197,7 @@ class TestSessionInPredicates:
         # tick pays that scan once per shard. Filtering on the resolved keys instead is the whole
         # point of the opt-in, and losing it anywhere in the plumbing is invisible without this.
         query = self._query(filter_test_accounts=False, with_event_filter=False, group_filter=True)
-        with patch(
-            "posthog.session_recordings.queries.sub_queries.group_key_resolver._query_group_keys",
-            return_value=["org-1"],
-        ):
+        with stub_group_key_lookup(["org-1"]):
             built = query.get_query()
 
         assert _group_column_bounds(built) == ["org-1"]
@@ -216,10 +213,7 @@ class TestSessionInPredicates:
             seen.append((tags.product, tags.scanner_id))
             return ["org-1"]
 
-        with patch(
-            "posthog.session_recordings.queries.sub_queries.group_key_resolver._query_group_keys",
-            side_effect=capture,
-        ):
+        with stub_group_key_lookup(capture):
             query.get_query()
 
         assert seen == [(Product.REPLAY_VISION, _SCANNER_ID)]

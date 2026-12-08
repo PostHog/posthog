@@ -106,6 +106,7 @@ from products.tasks.backend.temporal.process_task.workflow import (
     ProcessTaskInput,
     ProcessTaskOutput,
     ProcessTaskWorkflow,
+    ResumedSandboxState,
 )
 
 
@@ -1616,6 +1617,27 @@ class TestFollowupDeliveryFailureBookkeeping:
         assert workflow._completion_error_type == "followup_delivery_failed"
         assert emitted == []
 
+    async def test_agent_failure_after_a_failed_delivery_names_no_activity(self, monkeypatch):
+        delivery_error = ActivityError(
+            "Activity task failed",
+            scheduled_event_id=10,
+            started_event_id=11,
+            identity="worker-1",
+            activity_type="send_followup_to_sandbox",
+            activity_id="activity-1",
+            retry_state=RetryState.MAXIMUM_ATTEMPTS_REACHED,
+        )
+        delivery_error.__cause__ = ApplicationError("Sandbox session is dead", type="RuntimeError")
+        workflow, _ = self._workflow(monkeypatch, mode="background", delivery_error=delivery_error)
+        await workflow._send_followup_to_sandbox("try this", [], message_id="msg-1")
+        assert workflow._completion_failed_activity_type == "send_followup_to_sandbox"
+
+        await workflow.complete_task("failed", "agent crashed")
+
+        assert workflow._completion_error_type == "agent_reported"
+        assert workflow._completion_failed_activity_type is None
+        assert workflow._completion_failed_activity_retry_state is None
+
     @pytest.mark.parametrize("mode", ["interactive", "background"])
     async def test_active_session_cap_on_delivery_fails_the_run(self, monkeypatch, mode: str) -> None:
         delivery_error = ActivityError(
@@ -1856,6 +1878,39 @@ async def test_flush_boot_telemetry_drains_finished_and_late_milestones(monkeypa
     if scheduled_during_flush:
         expected.append("agent_first_activity_observed")
     assert tracked == expected
+
+
+@pytest.mark.parametrize(
+    ("started_at", "patched", "expect_refresh", "expect_patch_checked"),
+    [
+        (datetime(2026, 12, 8, 12, 0, tzinfo=UTC), True, True, True),
+        (datetime(2026, 12, 8, 12, 0, tzinfo=UTC), False, False, True),
+        (datetime(2026, 12, 8, 14, 0, tzinfo=UTC), False, True, False),
+    ],
+)
+async def test_read_access_credential_refresh_keeps_both_history_shapes_replayable(
+    monkeypatch, started_at, patched, expect_refresh, expect_patch_checked
+):
+    instance = ProcessTaskWorkflow()
+    instance._context = _build_context(github_integration_id=None, state={"github_read_access": True})
+    patch_ids: list[str] = []
+
+    def fake_patched(patch_id: str) -> bool:
+        patch_ids.append(patch_id)
+        return patched
+
+    monkeypatch.setattr(process_task_workflow_module.workflow, "patched", fake_patched)
+    monkeypatch.setattr(
+        process_task_workflow_module.workflow, "info", Mock(return_value=SimpleNamespace(start_time=started_at))
+    )
+    monkeypatch.setattr(instance, "_run_credential_refresh_until_sandbox_gone", AsyncMock())
+
+    refresh_task = instance._spawn_credential_refresh("sb-1")
+
+    assert (refresh_task is not None) is expect_refresh
+    assert (patch_ids == ["tasks-credential-refresh-read-access"]) is expect_patch_checked
+    if refresh_task is not None:
+        await refresh_task
 
 
 @pytest.mark.parametrize("timing_enabled", [False, True])
@@ -2778,6 +2833,8 @@ class TestProcessTaskWorkflowUnit:
             error_message=result.error,
             run_id="run-id",
             error_type="OrganizationExecutionError" if organization_blocked else "RuntimeError",
+            failed_activity_type="start_agent_server" if organization_blocked else None,
+            failed_activity_retry_state="NON_RETRYABLE_FAILURE" if organization_blocked else None,
         )
         assert result.sandbox_id == "sandbox-123"
         read_sandbox_logs_mock.assert_awaited_once_with("sandbox-123")
@@ -2810,7 +2867,8 @@ class TestProcessTaskWorkflowUnit:
         update_task_run_status_mock.assert_not_awaited()
         get_sandbox_mock.assert_not_awaited()
 
-    async def test_run_marks_failed_when_context_load_fails(self, monkeypatch):
+    @pytest.mark.parametrize("resumed, patched", [(False, True), (True, True), (True, False)])
+    async def test_run_marks_failed_when_context_load_fails(self, monkeypatch, resumed: bool, patched: bool):
         workflow = ProcessTaskWorkflow()
         get_task_processing_context_mock = AsyncMock(side_effect=RuntimeError("database connection closed"))
         update_task_run_status_mock = AsyncMock()
@@ -2823,23 +2881,54 @@ class TestProcessTaskWorkflowUnit:
         monkeypatch.setattr(workflow, "_track_workflow_event", track_workflow_event_mock)
         monkeypatch.setattr(workflow, "_post_slack_update", post_slack_update_mock)
         monkeypatch.setattr(process_task_workflow_module.workflow, "execute_activity", execute_activity)
+        monkeypatch.setattr(process_task_workflow_module.workflow, "in_workflow", lambda: resumed)
+        monkeypatch.setattr(process_task_workflow_module.workflow, "patched", lambda _marker: patched)
 
-        result = await workflow.run(ProcessTaskInput(run_id="run-id", stream_generation="resumed-generation"))
+        resumed_sandbox = (
+            ResumedSandboxState(
+                sandbox_id="sandbox-123",
+                sandbox_url="https://sandbox.example.com",
+                connect_token=None,
+                ci_repetitions=0,
+                stream_generation="resumed-generation",
+                pr_fingerprint=None,
+                pr_progress_emitted=False,
+                first_user_message_received=False,
+                is_agent_design_enabled=False,
+                last_active_time=None,
+            )
+            if resumed
+            else None
+        )
+        result = await workflow.run(
+            ProcessTaskInput(run_id="run-id", stream_generation="resumed-generation", resumed_sandbox=resumed_sandbox)
+        )
 
         assert result.success is False
         assert result.error == "database connection closed"
-        assert result.sandbox_id is None
+        assert result.sandbox_id == ("sandbox-123" if resumed and patched else None)
         update_task_run_status_mock.assert_awaited_once_with(
             "failed",
             error_message="database connection closed",
             run_id="run-id",
             error_type="RuntimeError",
+            failed_activity_type=None,
+            failed_activity_retry_state=None,
         )
         track_workflow_event_mock.assert_not_awaited()
         post_slack_update_mock.assert_not_awaited()
-        assert execute_activity.call_args.args[1] == CompleteRunStreamInput(
-            run_id="run-id", stream_generation="resumed-generation"
-        )
+        if resumed and patched:
+            assert execute_activity.call_args.args[0] is cleanup_sandbox
+            assert execute_activity.call_args.args[1] == CleanupSandboxInput(
+                sandbox_id="sandbox-123",
+                run_id="run-id",
+                complete_stream_on_cleanup=True,
+                stream_generation="resumed-generation",
+            )
+        else:
+            assert execute_activity.call_args.args[1] == CompleteRunStreamInput(
+                run_id="run-id", stream_generation="resumed-generation"
+            )
 
     @pytest.mark.parametrize(
         "activity_type, error_type, message",
@@ -2886,6 +2975,8 @@ class TestProcessTaskWorkflowUnit:
             error_message=message,
             run_id="run-id",
             error_type=error_type,
+            failed_activity_type=activity_type,
+            failed_activity_retry_state="MAXIMUM_ATTEMPTS_REACHED",
         )
 
     async def test_run_skips_relay_when_sandbox_event_ingest_is_enabled(self, monkeypatch):
@@ -3195,6 +3286,8 @@ class TestProcessTaskWorkflowUnit:
             error_message=SANDBOX_GONE_ERROR_MESSAGE,
             error_type=None,
             timeout_marker=SANDBOX_GONE_STATE_KEY,
+            failed_activity_type=None,
+            failed_activity_retry_state=None,
         )
         cleanup_sandbox_mock.assert_awaited_once_with("sandbox-123", complete_stream=True)
 
@@ -3207,6 +3300,8 @@ class TestProcessTaskWorkflowUnit:
                     "error_message": SANDBOX_GONE_ERROR_MESSAGE,
                     "error_type": None,
                     "timeout_marker": SANDBOX_GONE_STATE_KEY,
+                    "failed_activity_type": None,
+                    "failed_activity_retry_state": None,
                 },
                 id="ends_the_run",
             ),
@@ -3802,6 +3897,66 @@ class TestProcessTaskWorkflowUnit:
         assert inject_call_args["input"].sandbox_id == "sandbox-123"
         assert inject_call_args["input"].repository == "posthog/posthog-js"
 
+    @pytest.mark.parametrize(
+        ("snapshot_external_id", "patched", "expected_checkouts"),
+        [
+            ("im-abc123", True, []),
+            (None, True, [("feature-branch", True)]),
+            (None, False, []),
+        ],
+        ids=["task_snapshot_restored", "task_snapshot_expired", "task_snapshot_expired_on_an_older_history"],
+    )
+    async def test_get_sandbox_for_repository_checks_out_the_branch_on_an_unrestored_resume(
+        self, monkeypatch, snapshot_external_id, patched, expected_checkouts
+    ):
+        workflow = ProcessTaskWorkflow()
+        workflow._context = _build_context(
+            github_integration_id=123,
+            state={"snapshot_external_id": "im-abc123", "resume_from_run_id": "previous-run-id"},
+        )
+        prepared = PrepareSandboxForRepositoryOutput(
+            sandbox_name="sandbox-name",
+            repository="posthog/posthog-js",
+            github_token="ghs_fresh",
+            branch="feature-branch",
+            environment_variables={},
+            snapshot_id=None if snapshot_external_id else "repo-snapshot-id",
+            snapshot_external_id=snapshot_external_id,
+            used_snapshot=True,
+            should_create_snapshot=False,
+            shallow_clone=True,
+            image_source="resume_snapshot" if snapshot_external_id else "repository_snapshot",
+            image_source_label="snapshot",
+        )
+        created = CreateSandboxForRepositoryOutput(
+            sandbox_id="sandbox-123",
+            sandbox_url="https://sandbox.example",
+            connect_token="connect-token",
+        )
+        checkouts: list[tuple[str, bool]] = []
+
+        async def fake_execute_activity(activity_fn: Any, *args: Any, **kwargs: Any) -> Any:
+            if activity_fn is prepare_sandbox_for_repository:
+                return prepared
+            if activity_fn is create_sandbox_for_repository:
+                return created
+            if activity_fn is checkout_branch_in_sandbox:
+                checkouts.append((args[0].branch, args[0].used_snapshot))
+            return None
+
+        monkeypatch.setattr(process_task_workflow_module.workflow, "execute_activity", fake_execute_activity)
+        monkeypatch.setattr(
+            process_task_workflow_module.workflow,
+            "patched",
+            lambda patch_id: (
+                patched or patch_id != process_task_workflow_module._PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME
+            ),
+        )
+
+        await workflow._get_sandbox_for_repository()
+
+        assert checkouts == expected_checkouts
+
     async def test_get_sandbox_for_repository_skips_token_injection_when_not_resuming(self, monkeypatch):
         workflow = ProcessTaskWorkflow()
         workflow._context = _build_context(github_integration_id=123)
@@ -3895,6 +4050,69 @@ class TestProcessTaskWorkflowUnit:
             assert clone_options[repository]["schedule_to_close_timeout"] == timedelta(minutes=5)
             assert clone_options[repository]["retry_policy"].maximum_attempts == 6
         assert result.clone_ms is None
+
+    @pytest.mark.parametrize(
+        "git_egress, expected_peak",
+        [(True, process_task_workflow_module.GIT_EGRESS_CLONE_CONCURRENCY), (False, 5)],
+        ids=["git_egress", "direct"],
+    )
+    async def test_initial_clone_concurrency_matches_the_egress_transfer_cap(
+        self, monkeypatch, git_egress: bool, expected_peak: int
+    ) -> None:
+        workflow = ProcessTaskWorkflow()
+        workflow._context = _build_context(
+            github_integration_id=None if git_egress else 123,
+            state={"repositories": [f"posthog/repo{index}" for index in range(5)]},
+        )
+        if git_egress:
+            workflow._context.agent_egress_git_reads = True
+            workflow._git_egress_supported = True
+        prepared = PrepareSandboxForRepositoryOutput(
+            sandbox_name="sandbox-name",
+            repository="posthog/repo0",
+            github_token="",
+            branch=None,
+            environment_variables={},
+            snapshot_id=None,
+            snapshot_external_id=None,
+            used_snapshot=False,
+            should_create_snapshot=True,
+            shallow_clone=True,
+            image_source="base_image",
+            image_source_label="published sandbox base image",
+        )
+        created = CreateSandboxForRepositoryOutput(
+            sandbox_id="sandbox-123",
+            sandbox_url="https://sandbox.example",
+            connect_token="connect-token",
+        )
+        active = 0
+        peak = 0
+
+        async def fake_execute_activity(activity_fn: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal active, peak
+            if activity_fn is prepare_sandbox_for_repository:
+                return prepared
+            if activity_fn is create_sandbox_for_repository:
+                return created
+            if activity_fn is await_agent_egress_git:
+                return None
+            if activity_fn is emit_progress_activity:
+                return None
+            if activity_fn is clone_repository_in_sandbox:
+                active += 1
+                peak = max(peak, active)
+                await asyncio.sleep(0)
+                active -= 1
+                return None
+            raise AssertionError(f"Unexpected activity call: {activity_fn}")
+
+        monkeypatch.setattr(process_task_workflow_module.workflow, "execute_activity", fake_execute_activity)
+        monkeypatch.setattr(workflow, "_observe_egress", AsyncMock())
+
+        await workflow._get_sandbox_for_repository()
+
+        assert peak == expected_peak
 
     async def test_overlap_releases_agent_after_primary_clone_and_materializes_failed_secondary(self, monkeypatch):
         workflow = ProcessTaskWorkflow()

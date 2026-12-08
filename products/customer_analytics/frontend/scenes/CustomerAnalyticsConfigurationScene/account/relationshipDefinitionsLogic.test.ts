@@ -75,21 +75,64 @@ describe('relationshipDefinitionsLogic', () => {
             })
     })
 
-    it('creates a definition and reloads the list', async () => {
+    it('adds a created definition to the list without a reload', async () => {
         useMocks({
-            get: { [DEFINITIONS_URL]: { count: 0, results: [] } },
-            post: { [DEFINITIONS_URL]: buildDefinition({ id: 'def-2', name: 'FDE', is_single_holder: false }) },
+            get: { [DEFINITIONS_URL]: { count: 1, results: [buildDefinition()] } },
+            post: { [DEFINITIONS_URL]: buildDefinition({ id: 'def-2', name: 'Account owner' }) },
         })
         mountLogic()
+        await expectLogic(logic).toDispatchActions(['loadDefinitionsSuccess'])
         logic.actions.openCreateModal()
-        logic.actions.setRelationshipDefinitionFormValues({ name: 'FDE' })
+        logic.actions.setRelationshipDefinitionFormValues({ name: 'Account owner' })
+
+        await expectLogic(logic, () => logic.actions.submitRelationshipDefinitionForm())
+            .toDispatchActions(['upsertDefinitionSuccess', 'submitRelationshipDefinitionFormSuccess', 'closeModal'])
+            .toNotHaveDispatchedActions(['loadDefinitions'])
+        expect(logic.values.modalVisible).toBe(false)
+        expect(logic.values.definitions.map(({ name }) => name)).toEqual(['Account owner', 'CSM'])
+    })
+
+    it('replaces an edited definition in the list', async () => {
+        useMocks({
+            get: { [DEFINITIONS_URL]: { count: 1, results: [buildDefinition()] } },
+            patch: { [DEFINITION_URL]: buildDefinition({ description: 'Runs onboarding' }) },
+        })
+        mountLogic()
+        await expectLogic(logic).toDispatchActions(['loadDefinitionsSuccess'])
+        logic.actions.openEditModal(buildDefinition())
+        logic.actions.setRelationshipDefinitionFormValues({ description: 'Runs onboarding' })
 
         await expectLogic(logic, () => logic.actions.submitRelationshipDefinitionForm()).toDispatchActions([
             'submitRelationshipDefinitionFormSuccess',
-            'loadDefinitions',
-            'closeModal',
         ])
-        expect(logic.values.modalVisible).toBe(false)
+        expect(logic.values.definitions).toEqual([buildDefinition({ description: 'Runs onboarding' })])
+    })
+
+    it('keeps a definition saved while the list is still loading', async () => {
+        let releaseList: () => void = () => {}
+        const listReleased = new Promise<void>((resolve) => {
+            releaseList = resolve
+        })
+        useMocks({
+            get: {
+                [DEFINITIONS_URL]: async () => {
+                    await listReleased
+                    return [200, { count: 1, results: [buildDefinition()] }]
+                },
+            },
+            post: { [DEFINITIONS_URL]: buildDefinition({ id: 'def-2', name: 'Account owner' }) },
+        })
+        mountLogic()
+        logic.actions.openCreateModal()
+        logic.actions.setRelationshipDefinitionFormValues({ name: 'Account owner' })
+
+        await expectLogic(logic, () => logic.actions.submitRelationshipDefinitionForm()).toDispatchActions([
+            'submitRelationshipDefinitionFormSuccess',
+        ])
+        releaseList()
+
+        await expectLogic(logic).toDispatchActions(['loadDefinitionsSuccess'])
+        expect(logic.values.definitions.map(({ name }) => name)).toEqual(['Account owner', 'CSM'])
     })
 
     it('maps a 409 to a name form error and keeps the modal open', async () => {

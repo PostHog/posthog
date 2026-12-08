@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react'
+import { within } from '@testing-library/dom'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 
@@ -8,7 +9,10 @@ import type {
     SourceFilterCatalogApi,
     SourceFilterPreviewRecordApi,
     SourceFilterPreviewResponseApi,
+    SourceFilterValidateResponseApi,
 } from 'products/signals/frontend/generated/api.schemas'
+
+import { expect } from 'storybook/test'
 
 import { SignalSourceConfig, SignalSourceProduct, SignalSourceType } from '../../types'
 import { SourceFilterModal } from './SourceFilterModal'
@@ -115,7 +119,20 @@ function preview(filtered: boolean): SourceFilterPreviewResponseApi {
         malformed_count: 0,
         passing: filtered ? PASSING : [...PASSING, ...EXCLUDED],
         excluded: filtered ? EXCLUDED : [],
+        skipped_table_count: 0,
     }
+}
+
+const MISTYPED_EXPRESSION = "NOT has(label_names, 'internal')\nAND priorty IN (1, 2)"
+const MISTYPED_FIELD_START = MISTYPED_EXPRESSION.indexOf('priorty')
+
+const MISTYPED_VALIDATION: SourceFilterValidateResponseApi = {
+    valid: false,
+    catalog_version: 2,
+    error: 'Unknown field "priorty". Use one of the listed fields.',
+    error_code: 'unknown_field',
+    error_start: MISTYPED_FIELD_START,
+    error_end: MISTYPED_FIELD_START + 'priorty'.length,
 }
 
 const meta: Meta<typeof SourceFilterModal> = {
@@ -192,5 +209,24 @@ export const SourceWithoutPreview: Story = {
         sourceConfig: linearConfig({
             hogql_filter: { expression: "NOT has(label_names, 'internal')", catalog_version: 2 },
         }),
+    },
+}
+
+export const InvalidFilter: Story = {
+    args: {
+        sourceConfig: linearConfig({ hogql_filter: { expression: MISTYPED_EXPRESSION, catalog_version: 2 } }),
+    },
+    decorators: [
+        mswDecorator({
+            post: { '/api/projects/:team_id/signals/source_configs/filter_validate/': MISTYPED_VALIDATION },
+        }),
+    ],
+    parameters: {
+        testOptions: { waitForSelector: '.SourceFilterErrorLocation__mark', snapshotBrowsers: [] },
+    },
+    play: async () => {
+        // The modal renders in a portal, outside the story canvas.
+        const filter = await within(document.body).findByLabelText('Filter', { selector: 'textarea' })
+        await expect(filter).toHaveValue(MISTYPED_EXPRESSION)
     },
 }

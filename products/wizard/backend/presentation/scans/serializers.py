@@ -4,6 +4,9 @@ from django.utils import timezone
 
 from rest_framework import serializers
 
+from products.wizard.backend.facade.config import WIZARD_APP_PATH_MAX_LENGTH
+from products.wizard.backend.presentation.discovery import WizardAppDiscoverySerializer
+
 MAX_TOOLS_PER_SCAN = 300
 MAX_SIGNALS_PER_TOOL = 50
 # The wizard stamps `scanned_at` with the client clock. A day of slack covers clock skew, and anything
@@ -39,6 +42,13 @@ class WizardScanToolSerializer(serializers.Serializer):
         max_length=MAX_SIGNALS_PER_TOOL,
         help_text="The signals that matched this tool.",
     )
+    app = serializers.CharField(
+        max_length=WIZARD_APP_PATH_MAX_LENGTH,
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="Path of the app that uses the tool, from the workspace root. `.` is that root.",
+    )
 
 
 class RecordWizardScanRequestSerializer(serializers.Serializer):
@@ -62,6 +72,12 @@ class RecordWizardScanRequestSerializer(serializers.Serializer):
     complete = serializers.BooleanField(
         default=True,
         help_text="False when the scan could not read the whole workspace. Tools it did not find are then kept.",
+    )
+    discovery = WizardAppDiscoverySerializer(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="The apps the scan found, their traits, and the app the run works in.",
     )
 
     def validate_scanned_at(self, value: datetime) -> datetime:

@@ -159,21 +159,15 @@ def _build_vision_alert(team: Team, user: User, model_cls: type[models.Model]) -
     # kind drives cross-field CHECK constraints (a metric alert needs a threshold, a
     # match alert must stay stateless) and is a 10-char choices column, so the generic
     # field-filler can neither pick a valid kind nor satisfy the constraints.
-    from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+    from products.replay_vision.backend.facade.testing import create_scanner
 
-    scanner = ReplayScanner.objects.create(
-        team=team,
-        name=f"pbt-scanner-{next(_unique_counter)}",
-        scanner_type="monitor",
-        scanner_config={},
-        model="gemini-3.8-flash",
-    )
+    scanner_id = create_scanner(team=team, name=f"pbt-scanner-{next(_unique_counter)}", scanner_config={})
     manager: Any = model_cls._default_manager
     if hasattr(manager, "for_team"):
         manager = manager.for_team(team.id)
     return manager.create(
         team=team,
-        scanner=scanner,
+        scanner_id=scanner_id,
         name=f"pbt-vision-alert-{next(_unique_counter)}",
         kind="match",
         created_by=user,

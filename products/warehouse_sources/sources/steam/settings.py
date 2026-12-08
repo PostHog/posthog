@@ -7,6 +7,8 @@ PLAYER_ACHIEVEMENTS = "player_achievements"
 FRIENDS = "friends"
 CURRENT_PLAYERS = "current_players"
 GLOBAL_ACHIEVEMENT_PERCENTAGES = "global_achievement_percentages"
+PLAYER_STATS = "player_stats"
+GAME_SCHEMA = "game_schema"
 
 ENDPOINTS = (
     PLAYERS,
@@ -16,6 +18,8 @@ ENDPOINTS = (
     FRIENDS,
     CURRENT_PLAYERS,
     GLOBAL_ACHIEVEMENT_PERCENTAGES,
+    PLAYER_STATS,
+    GAME_SCHEMA,
 )
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
@@ -46,4 +50,7 @@ PRIMARY_KEYS: dict[str, list[str]] = {
     FRIENDS: ["player_key", "friend_key"],
     CURRENT_PLAYERS: ["app_id", "captured_at"],
     GLOBAL_ACHIEVEMENT_PERCENTAGES: ["app_id", "api_name"],
+    PLAYER_STATS: ["player_key", "app_id", "stat_name"],
+    # A stat and an achievement of one game can share an API name.
+    GAME_SCHEMA: ["app_id", "type", "api_name"],
 }

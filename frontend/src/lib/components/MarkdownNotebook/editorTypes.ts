@@ -33,6 +33,7 @@ export type RestoreTextSelectionRequest = {
 
 export type RestoreSelectionRequest = (RestoreInlineSelectionRequest | RestoreTextSelectionRequest) & {
     preserveViewport?: boolean
+    scrollToSelection?: boolean
 }
 
 export type InsertCommand = {

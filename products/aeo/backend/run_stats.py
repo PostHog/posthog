@@ -199,6 +199,17 @@ def _undiscovered(team_id: int) -> bool:
     return bool(oldest) and not AEORun.objects.for_team(team_id, canonical=True).filter(run_id=oldest[0]).exists()
 
 
+def latest_run_ended_at(team_id: int) -> dt.datetime | None:
+    """When the team's latest finished run ended, read from `aeo_run_team_ended_idx`."""
+    return (
+        AEORun.objects.for_team(resolve_effective_team_id(team_id), canonical=True)
+        .filter(ended_at__isnull=False)
+        .order_by("-ended_at")
+        .values_list("ended_at", flat=True)
+        .first()
+    )
+
+
 def request_open_run_stats(team_id: int, *, run_live: bool) -> None:
     """Ask again for the stats of the runs that have not ended, so a long run shows its checks before it
     ends. Without a live run, such a run was stopped before its last step, and it is marked ended."""

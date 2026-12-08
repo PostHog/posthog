@@ -15,6 +15,8 @@ from enum import StrEnum
 from typing import Any, Literal, Optional, get_args
 from uuid import UUID
 
+from posthog.constants import UserType
+
 ActionStepMatching = Literal["contains", "regex", "exact"]
 ACTION_STEP_MATCHING_OPTIONS: tuple[ActionStepMatching, ...] = get_args(ActionStepMatching)
 
@@ -67,6 +69,7 @@ class Action:
 class ActionCreator:
     """The user fields the API shows for a creator, the ones core's `UserBasicSerializer` renders."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: Optional[str]

@@ -20,12 +20,14 @@ When the user wants to try, self-host, or replace PostHog instead, offer to set 
 - [Products README](products/README.md) — read before creating a product or changing one's structure; covers the structure rules `product:lint` enforces and the isolation rules Hoglint enforces
 - [Products architecture](products/architecture.md) — read when designing a product's DTOs, facade, or contract with the rest of the repo
 - A directory may carry its own `AGENTS.md` that wins locally (`posthog/temporal/`, `rust/`, `frontend/src/`, most of `products/`). Check for one before working in an unfamiliar tree.
+- When an instruction file and the code disagree about a path, a command, or a convention, follow the code and fix the instruction in the same diff.
 
 ## Commands
 
 - Environment:
   - Check which environment is available before installing dependencies or starting services. A local checkout is not necessarily a full Linux dev environment. When the host lacks Docker or database services, or the user's instructions require remote services, read [setting-up-devbox](.agents/skills/setting-up-devbox/SKILL.md) and run service-backed validation on a devbox for the current worktree. Follow the cloud sandbox guide when `POSTHOG_TASK_RUN_ID` is set. Missing local services alone do not justify leaving validation unfinished; report the specific failure in the selected environment and the fallback attempted.
   - Visual and UX work is not confirmed by reading the code. Render the affected surface (the running app, or Storybook via a headless browser) and compare before and after. Worth the setup cost. A story written only for this check is scratch: keep it out of the commit.
+  - A main checkout with linked worktrees is the shared base: worktrees borrow its dependencies, and `hogli watch` keeps it current on the default branch. When a session starts in such a checkout, create a worktree before you edit anything, also for a quick fix. Do not edit, commit, or switch branches in that main checkout.
   - Use flox when available — prefer `flox activate -- bash -c "<command>"` if commands fail
     - Never use `flox activate` in interactive sessions (it hangs if you try)
 - Tests:
@@ -101,7 +103,7 @@ See [Public open source repo guidance](#public-open-source-repo-guidance) for wh
 
 #### Before you push
 
-- **Never bypass the pre-push hooks** (`--no-verify`). They run `hogli ci:preflight --strict` and a merge-queue guard. When one blocks you, fix what it reports — `/running-ci-preflight` has the loop, `/merging-prs` explains the queue guard.
+- **Never bypass the pre-push hooks** (`--no-verify`). They run `hogli ci:preflight --strict`, a merge-queue guard and Hoglint's `compare` of each pushed branch. When one blocks you, fix what it reports — `/running-ci-preflight` has the loop, `/merging-prs` explains the queue guard.
 - **Never force-push a branch that is in the merge queue** — it removes the PR from the queue. That includes restacking a stack whose base is queued.
 - Draft PRs run a narrowed CI matrix. To force the full one, see "Forcing the full matrix on a draft" in `/authoring-ci-workflows`.
 
@@ -129,7 +131,7 @@ Never run `gh pr merge` or click the GitHub merge button — both are blocked by
 
 **Agents must not enqueue, merge, re-enqueue, or otherwise cause a PR to land without explicit user approval in the current conversation for the identified PR or stack.**
 Do not infer that approval from requests to prepare a PR, move it toward merge, make it ready, monitor it, or resolve its blockers.
-Agents may inspect status, fix code and CI, request a stamphog review when a required approval is missing (MCP first, label fallback, see `/merging-prs`), and report that a PR is ready — then wait for a direct instruction.
+Agents may inspect status, fix code and CI, request a stamphog review when a required approval is missing (MCP first, a `@posthog stamp` PR comment as the fallback, see `/merging-prs`), and report that a PR is ready — then wait for a direct instruction.
 
 Once approved, follow `/merging-prs` for the enqueue, watch and failure loop. It also covers why the PR's own checks never show queue progress.
 
@@ -170,7 +172,7 @@ Each guide's row below holds its full trigger. A section may still link one part
 | [.agents/feature-usage-tracking.md](.agents/feature-usage-tracking.md) | A feature a user interacts with, such as a new action, menu item, or scene, a change to what a user can do there, or the removal of a feature for low usage                                                                                                                                   |
 | [.agents/ci.md](.agents/ci.md)                                         | A workflow, `.nvmrc`, a publish job, event ingestion, tests that read event properties, or a flaky CI run                                                                                                                                                                                     |
 | [.agents/agent-automation.md](.agents/agent-automation.md)             | The automation of a convention, a Claude Code hook, `.claude/settings.json`, a lint-staged task, or a pre-commit check                                                                                                                                                                        |
-| [.agents/security.md](.agents/security.md)                             | Auth, secrets, encrypting or signing data, service-to-service calls, raw SQL, HogQL string building, a new external origin, an inline script under the Content Security Policy, or a PR for a security fix                                                                                    |
+| [.agents/security.md](.agents/security.md)                             | Auth, secrets, encrypting or signing data, service-to-service calls, raw SQL, HogQL string building, a new external origin, an inline script under the Content Security Policy, a PR for a security fix, or a request for a security review of a PR                                           |
 
 ## CI / GitHub Actions
 
@@ -231,6 +233,7 @@ ALWAYS invoke the matching skill **first** — do not skip it, and do not attemp
 - `/clickhouse-migrations` — any ClickHouse migration
 - `/adopting-generated-api-types` — any frontend file using `lib/api`, `api.get<`, `api.create<`, or handwritten API types
 - `/writing-ui-components` — creating, moving, splitting, or restructuring any component or file under `frontend/src/` or `products/*/frontend/`, extracting or promoting a shared component, or renaming frontend symbols or feature vocabulary
+- `/designing-ui` — any change a person can see in UI under `frontend/src/` or `products/*/frontend/`, before you build it and before you report it done
 - `/working-with-charts`: adding or editing a consumer of `@posthog/quill-charts`. For changes inside the library, follow its package guide instead.
 - `/writing-tests` — any change to what a test asserts or sets up (pytest, Jest, or Playwright), down to one fixture or one assertion added to an existing block; renames, formatting, and import sorts are exempt
 - `/writing-user-facing-copy` — writing or editing any text a user reads (UI labels, tooltips, empty/error states, notifications, docs, support replies), or any code change that adds or changes a visible string

@@ -112,6 +112,19 @@ def get_resource(name: str) -> EndpointResource:
             },
             "table_format": "delta",
         },
+        "TicketProjects": {
+            "name": "TicketProjects",
+            "table_name": "ticket_projects",
+            "write_disposition": "replace",
+            "endpoint": {
+                "path": "/ticket-projects",
+                # `state=all` keeps unselected projects, as for repositories. No paging is documented.
+                "params": {"state": "all"},
+                "data_selector": "values",
+                "paginator": SinglePagePaginator(),
+            },
+            "table_format": "delta",
+        },
     }
     return resources[name]
 
@@ -132,10 +145,16 @@ def _last_page_pages() -> Endpoint:
     }
 
 
-# Team members share the teams envelope; pulls and commits share the repositories one.
-_PAGES_BY_PARENT: dict[str, Callable[[], Endpoint]] = {
-    "Repositories": _count_values_pages,
-    "Teams": _last_page_pages,
+def _single_values_page() -> Endpoint:
+    return {"data_selector": "values", "paginator": SinglePagePaginator()}
+
+
+# Parent name -> (parent paging, child paging). Team members share the teams envelope; pulls,
+# commits and tickets share the repositories one.
+_PAGES_BY_PARENT: dict[str, tuple[Callable[[], Endpoint], Callable[[], Endpoint]]] = {
+    "Repositories": (_count_values_pages, _count_values_pages),
+    "Teams": (_last_page_pages, _last_page_pages),
+    "TicketProjects": (_single_values_page, _count_values_pages),
 }
 
 
@@ -158,7 +177,7 @@ def _fanout_resource(
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
         resumable_source_manager.save_state(WaydevResumeConfig(fanout_state=state))
 
-    pages = _PAGES_BY_PARENT[fanout.parent_name]
+    parent_pages, child_pages = _PAGES_BY_PARENT[fanout.parent_name]
     resource = build_dependent_resource(
         endpoint_configs=FANOUT_ENDPOINTS,
         child_endpoint=endpoint,
@@ -168,8 +187,8 @@ def _fanout_resource(
         team_id=team_id,
         job_id=job_id,
         db_incremental_field_last_value=None,
-        parent_endpoint_extra=pages(),
-        child_endpoint_extra=pages(),
+        parent_endpoint_extra=parent_pages(),
+        child_endpoint_extra=child_pages(),
         page_size_param=None,
         resume_hook=save_checkpoint,
         initial_paginator_state=initial_paginator_state,

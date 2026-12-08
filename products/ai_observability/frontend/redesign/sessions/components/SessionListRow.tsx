@@ -3,7 +3,7 @@ import clsx from 'clsx'
 import { Link } from '@posthog/lemon-ui'
 
 import type { SessionListItemApi, TracePersonApi, SessionPreviewApi } from '../../../generated/api.schemas'
-import type { TraceCellLoad } from '../../shared/cellLoads'
+import { type TraceCellLoad, statusOf, valueOf } from '../../shared/cellLoads'
 import { ShortTimestamp } from '../../trace/components/ShortTimestamp'
 import { TracePersonCell } from '../../traces/components/TracePersonCell'
 import { sessionFacts } from '../sessionFacts'
@@ -31,7 +31,7 @@ export function SessionListRow({ item, title, person, isOpen, href }: SessionLis
                 <SessionTitle title={title} className="font-medium" />
             </Link>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-secondary">
-                <TracePersonCell person={person.status === 'ready' ? person.value : null} status={person.status} />
+                <TracePersonCell person={valueOf(person)} status={statusOf(person)} />
                 <span>{sessionFacts(item).join(' · ')}</span>
                 <span className="ml-auto">
                     <ShortTimestamp time={item.lastSeen} />

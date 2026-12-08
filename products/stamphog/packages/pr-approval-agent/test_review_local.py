@@ -2,8 +2,10 @@
 
 import sys
 import json
+import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -959,14 +961,44 @@ def test_lifted_deny_requires_full_review_in_pipeline_and_pregate(
     assert result["final_verdict"] == expected_verdict
 
 
-def test_pregate_refusal_reasoning_falls_back_to_the_gate_messages(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "context, expected_lines, absent",
+    [
+        pytest.param(
+            _pregate_context([_api_file("terraform/main.tf")]),
+            ["deny-list: matches: infra_cicd"],
+            None,
+            id="blocked-category",
+        ),
+        # A draft refuses whatever the check reports, so the migration is waiting on the check, not blocked.
+        # max_migration.txt is a sibling file the check lifts with the migration, so it waits too.
+        pytest.param(
+            _pregate_context(
+                [_api_file("posthog/migrations/0999_add_col.py"), _api_file("posthog/migrations/max_migration.txt")],
+                draft=True,
+                check_runs=_PENDING_MIGRATION_CHECK,
+            ),
+            [
+                "deny-list: waiting on the `Migration risk` check: migrations in `posthog/migrations/0999_add_col.py`",
+                "tier: T2-never while waiting on the `Migration risk` check",
+            ],
+            "matches: migrations",
+            id="category-waiting-on-a-pending-check",
+        ),
+    ],
+)
+def test_pregate_refusal_reasoning_falls_back_to_the_gate_messages(
+    monkeypatch, context: dict, expected_lines: list[str], absent: str | None
+) -> None:
     monkeypatch.setattr(review_local, "_git_diff_files", lambda *a, **k: [])
-    context = _pregate_context([_api_file("terraform/main.tf")])
 
     fallback = review_local.pregate(context)["result"]
     summarized = review_local.pregate({**context, "refusal_reasoning": "Terraform needs a human."})["result"]
 
-    assert "deny-list: matches: infra_cicd" in fallback["reviewer"]["reasoning"]
+    for line in expected_lines:
+        assert line in fallback["reviewer"]["reasoning"]
+    if absent:
+        assert absent not in fallback["reviewer"]["reasoning"]
     assert summarized["reviewer"]["reasoning"] == "Terraform needs a human."
     assert summarized["review_body"].startswith("Terraform needs a human.")
 
@@ -1205,6 +1237,35 @@ _DOCS_MIGRATION = "docs/migrations/0999_add_col.py"
             True,
             id="every-file-proven-by-an-issuer-entry",
         ),
+        # A bot limited to one lane gets nothing from another lane's proof, such as an any-author revert proof.
+        pytest.param(
+            (replace(_RENOVATE, attestations=("site_proof",)),),
+            _bot_context(["docs/a.md"], [_docs_proof(["docs/a.md"])]),
+            "REFUSED",
+            "every_file_attested",
+            [],
+            False,
+            id="a-proof-from-a-lane-the-bot-is-not-limited-to",
+        ),
+        # Reviewer routing builds its context without admission, and the limit still applies there.
+        pytest.param(
+            (replace(_RENOVATE, attestations=("site_proof",)),),
+            {**_bot_context(["docs/a.md"], [_docs_proof(["docs/a.md"])]), "admitted_bot": ""},
+            "REFUSED",
+            None,
+            [],
+            False,
+            id="routing-without-admission-keeps-the-limit",
+        ),
+        pytest.param(
+            (replace(_RENOVATE, attestations=("site_proof",)),),
+            _bot_context(["site/a.md"], [_site_proof("Site proof", 80, ["site/a.md"])]),
+            None,
+            None,
+            ["Site proof"],
+            True,
+            id="a-proof-from-the-lane-the-bot-is-limited-to",
+        ),
         pytest.param(
             (_RENOVATE,),
             _bot_context(["www/a.md"], [_site_proof("Site unusable", 81, ["www/a.md"])]),
@@ -1280,3 +1341,102 @@ def test_an_admitted_bot_is_reviewed_only_when_every_file_is_proven(
         assert result["classification"]["admitted_bot"] == "renovate[bot]"
     elif expect_verdict == "REFUSED":
         assert "bot" in result["reviewer"]["reasoning"].lower()
+
+
+def _git_commit(repo, message: str) -> str:
+    env = {"GIT_AUTHOR_NAME": "alice", "GIT_AUTHOR_EMAIL": "alice@example.com"}
+    env |= {"GIT_COMMITTER_NAME": "alice", "GIT_COMMITTER_EMAIL": "alice@example.com", "PATH": "/usr/bin:/bin"}
+    git = ["git", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "add", "-A"], cwd=repo, check=True, env=env)
+    subprocess.run([*git, "commit", "-q", "-m", message], cwd=repo, check=True, env=env)
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _model_answer(facts: dict) -> SimpleNamespace:
+    usage = SimpleNamespace(
+        input_tokens=1,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens=1,
+        output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+    )
+    return SimpleNamespace(
+        status="completed", output=[SimpleNamespace(type="message")], output_text=json.dumps(facts), usage=usage
+    )
+
+
+_RETRY_FINDING = "Retries never stop on a 4xx."
+_REFUSING_FACTS = {
+    "risky_areas": [],
+    "reviews_on_current_head": [],
+    "owning_team_author": False,
+    "strong_familiarity": False,
+    "unresolved_substantive_concerns": [f"The changed send loop: {_RETRY_FINDING}"],
+    "other_refusal_grounds": [],
+    "reasoning": "The changed send loop retries forever.",
+    "change_summary": "Failed sends now retry.",
+}
+
+
+_BOT, _PERSON = ("coderabbitai", True), ("maintainer", False)
+_OTHER_GROUNDS_ONLY = {**_REFUSING_FACTS, "unresolved_substantive_concerns": [], "other_refusal_grounds": ["No tests."]}
+
+
+@pytest.mark.parametrize(
+    "changed_path, thread_authors, is_resolved, facts, expect_verdict, expect_hint",
+    [
+        pytest.param("src/app.py", [_BOT], False, _REFUSING_FACTS, "REFUSED", True, id="open-bot-thread"),
+        pytest.param("src/app.py", [_BOT], True, _REFUSING_FACTS, "REFUSED", False, id="resolved-bot-thread"),
+        pytest.param("src/app.py", [_PERSON], False, _REFUSING_FACTS, "REFUSED", False, id="person-thread"),
+        pytest.param("src/app.py", [_PERSON, _BOT], False, _REFUSING_FACTS, "REFUSED", False, id="bot-reply"),
+        pytest.param("src/app.py", [_BOT], False, _OTHER_GROUNDS_ONLY, "REFUSED", False, id="no-concerns"),
+        pytest.param("docs/app.md", [_BOT], False, _REFUSING_FACTS, "ESCALATE", False, id="t0-escalates"),
+        pytest.param(".github/workflows/ci.yml", [_BOT], False, _REFUSING_FACTS, "REFUSED", False, id="gate-denied"),
+    ],
+)
+def test_refusal_with_an_open_bot_thread_tells_the_author_how_to_settle_a_wrong_finding(
+    monkeypatch,
+    tmp_path,
+    changed_path: str,
+    thread_authors: list[tuple[str, bool]],
+    is_resolved: bool,
+    facts: dict,
+    expect_verdict: str,
+    expect_hint: bool,
+) -> None:
+    repo = tmp_path / "repo"
+    changed = repo / changed_path
+    changed.parent.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    changed.write_text("def send():\n    return post()\n")
+    base_sha = _git_commit(repo, "feat: send")
+    changed.write_text("def send():\n    while not post():\n        pass\n")
+    head_sha = _git_commit(repo, "fix: retry failed sends")
+    monkeypatch.setattr(review_pr, "REPO_ROOT", repo)
+    monkeypatch.setattr(review_local, "REPO_ROOT", repo)
+    monkeypatch.setattr(review_pr, "_POSTHOG_AVAILABLE", False)
+    model = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: _model_answer(facts)))
+    monkeypatch.setattr(openai_reviewer.OpenAIReviewer, "_new_client", lambda *args: model)
+    context = {
+        **_run_context([_api_file(changed_path, status="modified")]),
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "merge_base_sha": base_sha,
+        "review_threads": [
+            {
+                "is_resolved": is_resolved,
+                "is_outdated": False,
+                "path": changed_path,
+                "line": 2,
+                "comments": [
+                    _thread_comment(author, _RETRY_FINDING, is_bot=is_bot) for author, is_bot in thread_authors
+                ],
+            }
+        ],
+    }
+
+    result = review_local.run(context)
+
+    assert result["final_verdict"] == expect_verdict
+    assert ("reply in its thread to say why and ask a teammate to resolve it" in result["review_body"]) is expect_hint

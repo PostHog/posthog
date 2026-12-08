@@ -58,6 +58,7 @@ import { InstrumentationChecklistCard } from './instrumentationChecklist/Instrum
 import { llmPersonsLazyLoaderLogic } from './llmPersonsLazyLoaderLogic'
 import { ErrorsListHost } from './redesign/errors/ErrorsListHost'
 import { HomeHost } from './redesign/home/HomeHost'
+import { PeopleListHost } from './redesign/people/PeopleListHost'
 import { SessionPageHost } from './redesign/sessions/SessionPageHost'
 import { SessionsListHost } from './redesign/sessions/SessionsListHost'
 import { ShellHost } from './redesign/shell/ShellHost'
@@ -568,6 +569,7 @@ const SHELL_TAB_BODIES: Partial<Record<AIObservabilityTabId, () => JSX.Element>>
     sessions: () => <SessionsListHost />,
     errors: () => <ErrorsListHost />,
     tools: () => <ToolsListHost />,
+    users: () => <PeopleListHost />,
 }
 
 function TabBody({

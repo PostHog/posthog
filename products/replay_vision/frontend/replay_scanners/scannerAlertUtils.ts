@@ -8,6 +8,8 @@ import {
     PropertyOperator,
 } from '~/types'
 
+import { hogFunctionStringInput, listedDestinationKey } from 'products/alerts/frontend/logic/alertNotifications'
+
 import type { VisionAlertConfigurationApi } from '../generated/api.schemas'
 
 export const VISION_ALERT_NOTIFICATION_TYPE_SLACK = 'slack' as const
@@ -103,14 +105,15 @@ export function buildVisionAlertFilterConfig(alertId: string): CyclotronJobFilte
 
 export function groupVisionAlertDestinations(
     hogFunctions: HogFunctionType[],
-    slackIntegrations: IntegrationType[] | undefined
+    slackIntegrations: IntegrationType[] | undefined,
+    destinationIds: string[][] = []
 ): VisionAlertDestinationGroup[] {
     const groups = new Map<string, VisionAlertDestinationGroup>()
     for (const hf of hogFunctions) {
         const templateId = hf.template_id ?? hf.template?.id
         const slackWorkspaceValue = hf.inputs?.slack_workspace?.value as number | undefined
-        const slackChannelValue = hf.inputs?.channel?.value as string | undefined
-        const webhookUrl = hf.inputs?.url?.value as string | undefined
+        const slackChannelValue = hogFunctionStringInput(hf, 'channel')
+        const webhookUrl = hogFunctionStringInput(hf, 'url')
 
         let key: string
         let type: VisionAlertNotificationType
@@ -123,8 +126,9 @@ export function groupVisionAlertDestinations(
         } else {
             type = VISION_ALERT_NOTIFICATION_TYPE_WEBHOOK
             key = `webhook:${webhookUrl ?? hf.id}`
-            label = webhookUrl ?? hf.name
+            label = webhookUrl ?? hf.name.split(' → ').pop() ?? 'Webhook'
         }
+        key = listedDestinationKey(hf.id, destinationIds) ?? key
 
         const existing = groups.get(key)
         if (existing) {

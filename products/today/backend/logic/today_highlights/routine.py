@@ -20,6 +20,9 @@ from products.dashboards.backend.facade.api import (
     dashboard_insight_tile,
     dashboard_insights,
 )
+from products.highlights.backend.facade import contracts as highlight_contracts
+from products.highlights.backend.facade.api import short
+from products.highlights.backend.facade.enums import HighlightInterval, HighlightMetricReason, HighlightUnit
 from products.product_analytics.backend.facade.api import (
     get_insight_series,
     insight_query_complete,
@@ -36,8 +39,7 @@ from products.product_analytics.backend.facade.contracts import (
 from products.subscriptions.backend.facade.api import insight_short_ids_subscribed_by
 
 from ...facade import contracts
-from ...facade.enums import HighlightInterval, HighlightMetricReason, HighlightUnit, PulseSlotStatus
-from ..highlight_rules import short
+from ...facade.enums import PulseSlotStatus
 from ..highlight_series import pretty, usable_series
 from ..highlight_trends import complete, detect
 from ..highlight_types import Context, Found, Source
@@ -135,7 +137,7 @@ def progressive_metrics(
     items: Sequence[ViewedItem],
     *,
     fill_popular: bool = False,
-) -> list[contracts.HighlightMetric]:
+) -> list[highlight_contracts.HighlightMetric]:
     if budget <= 0:
         return []
     deadline = monotonic() + BLOCKING_SECONDS
@@ -168,7 +170,7 @@ def progressive_metrics(
         fill()
 
     fill()
-    metrics: dict[str, contracts.HighlightMetric] = {}
+    metrics: dict[str, highlight_contracts.HighlightMetric] = {}
     context.publish_pulse(Found(), list(slots.values()))
     query_ids: dict[str, str] = {}
     while pending and monotonic() < deadline:
@@ -447,7 +449,7 @@ def dashboard_tile_metric(
     *,
     blocking: bool = False,
     wait_until: float | None = None,
-) -> contracts.HighlightMetric | None:
+) -> highlight_contracts.HighlightMetric | None:
     dashboard = dashboard_insight_tile(
         team=context.team, user=context.user, dashboard_id=dashboard_id, short_id=short_id
     )
@@ -464,7 +466,7 @@ def _tile_metric(
     viewed: ViewedItem | None = None,
     blocking: bool = False,
     wait_until: float | None = None,
-) -> contracts.HighlightMetric | None:
+) -> highlight_contracts.HighlightMetric | None:
     return insight_metric(
         context,
         tile.insight_short_id,
@@ -493,7 +495,7 @@ def insight_metric(
     blocking: bool = False,
     wait_until: float | None = None,
     raise_on_pending: bool = False,
-) -> contracts.HighlightMetric | None:
+) -> highlight_contracts.HighlightMetric | None:
     insight = get_insight_series(
         team=context.team,
         user=context.user,
@@ -519,7 +521,7 @@ def insight_metric(
     else:
         line = values[-12:]
     value_format = (
-        contracts.HighlightValueFormat(
+        highlight_contracts.HighlightValueFormat(
             format=insight.value_format,
             prefix=insight.value_prefix,
             postfix=insight.value_postfix,
@@ -531,7 +533,7 @@ def insight_metric(
         or insight.decimal_places is not None
         else None
     )
-    return contracts.HighlightMetric(
+    return highlight_contracts.HighlightMetric(
         key=f"insight:{short_id}",
         name=insight.name or "Untitled insight",
         value=values[-1],
@@ -553,16 +555,16 @@ def insight_metric(
 
 def _movers(
     series: dict[str, list[tuple[date, float]]], averaged: Sequence[str], period: str, today: date
-) -> list[contracts.HighlightMover]:
+) -> list[highlight_contracts.HighlightMover]:
     if len(series) < 2:
         return []
-    moves: list[tuple[float, contracts.HighlightMover]] = []
+    moves: list[tuple[float, highlight_contracts.HighlightMover]] = []
     for name, points in series.items():
         _, values = detect(points, period, today, period == "day" and name in averaged)
         if len(values) < 2:
             continue
         now, before = values[-1], values[-2]
-        mover = contracts.HighlightMover(
+        mover = highlight_contracts.HighlightMover(
             label=short(pretty(name), 32),
             value=now,
             change_pct=round((now - before) / abs(before) * 100, 1) if before else None,

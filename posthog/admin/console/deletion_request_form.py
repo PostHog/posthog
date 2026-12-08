@@ -113,7 +113,7 @@ class DataDeletionRequestForm(forms.ModelForm, forms.Form):
             "notes",
         )
         labels = {
-            "team_id": "Team ID",
+            "team_id": "Project ID",
             "request_type": "Type",
             "delete_all_events": "Match every event in the time range",
         }

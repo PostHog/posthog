@@ -74,6 +74,7 @@ class CheckFrequency(LabeledStrEnum):
 
 AEO_CITATION_TRACKING_FLAG = "aeo-citation-tracking"
 AI_VISIBILITY_ACCESS_FLAG = "web-analytics-content-autopilot"
+AEO_DATAFORSEO_ENGINES_FLAG = "aeo-dataforseo-engines"
 DEFAULT_MAX_ACTIVE_PROMPTS = 100
 # A list page holds up to 100 checks, and an answer can run to tens of thousands of characters, so lists
 # carry this much of each answer, stored when the check is written.
@@ -768,6 +769,13 @@ class EngineSetting:
 
 
 @frozen
+class LastRun:
+    """When the project's latest finished run ended. None before any run has ended."""
+
+    ended_at: dt.datetime | None
+
+
+@frozen
 class EngineSettingUpdate:
     """A partial edit of one engine's setting. None leaves the field as it is."""
 
@@ -878,6 +886,54 @@ class PromptSuggestionJobNotFoundError(Exception):
 
 
 @frozen
+class HeadToHeadTopic:
+    """The shared answers of one topic: answers whose text names both the project and one competitor."""
+
+    topic: str
+    shared_answers: int
+    own_first: int
+    own_first_share: float
+    own_average_place: float
+    rival_average_place: float
+
+
+@frozen
+class HeadToHead:
+    """Of the answers whose text names both the project and one competitor, how many name the project first."""
+
+    shared_answers: int
+    own_first: int
+    own_first_share: float
+    topics: tuple[HeadToHeadTopic, ...]
+
+
+@frozen
+class HeadToHeadPrompt:
+    """One prompt's shared answers with one competitor."""
+
+    prompt_id: str
+    prompt: str
+    shared_answers: int
+    own_first: int
+    own_first_share: float
+
+
+@frozen
+class PromptSetHeadToHeadPrompts:
+    """The prompts behind one topic of one competitor's head-to-head, from `window_from` to `window_to`."""
+
+    days: int
+    window_from: dt.date
+    window_to: dt.date
+    branded: BrandedSegment
+    engine: str | None
+    topic: str
+    domain: str
+    name: str
+    prompts: tuple[HeadToHeadPrompt, ...]
+
+
+@frozen
 class RankedBrand:
     """How often answers named one brand: the project's own, or a competitor derived from the
     domains the engines cite."""
@@ -890,7 +946,13 @@ class RankedBrand:
     answers_mentioning: int
     visibility: float | None
     previous_visibility: float | None
+    # Shares of the scored answers naming the brand, on the one base `sentiment_scored`. Each is None when it is 0.
+    sentiment_scored: int
     positive_share: float | None
+    neutral_share: float | None
+    negative_share: float | None
+    # None for the project's own brand, and for a competitor no answer names next to it.
+    head_to_head: HeadToHead | None
 
 
 @frozen
@@ -926,6 +988,51 @@ class RankedPage:
 
 
 @frozen
+class RankedTopicBrand:
+    """One brand's visibility and mention order in the answers to one topic's prompts."""
+
+    topic: str
+    domain: str
+    answers: int
+    answers_mentioning: int
+    visibility: float | None
+    # Answers whose text names the brand: the base of `average_place`. An answer that only cites it has no place.
+    answers_placed: int
+    average_place: float | None
+
+
+@frozen
+class TopicBrandPrompt:
+    """One prompt of a topic, with the project's visibility and mention order next to one brand's."""
+
+    prompt_id: str
+    prompt: str
+    answers: int
+    target_answers_mentioning: int
+    target_visibility: float | None
+    target_average_place: float | None
+    brand_answers_mentioning: int
+    brand_visibility: float | None
+    brand_average_place: float | None
+
+
+@frozen
+class PromptSetTopicBrandPrompts:
+    """The prompts of one topic, comparing the project with one ranked brand, from `window_from` to `window_to`."""
+
+    days: int
+    window_from: dt.date
+    window_to: dt.date
+    branded: BrandedSegment
+    engine: str | None
+    topic: str
+    domain: str
+    name: str
+    is_target: bool
+    prompts: tuple[TopicBrandPrompt, ...]
+
+
+@frozen
 class PromptSetRankings:
     """Brand visibility against competitors, and the domains and pages the engines cite, from
     `window_from` to `window_to`."""
@@ -938,10 +1045,12 @@ class PromptSetRankings:
     topic: str | None
     answers: int
     competitors_confirmed: bool
+    competitors_total: int
     brands: tuple[RankedBrand, ...]
     daily: tuple[RankedBrandDay, ...]
     top_domains: tuple[RankedDomain, ...]
     top_pages: tuple[RankedPage, ...]
+    topic_brands: tuple[RankedTopicBrand, ...]
 
 
 @frozen

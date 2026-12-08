@@ -8,7 +8,7 @@ use std::time::Instant;
 use super::key_queues::KeyRun;
 use super::request::RequestClass;
 use crate::types::SerializedKafkaMessage;
-use crate::worker_registry::WorkerId;
+use common_worker_routing::worker_registry::WorkerId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RequestId(u64);

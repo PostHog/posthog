@@ -4,8 +4,10 @@ from temporalio.exceptions import ApplicationError, CancelledError
 from posthog.temporal.common.utils import asyncify
 
 from products.wizard.backend.facade import api as wizard_facade
-from products.wizard.backend.facade.contracts import CreatePullRequestArtifactInput
-from products.wizard.backend.facade.enums import WizardRunStage, WizardRunStatus
+from products.wizard.backend.facade.contracts import CreateNotebookArtifactInput, CreatePullRequestArtifactInput
+from products.wizard.backend.facade.enums import WizardRunArtifactType, WizardRunStage, WizardRunStatus
+from products.wizard.backend.logic.artifacts.program_result import InvalidProgramResultError, parse_program_result
+from products.wizard.backend.logic.artifacts.spend_projection import UnpriceableSpendError, build_spend_projection
 from products.wizard.backend.logic.workers import (
     lifecycle as worker_lifecycle,
     service as cloud_worker,
@@ -82,5 +84,42 @@ def create_run_artifacts(input: PreparedGitRepositoryWorkspace) -> None:
             )
         )
 
+    if result.result_file is not None:
+        with wizard_span("wizard.artifacts.persist_result_file"):
+            _create_result_file_artifacts(input, result.result_file, has_pull_request=result.pull_request is not None)
+
     worker_lifecycle.record_worker_usage(input.team_id, input.run_id, input.sandbox_id)
     transition_cloud_run(input.team_id, input.run_id, WizardRunStatus.COMPLETED)
+
+
+def _create_result_file_artifacts(
+    input: PreparedGitRepositoryWorkspace, result_file: bytes, *, has_pull_request: bool
+) -> None:
+    """The result file is optional and the run completes without it, so each artifact it fails is logged, not raised."""
+    try:
+        program_result = parse_program_result(result_file)
+    except InvalidProgramResultError as error:
+        wizard_observability.artifact_skipped(
+            input.team_id, input.run_id, artifact_type=WizardRunArtifactType.NOTEBOOK, reason=str(error)
+        )
+        return
+
+    wizard_facade.create_notebook_artifact(
+        CreateNotebookArtifactInput(
+            team_id=input.team_id,
+            run_id=input.run_id,
+            short_id=program_result.notebook_short_id,
+            dashboard_ids=program_result.dashboard_ids,
+            insight_ids=program_result.insight_ids,
+        )
+    )
+
+    try:
+        projection = build_spend_projection(input.team_id, program_result, has_pull_request=has_pull_request)
+    except UnpriceableSpendError as error:
+        wizard_observability.artifact_skipped(
+            input.team_id, input.run_id, artifact_type=WizardRunArtifactType.SPEND_PROJECTION, reason=str(error)
+        )
+        return
+
+    wizard_facade.create_spend_projection_artifact(input.team_id, input.run_id, projection)

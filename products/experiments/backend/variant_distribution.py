@@ -2,7 +2,7 @@
 Variant distribution helpers — pure functions for reasoning about feature flag
 rollout splits.
 
-Mirrors the frontend logic in `frontend/src/scenes/experiments/utils.ts`. Keep the
+Mirrors the frontend logic in `products/experiments/frontend/utils.ts`. Keep the
 two implementations in sync; differences will produce subtle UI/backend disagreements
 about whether a split is "even".
 """
@@ -13,7 +13,7 @@ from collections.abc import Sequence
 def even_distribution(variant_count: int) -> list[int]:
     """
     Auto-even split for `variant_count` variants. Mirrors `percentageDistribution`
-    in frontend/src/scenes/experiments/utils.ts.
+    in products/experiments/frontend/utils.ts.
 
     Examples:
       - 2 variants → [50, 50]

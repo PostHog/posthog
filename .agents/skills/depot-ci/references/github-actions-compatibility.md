@@ -22,7 +22,7 @@ For scheduled GitHub workflows, add `on.schedule` to `.depot/workflows/` and mer
 
 Depot CI supports native GitHub stacked pull requests for `pull_request` workflows. Depot evaluates the `branches` filter against the stack's ultimate base branch, then runs the workflow for each pull request using its own merge ref. `github.event.pull_request.stack` provides `number`, `size`, `position`, `base.ref`, and `base.sha`; the value is `null` for an ordinary pull request.
 
-For `workflow_run`, the `on.workflow_run.workflows` filter accepts a YAML workflow name, Depot filename, or repository path. In `github.event.workflow_run`, `name` is the YAML name (or the repository path when unnamed), `path` is the repository-relative path such as `.depot/workflows/ci.yml`, and the Depot-only `basepath` is the filename such as `ci.yml`. `name` does not use `run-name`.
+For `workflow_run`, the `on.workflow_run.workflows` filter accepts a YAML workflow name, Depot filename, or repository path. In `github.event.workflow_run`, `name` is the YAML name (or the repository path when unnamed), `path` is the repository-relative path such as `.depot/workflows/ci-backend.yml`, and the Depot-only `basepath` is the filename such as `ci-backend.yml`. `name` does not use `run-name`.
 
 ### Cross-repository reusable workflows
 

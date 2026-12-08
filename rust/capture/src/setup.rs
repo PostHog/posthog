@@ -25,7 +25,7 @@ use crate::outputs::{Output, OutputRegistry};
 use crate::producers::{self, ProducerConfig, ProducerName, ProducerRegistry};
 use crate::prometheus::setup_metrics_recorder;
 use crate::quota_limiters::{
-    is_exception_event, is_llm_event, is_survey_event, CaptureQuotaLimiter,
+    is_exception_event, is_llm_event, is_survey_event, CaptureQuotaLimiter, QuotaRedisClients,
 };
 use crate::router;
 use crate::router::{AI_BODY_SIZE, BATCH_BODY_SIZE};
@@ -196,15 +196,10 @@ pub async fn build_components(
         )
     });
 
-    // add new "scoped" quota limiters here as new quota tracking buckets are added
-    // to PostHog! Here a "scoped" limiter is one that should be INDEPENDENT of the
-    // global billing limiter applied here to every event batch. You must supply the
-    // QuotaResource type and a predicate function that will match events to be limited
-    let quota_limiter =
-        CaptureQuotaLimiter::new(&config, redis_client.clone(), Duration::from_secs(5))
-            .add_scoped_limiter(QuotaResource::Exceptions, is_exception_event)
-            .add_scoped_limiter(QuotaResource::Surveys, is_survey_event)
-            .add_scoped_limiter(QuotaResource::LLMEvents, is_llm_event);
+    let quota_limiter = build_quota_limiter(
+        &config,
+        CaptureQuotaLimiter::build_redis_clients(&config, redis_client.clone()),
+    );
 
     // TODO: remove this once we have a billing limiter
     let token_dropper = config
@@ -401,6 +396,21 @@ pub async fn build_components(
     }
 }
 
+fn build_quota_limiter(config: &Config, redis: QuotaRedisClients) -> CaptureQuotaLimiter {
+    // add new "scoped" quota limiters here as new quota tracking buckets are added
+    // to PostHog! Here a "scoped" limiter is one that should be INDEPENDENT of the
+    // global billing limiter applied here to every event batch. You must supply the
+    // QuotaResource type and a predicate function that will match events to be limited
+    let quota_limiter = CaptureQuotaLimiter::new(config, redis.limiters, Duration::from_secs(5))
+        .add_scoped_limiter(QuotaResource::Exceptions, is_exception_event)
+        .add_scoped_limiter(QuotaResource::Surveys, is_survey_event)
+        .add_scoped_limiter(QuotaResource::LLMEvents, is_llm_event);
+    if let Some(copy) = redis.observations {
+        quota_limiter.spawn_observations(copy);
+    }
+    quota_limiter
+}
+
 fn ai_events_overflow_limiter_enabled(config: &Config) -> bool {
     let enabled = config.ai_events_overflow_enabled;
     assert!(
@@ -433,22 +443,44 @@ fn ai_ceiling_exceeds_producer_cap(config: &Config, producer_message_max_bytes: 
 }
 
 fn ai_event_size_caps(config: &Config, producer_message_max_bytes: u32) -> AiEventSizeCaps {
+    let producer_safe_bytes = producer_safe_ai_event_bytes(producer_message_max_bytes);
     AiEventSizeCaps::parse(
-        config.ai_max_event_bytes,
+        ai_default_event_bytes(config, producer_safe_bytes),
         config
             .ai_max_event_bytes_overrides_csv
             .as_deref()
             .unwrap_or_default(),
-        max_raised_ai_event_bytes(producer_message_max_bytes),
+        producer_safe_bytes,
     )
 }
 
-/// The producer's limit covers the `CapturedEvent` envelope too, so a raised
-/// cap stays below it by the allowance the AI byte limiter charges.
-fn max_raised_ai_event_bytes(producer_message_max_bytes: u32) -> u64 {
-    (producer_message_max_bytes as u64)
-        .saturating_sub(ENVELOPE_WEIGHT_BYTES as u64)
+/// The largest AI event the producer always carries. Capture writes the event
+/// into the Kafka message as an escaped JSON string, which can double its size,
+/// and the message also holds the `CapturedEvent` envelope that the AI byte
+/// limiter charges for.
+fn producer_safe_ai_event_bytes(producer_message_max_bytes: u32) -> u64 {
+    ((producer_message_max_bytes as u64).saturating_sub(ENVELOPE_WEIGHT_BYTES as u64) / 2)
         .min(AI_MAX_EVENT_BYTES_CEILING)
+}
+
+/// Only capture-ai lowers its default to fit the producer. Other modes pair a
+/// small AI cap with a small producer limit on purpose, and halving their cap
+/// would refuse AI events that they accept now.
+fn ai_default_event_bytes(config: &Config, producer_safe_bytes: u64) -> u64 {
+    let configured = config.ai_max_event_bytes;
+    if !matches!(config.capture_mode, CaptureMode::Ai) || configured <= producer_safe_bytes {
+        return configured;
+    }
+    // `0` disables the cap, so a producer too small for any event refuses every
+    // event instead.
+    let lowered_to = producer_safe_bytes.max(1);
+    warn!(
+        configured,
+        lowered_to,
+        "AI_MAX_EVENT_BYTES is more than KAFKA_INGESTION_PRODUCER_MESSAGE_MAX_BYTES carries \
+         after escaping; lowering the default AI event cap"
+    );
+    lowered_to
 }
 
 const EVENT_PAYLOAD_MAX_BYTES: usize = BATCH_BODY_SIZE * 5;
@@ -839,9 +871,11 @@ fn create_event_restriction_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_event_limits::AI_MAX_EVENT_BYTES_DEFAULT;
+    use common_redis::MockRedisClient;
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use rstest::rstest;
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
 
     fn warnings_config(enabled: bool, hosts: &str, topic: &str) -> Config {
         let cfg_env: HashMap<String, String> = [
@@ -1243,11 +1277,40 @@ mod tests {
     }
 
     #[rstest]
-    #[case::leaves_room_for_the_envelope(1_000_000, 999_488)]
+    #[case::fits_an_escaped_event_and_the_envelope(1_000_000, 499_744)]
     #[case::cap_below_the_envelope_raises_nothing(100, 0)]
-    #[case::never_above_the_shared_ceiling(64_000_000, AI_MAX_EVENT_BYTES_CEILING)]
+    #[case::never_above_the_shared_ceiling(200_000_000, AI_MAX_EVENT_BYTES_CEILING)]
     fn raised_caps_stay_under_the_producer_cap(#[case] producer_cap: u32, #[case] expected: u64) {
-        assert_eq!(max_raised_ai_event_bytes(producer_cap), expected);
+        assert_eq!(producer_safe_ai_event_bytes(producer_cap), expected);
+    }
+
+    #[rstest]
+    #[case::ai_lowers_a_default_the_producer_cannot_carry("ai", 12_000_000, 10_485_760, 5_242_624)]
+    #[case::ai_keeps_a_default_the_producer_carries("ai", 12_000_000, 25_000_000, 12_000_000)]
+    #[case::ai_keeps_a_disabled_default("ai", 0, 10_485_760, 0)]
+    #[case::ai_never_lowers_a_default_to_disabled("ai", 12_000_000, 100, 1)]
+    #[case::other_modes_keep_the_configured_default("events", 983_040, 1_000_000, 983_040)]
+    fn the_default_cap_fits_an_escaped_event_on_capture_ai(
+        #[case] mode: &str,
+        #[case] configured: u64,
+        #[case] producer_cap: u32,
+        #[case] expected: u64,
+    ) {
+        let cfg_env: HashMap<String, String> = [
+            ("REDIS_URL", "redis://localhost:6379/"),
+            ("CAPTURE_MODE", mode),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let mut config: Config =
+            envconfig::Envconfig::init_from_hashmap(&cfg_env).expect("test config");
+        config.ai_max_event_bytes = configured;
+
+        assert_eq!(
+            ai_event_size_caps(&config, producer_cap).for_token("phc_any"),
+            expected
+        );
     }
 
     #[rstest]
@@ -1282,8 +1345,8 @@ mod tests {
     /// A deployment that raises the producer keeps its headroom; one that never
     /// touched it gets told the default is too high for its broker.
     #[rstest::rstest]
-    #[case::default_ceiling_on_a_default_producer(8_388_608, 1_000_000, true)]
-    #[case::default_ceiling_under_a_raised_producer(8_388_608, 10_485_760, false)]
+    #[case::default_ceiling_on_a_default_producer(AI_MAX_EVENT_BYTES_DEFAULT, 1_000_000, true)]
+    #[case::default_ceiling_under_a_raised_producer(AI_MAX_EVENT_BYTES_DEFAULT, 25_000_000, false)]
     #[case::equal_still_warns(1_000_000, 1_000_000, true)]
     #[case::disabled_ceiling_never_warns(0, 1_000_000, false)]
     fn ai_ceiling_is_checked_against_the_producer_cap(
@@ -1399,5 +1462,99 @@ mod tests {
             Some(("ok".to_string(), 1.0)),
             "healthy and failed emissions must share a label set",
         );
+    }
+
+    fn quota_config(env: &[(&str, &str)]) -> Config {
+        let env: HashMap<String, String> = [("REDIS_URL", "redis://localhost:6379/")]
+            .iter()
+            .chain(env)
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        envconfig::Envconfig::init_from_hashmap(&env).expect("test config")
+    }
+
+    fn quota_resources() -> [QuotaResource; 4] {
+        [
+            QuotaResource::Events,
+            QuotaResource::Exceptions,
+            QuotaResource::Surveys,
+            QuotaResource::LLMEvents,
+        ]
+    }
+
+    fn limiting(token: &str, key_prefix: &str) -> MockRedisClient {
+        let mut redis = MockRedisClient::new();
+        for resource in quota_resources() {
+            let key = format!(
+                "{key_prefix}{}{}",
+                limiters::redis::QUOTA_LIMITER_CACHE_KEY,
+                resource.as_str()
+            );
+            redis = redis.zrangebyscore_ret(&key, vec![token.to_string()]);
+        }
+        redis
+    }
+
+    fn read_keys(redis: &MockRedisClient) -> BTreeSet<String> {
+        redis
+            .get_calls()
+            .into_iter()
+            .filter(|call| call.op == "zrangebyscore")
+            .map(|call| call.key)
+            .collect()
+    }
+
+    fn closed_port_url() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!(
+            "redis://127.0.0.1:{}",
+            listener.local_addr().unwrap().port()
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shadow_observes_the_limiter_keys_and_changes_no_limit() {
+        let config = quota_config(&[("REDIS_KEY_PREFIX", "prefix/")]);
+        let shared = limiting("phc_shared", "prefix/");
+        let copy = limiting("phc_copy", "prefix/");
+
+        let limiter = build_quota_limiter(
+            &config,
+            QuotaRedisClients {
+                limiters: Arc::new(shared.clone()),
+                observations: Some(Arc::new(copy.clone())),
+            },
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        for resource in quota_resources() {
+            assert!(limiter.is_quota_limited_v1("phc_shared", &resource).await);
+            assert!(!limiter.is_quota_limited_v1("phc_copy", &resource).await);
+        }
+        assert_eq!(read_keys(&shared).len(), 4);
+        assert_eq!(read_keys(&copy), read_keys(&shared));
+    }
+
+    #[rstest]
+    #[case::closed_port(closed_port_url())]
+    #[case::unroutable("redis://192.0.2.1:6379".to_string())]
+    #[tokio::test(start_paused = true)]
+    async fn live_starts_on_an_unreachable_copy_and_limits_nobody(#[case] url: String) {
+        let config = quota_config(&[
+            ("QUOTA_LIMITING_REDIS_READ_MODE", "live"),
+            ("QUOTA_LIMITING_REDIS_URL", &url),
+            ("QUOTA_LIMITING_REDIS_CONNECTION_TIMEOUT_MS", "60000"),
+        ]);
+        let shared = limiting("phc_shared", "");
+
+        let limiter = build_quota_limiter(
+            &config,
+            CaptureQuotaLimiter::build_redis_clients(&config, Arc::new(shared)),
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        for resource in quota_resources() {
+            assert!(!limiter.is_quota_limited_v1("phc_shared", &resource).await);
+        }
     }
 }

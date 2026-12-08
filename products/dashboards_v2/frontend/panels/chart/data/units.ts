@@ -59,7 +59,7 @@ export function formatUnitValue(value: number, unit: string | undefined): string
     if (unit === 'By') {
         return bytes(value, 1024)
     }
-    if (unit in BINARY_UNIT_BYTES) {
+    if (Object.hasOwn(BINARY_UNIT_BYTES, unit)) {
         // OTel sometimes prefixes a binary unit directly; normalise through bytes.
         return bytes(value * BINARY_UNIT_BYTES[unit], 1024)
     }

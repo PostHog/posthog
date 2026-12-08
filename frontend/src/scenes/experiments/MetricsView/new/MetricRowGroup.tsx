@@ -28,7 +28,6 @@ import { useColumnWidthSync } from '~/scenes/experiments/MetricsView/hooks/useCo
 import { ChartEmptyState } from '~/scenes/experiments/MetricsView/shared/ChartEmptyState'
 import { SkeletonResultCells } from '~/scenes/experiments/MetricsView/shared/ChartLoadingSkeleton'
 import { ChartLoadingState } from '~/scenes/experiments/MetricsView/shared/ChartLoadingState'
-import { useChartColors } from '~/scenes/experiments/MetricsView/shared/colors'
 import { MetricHeader } from '~/scenes/experiments/MetricsView/shared/MetricHeader'
 import { MetricRetryState } from '~/scenes/experiments/MetricsView/shared/MetricRetryState'
 import {
@@ -36,6 +35,21 @@ import {
     getMinHeightStyle,
     getScaledHeightStyle,
 } from '~/scenes/experiments/MetricsView/shared/rowHeights'
+import { Experiment, BreakdownAttributionType } from '~/types'
+
+import { MetricBreakdownError } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdownError'
+import { MetricBreakdowns } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdowns'
+import {
+    CELL_HEIGHT,
+    CHART_CELL_VIEW_BOX_HEIGHT,
+    EMPTY_STATE_ROW_MIN_HEIGHT,
+    GRID_LINES_OPACITY,
+    SIGNIFICANT_CELL_BG_ALPHA,
+    SIGNIFICANT_ROW_BG_ALPHA,
+    SVG_EDGE_MARGIN,
+    VIEW_BOX_WIDTH,
+} from 'products/experiments/frontend/components/MetricsView/new/constants'
+import { useChartColors } from 'products/experiments/frontend/components/MetricsView/shared/colors'
 import {
     type ExperimentVariantResult,
     formatChanceToWinForGoal,
@@ -50,26 +64,12 @@ import {
     isDeltaPositive,
     isSignificant,
     isWinning,
-} from '~/scenes/experiments/MetricsView/shared/utils'
-import { Experiment, BreakdownAttributionType } from '~/types'
-
-import { MetricBreakdownError } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdownError'
-import { MetricBreakdowns } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdowns'
+} from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 import { DetailsModal } from 'products/experiments/frontend/modals/DetailsModal/DetailsModal'
 import { TimeseriesModal } from 'products/experiments/frontend/modals/TimeseriesModal/TimeseriesModal'
 
 import { ChartCell } from './ChartCell'
-import {
-    CELL_HEIGHT,
-    CHART_CELL_VIEW_BOX_HEIGHT,
-    EMPTY_STATE_ROW_MIN_HEIGHT,
-    GRID_LINES_OPACITY,
-    SIGNIFICANT_CELL_BG_ALPHA,
-    SIGNIFICANT_ROW_BG_ALPHA,
-    SVG_EDGE_MARGIN,
-    VIEW_BOX_WIDTH,
-} from './constants'
 import { DetailsButton } from './DetailsButton'
 import { GridLines } from './GridLines'
 import { renderTooltipContent } from './MetricRowGroupTooltip'

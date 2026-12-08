@@ -1,11 +1,19 @@
+import random
 from datetime import timedelta
 from uuid import UUID
 
-from celery import shared_task
+from celery import Task, shared_task
+from clickhouse_driver.errors import ServerException
 
+from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
+from posthog.exceptions_capture import capture_exception
 from posthog.tasks.utils import CeleryQueue
 
 REQUEST_TIME_LIMIT = timedelta(hours=1)
+
+STATIC_COHORT_REMOVAL_MAX_RETRIES = 8
+STATIC_COHORT_REMOVAL_RETRY_BASE_SECONDS = 5
+STATIC_COHORT_REMOVAL_RETRY_MAX_SECONDS = 300
 
 
 # acks_late, so a worker that stops before it claims the request leaves the message to another worker. The
@@ -25,3 +33,43 @@ def process_realtime_cohort_request(team_id: int, request_id: str) -> None:
     )
 
     process_request(team_id, UUID(request_id))
+
+
+def _removal_retry_countdown(retries: int) -> float:
+    # Jitter spreads a burst of removals, so their retries do not all meet the same unfinished mutation.
+    countdown = min(STATIC_COHORT_REMOVAL_RETRY_BASE_SECONDS * 2**retries, STATIC_COHORT_REMOVAL_RETRY_MAX_SECONDS)
+    return countdown + random.uniform(0, countdown / 2)
+
+
+@shared_task(bind=True, ignore_result=True, max_retries=STATIC_COHORT_REMOVAL_MAX_RETRIES)
+def remove_person_from_static_cohort_in_clickhouse(
+    self: Task, team_id: int, cohort_id: int, person_id: int, person_uuid: str
+) -> None:
+    """Delete a removed member's ClickHouse row once the table accepts the mutation.
+
+    `person_static_cohort` refuses a mutation while another one is unfinished, so a removal that ClickHouse
+    refused comes here after its Postgres delete.
+    """
+    from products.cohorts.backend.models.util import (  # noqa: PLC0415 because the cohort model imports this module
+        is_person_in_cohort,
+        remove_person_from_static_cohort,
+    )
+
+    # A member added back since the removal keeps its ClickHouse row.
+    if is_person_in_cohort(team_id=team_id, person_id=person_id, cohort_id=cohort_id):
+        return
+    try:
+        remove_person_from_static_cohort(UUID(person_uuid), cohort_id, team_id=team_id)
+    except ServerException as err:
+        if err.code != TOO_MANY_MUTATIONS:
+            raise
+        if self.request.retries >= STATIC_COHORT_REMOVAL_MAX_RETRIES:
+            # The API already reported the removal as done, so a delete that never lands must reach error tracking.
+            # The ClickHouse row keeps matching cohort queries, and a repair after the removal mark expires can copy
+            # the member back into Postgres.
+            capture_exception(
+                err,
+                additional_properties={"team_id": team_id, "cohort_id": cohort_id, "person_uuid": person_uuid},
+            )
+            raise
+        raise self.retry(exc=err, countdown=_removal_retry_countdown(self.request.retries))

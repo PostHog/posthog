@@ -22,7 +22,11 @@ interface notebookWidgetTrustLogicValues {
 }
 
 interface notebookWidgetTrustLogicActions {
-    trustBuild: (userId: number | null, buildHash: string) => { userId: number | null; buildHash: string }
+    trustBuild: (
+        userId: number | null,
+        buildHash: string,
+        inputScope?: string
+    ) => { userId: number | null; buildHash: string; inputScope?: string }
 }
 
 type notebookWidgetTrustLogicType = MakeLogicType<notebookWidgetTrustLogicValues, notebookWidgetTrustLogicActions>
@@ -45,38 +49,49 @@ function setMembership<T>(values: T[], value: T, included: boolean, maxLength?: 
     return maxLength ? next.slice(-maxLength) : next
 }
 
+function consentKey(buildHash: string, inputScope?: string): string {
+    return inputScope ? JSON.stringify([buildHash, inputScope]) : buildHash
+}
+
 export function getNotebookWidgetTrust({
     trustByUser,
     sessionBuildHashes,
     userId,
     buildHash,
+    inputScope,
 }: {
     trustByUser: WidgetTrustByUser
     sessionBuildHashes: string[]
     userId: number | null
     buildHash: string | null
+    inputScope?: string
 }): NotebookWidgetTrust {
     const validBuildHash = buildHash !== null && BUILD_HASH_PATTERN.test(buildHash)
+    const key = buildHash ? consentKey(buildHash, inputScope) : ''
     const scopes = userId === null ? EMPTY_TRUST_SCOPES : scopesForUser(trustByUser, userId)
     return {
         buildTrusted:
             validBuildHash &&
-            ((userId === null && sessionBuildHashes.includes(buildHash)) || scopes.buildHashes.includes(buildHash)),
+            ((userId === null && sessionBuildHashes.includes(key)) || scopes.buildHashes.includes(key)),
     }
 }
 
 export const notebookWidgetTrustLogic: LogicWrapper<notebookWidgetTrustLogicType> = kea<notebookWidgetTrustLogicType>([
     path(['products', 'notebooks', 'notebookWidgetTrustLogic']),
     actions({
-        trustBuild: (userId: number | null, buildHash: string) => ({ userId, buildHash }),
+        trustBuild: (userId: number | null, buildHash: string, inputScope?: string) => ({
+            userId,
+            buildHash,
+            inputScope,
+        }),
     }),
     reducers({
         sessionBuildHashes: [
             [] as string[],
             {
-                trustBuild: (state, { userId, buildHash }) =>
+                trustBuild: (state, { userId, buildHash, inputScope }) =>
                     userId === null && BUILD_HASH_PATTERN.test(buildHash)
-                        ? setMembership(state, buildHash, true, MAX_TRUSTED_BUILD_HASHES)
+                        ? setMembership(state, consentKey(buildHash, inputScope), true, MAX_TRUSTED_BUILD_HASHES)
                         : state,
             },
         ],
@@ -84,7 +99,7 @@ export const notebookWidgetTrustLogic: LogicWrapper<notebookWidgetTrustLogicType
             {} as WidgetTrustByUser,
             { persist: true },
             {
-                trustBuild: (state, { userId, buildHash }) => {
+                trustBuild: (state, { userId, buildHash, inputScope }) => {
                     if (userId === null || !BUILD_HASH_PATTERN.test(buildHash)) {
                         return state
                     }
@@ -94,7 +109,12 @@ export const notebookWidgetTrustLogic: LogicWrapper<notebookWidgetTrustLogicType
                         ...state,
                         [userKey]: {
                             ...scopes,
-                            buildHashes: setMembership(scopes.buildHashes, buildHash, true, MAX_TRUSTED_BUILD_HASHES),
+                            buildHashes: setMembership(
+                                scopes.buildHashes,
+                                consentKey(buildHash, inputScope),
+                                true,
+                                MAX_TRUSTED_BUILD_HASHES
+                            ),
                         },
                     }
                 },

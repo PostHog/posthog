@@ -149,6 +149,21 @@ class TestWarehouseNativeMetric(APIBaseTest):
         )
         self.assertIsNone(result.clickhouse_sql)
 
+    def test_a_warehouse_error_names_the_customers_query(self) -> None:
+        def fail_on_the_customers_line(**kwargs: Any) -> None:
+            line = kwargs["query"].split("\n").index(METRIC_QUERY) + 1
+            raise ExposedHogQLError(
+                f"Unrecognized name: amount at [{line}:50]; reason: invalidQuery, location: query, "
+                f"message: Unrecognized name: amount at [{line}:50]; "
+            )
+
+        self.warehouse.side_effect = fail_on_the_customers_line
+
+        with self.assertRaises(ExposedHogQLError) as raised:
+            self._calculate()
+
+        self.assertEqual(str(raised.exception), "Unrecognized name: amount at [1:50] of the metric query")
+
     @parameterized.expand(
         [
             (

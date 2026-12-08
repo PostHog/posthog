@@ -110,11 +110,6 @@ class TestRetrievalMetering(_UsageTest):
 
         assert self._rows(KnowledgeUsageKey.QUERIES) == []
 
-    def test_the_internal_docs_shadow_search_is_not_metered(self) -> None:
-        logic.search_knowledge(self.team.id, "refunds", trace=RetrievalTrace(surface="docs_shadow"))
-
-        assert self._rows(KnowledgeUsageKey.QUERIES) == []
-
     def test_a_retried_search_with_the_same_trace_meters_once(self) -> None:
         trace = RetrievalTrace(surface="support", trace_id=stable_trace_id("workflow", "run", "activity", 0, "refunds"))
 

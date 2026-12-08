@@ -309,9 +309,9 @@ class RunEvaluationWorkflow(PostHogWorkflow):
             "evaluation-backfill-extended-retries"
         )
 
-        # A backfill dispatcher ships only a reference, because capture accepts an AI event up to
-        # 8 MiB while a Temporal payload is capped near 2 MiB, so a large generation cannot cross
-        # this boundary at all. Each activity that needs the body now reads it itself.
+        # A backfill dispatcher ships only a reference, because capture accepts AI events several
+        # times larger than a Temporal payload, which is capped near 2 MiB, so a large generation
+        # cannot cross this boundary at all. Each activity that needs the body now reads it itself.
         event_data = inputs.event_data
 
         # One activity fetches the evaluation and, for hog and sentiment, also executes it and

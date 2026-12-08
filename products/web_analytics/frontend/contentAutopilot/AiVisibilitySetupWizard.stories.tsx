@@ -30,12 +30,22 @@ const CONTEXT: AEOSetupContextApi = {
     website_days: 7,
     first_run_checks: [],
     engines: [
-        { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-        { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-        { engine: 'perplexity-web-search', mode: 'web_search', available: false, enabled: false, frequency: 'daily' },
-        { engine: 'exa-answer', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-        { engine: 'claude-no-search', mode: 'no_search', available: true, enabled: false, frequency: 'daily' },
-        { engine: 'openai-no-search', mode: 'no_search', available: true, enabled: false, frequency: 'daily' },
+        {
+            engine: 'claude-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
+        {
+            engine: 'openai-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
     ],
 }
 
@@ -78,6 +88,11 @@ const KEYWORDS = [
     { id: '00000000-0000-4000-8000-0000000000b1', keyword: 'file sharing', created_at: '2026-11-12T00:00:00Z' },
     { id: '00000000-0000-4000-8000-0000000000b2', keyword: 'cloud storage', created_at: '2026-11-12T00:00:00Z' },
     { id: '00000000-0000-4000-8000-0000000000b3', keyword: 'large files', created_at: '2026-11-12T00:00:00Z' },
+    {
+        id: '00000000-0000-4000-8000-0000000000b4',
+        keyword: 'secure file sharing for small accounting firms that send tax documents to clients every year',
+        created_at: '2026-11-12T00:00:00Z',
+    },
 ]
 
 // The count reads 0 until the context loads, so a snapshot waits for a real number.

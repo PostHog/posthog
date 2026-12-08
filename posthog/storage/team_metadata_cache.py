@@ -183,7 +183,7 @@ def _load_request_lists(team_ids: list[int]) -> dict[int, dict[str, list[str]]]:
     return request_lists
 
 
-def _load_cached_flag_settings(team_ids: list[int]) -> dict[int, dict[str, Any]]:
+def load_cached_flag_settings(team_ids: list[int]) -> dict[int, dict[str, Any]]:
     """Map each team id to its cached TeamFeatureFlagsConfig settings, with the defaults when it has no row.
 
     Deliberately not team.teamfeatureflagsconfig: the reverse O2O accessor gets cache-populated as a
@@ -221,7 +221,7 @@ def _serialize_team_to_metadata(
 
     Args:
         team: Team object with organization and project already loaded
-        flag_settings: Pre-fetched entry from _load_cached_flag_settings, to let batch callers
+        flag_settings: Pre-fetched entry from load_cached_flag_settings, to let batch callers
             avoid an N+1 query. If None, this looks it up itself.
         request_lists: Pre-fetched entry from _load_request_lists. If None, this
             looks it up itself.
@@ -240,7 +240,7 @@ def _serialize_team_to_metadata(
     metadata["project_name"] = team.project.name if team.project else None
 
     if flag_settings is None:
-        flag_settings = _load_cached_flag_settings([team.id])[team.id]
+        flag_settings = load_cached_flag_settings([team.id])[team.id]
     metadata.update(flag_settings)
 
     if request_lists is None:
@@ -268,7 +268,7 @@ def _batch_load_team_metadata(teams: list[Team]) -> dict[int, dict[str, Any]]:
     Returns:
         Dict mapping team_id -> metadata dict
     """
-    flag_settings_by_team_id = _load_cached_flag_settings([team.id for team in teams])
+    flag_settings_by_team_id = load_cached_flag_settings([team.id for team in teams])
     request_lists_by_team_id = _load_request_lists([team.id for team in teams])
     level_by_team_id = _load_realtime_cohort_levels([team.id for team in teams])
     return {

@@ -3,7 +3,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{array, canonical, get, js_sort_cmp, load_json, scenarios_dir, string};
-use ingestion_framework::KafkaMessage;
+use ingestion_framework_node_port::KafkaMessage;
 use logs_ingestion::avro::decode_container;
 use logs_ingestion::js::{json_parse, json_stringify, JsObject, JsString, JsValue};
 use logs_ingestion::pipeline::errors::error_name;

@@ -17,6 +17,7 @@ from posthog.models import FileSystemViewLog, User
 
 from products.customer_analytics.backend.facade.contracts import KeyMetric
 from products.dashboards.backend.facade.api import DashboardInsights, DashboardInsightTile
+from products.highlights.backend.facade.contracts import HighlightFindings
 from products.product_analytics.backend.facade.contracts import (
     AgentInsightRead,
     InsightDashboardContext,
@@ -24,9 +25,8 @@ from products.product_analytics.backend.facade.contracts import (
     InsightSeriesNotReady,
     SavedInsightDefinition,
 )
-from products.today.backend.facade.contracts import HighlightFindings, PulseSlot
+from products.today.backend.facade.contracts import PulseSlot
 from products.today.backend.facade.enums import PulseSlotStatus
-from products.today.backend.logic.highlight_rules import human, short
 from products.today.backend.logic.highlight_trends import BAD_METRIC, MONEY, UNCLEAR_LABEL, UNKNOWN_DIRECTION
 from products.today.backend.logic.highlight_types import Context
 from products.today.backend.logic.today_highlights import home, routine
@@ -67,29 +67,6 @@ class TestInsightRules(SimpleTestCase):
     )
     def test_frecency(self, _name: str, view_days: list[date], expected: float) -> None:
         self.assertAlmostEqual(routine.frecency(view_days, TODAY), expected)
-
-    @parameterized.expand(
-        [
-            (
-                "long text cuts at a word with no ellipsis",
-                "Cannot read properties of undefined (reading 'earliest')",
-                30,
-                "Cannot read properties of",
-            ),
-            (
-                "straight quotes become curly",
-                "Cannot read properties of null (reading 'price') in user's cart",
-                80,
-                "Cannot read properties of null (reading ‘price’) in user’s cart",
-            ),
-        ]
-    )
-    def test_short(self, _name: str, text: str, limit: int, expected: str) -> None:
-        self.assertEqual(short(text, limit), expected)
-
-    @parameterized.expand([(842, "842"), (1240, "1.2k"), (9_960, "10k"), (999_960, "1.0M"), (2_350_000, "2.4M")])
-    def test_human_never_prints_a_thousand_of_a_unit(self, value: float, expected: str) -> None:
-        self.assertEqual(human(value), expected)
 
 
 DROP = days([1000.0] * 49 + [550.0] * 7)

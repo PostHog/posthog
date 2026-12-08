@@ -1,10 +1,11 @@
 import { useActions, useValues } from 'kea'
 
-import { IconPin, IconPinFilled, IconPlus } from '@posthog/icons'
+import { IconPin, IconPinFilled, IconPlus, IconSidebarClose } from '@posthog/icons'
 import { Badge, Button, Input, Item, ItemContent, ItemDescription, Skeleton, Text } from '@posthog/quill'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { urls } from 'scenes/urls'
 
 import { AccessControlLevel, AccessControlResourceType, ReplayTabs, SessionRecordingPlaylistType } from '~/types'
@@ -24,6 +25,7 @@ export function ReplayCollectionsSegment({ logicKey }: { logicKey: string }): JS
     const { openCollectionShortId } = useValues(replayListColumnLogic({ logicKey }))
     const { openCollection } = useActions(replayListColumnLogic({ logicKey }))
     const { createCollection, creating } = useNewCollection()
+    const { setPlaylistCollapsed } = useActions(playerSettingsLogic)
     const searching = !!filters.search
 
     if (openCollectionShortId) {
@@ -60,6 +62,15 @@ export function ReplayCollectionsSegment({ logicKey }: { logicKey: string }): JS
                         New
                     </Button>
                 </AccessControlAction>
+                <Button
+                    size="icon-sm"
+                    onClick={() => setPlaylistCollapsed(true)}
+                    tooltip="Collapse playlist"
+                    aria-label="Collapse playlist"
+                    data-attr="collapse-playlist"
+                >
+                    <IconSidebarClose className="rotate-180" />
+                </Button>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto">
                 {!searching && (

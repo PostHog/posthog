@@ -121,6 +121,12 @@ const SETUP: ExperimentHealthSetupApi = {
     },
 }
 
+const openCheck = async (canvasElement: HTMLElement, name: RegExp): Promise<void> => {
+    const canvas = within(canvasElement)
+    await userEvent.click(await canvas.findByText(/^\d+ checks?$/))
+    await userEvent.click(await canvas.findByRole('button', { name }))
+}
+
 const meta: Meta<typeof HealthChecksPanel> = {
     title: 'Experiments/HealthChecksPanel',
     component: HealthChecksPanel,
@@ -337,6 +343,16 @@ export const IssueDetails: Story = {
     },
 }
 
+export const IssueFollowUpAfterThumbsDown: Story = {
+    args: RunningWithAnIssue.args,
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await userEvent.click(await canvas.findByRole('button', { name: /The uneven split may bias the results/ }))
+        await userEvent.click(await canvas.findByLabelText('No, this is wrong'))
+    },
+}
+
 export const CheckDetailsWithWhatItRead: Story = {
     args: {
         checks: READ_CHECKS,
@@ -346,10 +362,12 @@ export const CheckDetailsWithWhatItRead: Story = {
         exposureChecks: 'ready',
     },
     play: async ({ canvasElement }) => {
-        await userEvent.click(
-            await within(canvasElement).findByRole('button', { name: /Split of users across variants/ })
-        )
+        await openCheck(canvasElement, /Split of users across variants/)
     },
+}
+
+export const NoIssues: Story = {
+    args: CheckDetailsWithWhatItRead.args,
 }
 
 export const NarrowWithAnIssue: Story = {
@@ -449,18 +467,14 @@ export const PassedCheckDetailsWithRows: Story = {
         exposureChecks: 'ready',
     },
     play: async ({ canvasElement }) => {
-        await userEvent.click(
-            await within(canvasElement).findByRole('button', { name: /Significance on a small sample/ })
-        )
+        await openCheck(canvasElement, /Significance on a small sample/)
     },
 }
 
 export const FlagChangeDetails: Story = {
     args: PassedCheckDetailsWithRows.args,
     play: async ({ canvasElement }) => {
-        await userEvent.click(
-            await within(canvasElement).findByRole('button', { name: /Release condition changes since launch/ })
-        )
+        await openCheck(canvasElement, /Release condition changes since launch/)
     },
 }
 
@@ -535,6 +549,21 @@ export const MismatchStartingMidRun: Story = {
                 name: /Users are not split across variants as configured/,
             })
         )
+    },
+}
+
+export const TwoIssues: Story = {
+    args: {
+        ...MismatchStartingMidRun.args,
+        findings: [BIAS_FINDING, MISMATCH_STARTS_FINDING],
+    },
+}
+
+export const OverviewWithIssues: Story = {
+    args: TwoIssues.args,
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: /Health checks/ }))
     },
 }
 
