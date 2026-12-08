@@ -426,6 +426,19 @@ describe('SesTransport', () => {
         }
     )
 
+    it.each(['http', 'https'] as const)(
+        'over %s, never resends an email SES read before its deadline passed',
+        async (protocol) => {
+            const deadline = new AbortController()
+            const ses = await sesPeer(protocol, () => deadline.abort())
+            transport = sesTransportFor({ endpoint: ses.endpoint })
+
+            const outcome = await transport.send({ email, mode: 'one_attempt', deadline: deadline.signal })
+
+            expect(outcome).toEqual({ kind: 'unknown', message: expect.any(String) })
+        }
+    )
+
     describe('an email of a team off the one-attempt list', () => {
         const pooledSend = { email, mode: 'pooled' as const }
 

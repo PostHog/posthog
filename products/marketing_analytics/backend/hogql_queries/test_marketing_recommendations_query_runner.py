@@ -42,6 +42,8 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     PolicyTopic,
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations_query_runner import (
+    NAME_MAX_CHARACTERS,
+    ROW_LIMIT,
     MarketingAnalyticsRecommendationsQueryRunner,
     _asset_texts,
     _policy_topics,
@@ -108,6 +110,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 "campaign_primary_status_reasons": "String",
                 "campaign_budget_recommended_budget_amount_micros": "Int64",
                 "customer_id": "Int64",
+                "campaign_network_settings_target_search_network": "Bool",
             }
         rows = []
         for i in range(1, count + 1):
@@ -119,21 +122,27 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                     '"[""BUDGET_CONSTRAINED""]"' if constrained else '"[]"',
                     "300000000" if constrained else "0",
                     "1234567890",
+                    "true" if i == 1 else "false",
                 ]
             rows.append(",".join(row))
         campaigns = self._table(
             "campaign", campaign_columns, ",".join(campaign_columns) + "\n" + "\n".join(rows) + "\n"
         )
+        stats_columns = {
+            "campaign_id": "Int64",
+            "segments_date": "Date",
+            "metrics_cost_micros": "Int64",
+            "metrics_conversions": "Float64",
+        }
+        stats_rows = [f"{i},2026-01-15,1000000000,10" for i in range(1, count + 1)]
+        if has_status:
+            stats_columns["segments_ad_network_type"] = "String"
+            stats_rows = [f"{row},SEARCH" for row in stats_rows] + [
+                "1,2026-01-16,1000000000,10,SEARCH",
+                "1,2026-01-15,500000000,0,SEARCH_PARTNERS",
+            ]
         stats = self._table(
-            "campaign_stats",
-            {
-                "campaign_id": "Int64",
-                "segments_date": "Date",
-                "metrics_cost_micros": "Int64",
-                "metrics_conversions": "Float64",
-            },
-            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n"
-            + "".join(f"{i},2026-01-15,1000000000,10\n" for i in range(1, count + 1)),
+            "campaign_stats", stats_columns, ",".join(stats_columns) + "\n" + "\n".join(stats_rows) + "\n"
         )
 
         response = MarketingAnalyticsRecommendationsQueryRunner(
@@ -156,6 +165,9 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         ]
         assert budget == (
             [("Campaign 101", "Raise the daily budget from $100 to $300", "1234567890", "101")] if has_status else []
+        )
+        assert [rec.subject for rec in response.results if rec.rule == "search_settings"] == (
+            ["Campaign 1"] if has_status else []
         )
 
     def test_resolved_recommendations_leave_the_results_until_restored(self) -> None:
@@ -743,6 +755,110 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             sourceType="GoogleAds", campaignTable=tables["campaign"], campaignStatsTable=tables["campaign_stats"]
         )
 
+    @parameterized.expand([("under_the_row_limit", ROW_LIMIT), ("at_the_row_limit", 1)])
+    def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(self, _name: str, row_limit: int) -> None:
+        # A custom view can return names longer than Google Ads allows.
+        campaign_name = "Search" + " campaign" * 40
+        ad_group_name = "Pricing" + " ad group" * 40
+        campaigns = self._table(
+            "campaign",
+            CAMPAIGN_COLUMNS,
+            ",".join(CAMPAIGN_COLUMNS) + f"\n1,{campaign_name},SEARCH,100000000,0\n",
+        )
+        stats = self._table(
+            "campaign_stats",
+            {
+                "campaign_id": "Int64",
+                "segments_date": "Date",
+                "metrics_cost_micros": "Int64",
+                "metrics_conversions": "Float64",
+            },
+            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n1,2026-01-15,1000000000,10\n",
+        )
+        ad_columns = {
+            "ad_group_id": "Int64",
+            "campaign_id": "Int64",
+            "ad_group_ad_status": "String",
+            "ad_group_ad_ad_type": "String",
+            "ad_group_ad_ad_strength": "String",
+        }
+        ads = self._table(
+            "ad",
+            ad_columns,
+            ",".join(ad_columns) + "\n"
+            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,GOOD\n"
+            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
+            "13,1,ENABLED,RESPONSIVE_SEARCH_AD,POOR\n"
+            "11,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
+            # A paused ad and an expanded text ad do not lift the ad group's best ad strength.
+            "11,1,PAUSED,RESPONSIVE_SEARCH_AD,EXCELLENT\n"
+            "11,1,ENABLED,EXPANDED_TEXT_AD,\n"
+            # Ads in ad groups that did not spend can take the row limit from the ones that did.
+             + "".join(f"{ad_group},1,ENABLED,RESPONSIVE_SEARCH_AD,GOOD\n" for ad_group in range(1, 11)),
+        )
+        ad_group_columns = {
+            "ad_group_id": "Int64",
+            "campaign_id": "Int64",
+            "ad_group_name": "String",
+            "ad_group_status": "String",
+            "ad_group_type": "String",
+        }
+        ad_groups = self._table(
+            "ad_group",
+            ad_group_columns,
+            ",".join(ad_group_columns) + "\n"
+            f"11,1,{ad_group_name},ENABLED,SEARCH_STANDARD\n"
+            "12,1,Features,ENABLED,SEARCH_STANDARD\n"
+            "13,1,Old copy,PAUSED,SEARCH_STANDARD\n",
+        )
+        ad_group_stats = self._table(
+            "ad_group_stats",
+            {
+                "ad_group_id": "Int64",
+                "segments_date": "Date",
+                "metrics_cost_micros": "Int64",
+                "metrics_impressions": "Int64",
+            },
+            "ad_group_id,segments_date,metrics_cost_micros,metrics_impressions\n"
+            "11,2026-01-15,300000000,2000\n"
+            "12,2026-01-15,200000000,2000\n"
+            "13,2026-01-15,300000000,2000\n"
+            # Spend after the selected dates does not count.
+            "11,2026-02-05,900000000,5000\n",
+        )
+
+        with patch(f"{MarketingAnalyticsRecommendationsQueryRunner.__module__}.ROW_LIMIT", row_limit):
+            response = MarketingAnalyticsRecommendationsQueryRunner(
+                query=MarketingAnalyticsRecommendationsQuery(
+                    dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                    sources=[
+                        MarketingAnalyticsRecommendationsSource(
+                            sourceType="GoogleAds",
+                            campaignTable=campaigns,
+                            campaignStatsTable=stats,
+                            adTable=ads,
+                            adGroupTable=ad_groups,
+                            adGroupStatsTable=ad_group_stats,
+                        )
+                    ],
+                ),
+                team=self.team,
+                user=self.user,
+            ).calculate()
+
+        assert [
+            (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[0])
+            for rec in response.results
+            if rec.rule == "ad_copy"
+        ] == [
+            (
+                ad_group_name[:NAME_MAX_CHARACTERS],
+                campaign_name[:NAME_MAX_CHARACTERS],
+                "Add a second responsive search ad and improve ad strength",
+                "It spent $300 in the selected dates",
+            )
+        ]
+
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):
             person = f"{utm_campaign}-{index}"
@@ -1042,6 +1158,9 @@ class TestMarketingAnalyticsRecommendationsSourceDiscovery(BaseTest):
             {
                 "campaign": True,
                 "campaign_stats": True,
+                "campaign_overview_stats": True,
+                "ad_group_stats": True,
+                "ad_group_overview_stats": False,
                 "search_term_stats": True,
                 "search_term_conversion_action_stats": True,
                 "ad": True,
@@ -1062,7 +1181,8 @@ class TestMarketingAnalyticsRecommendationsSourceDiscovery(BaseTest):
             {
                 "sourceType": "GoogleAds",
                 "campaignTable": "googleads.acme.campaign",
-                "campaignStatsTable": "googleads.acme.campaign_stats",
+                "campaignStatsTable": "googleads.acme.campaign_overview_stats",
+                "adGroupStatsTable": "googleads.acme.ad_group_stats",
                 "searchTermTable": "googleads.acme.search_term_stats",
                 "searchTermConversionActionTable": "googleads.acme.search_term_conversion_action_stats",
                 "adTable": "googleads.acme.ad",

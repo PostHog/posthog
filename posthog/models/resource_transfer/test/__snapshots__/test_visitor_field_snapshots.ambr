@@ -39,6 +39,7 @@
     'population_marker',
     'population_run_failed',
     'realtime_enabled_at',
+    'realtime_ready_notify_user_id',
     'version',
   ])
 # ---
@@ -282,6 +283,7 @@
     'is_remote_configuration',
     'key',
     'name',
+    'rollback_suggestions_disabled',
     'updated_at',
     'version',
   ])
@@ -586,6 +588,7 @@
     'realtime_enabled',
     'realtime_enabled_at',
     'realtime_ready_at',
+    'realtime_ready_notify_user_id',
     'refresh_replace_state',
     'remove_user_by_uuid',
     'save',
@@ -914,6 +917,7 @@
     'last_modified_by_id',
     'objects',
     'objects_including_soft_deleted',
+    'observation_windows',
     'product_tours_internal_targeting_flag',
     'product_tours_linked_flag',
     'replica_of',

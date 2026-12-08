@@ -1,3 +1,5 @@
+import json
+import hashlib
 import dataclasses
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -302,6 +304,42 @@ def _iter_config(
         yield items
 
 
+def _select_items(data: dict[str, Any]) -> list[dict[str, Any]]:
+    return data.get("items") or []
+
+
+def _select_audit_issues(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per issue instance, carrying its audit, class and category fields.
+
+    An instance has no id, and one page can hold several instances of a category (they differ in
+    `properties`), so `issue_key` hashes the fields that make an instance unique."""
+    rows: list[dict[str, Any]] = []
+    for issue_class in data.get("issue_classes") or []:
+        class_name = issue_class.get("issue_class")
+        for category in issue_class.get("categories") or []:
+            category_fields = {key: value for key, value in category.items() if key != "issues"}
+            for issue in category.get("issues") or []:
+                identity = [class_name, category.get("issue_category"), issue.get("page_url"), issue.get("properties")]
+                rows.append(
+                    {
+                        "audit_id": data.get("audit_id"),
+                        "issue_class": class_name,
+                        **category_fields,
+                        **issue,
+                        "issue_key": hashlib.sha256(
+                            json.dumps(identity, sort_keys=True, default=str).encode()
+                        ).hexdigest(),
+                    }
+                )
+    return rows
+
+
+_SINGLE_ROW_SELECTORS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
+    "content_optimize_scanned_urls": _select_items,
+    "seo_audit_issues": _select_audit_issues,
+}
+
+
 def _iter_single(
     endpoint_config: WritesonicEndpointConfig,
     *,
@@ -310,17 +348,34 @@ def _iter_single(
     project_id: Optional[str],
     logger: FilteringBoundLogger,
 ) -> Iterator[list[dict[str, Any]]]:
-    """One unpaginated request. Top-level scalars (e.g. `last_scan_date`) are copied onto each row."""
-    response = _get(endpoint_config.path, api_key=api_key, logger=logger, params=_base_params(site_url, project_id))
+    """One unpaginated request. Without a row selector, top-level scalars (e.g. `last_scan_date`)
+    are copied onto each row under `data_selector`."""
+    try:
+        response = _get(
+            endpoint_config.path,
+            api_key=api_key,
+            logger=logger,
+            params={**_base_params(site_url, project_id), **endpoint_config.params},
+        )
+    except requests.HTTPError as e:
+        if endpoint_config.empty_on_404 and e.response is not None and e.response.status_code == 404:
+            logger.info(f"Writesonic {endpoint_config.name}: nothing to export yet (404)")
+            return
+        raise
     data = response.json()
-    items = data.get(endpoint_config.data_selector) or []
-    extras = {
-        key: value
-        for key, value in data.items()
-        if key != endpoint_config.data_selector and not isinstance(value, (list, dict))
-    }
-    if items:
-        yield [{**item, **extras} for item in items]
+
+    select_rows = _SINGLE_ROW_SELECTORS.get(endpoint_config.name)
+    if select_rows is not None:
+        rows = select_rows(data)
+    else:
+        extras = {
+            key: value
+            for key, value in data.items()
+            if key != endpoint_config.data_selector and not isinstance(value, (list, dict))
+        }
+        rows = [{**item, **extras} for item in data.get(endpoint_config.data_selector) or []]
+    if rows:
+        yield rows
 
 
 def _select_issues(data: dict[str, Any]) -> list[dict[str, Any]]:

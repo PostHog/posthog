@@ -1145,6 +1145,7 @@ describe('Tool Filtering - Feature Flags', () => {
             'billing-project-features-get',
             'billing-project-products-summary-get',
             'billing-project-usage-status-get',
+            'billing-self-build-cost-get',
         ]
         const off = getToolsForFeatures({ featureFlags: { 'organization-billing-api': false } })
         for (const tool of gated) {

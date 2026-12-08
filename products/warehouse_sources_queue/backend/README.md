@@ -31,6 +31,8 @@ All SQL lives in `core/jobs_db.py`; the polling/retry/recovery engine is `core/b
   Migration `0006_sourcebatch_latest_state` added those columns plus the partial indexes `sb_claimable_idx`, `sb_run_gate_idx` and `sb_schema_busy_idx`; `0008_sourcebatch_superseded` added `superseded` and `sb_failed_changed_idx`.
   Migrations live in `products/warehouse_sources_queue/backend/migrations/`.
   The claim query and every sweep run off the denormalized columns, and per-batch latest-status lookups use a lateral `LIMIT 1` probe (`latest_status_lateral`).
+  Migration `0016_sourcebatch_destination` added `destination`, the destination type that loads the row (an `ExternalDataDestination.Type` value, with no `choices` on the queue side).
+  Its database default is `PostHogWarehouse`, so a row whose insert does not name the column goes to the warehouse.
   Migration `0014_drop_latest_status_view` dropped the `DISTINCT ON` view `v_latest_source_batch_status` that `0001_initial` created, because nothing read it.
 - **Group leases** for cross-pod coordination: a row in `sourcegrouplease` keyed by `(team_id, schema_id)`, with a 300s TTL (`LEASE_TTL_SECONDS`).
   A lease is claimed via a conditional upsert inside the claim query, renewed by the consumer heartbeat, and reclaimable by any pod once it expires.

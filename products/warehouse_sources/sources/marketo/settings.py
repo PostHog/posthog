@@ -103,6 +103,13 @@ MARKETO_ENDPOINTS: dict[str, MarketoEndpointConfig] = {
         path="/rest/v1/activities/types.json",
         primary_key=["id"],
     ),
+    # Marketo allows at most 10 custom activity types, all returned in one response.
+    "custom_activity_types": MarketoEndpointConfig(
+        name="custom_activity_types",
+        transport="rest_token",
+        path="/rest/v1/activities/external/types.json",
+        primary_key=["id"],
+    ),
     "campaigns": MarketoEndpointConfig(
         name="campaigns",
         transport="rest_token",
@@ -168,6 +175,26 @@ MARKETO_ENDPOINTS: dict[str, MarketoEndpointConfig] = {
         transport="asset_offset",
         path="/rest/asset/v1/emailTemplates.json",
         primary_key=["id"],
+    ),
+    # Templates and snippets keep a draft beside the approved version under the same id.
+    "landing_page_templates": MarketoEndpointConfig(
+        name="landing_page_templates",
+        transport="asset_offset",
+        path="/rest/asset/v1/landingPageTemplates.json",
+        primary_key=["id", "status"],
+    ),
+    "snippets": MarketoEndpointConfig(
+        name="snippets",
+        transport="asset_offset",
+        path="/rest/asset/v1/snippets.json",
+        primary_key=["id", "status"],
+    ),
+    # Tag types have no id; the tag type name is unique per instance.
+    "tag_types": MarketoEndpointConfig(
+        name="tag_types",
+        transport="asset_offset",
+        path="/rest/asset/v1/tagTypes.json",
+        primary_key=["tagType"],
     ),
     "smart_lists": MarketoEndpointConfig(
         name="smart_lists",

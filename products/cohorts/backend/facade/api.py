@@ -415,6 +415,29 @@ class CohortCriteria:
     properties: dict[str, Any]
 
 
+_INT32_MIN = -(2**31)
+_INT32_MAX = 2**31 - 1
+
+
+@frozen
+class CohortFilterVersion:
+    is_static: bool
+    version: int
+
+
+def cohort_filter_versions(*, project_id: int, cohort_ids: Collection[int]) -> dict[int, CohortFilterVersion]:
+    """What a cohort filter on these ids needs to match members, keyed by id. Deleted or unknown cohorts are left out."""
+    return {
+        cohort_id: CohortFilterVersion(is_static=is_static, version=version or 0)
+        for cohort_id, is_static, version in Cohort.objects.filter(
+            team__project_id=project_id,
+            # Out-of-range ids can't match the int32 pk, and dropping them keeps crafted hash collisions out of Django's `IN` set.
+            pk__in=[cohort_id for cohort_id in cohort_ids if _INT32_MIN <= cohort_id <= _INT32_MAX],
+            deleted=False,
+        ).values_list("id", "is_static", "version")
+    }
+
+
 def get_dynamic_cohort_criteria(*, project_id: int, cohort_ids: Collection[int]) -> list[CohortCriteria]:
     """The criteria of the project's dynamic cohorts with these ids. Deleted cohorts are included."""
     return [

@@ -296,6 +296,11 @@ With `signals-research-reviewer-selection` enabled, project context, report evid
 
 With `signals-default-owner-fallback` enabled, a report that still has no reviewers when its inbox notification settles goes to a default owner. It runs only where Self-driving cannot read the team's code, meaning no GitHub installation, none that still reaches a repository, or none healthy enough to use. Where a repository is in reach, commit history names a relevant reviewer often enough that a report with no reviewers is left unassigned instead. The candidates are, in order: the configured owners of the scout that authored the report, then whoever enabled or created that scout, the person who activated Self-driving, the people who enabled a signal source, and finally the organization's owner and admins. Each candidate must be an active member with project access when the fallback runs. The entry carries `is_default_owner` and shows as "Default owner". It never selects the autostart task identity. The fallback does not run on a report whose reviewers a person already edited, on a report that already had a default owner, or on a report that its scout keeps out of the inbox. When a person removes a default owner, no scout correction note is sent and the reviewer-corrections profile does not show the removal.
 
+## Writing-style prompt variants
+
+Scout report authoring, report research, and automatic implementation prompts can render writing instructions from a resolved scout experiment. Define the text for each named section in the experiment registry. A section uses its standard instruction when the assignment has no override. An empty override omits that instruction. Every exposed arm renders its selected instruction near the end so control and treatment share the cached prefix.
+Report research and automatic implementation resolve the project's arms themselves, under the `pipeline:report-research` and `pipeline:implementation` audiences in place of a skill name. So a fleet-wide experiment reaches them, and an experiment limited to named scouts does not. They send no exposure: only a scout run counts a project as exposed.
+
 ## Repository selection
 
 For reports built from GitHub issues, the issue repository is a default when it is an eligible candidate.
@@ -317,7 +322,7 @@ The repository must be one the project's own GitHub installation reaches and tha
 The change appends an attributed `repo_selection` artefact, so the work log keeps the earlier selection.
 The new row keeps the earlier row's `research_context`.
 It keeps the earlier `autostart_eligible` only when that row named a repository, and is otherwise not autostart eligible, so it changes where work goes without granting or withdrawing an automatic pull request.
-Selecting the current repository adds no row.
+Explicitly selecting the agent's current repository pins it to the person. Repeating the same human choice adds no row.
 
 A person can change the report's actionability, its already-addressed value, or both with `PUT /api/projects/:id/signals/reports/:report_id/actionability/`.
 The change appends an attributed `actionability_judgment` artefact that keeps the value the request omits, and later research runs keep it.
@@ -333,7 +338,11 @@ For information from a private repository or another explicitly private source, 
 Each candidate carries a private, public, or unknown label from the cached GitHub repository list, so the agent does not query GitHub for visibility.
 These broader context checks remain prompt guidance; the source-repository restriction does not validate selections made outside the shared selector.
 
-### GitHub-optional pilot
+The first repository lookup is provisional. Research can keep that repository or verify another one from the report evidence and the project’s connected repositories. An unresolved lookup starts discovery without a checkout. The server checks project access, source visibility and prior repository corrections before accepting a target. An eligible implementation uses the verified repository directly. If research left the target unresolved or provisional, the implementation selector uses the finished report to choose one. An explicit human selection takes precedence.
+
+The implementation sandbox checks out the selected PR target as its working repository. If the first lookup picked a different repository and both are still eligible, the sandbox also fetches the provisional repository into `/tmp/posthog-self-driving-provisional` with read-only access. Losing access to this optional checkout leaves the PR target in place. If both stages picked the same repository, one checkout serves both purposes.
+
+### GitHub-optional research access
 
 The `self-driving-github-optional` flag targets the canonical project group (project UUID, with its numeric `id` as a group property). It defaults to off, including in development.
 The flag runs as a multivariate experiment. Only the `test` variant, or `true` from a boolean flag, enables the pilot. `control` and any other variant keep GitHub required.
@@ -348,6 +357,8 @@ Activate without GitHub opens a dialog that shows why Self-driving asks for GitH
 Turning on automatic implementation in that step keeps GitHub required, because pull requests need it and the pilot mode leaves implementation off.
 A project that connects GitHub there activates through the standard path, so a draft saved before the connection does not keep the pilot mode.
 A guided pilot draft keeps `setup_mode: guided`: it does not need the general scout and starts no recommendations job.
+
+When an active, GitHub-optional project disconnects its last usable GitHub integration, the reports feed asks whether to continue using project data. New research and scout runs pause until a project editor confirms or usable GitHub access returns. Confirmation applies to that disconnect across the project’s environments. Existing reports stay readable and automatic implementation still requires live repository access. A temporary outage alone does not open a confirmation. Projects that were already running without GitHub continue normally.
 
 An explicit `guaranteed_team_ids: []` in the `signals-scout` payload drains pilot teams too, blocking both scheduled and manual scout runs.
 
@@ -385,13 +396,17 @@ It also reads relevant notes, older activity logs when available, and `reviewer:
 Corrections apply only to the affected area. Research does not save its own choices as reviewer memory.
 Research and scouts check each candidate against the affected behavior or entity.
 For code reports, they inspect specific ownership rules and substantive implementation or review work.
-When no exact owner is known, scouts route to one best match: first a project member with a substantive change to the affected file, then one member of the team that owns the path or product.
+When no exact owner is known, scouts route to a best match: first a project member with a substantive change to the affected file, then a member of the team that owns the path or product. When two or three members have comparable best-match evidence, scouts name each of them, strongest first.
 The saved reason identifies this as a best match and names the signal.
 A best-match reviewer receives the report, but autostart never runs as that reviewer.
 For teams in the reviewer-selection trial, autostart never runs as any reviewer a scout picked. It uses the team fallback runner instead.
 Broad directory activity, commit counts, mechanical changes, and team roster order alone do not establish responsibility or qualify for the fallback.
 Each reason names the affected behavior and cites its source. Responsibility and review expertise are distinct reasons to include someone.
-Recipients are ordered by relevance, with at most three. Scouts return none only when no relevant signal exists or human corrections exclude every candidate.
+Recipients are ordered by relevance, with at most three. The first recipient is the person most responsible for the affected work and meets the full evidence bar.
+When two or three valid people would want to know about a report, research and scouts name them all, because a report that reaches more than one person is more likely to be seen.
+An additional recipient needs a concrete, current reason to want to know, which is a lower bar than ownership: a recent substantive change to or review of the affected file or component, membership of the owning team with recent activity in that area, ownership of a directly affected entity, or a human correction that routed similar work to them.
+An old change with no current activity does not qualify, and nobody is added only to reach a number.
+Scouts return none only when no relevant signal exists or human corrections exclude every candidate.
 
 A missing, malformed, or entirely ineligible decision retains valid existing recipients and records a failed selection.
 An explicit empty decision clears automatic recipients while preserving pins and confirmed lists.
@@ -483,7 +498,7 @@ Self-removal alone does not establish an ownership change or a global exclusion.
 Agents must not turn their own repeated selections into ownership evidence.
 
 Compare selection before and after prompt changes with the same saved inputs and model.
-The invented cases in `products/signals/backend/report_generation/fixtures/reviewer_selection_cases.json` cover specific ownership, team members, weak evidence, multiple roles, and scoped corrections.
+The invented cases in `products/signals/backend/report_generation/fixtures/reviewer_selection_cases.json` cover specific ownership, team members, weak evidence, multiple roles, additional recipients on the lower bar, and scoped corrections.
 The cases with and without feedback differ only in the available correction. An unrelated correction must not change the selection.
 Check both the selected people and the sources cited in their reasons. Do not expose expected results to the model.
 A comparison with supplied evidence tests selection judgment, not whether an agent can find that evidence through tools.
@@ -809,3 +824,19 @@ A Temporal workflow marked `Completed` can have returned a failed or skipped sco
 The onboarding UI reads the latest scout run, so a restart replaces the failed state with progress and then the new result.
 Reload a page that still shows the previous failure once after restarting; terminal states stop polling.
 While the new investigation is pending or running, the page polls every ten seconds and refreshes the report list when a report appears.
+
+Repository discovery grants read access to at most 500 eligible repositories, prioritizing the report’s source repositories. When discovery can read private code, automatic implementation can target only confirmed-private repositories. When a public destination is possible, both research and the implementation selector receive code-read access only to confirmed-public repositories. The MCP repository cache also exposes README contents and file paths. A private or unverified repository among the connected candidates or cached entries restricts automatic implementation to confirmed-private destinations. Research and implementation recheck this scope before saving a target.
+
+When research splits a change into multiple PRs, it can select an eligible repository for each child report. Each implementation uses its child's verified target. A child whose target is unclear or no longer eligible waits while independent children can proceed. A repository explicitly selected by a person still applies to the plan. Across repositories, a dependent PR uses its own repository's base branch after its dependency opens a PR.
+
+### Access recovery
+
+Self-driving keeps the newest 500 incoming signals per environment for up to 48 hours while required GitHub access is unavailable or a project is waiting for a disconnect decision. The buffer holds signals before safety filtering and report grouping. One buffer per environment stores batches in arrival order, checks access every 15 minutes while paused, and checks each signal’s age, consent, and source before releasing it. Overflow evicts the oldest arrivals. After reconnect, live intake can proceed while recovery releases up to 20 held signals per minute in arrival order, subject to the current credit quota and daily report limit. Freshness follows the source observation time when available and otherwise the first intake time. Retries preserve that time. A parent-project disconnect also pauses its environments and scout fleet. Disconnecting an installation owned only by a child environment pauses that environment, and reconnection is verified against the environment that owned the installation.
+
+Automatic source catch-up looks back at most 48 hours at first sync or after a long gap. For finalized Search Console data, that window starts three days after the search date, when the warehouse source can first import the row. Sources with shorter lookbacks keep them. Current-state snapshots describe what the source reports now. An older error or support ticket can qualify when an occurrence or message is recent. Eligible report research already waiting for GitHub can resume within 48 hours of its first blocker, with only evidence still inside the window. Every 15 minutes, Celery Beat checks for candidates paused by a temporary GitHub outage so research can restart even when no new signal or webhook arrives. Repeated checks never extend that deadline. Manual reruns and ordinary future attempts use the current policy.
+
+Replay Vision dates a finding by when it occurred in the recording, including when a backfill scans an older session. If the cached recording metadata has expired, Vision uses the recording start saved on the observation and the finding’s offset. It falls back to the observation’s creation time only when both sources lack the recording start. Vision counts a finding as emitted when Self-driving accepts its signal.
+
+GitHub reconnection and verified installation-access webhooks queue recovery after the connection changes commit. Celery restarts eligible research in the environments that granted the installation. Recovery checks organization AI consent again before processing stored signals. Transient access and queue failures use bounded retries with exponential backoff. Reconnection never enables automatic implementation or changes the selected target.
+
+The existing completion event continues to count research attempts. `signal_research_blocked` and `signal_research_fallback` retain visibility into work that may never publish; these events count observations, so use distinct report IDs for report cohorts. Unknown reasons remain unknown rather than inferred from explanation text. Saved insights are unchanged.

@@ -121,7 +121,7 @@ def list_user_github_app_installations(
         # Identity-blind: user OAuth token, metered against the user's budget, not an installation's.
         response = github_request(
             "GET",
-            "https://api.github.com/user/installations",
+            "/user/installations",
             source=_OBSERVABILITY_SOURCE,
             headers={"Authorization": f"Bearer {token}"},
             params={"per_page": 100},

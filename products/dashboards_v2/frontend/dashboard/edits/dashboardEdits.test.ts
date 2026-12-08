@@ -122,6 +122,15 @@ describe('dashboardEdits', () => {
         expect(cleared).not.toHaveProperty('colorTheme')
     })
 
+    it('merges annotation settings and drops the key once the last one is cleared', () => {
+        const styled = applyEdit(dashboard([]), { edit: 'setAnnotations', annotations: { style: 'lines' } }, sizeOf)
+        const scoped = applyEdit(styled, { edit: 'setAnnotations', annotations: { scope: 'project' } }, sizeOf)
+        const cleared = applyEdit(scoped, { edit: 'setAnnotations', annotations: { style: null, scope: null } }, sizeOf)
+
+        expect(scoped.annotations).toEqual({ style: 'lines', scope: 'project' })
+        expect(cleared).not.toHaveProperty('annotations')
+    })
+
     it('previews a section moved into a narrower grid with the height and children it is saved with', () => {
         const board = dashboard([
             section('wide', 0, 0, 24, [text('left', 0, 0, 12, 8), text('right', 12, 0, 12, 8)]),

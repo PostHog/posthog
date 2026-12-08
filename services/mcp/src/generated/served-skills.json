@@ -1,5 +1,9 @@
 {
     "skills": {
+        "ab-testing-workflows": {
+            "audience": "customer",
+            "feature_flag": "workflows-ab-tests"
+        },
         "adding-warehouse-person-properties": {
             "audience": "customer",
             "feature_flag": "customer-analytics-csp"
@@ -356,9 +360,6 @@
             "audience": "customer"
         },
         "modeling-warehouse-foundations": {
-            "audience": "customer"
-        },
-        "prioritizing-my-inbox": {
             "audience": "customer"
         },
         "querying-canvas-data": {
