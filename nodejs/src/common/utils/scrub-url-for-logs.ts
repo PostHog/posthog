@@ -179,13 +179,25 @@ const redactAssignments = (text: string): string => {
         // The name is checked before the value is read. A value runs to the next space, so reading it after every
         // noncredential `name:` would read the same text again for each name in it.
         const start = credentialNameStart(text, run.index, runEnd)
-        VALUE.lastIndex = end
-        if (start < 0 || !VALUE.test(text)) {
+        if (start < 0) {
             continue
         }
         const name = decodeOnce(text.slice(start, runEnd)).toLowerCase()
+        if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
+            LINE_END.lastIndex = end
+            const lineEnd = LINE_END.exec(text)?.index ?? text.length
+            if (lineEnd > end) {
+                output += text.slice(last, end) + REDACTED
+                last = NAME_RUN.lastIndex = lineEnd
+            }
+            continue
+        }
+        VALUE.lastIndex = end
+        if (!VALUE.test(text)) {
+            continue
+        }
         const field = FIELD_NAME.exec(text.slice(end, VALUE.lastIndex))
-        if (!COOKIE_NAME.test(name) && QUOTE_GAP.test(separator[0]) && field && isCredentialName(field[1])) {
+        if (QUOTE_GAP.test(separator[0]) && field && isCredentialName(field[1])) {
             continue
         }
         // A sentence can end right after the id, so trailing punctuation does not count against it.
@@ -198,9 +210,6 @@ const redactAssignments = (text: string): string => {
         let valueEnd = VALUE.lastIndex
         if (isAuthorization && !scheme) {
             valueEnd = secondWordEnd(text, end, VALUE.lastIndex)
-        } else if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
-            LINE_END.lastIndex = VALUE.lastIndex
-            valueEnd = LINE_END.exec(text)?.index ?? text.length
         }
         if (valueEnd === end) {
             continue

@@ -102,9 +102,18 @@ def _redact_assignments(text: str) -> str:
         parts.append(text[position : match.end()])
         position = match.end()
         name = unquote(match["name"]).lower()
-        if not is_credential_name(name) or (value := _CREDENTIAL_VALUE.match(text, position)) is None:
+        if not is_credential_name(name):
             continue
-        if name not in _COOKIE_NAMES and _QUOTE_GAP.search(match[0]) and _starts_credential_field(value[0]):
+        if name in _COOKIE_NAMES and not _is_url_parameter(text, match):
+            line_end = _LINE_END.search(text, position)
+            end = line_end.start() if line_end else len(text)
+            if end > position:
+                parts.append(REDACTED)
+                position = end
+            continue
+        if (value := _CREDENTIAL_VALUE.match(text, position)) is None:
+            continue
+        if _QUOTE_GAP.search(match[0]) and _starts_credential_field(value[0]):
             continue
         # A sentence can end right after the id, so trailing punctuation does not count against it.
         if name == "sessionid" and _REPLAY_SESSION_ID.fullmatch(value[0].rstrip(".:)]")) is not None:
@@ -114,9 +123,6 @@ def _redact_assignments(text: str) -> str:
         custom_scheme = authorization and not scheme and value[0] != REDACTED
         if custom_scheme:
             end = _second_word_end(text, value.end())
-        elif name in _COOKIE_NAMES and not _is_url_parameter(text, match):
-            line_end = _LINE_END.search(text, value.end())
-            end = line_end.start() if line_end else len(text)
         else:
             end = value.end()
         parts.append((scheme if authorization else "") + REDACTED)

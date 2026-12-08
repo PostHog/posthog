@@ -305,6 +305,16 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     } else {
         credential_suffix(name.as_str()).ok_or(name.end())?
     };
+    if matches!(decoded.as_str(), "cookie" | "set-cookie")
+        && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
+    {
+        let end = header_end(text, separator.end());
+        if end == separator.end() {
+            return Err(name.end());
+        }
+        let kept = &text[name.start()..separator.end()];
+        return Ok((end, format!("{lead}{kept}{REDACTED}")));
+    }
     let schemed = matches!(decoded.as_str(), "authorization" | "proxy-authorization");
     let (value_start, kept_end) = match found.name("scheme") {
         // An `authorization` value keeps its scheme word, such as `Bearer`, so the log still shows
@@ -317,8 +327,7 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     if end == value_start {
         return Err(name.end());
     }
-    if !matches!(decoded.as_str(), "cookie" | "set-cookie")
-        && found.name("scheme").is_none()
+    if found.name("scheme").is_none()
         && ends_in_quote_gap(separator.as_str())
         && starts_credential_field(&text[value_start..end])
     {
@@ -332,10 +341,6 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     }
     if schemed && found.name("scheme").is_none() {
         end = second_word_end(text, end);
-    } else if matches!(decoded.as_str(), "cookie" | "set-cookie")
-        && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
-    {
-        end = header_end(text, end);
     }
     let kept = &text[name.start()..kept_end];
     Ok((end, format!("{lead}{kept}{REDACTED}")))
