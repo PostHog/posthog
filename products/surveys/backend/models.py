@@ -110,6 +110,9 @@ class Survey(FileSystemSyncMixin, RootTeamMixin, UUIDTModel):
         related_name="surveys_internal_response_sampling_flag",
         related_query_name="surveys_internal_response_sampling_flag",
     )
+    # True when the survey minted `targeting_flag` for itself, False when it attached an existing flag.
+    # Null on a survey saved before this field existed, which falls back to the flag's key.
+    targeting_flag_minted = models.BooleanField(null=True, blank=True)
     type = models.CharField(max_length=40, choices=SurveyType)
     conditions = models.JSONField(blank=True, null=True)
     questions = models.JSONField(

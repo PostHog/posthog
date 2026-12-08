@@ -459,6 +459,12 @@ def flag_disable_requires_approval(flag_id: int, *, team: Team) -> bool:
     return write_needs_approval(flag_owner_kind(flag), "disable", team, team.organization)
 
 
+def flag_enable_requires_approval(flag_id: int, *, team: Team) -> bool:
+    """Whether an enabled approval policy gates enabling this flag, read as `flag_disable_requires_approval` reads it."""
+    flag = FeatureFlag.objects_including_soft_deleted.get(pk=flag_id, team=team)
+    return write_needs_approval(flag_owner_kind(flag), "enable", team, team.organization)
+
+
 def serialize_flags(flags: Any, *, context: dict) -> Any:
     """The flag API's full list representation for the given flags.
 

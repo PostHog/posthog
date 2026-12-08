@@ -95,6 +95,8 @@ from products.feature_flags.backend.api.feature_flag import (
 )
 from products.feature_flags.backend.facade.api import (
     create_flag,
+    flag_disable_requires_approval,
+    flag_enable_requires_approval,
     lock_and_check_flag_activation,
     lock_flags_with_dependencies,
     update_flag,
@@ -525,19 +527,37 @@ def assert_can_write_flag(flag: FeatureFlag, user: object) -> None:
         )
 
 
-def is_survey_made_flag(flag: FeatureFlag) -> bool:
-    return flag.key.startswith(SURVEY_TARGETING_FLAG_PREFIX)
+def survey_minted_targeting_flag(survey: "Survey") -> bool:
+    """Whether the survey made its `targeting_flag` for itself, which puts the flag under survey access.
+
+    A survey saved before `targeting_flag_minted` existed holds no answer, so it falls back to the key
+    that surveys give the flags they mint.
+    """
+    if survey.targeting_flag_minted is not None:
+        return survey.targeting_flag_minted
+    return survey.targeting_flag is not None and survey.targeting_flag.key.startswith(SURVEY_TARGETING_FLAG_PREFIX)
 
 
-def assert_can_write_targeting_flag(flag: FeatureFlag, user: object) -> None:
+def assert_can_write_targeting_flag(survey: "Survey", user: object) -> None:
     """Check a write to the flag that a survey already uses as its `targeting_flag`.
 
-    Flags that surveys create for themselves are governed by survey access, so only other flags are checked.
-    Pointing a survey at an existing flag calls `assert_can_write_flag` instead, because a key alone does not
-    show that a survey made the flag.
+    A flag the survey minted is governed by survey access, so only an attached flag is checked.
     """
-    if not is_survey_made_flag(flag):
-        assert_can_write_flag(flag, user)
+    if survey.targeting_flag and not survey_minted_targeting_flag(survey):
+        assert_can_write_flag(survey.targeting_flag, user)
+
+
+def assert_toggle_needs_no_approval(flag: FeatureFlag, *, turn_on: bool) -> None:
+    """Refuse to turn an attached flag on or off when an approval policy gates that change.
+
+    The lifecycle sync writes `active` inside the survey's transaction, where a change request cannot survive.
+    """
+    requires_approval = flag_enable_requires_approval if turn_on else flag_disable_requires_approval
+    if requires_approval(flag.id, team=flag.team):
+        raise exceptions.PermissionDenied(
+            f"Turning this survey's feature flag {'on' if turn_on else 'off'} requires approval. "
+            "Change it from the feature flag page to go through the approval flow, then try again."
+        )
 
 
 def delete_survey_flags(survey: "Survey", *, request: Request | None, user: object, action: str, scope: str) -> None:
@@ -553,7 +573,7 @@ def delete_survey_flags(survey: "Survey", *, request: Request | None, user: obje
             team_id=survey.team_id,
             feature_flag_id=targeting_flag.id,
         )
-        assert_can_write_targeting_flag(targeting_flag, user)
+        assert_can_write_targeting_flag(survey, user)
         targeting_flag.delete()
     if survey.internal_targeting_flag:
         survey.internal_targeting_flag.delete()
@@ -598,7 +618,7 @@ def sync_survey_flags_active_state(survey: "Survey", user: User, *, request: Req
             if flag.archived or flag.active == should_be_active:
                 continue
             # Internal flags are always survey-made, so only `targeting_flag` can name an existing flag.
-            if flag_field == "targeting_flag" and not is_survey_made_flag(flag):
+            if flag_field == "targeting_flag" and not survey_minted_targeting_flag(survey):
                 assert_feature_flag_write_scope(
                     request,
                     action="survey.sync_flag_active_state",
@@ -607,6 +627,7 @@ def sync_survey_flags_active_state(survey: "Survey", user: User, *, request: Req
                     feature_flag_id=flag.id,
                 )
                 assert_can_write_flag(flag, user)
+                assert_toggle_needs_no_approval(flag, turn_on=should_be_active)
             if should_be_active:
                 # This write skips the flag serializer, so the dependency runtime check runs here.
                 lock_and_check_flag_activation(flag.id, team=survey.team, user=user)
@@ -2205,6 +2226,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                 team_id=self.context["team_id"],
                 feature_flag_id=validated_data["targeting_flag_id"],
             )
+            validated_data["targeting_flag_minted"] = False
         # The survey row and its flags are one unit. A flag write can fail after the row is saved,
         # which would leave a survey with no targeting or internal flag and no way to retry, so keep
         # the whole create in one block. A create only mints flags.
@@ -2223,6 +2245,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                     None, validated_data["targeting_flag_filters"], validated_data["name"]
                 )
                 validated_data["targeting_flag_id"] = minted_targeting_flag.id
+                validated_data["targeting_flag_minted"] = True
                 validated_data.pop("targeting_flag_filters")
 
             if "targeting_flag_filters" in validated_data:
@@ -2266,6 +2289,8 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                 team_id=self.context["team_id"],
                 feature_flag_id=validated_data["targeting_flag_id"],
             )
+            if validated_data["targeting_flag_id"] != instance.targeting_flag_id:
+                validated_data["targeting_flag_minted"] = False
 
         # Validate before any flag write. A flag minted below commits with the block, so a
         # rejection after it would leave an active flag that no survey links.
@@ -2295,7 +2320,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                         team_id=self.context["team_id"],
                         feature_flag_id=instance.targeting_flag_id,
                     )
-                    assert_can_write_targeting_flag(instance.targeting_flag, user)
+                    assert_can_write_targeting_flag(instance, user)
                     # Manually delete the flag and log the change
                     # The `changes_between` method won't catch this because the flag (and underlying ForeignKey relationship)
                     # will have been deleted by the time the `changes_between` method is called, so we need to log the change manually
@@ -2304,6 +2329,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                     )
                     instance.targeting_flag.delete()
                     validated_data["targeting_flag_id"] = None
+                    validated_data["targeting_flag_minted"] = None
                 validated_data.pop("remove_targeting_flag")
 
                 # make sure instance.targeting_flag is gone
@@ -2321,7 +2347,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                 new_filters = validated_data["targeting_flag_filters"]
                 if instance.targeting_flag:
                     existing_targeting_flag = instance.targeting_flag
-                    assert_can_write_targeting_flag(existing_targeting_flag, user)
+                    assert_can_write_targeting_flag(instance, user)
                     existing_targeting_flag_filters = existing_targeting_flag.filters
                     serialized_data_filters = {
                         **existing_targeting_flag_filters,
@@ -2351,6 +2377,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                         Change(type="Survey", field="targeting_flag_filters", action="created", after=new_filters)
                     )
                     validated_data["targeting_flag_id"] = new_flag.id
+                    validated_data["targeting_flag_minted"] = True
                 validated_data.pop("targeting_flag_filters")
 
             instance = super().update(instance, validated_data)

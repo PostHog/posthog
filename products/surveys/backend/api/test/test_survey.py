@@ -8567,6 +8567,41 @@ class TestSurveyFlagWritesUnderApprovalPolicies(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("enable_policy_refuses_launch", "feature_flag.enable", False, "launch", status.HTTP_403_FORBIDDEN),
+            ("disable_policy_refuses_stop", "feature_flag.disable", True, "stop", status.HTTP_403_FORBIDDEN),
+            ("update_policy_allows_launch", "feature_flag.update", False, "launch", status.HTTP_200_OK),
+        ]
+    )
+    def test_start_and_stop_do_not_toggle_an_attached_flag_that_needs_approval(
+        self, _name: str, action_key: str, running: bool, action: str, expected_status: int
+    ) -> None:
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="checkout-redesign", active=running)
+        data: dict = {
+            "name": "Survey with an attached flag",
+            "type": "popover",
+            "questions": [{"type": "open", "question": "Q?"}],
+            "targeting_flag_id": flag.id,
+        }
+        if running:
+            data["start_date"] = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+        created = self.client.post(f"/api/projects/{self.team.id}/surveys/", data=data, format="json")
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        self._create_policy(action_key)
+
+        response = self.client.post(f"/api/projects/{self.team.id}/surveys/{created.json()['id']}/{action}/")
+
+        assert response.status_code == expected_status, response.json()
+        refused = expected_status == status.HTTP_403_FORBIDDEN
+        flag.refresh_from_db()
+        assert flag.active == (running if refused else not running)
+        survey = Survey.objects.get(id=created.json()["id"])
+        assert (survey.start_date is not None, survey.end_date is not None) == (
+            (running, False) if refused else (True, False)
+        )
+        assert not ChangeRequest.objects.filter(team=self.team).exists()
+
+    @parameterized.expand(
+        [
             ("scoped_by_owner", True, False, True, status.HTTP_201_CREATED),
             ("flag_policies_cover_every_flag", False, False, True, status.HTTP_400_BAD_REQUEST),
             ("flag_policies_cover_every_flag_but_the_user_bypasses", False, True, True, status.HTTP_201_CREATED),
@@ -9457,6 +9492,7 @@ class TestSurveyFeatureFlagScopeEnforcement(PersonalAPIKeysBaseTest, APIBaseTest
 class TestSurveyTargetingFlagAccessControl(APIBaseTest):
     QUESTIONS = [{"type": "open", "question": "Why's a hedgehog?"}]
     FILTERS = {"groups": [{"properties": [], "rollout_percentage": 50}]}
+    KEY_SURVEYS_GIVE_THEIR_OWN_FLAGS = "survey-targeting-checkout"
 
     def setUp(self):
         super().setUp()
@@ -9516,6 +9552,7 @@ class TestSurveyTargetingFlagAccessControl(APIBaseTest):
         self, _name: str, running: bool, method: str, path: str, data: dict[str, Any] | None
     ) -> None:
         self._restrict_flags_to_viewer(self.flag)
+        self.flag.key = self.KEY_SURVEYS_GIVE_THEIR_OWN_FLAGS
         self.flag.active = running
         self.flag.save()
         survey = Survey.objects.create(
@@ -9525,6 +9562,7 @@ class TestSurveyTargetingFlagAccessControl(APIBaseTest):
             type="popover",
             questions=self.QUESTIONS,
             targeting_flag=self.flag,
+            targeting_flag_minted=False,
             start_date=datetime(2024, 1, 1, tzinfo=UTC) if running else None,
         )
         flag_before = self._flag_state(self.flag)
@@ -9547,6 +9585,62 @@ class TestSurveyTargetingFlagAccessControl(APIBaseTest):
             self.flag.id,
         )
 
+    @parameterized.expand([("on_create",), ("on_update",)])
+    def test_attaching_a_flag_records_that_the_survey_did_not_make_it(self, route: str) -> None:
+        self.flag.key = self.KEY_SURVEYS_GIVE_THEIR_OWN_FLAGS
+        self.flag.active = False
+        self.flag.save()
+        attached = {"targeting_flag_id": self.flag.id}
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "new",
+                "type": "popover",
+                "questions": self.QUESTIONS,
+                **(attached if route == "on_create" else {}),
+            },
+            format="json",
+        )
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        survey_url = f"/api/projects/{self.team.id}/surveys/{created.json()['id']}/"
+        if route == "on_update":
+            edited = self.client.patch(survey_url, data=attached, format="json")
+            assert edited.status_code == status.HTTP_200_OK, edited.json()
+        self._restrict_flags_to_viewer(self.flag)
+        self.client.force_login(self.member)
+
+        launched = self.client.post(f"{survey_url}launch/")
+
+        assert launched.status_code == status.HTTP_403_FORBIDDEN, launched.content
+        assert not FeatureFlag.objects.get(id=self.flag.id).active
+
+    @parameterized.expand(
+        [
+            ("standalone_key", "checkout-redesign", status.HTTP_403_FORBIDDEN),
+            ("key_surveys_give_their_own_flags", KEY_SURVEYS_GIVE_THEIR_OWN_FLAGS, status.HTTP_200_OK),
+        ]
+    )
+    def test_a_survey_with_no_recorded_flag_origin_falls_back_to_the_flag_key(
+        self, _name: str, key: str, expected_status: int
+    ) -> None:
+        self.flag.key = key
+        self.flag.active = False
+        self.flag.save()
+        self._restrict_flags_to_viewer(self.flag)
+        survey = Survey.objects.create(
+            team=self.team,
+            created_by=self.user,
+            name="saved earlier",
+            type="popover",
+            questions=self.QUESTIONS,
+            targeting_flag=self.flag,
+        )
+        self.client.force_login(self.member)
+
+        launched = self.client.post(f"/api/projects/{self.team.id}/surveys/{survey.id}/launch/")
+
+        assert launched.status_code == expected_status, launched.content
+
     def test_a_flag_the_survey_made_follows_survey_access(self) -> None:
         self._restrict_flags_to_viewer()
         created = self.client.post(
@@ -9562,6 +9656,7 @@ class TestSurveyTargetingFlagAccessControl(APIBaseTest):
         assert created.status_code == status.HTTP_201_CREATED, created.json()
         survey_url = f"/api/projects/{self.team.id}/surveys/{created.json()['id']}/"
         flag_ids = [created.json()[field]["id"] for field in ("targeting_flag", "internal_targeting_flag")]
+        FeatureFlag.objects.filter(id=flag_ids[0]).update(key="renamed-by-a-flag-editor")
         # The iteration task makes the internal flag with the survey id as its key.
         FeatureFlag.objects.filter(id=flag_ids[1]).update(key=created.json()["id"])
         self.client.force_login(self.member)

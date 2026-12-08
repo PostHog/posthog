@@ -623,6 +623,7 @@ field_exclusions: dict[AuditableScope, list[str]] = {
         "id",
     ],
     "Project": ["id", "created_at"],
+    "Survey": ["targeting_flag_minted"],
     "Organization": [
         "teams",
         "billing",
