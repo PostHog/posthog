@@ -2048,6 +2048,12 @@ class TestPromptBuilder(BaseTest):
         assert f"at most {MAX_REPORT_METRICS} metrics" in prompt
         assert "Omit it or send null" in prompt
         assert "send `metrics: []` to clear" in prompt
+        # The inbox and Slack already show the scout and the post time, so a title or summary that
+        # opens with them pushes the finding out of the line a reader scans.
+        writing_report = prompt.split("# Writing the report")[1].split("\n# ")[0]
+        writing_summary = prompt.split("# Writing the summary")[1].split("\n# ")[0]
+        assert 'Leave out your own name, the word "digest", and the run date' in writing_report
+        assert '"Summary for <scout>"' in writing_summary
         # Signal-only sections (weak-finding schema, tagging taxonomy) are dropped
         # for a report scout — it doesn't fire `emit_signal`.
         assert "scout-emit-signal" not in prompt
