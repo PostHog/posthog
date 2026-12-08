@@ -197,6 +197,25 @@ def _report_tags_signal(tags: Sequence[str]) -> SignalData | None:
     )
 
 
+def _brief_signal(brief: str | None) -> SignalData | None:
+    """Wrap the report's brief as one `SignalData` for the judge.
+
+    A Slack delivery posts the brief as written, so it is judged with the title and summary. Returns None
+    when there is no brief, so a report without one produces a judge prompt byte-identical to before."""
+    if not brief:
+        return None
+    return SignalData(
+        signal_id=str(uuid.uuid4()),
+        content="Report brief (the one-line lead a Slack post of the report shows):\n\n" + brief,
+        source_product=SOURCE_PRODUCT,
+        source_type=SOURCE_TYPE,
+        source_id="report_brief",
+        weight=0.0,
+        timestamp=timezone.now(),
+        extra={},
+    )
+
+
 def _to_signal_data(signals: list[ScoutReportSignal]) -> list[SignalData]:
     """Adapt the authored-report signals into the `SignalData` shape the safety judge renders."""
     return [
@@ -242,6 +261,7 @@ async def judge_scout_report(
     summary: str,
     signals: list[ScoutReportSignal],
     actionability: ActionabilityAssessment,
+    brief: str | None = None,
     charts: Sequence[ReportChart] = (),
     metrics: Sequence[ReportMetric] = (),
     suggested_prompts: Sequence[str] = (),
@@ -251,12 +271,13 @@ async def judge_scout_report(
 ) -> ScoutReportJudgement:
     """Run the safety judge on the authored report and resolve the birth status.
 
-    The judge sees the authored `title`/`summary`, the backing observations, any attached charts,
+    The judge sees the authored `title`/`summary`/`brief`, the backing observations, any attached charts,
     any suggested prompts, any reviewer reasons, any link reasons, *and* any tags — so prompt-injection anywhere the agent
     authored (not just the evidence) is caught before the report can surface or feed autostart. The
     safety judge is a plain LLM call (`judge_report_safety`) — no Temporal workflow, no sandbox — so
     this runs inline on whatever worker is authoring the report.
     """
+    brief_signal = _brief_signal(brief)
     chart_signal = _chart_signal(charts)
     metric_signal = _metric_signal(metrics)
     prompts_signal = suggested_prompts_signal(suggested_prompts)
@@ -269,6 +290,7 @@ async def judge_scout_report(
             if prompts_signal is None
             else report_with_prompts_signal(title, summary, prompts_signal)
         ),
+        *([brief_signal] if brief_signal is not None else []),
         *([chart_signal] if chart_signal is not None else []),
         *([metric_signal] if metric_signal is not None else []),
         *([reasons_signal] if reasons_signal is not None else []),
@@ -290,6 +312,7 @@ async def judge_edited_report_content(
     team_id: int,
     title: str | None = None,
     summary: str | None = None,
+    brief: str | None = None,
     note: str | None = None,
     signals: Sequence[ScoutReportSignal] = (),
     charts: Sequence[ReportChart] = (),
@@ -310,7 +333,8 @@ async def judge_edited_report_content(
     unjudged door for the exact content the emit judge exists to stop. Suggested prompts carry
     furthest: a reader clicks one and its wording is handed to an agent run that is told to act on
     it. Judges only the pieces the edit supplies — an edit that only clears fields, or only names
-    reviewers without a `reason`, adds no new content and returns safe without an LLM call. Notes,
+    reviewers without a `reason`, adds no new content and returns safe without an LLM call. A cleared
+    brief (an empty string) is no new content either. Notes,
     reviewer reasons and report-link reasons are included because action-capable report agents read
     the full work log before acting. Tags are included because other report scouts on the team read them
     in their run prompts.
@@ -330,6 +354,9 @@ async def judge_edited_report_content(
         )
     elif title is not None or summary is not None:
         safety_input.append(report_content_signal(title or "", summary or ""))
+    brief_signal = _brief_signal(brief)
+    if brief_signal is not None:
+        safety_input.append(brief_signal)
     if note is not None:
         safety_input.append(report_content_signal("Report work-log note", note))
     # Appended evidence is judged exactly as emitted evidence is: the descriptions are embedded and

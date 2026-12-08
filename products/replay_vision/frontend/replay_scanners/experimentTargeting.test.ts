@@ -10,6 +10,7 @@ import {
     scannerBalancesVariants,
     scannerExperimentScope,
     scopeDraftOf,
+    redactedScopeSummary,
     watchesAnExperiment,
 } from './experimentTargeting'
 import type { ReplayScanner } from './types'
@@ -338,6 +339,39 @@ describe('experimentTargeting', () => {
         expect(watchesAnExperiment(legacyType)).toBe(true)
         expect(watchesAnExperiment(plain)).toBe(false)
         expect(watchesAnExperiment(null)).toBe(false)
+    })
+
+    it.each([
+        ['a scope the API withheld', { scope: null, scope_summary: 'An experiment' }, 'An experiment'],
+        [
+            'a scope this reader can open',
+            { scope: { kind: 'experiment', experiment_id: 7 }, scope_summary: 'An experiment' },
+            null,
+        ],
+        [
+            'legacy targeting this reader can open',
+            { experiment_targeting: { experiment_id: 7 }, scope_summary: 'An experiment' },
+            null,
+        ],
+        ['a scanner watching no experiment', { scope: null, scope_summary: null }, null],
+    ])('redactedScopeSummary reports %s', (_label, saved, expected) => {
+        expect(redactedScopeSummary(saved as ReplayScanner)).toBe(expected)
+    })
+
+    // Clearing the targeting leaves the saved summary behind until the next save. Reading that as
+    // redaction kept the banner claiming an experiment and hid the warning that the scanner now
+    // scans every recording.
+    it('stops watching an experiment once the edit clears the targeting', () => {
+        const saved = {
+            scanner_type: 'monitor',
+            scanner_config: { prompt: 'p' },
+            scope: { kind: 'experiment', experiment_id: 7, variants: ['control'] },
+            scope_summary: 'An experiment, 1 variant',
+        } as ReplayScanner
+        const cleared = { scanner_type: 'monitor', scanner_config: { prompt: 'p' } } as ReplayScanner
+
+        expect(watchesAnExperiment(saved, saved)).toBe(true)
+        expect(watchesAnExperiment(cleared, saved)).toBe(false)
     })
 
     it.each([

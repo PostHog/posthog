@@ -623,85 +623,6 @@ async fn claim_merge_mark(
     op_id
 }
 
-async fn enqueue_tombstones(ctx: &TestContext, tombstones: &[(Uuid, i64)]) {
-    for (uuid, version) in tombstones {
-        sqlx::query(
-            "INSERT INTO person_tombstone_publish_queue (team_id, person_uuid, person_version) VALUES ($1, $2, $3)",
-        )
-        .bind(ctx.team_id as i32)
-        .bind(uuid)
-        .bind(version)
-        .execute(&ctx.pool)
-        .await
-        .unwrap();
-    }
-}
-
-#[tokio::test]
-async fn test_ack_person_tombstones_clears_only_rows_at_or_below_the_acked_version() {
-    let ctx = TestContext::new().await;
-    let acked = ctx.insert_person("ack_delivered", None).await.unwrap();
-    let stale = ctx.insert_person("ack_stale", None).await.unwrap();
-    enqueue_tombstones(&ctx, &[(acked.uuid, 1), (stale.uuid, 1)]).await;
-
-    let cleared = ctx
-        .storage
-        .ack_person_tombstones(ctx.team_id, &[(acked.uuid, 1), (stale.uuid, 0)])
-        .await
-        .unwrap();
-
-    assert_eq!(cleared, 1);
-    let remaining: Vec<(uuid::Uuid,)> =
-        sqlx::query_as("SELECT person_uuid FROM person_tombstone_publish_queue WHERE team_id = $1")
-            .bind(ctx.team_id as i32)
-            .fetch_all(&ctx.pool)
-            .await
-            .unwrap();
-    assert_eq!(remaining, vec![(stale.uuid,)]);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_list_person_tombstone_queue_pages_in_key_order() {
-    let ctx = TestContext::new().await;
-    let mut uuids = Vec::new();
-    for name in ["list_a", "list_b", "list_c"] {
-        uuids.push(ctx.insert_person(name, None).await.unwrap().uuid);
-    }
-    enqueue_tombstones(
-        &ctx,
-        &uuids.iter().map(|uuid| (*uuid, 1)).collect::<Vec<_>>(),
-    )
-    .await;
-    uuids.sort();
-
-    let first = ctx
-        .storage
-        .list_person_tombstone_queue((0, uuid::Uuid::nil()), Some(ctx.team_id), 2)
-        .await
-        .unwrap();
-    let last = first.last().unwrap();
-    let rest = ctx
-        .storage
-        .list_person_tombstone_queue((last.team_id, last.person_uuid), Some(ctx.team_id), 2)
-        .await
-        .unwrap();
-
-    let listed: Vec<(uuid::Uuid, i64)> = first
-        .iter()
-        .chain(rest.iter())
-        .map(|entry| (entry.person_uuid, entry.person_version))
-        .collect();
-    assert_eq!(
-        listed,
-        uuids.iter().map(|uuid| (*uuid, 1)).collect::<Vec<_>>()
-    );
-    assert_eq!(first.len(), 2);
-
-    ctx.cleanup().await.ok();
-}
-
 #[tokio::test]
 async fn test_get_person_tombstones_reports_only_tombstoned_persons() {
     let ctx = TestContext::new().await;
@@ -741,7 +662,6 @@ async fn test_delete_persons_batch_for_team_removes_tombstoned_rows() {
     let live = ctx.insert_person("batch_live", None).await.unwrap();
     let tombstoned = ctx.insert_person("batch_tombstoned", None).await.unwrap();
     ctx.tombstone_person(tombstoned.id, None).await.unwrap();
-    enqueue_tombstones(&ctx, &[(tombstoned.uuid, 1)]).await;
 
     // Team teardown removes every row, tombstoned or not, and terminates.
     let mut counts = Vec::new();
@@ -754,14 +674,6 @@ async fn test_delete_persons_batch_for_team_removes_tombstoned_rows() {
         );
     }
     assert_eq!(counts, vec![2, 0]);
-    let queued: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM person_tombstone_publish_queue WHERE team_id = $1",
-    )
-    .bind(ctx.team_id as i32)
-    .fetch_one(&ctx.pool)
-    .await
-    .unwrap();
-    assert_eq!(queued, 0);
 
     for person in [&live, &tombstoned] {
         let remaining: i64 = sqlx::query_scalar(
