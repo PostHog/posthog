@@ -6860,8 +6860,15 @@ async fn test_disabled_account_fetch_fails_only_account_flags() -> Result<()> {
     let definition_id = context
         .insert_account_custom_property(team.id, "acme", json!("pro"), false)
         .await?;
+    // The request carries no organization key, so this flag reads no fetched account.
+    let mut organization_flag =
+        account_flag_json(team.id, &definition_id.to_string(), "exact", json!("pro"));
+    organization_flag["id"] = json!(3);
+    organization_flag["key"] = json!("organization-account-flag");
+    organization_flag["filters"]["aggregation_group_type_index"] = json!(1);
     let flags = json!([
         account_flag_json(team.id, &definition_id.to_string(), "exact", json!("pro")),
+        organization_flag,
         {
             "id": 2,
             "key": "person-flag",
@@ -6885,15 +6892,21 @@ async fn test_disabled_account_fetch_fails_only_account_flags() -> Result<()> {
         .await;
     assert_eq!(StatusCode::OK, res.status());
 
+    let body = res.json::<Value>().await?;
     assert_json_include!(
-        actual: res.json::<Value>().await?,
+        actual: body.clone(),
         expected: json!({
             "errorsWhileComputingFlags": true,
             "flags": {
                 "account-flag": {"enabled": false, "failed": true},
+                "organization-account-flag": {"enabled": false},
                 "person-flag": {"enabled": true}
             }
         })
+    );
+    assert_eq!(
+        body["flags"]["organization-account-flag"].get("failed"),
+        None
     );
     Ok(())
 }
