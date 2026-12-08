@@ -16,6 +16,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.messaging.backend.models.email_hard_bounce import GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
 from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_preferences import MessageRecipientPreference, PreferenceStatus
 from products.messaging.backend.models.message_suppression import MessageSuppression, SuppressionSource
@@ -34,6 +35,13 @@ class ImportedSuppression:
     # When the other tool suppressed the address, or None when it doesn't say.
     suppressed_at: datetime | None = None
     diagnostic: str | None = None
+    # A bounce always blocks transactional email. Set this when the other tool also blocked transactional email to an
+    # address for another reason, such as a spam complaint, so PostHog keeps blocking it.
+    blocks_transactional: bool = False
+
+    @property
+    def stops_transactional(self) -> bool:
+        return self.source == SuppressionSource.BOUNCE or self.blocks_transactional
 
 
 @frozen
@@ -73,9 +81,10 @@ def import_suppressions(
     """Suppress the addresses that have no row yet, or only a row counting soft bounces.
 
     A bounce blocks every email, because the other tool lists one only for an address that can't receive mail, so it
-    also marks a row that soft bounces suppressed without blocking transactional email. Nothing here writes to the global
-    hard-bounce list: one team's list must not block addresses for every other team. A row someone removed stays
-    removed.
+    also marks a row that soft bounces suppressed without blocking transactional email. A record that sets
+    `blocks_transactional` blocks every email the same way, and keeps its own source and reason. Nothing here writes to
+    the global hard-bounce list: one team's list must not block addresses for every other team. A row someone removed
+    stays removed.
     """
     # bulk_create skips the save() that moves a child environment's rows to its parent project.
     effective_team_id = resolve_effective_team_id(team_id)
@@ -100,7 +109,7 @@ def import_suppressions(
                 suppressed_at=record.suppressed_at or now,
                 last_bounce_at=record.suppressed_at if record.source == SuppressionSource.BOUNCE else None,
                 last_bounce_diagnostic=record.diagnostic,
-                hard_bounced_at=(record.suppressed_at or now) if record.source == SuppressionSource.BOUNCE else None,
+                hard_bounced_at=(record.suppressed_at or now) if record.stops_transactional else None,
                 created_by_id=created_by_id,
             )
             # Sorted so concurrent imports take the unique-index locks in the same order and can't deadlock.
@@ -115,8 +124,20 @@ def import_suppressions(
         newly_suppressed: list[str] = []
         for identifier, row in existing.items():
             record = by_identifier[identifier]
-            # Someone removed the address, or added it by hand and owns that row.
-            if row.deleted or (row.suppressed and row.source == SuppressionSource.MANUAL):
+            # Someone removed the address.
+            if row.deleted:
+                continue
+            # A row copied from the global hard-bounce list is released when that hold ends, so a block from the other
+            # tool makes it the team's own.
+            copied = row.last_bounce_diagnostic == GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
+            needs_block = record.stops_transactional and (row.hard_bounced_at is None or copied)
+            # Someone added it by hand and owns its source and reason. A block from the other tool still stops
+            # transactional email to it, as a hard bounce PostHog sees itself does.
+            if row.suppressed and row.source == SuppressionSource.MANUAL:
+                if needs_block:
+                    row.hard_bounced_at = row.hard_bounced_at or record.suppressed_at or now
+                    row.last_bounce_diagnostic = None if copied else row.last_bounce_diagnostic
+                    changed.append(row)
                 continue
             bounced_at = record.suppressed_at or now
             if not row.suppressed:
@@ -128,13 +149,17 @@ def import_suppressions(
             elif row.reason == record.reason and not row.last_bounce_diagnostic and record.suppressed_at:
                 row.suppressed_at = record.suppressed_at
             # A complaint row keeps its source and reason, but a bounce still stops transactional email to it, as it does
-            # when PostHog sees the bounce itself.
-            elif not (record.source == SuppressionSource.BOUNCE and row.hard_bounced_at is None):
+            # when PostHog sees the bounce itself. So does a record from a tool that blocked transactional email to it.
+            elif not needs_block:
                 continue
             if record.source == SuppressionSource.BOUNCE:
                 row.last_bounce_at = record.suppressed_at or row.last_bounce_at
+            if record.stops_transactional:
                 row.hard_bounced_at = row.hard_bounced_at or bounced_at
-            row.last_bounce_diagnostic = row.last_bounce_diagnostic or record.diagnostic
+            if record.stops_transactional and copied:
+                row.last_bounce_diagnostic = record.diagnostic
+            else:
+                row.last_bounce_diagnostic = row.last_bounce_diagnostic or record.diagnostic
             changed.append(row)
         suppressions.bulk_update(
             changed,
