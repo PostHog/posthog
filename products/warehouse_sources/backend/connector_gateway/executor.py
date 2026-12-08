@@ -1,23 +1,9 @@
 from collections.abc import Mapping
 from typing import Any, Optional, Protocol, runtime_checkable
 
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
-    ExternalWebhookInfo,
-    WebhookCreationResult,
-    WebhookDeletionResult,
-    WebhookSyncResult,
-)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
-    IntegrationAccount,
-)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
-from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import (
-    PREVIEW_DEFAULT_ROWS,
-    PreviewResult,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.custom import CustomSourceConfig
 from products.warehouse_sources.backend.types import SourceKey
 
 
@@ -88,77 +74,6 @@ class ConnectorExecutor(Protocol):
         """`None` when the source has no connection metadata call."""
         ...
 
-    def list_oauth_accounts(
-        self, source_type: SourceKey, integration_id: int, team_id: int, *, search: str | None = None
-    ) -> list[IntegrationAccount]: ...
-
-    def list_credential_accounts(
-        self, source_type: SourceKey, config: Config, team_id: int, *, api_version: str | None = None
-    ) -> list[IntegrationAccount]: ...
-
-    def preview_resource(
-        self,
-        source_type: SourceKey,
-        config: CustomSourceConfig,
-        team_id: int,
-        resource_name: str,
-        max_rows: int = PREVIEW_DEFAULT_ROWS,
-        *,
-        owner_user_id: Optional[int] = None,
-    ) -> PreviewResult: ...
-
-    def get_webhook_info(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        *,
-        api_version: str | None = None,
-    ) -> ExternalWebhookInfo | None: ...
-
-    def create_webhook(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        *,
-        api_version: str | None = None,
-    ) -> WebhookCreationResult: ...
-
-    def sync_webhook_events(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        eligible_schema_names: list[str],
-        *,
-        api_version: str | None = None,
-    ) -> WebhookSyncResult: ...
-
-    def delete_webhook(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        *,
-        api_version: str | None = None,
-    ) -> WebhookDeletionResult: ...
-
-    def webhook_inputs_updated(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        inputs: dict[str, Any],
-        *,
-        api_version: str | None = None,
-    ) -> tuple[bool, str | None]: ...
-
 
 @runtime_checkable
 class _ValidatesForAccessMethod(Protocol):
@@ -171,68 +86,6 @@ class _ValidatesForAccessMethod(Protocol):
         api_version: str | None = None,
         require_ssl: bool = False,
     ) -> tuple[bool, str | None]: ...
-
-
-@runtime_checkable
-class _ListsOAuthAccounts(Protocol):
-    def get_oauth_accounts(
-        self, integration_id: int, team_id: int, search: str | None = None
-    ) -> list[IntegrationAccount]: ...
-
-
-@runtime_checkable
-class _ListsCredentialAccounts(Protocol):
-    def get_credential_accounts(
-        self, config: Any, team_id: int, api_version: str | None = None
-    ) -> list[IntegrationAccount]: ...
-
-
-@runtime_checkable
-class _PreviewsResource(Protocol):
-    def preview_resource(
-        self,
-        config: Any,
-        team_id: int,
-        resource_name: str,
-        max_rows: int = PREVIEW_DEFAULT_ROWS,
-        *,
-        owner_user_id: Optional[int] = None,
-    ) -> PreviewResult: ...
-
-
-@runtime_checkable
-class _ManagesWebhooks(Protocol):
-    def create_webhook(
-        self, config: Any, webhook_url: str, team_id: int, api_version: str | None = None
-    ) -> WebhookCreationResult: ...
-
-    def sync_webhook_events(
-        self,
-        config: Any,
-        webhook_url: str,
-        team_id: int,
-        eligible_schema_names: list[str],
-        api_version: str | None = None,
-    ) -> WebhookSyncResult: ...
-
-    def get_external_webhook_info(
-        self, config: Any, webhook_url: str, team_id: int, api_version: str | None = None
-    ) -> ExternalWebhookInfo | None: ...
-
-    def delete_webhook(
-        self, config: Any, webhook_url: str, team_id: int, api_version: str | None = None
-    ) -> WebhookDeletionResult: ...
-
-    def webhook_inputs_updated(
-        self, config: Any, webhook_url: str, team_id: int, inputs: dict[str, Any], api_version: str | None = None
-    ) -> tuple[bool, str | None]: ...
-
-
-def _get_webhook_source(source_type: SourceKey) -> _ManagesWebhooks:
-    source = SourceRegistry.get_source(source_type)
-    if not isinstance(source, _ManagesWebhooks):
-        raise TypeError(f"Source type {source_type} does not support webhooks")
-    return source
 
 
 class LocalExecutor:
@@ -327,100 +180,6 @@ class LocalExecutor:
         if not callable(fetch_metadata):
             return None
         return fetch_metadata(config, team_id, require_ssl=require_ssl)
-
-    def list_oauth_accounts(
-        self, source_type: SourceKey, integration_id: int, team_id: int, *, search: str | None = None
-    ) -> list[IntegrationAccount]:
-        source = SourceRegistry.get_source(source_type)
-        if not isinstance(source, _ListsOAuthAccounts):
-            raise TypeError(f"Source type {source_type} does not support listing OAuth accounts")
-        return source.get_oauth_accounts(integration_id, team_id, search=search)
-
-    def list_credential_accounts(
-        self, source_type: SourceKey, config: Config, team_id: int, *, api_version: str | None = None
-    ) -> list[IntegrationAccount]:
-        source = SourceRegistry.get_source(source_type)
-        if not isinstance(source, _ListsCredentialAccounts):
-            raise TypeError(f"Source type {source_type} does not support listing accounts from credentials")
-        return source.get_credential_accounts(config, team_id, api_version=api_version)
-
-    def preview_resource(
-        self,
-        source_type: SourceKey,
-        config: CustomSourceConfig,
-        team_id: int,
-        resource_name: str,
-        max_rows: int = PREVIEW_DEFAULT_ROWS,
-        *,
-        owner_user_id: Optional[int] = None,
-    ) -> PreviewResult:
-        source = SourceRegistry.get_source(source_type)
-        if not isinstance(source, _PreviewsResource):
-            raise TypeError(f"Source type {source_type} does not support previewing a resource")
-        return source.preview_resource(config, team_id, resource_name, max_rows, owner_user_id=owner_user_id)
-
-    def get_webhook_info(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        *,
-        api_version: str | None = None,
-    ) -> ExternalWebhookInfo | None:
-        return _get_webhook_source(source_type).get_external_webhook_info(
-            config, webhook_url, team_id, api_version=api_version
-        )
-
-    def create_webhook(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        *,
-        api_version: str | None = None,
-    ) -> WebhookCreationResult:
-        return _get_webhook_source(source_type).create_webhook(config, webhook_url, team_id, api_version=api_version)
-
-    def sync_webhook_events(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        eligible_schema_names: list[str],
-        *,
-        api_version: str | None = None,
-    ) -> WebhookSyncResult:
-        return _get_webhook_source(source_type).sync_webhook_events(
-            config, webhook_url, team_id, eligible_schema_names, api_version=api_version
-        )
-
-    def delete_webhook(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        *,
-        api_version: str | None = None,
-    ) -> WebhookDeletionResult:
-        return _get_webhook_source(source_type).delete_webhook(config, webhook_url, team_id, api_version=api_version)
-
-    def webhook_inputs_updated(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        webhook_url: str,
-        inputs: dict[str, Any],
-        *,
-        api_version: str | None = None,
-    ) -> tuple[bool, str | None]:
-        return _get_webhook_source(source_type).webhook_inputs_updated(
-            config, webhook_url, team_id, inputs, api_version=api_version
-        )
 
 
 def get_executor(team_id: int) -> ConnectorExecutor:
