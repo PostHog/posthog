@@ -1,6 +1,7 @@
 import { Message } from 'node-rdkafka'
 
 import { KafkaConsumerInterface, createKafkaConsumer } from '~/common/kafka/consumer'
+import { isDependencyError } from '~/common/kafka/error-handling'
 import { instrumentFn, instrumented } from '~/common/tracing/tracing-utils'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
@@ -82,7 +83,7 @@ export class CdpEventsConsumer<
         super(config, deps)
         this.hogQueue = jobQueues.hogQueue
         this.hogflowQueue = jobQueues.hogflowQueue
-        this.kafkaConsumer = createKafkaConsumer({ groupId, topic })
+        this.kafkaConsumer = createKafkaConsumer({ groupId, topic, holdOnDependencyError: true })
         this.deadLetterService = new CdpDeadLetterService(config, {
             outputs: this.outputs,
             output: CDP_EVENTS_DLQ_OUTPUT,
@@ -108,7 +109,7 @@ export class CdpEventsConsumer<
         // TODO: Add a helper to hog functions to determine if they require groups or not and then only load those
         await this.groupsManager.addGroupsToGlobalsList(invocationGlobals)
 
-        const [hogBuild, hogflowBuild] = await Promise.all([
+        const [hogBuild, hogflowBuild] = await this.buildAllOrRelease([
             this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: runsOnEvents,
@@ -453,7 +454,17 @@ export class CdpEventsConsumer<
 
                     return { backgroundTask }
                 } catch (error) {
-                    this.retryFence.abort(error)
+                    // The consumer can read this batch again in the same process, which records its
+                    // failures, logs and app metrics again, so the ones recorded now would be produced
+                    // twice, and a billable invocation would be billed twice.
+                    this.deadLetterService.discardPending()
+                    this.hogFunctionMonitoringService.discardQueued()
+                    // A consumer that holds a batch on a dependency error keeps running, so the fence
+                    // stops the enqueue retries only for an error that ends the consumer. The fence
+                    // never resets, and one aborted on a hold would stop every later retry.
+                    if (!isDependencyError(error) || !this.kafkaConsumer.holdsBatchOnDependencyError()) {
+                        this.retryFence.abort(error)
+                    }
                     throw error
                 }
             })

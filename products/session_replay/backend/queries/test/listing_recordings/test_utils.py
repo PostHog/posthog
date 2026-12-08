@@ -6,11 +6,9 @@ from posthog.schema import RecordingsQuery
 
 from posthog.models import Element, Team, User
 
-from products.session_replay.backend.api.session_recording_api import query_as_params_to_dict
-from products.session_replay.backend.queries.session_recording_list_from_query import (
-    SessionRecordingListFromQuery,
-    SessionRecordingQueryResult,
-)
+from products.session_replay.backend.facade.contracts import SessionRecordingQueryResult
+from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
+from products.session_replay.backend.utils import query_as_params_to_dict
 
 
 def create_event(
@@ -60,9 +58,11 @@ def assert_query_matches_session_ids(
     allow_event_property_expansion: bool = False,
     user: User | None = None,
 ) -> None:
-    (session_recordings, more_recordings_available, _, _) = filter_recordings_by(
+    result = filter_recordings_by(
         team=team, recordings_filter=query, allow_event_property_expansion=allow_event_property_expansion, user=user
     )
+    session_recordings = result.results
+    more_recordings_available = result.has_more_recording
 
     # in some tests we care about the order of results e.g. when testing sorting
     # generally we want to sort results since the order is not guaranteed

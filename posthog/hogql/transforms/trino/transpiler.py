@@ -8,7 +8,7 @@ from posthog.schema import HogQLQueryModifiers
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.trino_locator import TrinoTableLocator
+from posthog.hogql.database.trino_locator import TrinoLocatorKey, TrinoTableLocator
 from posthog.hogql.printer.trino import TrinoPrinter
 from posthog.hogql.transforms.logical_property_lowering import lower_property_access
 from posthog.hogql.transforms.trino.normalize import normalize_trino_ast
@@ -24,7 +24,7 @@ from posthog.week_start_day import WeekStartDay
 class TrinoTranspilerInput:
     node: ast.AST
     values: tuple[tuple[str, Any], ...]
-    table_locators: Mapping[str, TrinoTableLocator]
+    table_locators: Mapping[TrinoLocatorKey, TrinoTableLocator]
     persons_on_events_mode: PersonsOnEventsMode | None
     convert_to_project_timezone: bool | None
     limit_top_select: bool

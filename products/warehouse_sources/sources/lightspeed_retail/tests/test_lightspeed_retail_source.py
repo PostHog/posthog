@@ -39,6 +39,24 @@ class TestLightspeedRetailSource:
         assert self.source.get_version_deprecation(LIGHTSPEED_RETAIL_API_VERSION_2026_07) is None
 
     @pytest.mark.parametrize(
+        "api_version, lists_purchase_orders",
+        [
+            (None, True),
+            (LIGHTSPEED_RETAIL_API_VERSION_2026_07, True),
+            (LIGHTSPEED_RETAIL_API_VERSION_2026_01, False),
+            (LIGHTSPEED_RETAIL_API_VERSION_2_0, False),
+        ],
+    )
+    def test_get_schemas_hides_endpoints_the_pinned_version_does_not_serve(
+        self, api_version: str | None, lists_purchase_orders: bool
+    ) -> None:
+        names = {schema.name for schema in self.source.get_schemas(self.config, self.team_id, api_version=api_version)}
+
+        purchase_order_tables = {"purchase_orders", "purchase_order_line_items", "purchase_order_deliveries"}
+        assert purchase_order_tables <= names if lists_purchase_orders else not purchase_order_tables & names
+        assert {"sales", "tags", "price_book_products"} <= names
+
+    @pytest.mark.parametrize(
         "mock_return, expected_valid, expected_message",
         [
             (True, True, None),

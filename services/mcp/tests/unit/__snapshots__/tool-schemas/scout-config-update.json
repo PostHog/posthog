@@ -273,7 +273,7 @@
                     "type": "null"
                 }
             ],
-            "description": "Most this scout may spend per window, in USD. Null means no limit. One run can go over it."
+            "description": "Most USD this scout may spend per window. Null means no limit. The scout can go over it by the cost of one run."
         },
         "spend_limit_window": {
             "anyOf": [

@@ -2,8 +2,8 @@ import { useActions } from 'kea'
 
 import { CommandBlock } from 'lib/components/CommandBlock/CommandBlock'
 
-import { useWizardCommand } from '../shared/useWizardCommand'
-import { WizardHog } from '../shared/wizardHog'
+import { useWizardCommand } from '../../../lib/onboarding/useWizardCommand'
+import { WizardHog } from '../../../lib/onboarding/wizardHog'
 import { onboardingWelcomeLogic } from './onboardingWelcomeLogic'
 
 export function WelcomeWizardCallout(): JSX.Element | null {

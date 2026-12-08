@@ -30,7 +30,7 @@ from products.warehouse_sources.sources.framer.settings import (
     LOCALIZATION_GROUPS_MAX,
     PRIMARY_KEYS,
 )
-from products.warehouse_sources.sources.sdk import SourceResponse, capture_exception
+from products.warehouse_sources.sources.sdk import SourceResponse, capture_exception, reach_safe_point
 
 FRAMER_HEADLESS_WS_URL = "wss://api.framer.com/channel/headless-plugin"
 
@@ -504,6 +504,28 @@ def _deployments_rows(client: FramerClient, logger: Optional[FilteringBoundLogge
         logger.warning("Framer deployments page cap reached", max_pages=DEPLOYMENTS_MAX_PAGES)
 
 
+def _deployment_issues_rows(
+    client: FramerClient, logger: Optional[FilteringBoundLogger]
+) -> Iterator[list[dict[str, Any]]]:
+    for deployments in _deployments_rows(client, logger):
+        for deployment in deployments:
+            deployment_id = deployment["id"]
+            issues = _as_dict_rows(client.call("getDeploymentIssues", deployment_id))
+            rows = [{**issue, "deploymentId": deployment_id, "issueIndex": index} for index, issue in enumerate(issues)]
+            if rows:
+                yield rows
+            else:
+                # Most deployments have no issues, so without this a long run of empty calls never sees a shutdown.
+                reach_safe_point()
+
+
+def _branches_rows(client: FramerClient) -> Iterator[list[dict[str, Any]]]:
+    # An empty id list asks for every branch. Projects without branching return no branches.
+    rows = _as_dict_rows(client.call("getBranches", []))
+    if rows:
+        yield rows
+
+
 def _streamed_localization_groups_rows(
     client: FramerClient, logger: Optional[FilteringBoundLogger]
 ) -> Iterator[list[dict[str, Any]]]:
@@ -565,6 +587,10 @@ def _endpoint_rows(
         yield from _localization_groups_rows(client, logger)
     elif endpoint == "UnpublishedPageChanges":
         yield from _unpublished_page_changes_rows(client)
+    elif endpoint == "DeploymentIssues":
+        yield from _deployment_issues_rows(client, logger)
+    elif endpoint == "Branches":
+        yield from _branches_rows(client)
     else:
         raise FramerAPIError(f"Unknown endpoint: {endpoint}", code="INVALID_REQUEST")
 

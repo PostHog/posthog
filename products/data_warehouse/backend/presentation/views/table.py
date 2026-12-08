@@ -121,6 +121,11 @@ _EVENT_SOURCE_TO_CREATED_VIA = {
 }
 
 
+TABLE_NAME_PATTERN = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
+TABLE_NAME_PATTERN_ERROR = (
+    "Table names must start with a letter or underscore and contain only alphanumeric characters or underscores."
+)
+
 SELF_MANAGED_CREATE_BLOCKED_MESSAGE = (
     "PostHog no longer links tables that read your bucket directly. "
     "Add an Amazon S3, Google Cloud Storage, Azure Blob or Cloudflare R2 source instead."
@@ -455,7 +460,7 @@ class TableSerializer(UserAccessControlSerializerMixin, serializers.ModelSeriali
             raise serializers.ValidationError("Options must be a JSON object.")
         return options
 
-    def validate_name(self, name):
+    def validate_name(self, name: str) -> str:
         if self.instance and self.instance.name == name:
             return name
         is_direct = (
@@ -465,6 +470,8 @@ class TableSerializer(UserAccessControlSerializerMixin, serializers.ModelSeriali
         )
         if is_reserved_models_name(name) and not is_direct:
             raise serializers.ValidationError(MODELS_NAMESPACE_TABLE_ERROR)
+        if not is_direct and not TABLE_NAME_PATTERN.fullmatch(name):
+            raise serializers.ValidationError(TABLE_NAME_PATTERN_ERROR)
         if not self.instance or self.instance.name != name:
             # has_table covers system/posthog tables and warehouse objects the requesting user can see;
             # it's user-filtered, so also resolve the name team-wide using get_view_or_table_by_name.
@@ -595,10 +602,8 @@ class CreateTableFromUploadSerializer(UploadedFileSerializer):
     table_name = serializers.CharField(help_text="Name the resulting table is queried by in HogQL.")
 
     def validate_table_name(self, table_name: str) -> str:
-        if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", table_name):
-            raise serializers.ValidationError(
-                "Table names must start with a letter or underscore and contain only alphanumeric characters or underscores."
-            )
+        if not TABLE_NAME_PATTERN.fullmatch(table_name):
+            raise serializers.ValidationError(TABLE_NAME_PATTERN_ERROR)
         if is_reserved_models_name(table_name):
             raise serializers.ValidationError(MODELS_NAMESPACE_TABLE_ERROR)
         return table_name

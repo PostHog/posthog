@@ -142,7 +142,7 @@ class TestSheetRows:
 
 class TestFanOutChildren:
     @pytest.mark.parametrize(
-        "endpoint, script, parent_key, expected_rows",
+        "endpoint, script, parent_key, expected_rows, child_param",
         [
             (
                 "sheet_columns",
@@ -155,6 +155,31 @@ class TestFanOutChildren:
                 },
                 "sheetId",
                 [(11, 7), (11, 8)],
+                ("pageSize", str(PAGE_SIZE)),
+            ),
+            (
+                "sheet_discussions",
+                {
+                    "/sheets": [_sheets(11)],
+                    "/sheets/11/discussions": [
+                        _response([{"id": 31, "comments": [{"id": 1, "text": "Looks good"}]}], total_pages=2),
+                        _response([{"id": 32, "parentType": "ROW"}], total_pages=2),
+                    ],
+                },
+                "sheetId",
+                [(11, 31), (11, 32)],
+                ("include", "comments"),
+            ),
+            (
+                "sheet_attachments",
+                {
+                    "/sheets": [_sheets(11, 12)],
+                    "/sheets/11/attachments": [_response([{"id": 41, "parentType": "ROW"}], total_pages=1)],
+                    "/sheets/12/attachments": [_response([{"id": 41, "parentType": "SHEET"}], total_pages=1)],
+                },
+                "sheetId",
+                [(11, 41), (12, 41)],
+                ("pageSize", str(PAGE_SIZE)),
             ),
             (
                 "group_members",
@@ -165,6 +190,7 @@ class TestFanOutChildren:
                 },
                 "groupId",
                 [(21, 5), (22, 5), (22, 6)],
+                ("pageSize", None),
             ),
         ],
     )
@@ -174,11 +200,58 @@ class TestFanOutChildren:
         script: dict[str, list[ScriptedResponse]],
         parent_key: str,
         expected_rows: list[tuple[int, int]],
+        child_param: tuple[str, str | None],
     ) -> None:
         result = _run(endpoint, route(script))
 
         assert result.raised is None
         assert [(row[parent_key], row["id"]) for row in result.rows] == expected_rows
+        parent_path = next(iter(script))
+        child_requests = [r for r in result.requests if not r.path.endswith(parent_path)]
+        name, value = child_param
+        assert child_requests and {r.param(name) for r in child_requests} == {value}
+
+
+def _shares(share_ids: list[str], last_key: str | None = None) -> ScriptedResponse:
+    body: dict[str, Any] = {"items": [{"id": share_id, "type": "USER", "scope": "ITEM"} for share_id in share_ids]}
+    if last_key is not None:
+        body["lastKey"] = last_key
+    return ScriptedResponse(json=body)
+
+
+class TestShares:
+    @pytest.mark.parametrize(
+        "endpoint, parent_path, asset_type, parent_key",
+        [
+            ("sheet_shares", "/sheets", "sheet", "sheetId"),
+            ("report_shares", "/reports", "report", "reportId"),
+            ("workspace_shares", "/workspaces", "workspace", "workspaceId"),
+        ],
+    )
+    def test_reads_the_shares_of_each_asset_by_token(
+        self, endpoint: str, parent_path: str, asset_type: str, parent_key: str
+    ) -> None:
+        result = _run(
+            endpoint,
+            route(
+                {
+                    parent_path: [_response([{"id": 11}, {"id": 12}], total_pages=1)],
+                    "/shares": [_shares(["AAA"], last_key="next-1"), _shares(["BBB"]), _shares(["AAA"])],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        share_requests = [r for r in result.requests if r.path.endswith("/shares")]
+        assert [(r.param("assetType"), r.param("assetId")) for r in share_requests] == [
+            (asset_type, "11"),
+            (asset_type, "11"),
+            (asset_type, "12"),
+        ]
+        assert [r.param("lastKey") for r in share_requests] == [None, "next-1", None]
+        assert {r.param("maxItems") for r in share_requests} == {str(PAGE_SIZE)}
+        # A share id names the grantee, so the same id appears under every asset it is shared on.
+        assert [(row[parent_key], row["id"]) for row in result.rows] == [(11, "AAA"), (11, "BBB"), (12, "AAA")]
 
 
 class TestEvents:

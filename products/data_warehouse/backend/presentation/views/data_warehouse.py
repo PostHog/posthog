@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from typing import cast
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from django.core.cache import cache
@@ -78,6 +78,7 @@ from products.data_warehouse.backend.presentation.pipeline_stats import (
     PipelineRowsStatsResponseSerializer,
     RunningActivityQuerySerializer,
 )
+from products.managed_warehouse.backend.facade.backfill_trino import hoglake_schema
 from products.managed_warehouse.backend.presentation import views as managed_warehouse
 from products.warehouse_sources.backend.facade.billing import get_rows_synced_for_team
 from products.warehouse_sources.backend.facade.hogql import get_view_or_table_by_name
@@ -1463,6 +1464,16 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                                 help_text="Whether the organization's Trino catalog is backed by hoglake. "
                                 "Hoglake credentials reach nothing otherwise."
                             ),
+                            "shared_hoglake_access": serializers.BooleanField(
+                                help_text="Whether the organization's Trino logins can also read the `hoglake` "
+                                "catalog, read-only, next to their own catalog."
+                            ),
+                            "shared_hoglake_schema": serializers.CharField(
+                                allow_null=True,
+                                read_only=True,
+                                help_text="Schema in the shared `hoglake` catalog that holds this project's events "
+                                "and warehouse source imports. Null unless `shared_hoglake_access` is true.",
+                            ),
                             "connection": inline_serializer(
                                 "WarehouseTrinoConnection",
                                 fields={
@@ -1519,16 +1530,21 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 # Users of a Trino organization connect only through Trino.
                 resp.data["connection"] = None
                 # Trino's state only matters once the warehouse is ready, and the scene polls while it is not.
-                resp.data["trino"] = (
-                    managed_warehouse.trino_status_for(self.team.organization_id)
+                trino: dict[str, Any] | None = (
+                    dict(managed_warehouse.trino_status_for(self.team.organization_id))
                     if resp.data.get("state") == "ready"
                     else None
                 )
-                trino_connection = (resp.data["trino"] or {}).get("connection")
+                if trino is not None:
+                    trino["shared_hoglake_schema"] = (
+                        hoglake_schema(self.team_id) if trino["shared_hoglake_access"] else None
+                    )
+                resp.data["trino"] = trino
+                trino_connection = (trino or {}).get("connection")
                 # The shared hoglake catalog serves every project as team_<id>, whatever
                 # schema name onboarding recorded for it.
                 if trino_connection and trino_connection.get("catalog") == "hoglake" and resp.data.get("schema_name"):
-                    resp.data["schema_name"] = f"team_{self.team_id}"
+                    resp.data["schema_name"] = hoglake_schema(self.team_id)
             else:
                 resp.data["trino"] = None
         return resp

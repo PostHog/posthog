@@ -111,7 +111,7 @@ class InfrastructureStatus:
     def _github(self, path: str) -> dict[str, JsonValue]:
         response = github_request(
             "GET",
-            f"https://api.github.com/repos/PostHog/posthog/{path}",
+            f"/repos/PostHog/posthog/{path}",
             source="tasks_infrastructure_admin",
             priority=Priority.NORMAL,
             headers=self._github_headers,

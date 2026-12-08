@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+// oxlint-disable-next-line react-doctor/no-flush-sync
 import { flushSync } from 'react-dom'
 import { useDebouncedCallback } from 'use-debounce'
 

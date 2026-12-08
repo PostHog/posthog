@@ -4885,9 +4885,15 @@ task_runs: _TaskRunsTable = _TaskRunsTable(
     postgres_table_name="posthog_task_run",
     access_scope="task",
     predicates=[parse_expr("task_id IN (SELECT id FROM system.tasks)")],
-    description="Execution runs of the tasks in system.tasks.",
+    description=(
+        "Execution runs of the tasks in system.tasks. Runs of internal tasks are excluded, because "
+        "system.tasks excludes them."
+    ),
     fields={
-        "id": StringDatabaseField(name="id", description="Task run UUID."),
+        "id": StringDatabaseField(
+            name="id",
+            description="Task run UUID; matches the run_id property on task run analytics events.",
+        ),
         "team_id": IntegerDatabaseField(name="team_id", hidden=True),
         "task_id": StringDatabaseField(name="task_id", description="Task this run belongs to; joins to tasks.id."),
         "branch": StringDatabaseField(name="branch", nullable=True, description="Git branch the run worked on."),

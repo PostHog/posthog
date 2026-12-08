@@ -570,7 +570,7 @@ def _create_dashboard_v2_board(team: Team, label: str) -> str:
         "tabs": [{"id": "main", "title": "Main", "tiles": []}],
     }
     with team_scope(team.pk):
-        return str(dashboards_api.create_board(team.pk, user.pk, spec).id)
+        return str(dashboards_api.create_board(team.pk, user.pk, spec, can_access=lambda *_: True).id)
 
 
 def _create_dashboard_tile(team: Team, label: str) -> DashboardTile:
@@ -953,15 +953,16 @@ def _create_notebook(team: Team, label: str) -> Notebook:
 
 
 def _create_session_recording(team: Team, label: str):
-    from products.session_replay.backend.models import SessionRecording
+    from products.session_replay.backend.facade.testing import create_recording_row
 
-    return SessionRecording.objects.create(team=team, session_id=f"session_{label}")
+    return create_recording_row(team_id=team.id, session_id=f"session_{label}")
 
 
 def _create_session_recording_playlist(team: Team, label: str):
-    from products.session_replay.backend.models import SessionRecordingPlaylist
+    from products.session_replay.backend.facade.contracts import PlaylistType
+    from products.session_replay.backend.facade.testing import create_playlist_row
 
-    return SessionRecordingPlaylist.objects.create(team=team, name=f"playlist_{label}", type="collection")
+    return create_playlist_row(team_id=team.id, name=f"playlist_{label}", type=PlaylistType.COLLECTION).id
 
 
 def _create_support_ticket(team: Team, label: str) -> Ticket:

@@ -11,21 +11,20 @@ import structlog
 from rest_framework.exceptions import PermissionDenied as DRFPermissionDenied
 
 from posthog.api.github_callback import state
-from posthog.api.github_callback.install_requests import record_install_request
+from posthog.api.github_callback.install_requests import record_install_request, requested_installation_approved
 from posthog.api.github_callback.types import (
     FinishResult,
     FlowKind,
     GitHubAuthorizeState,
     github_app_install_url,
-    github_oauth_authorize_url,
     github_oauth_redirect_uri,
     is_valid_github_installation_id,
 )
-from posthog.egress.github.transport import github_request
+from posthog.egress.github.transport import GitHubEgressBudgetExhausted, github_request
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.ip_restrictions import enforce_ip_restrictions
-from posthog.models import User
+from posthog.models import Team, User
 from posthog.models.integration import GitHubInstallationAccessFetchError, GitHubIntegration
 from posthog.models.user_integration import (
     UserIntegration,
@@ -45,10 +44,13 @@ def finish_personal(request: HttpRequest) -> FinishResult:
     """Complete personal GitHub App install or OAuth flows."""
     user = cast(User, request.user)
     connect_from_value: str | None = None
+    next_url_value: str | None = None
 
     def _error(reason: str) -> FinishResult:
         logger.warning("github_link: redirecting with error", reason=reason, user_id=user.id)
-        return FinishResult(redirect_kind="personal_finish", connect_from=connect_from_value, error=reason)
+        return FinishResult(
+            redirect_kind="personal_finish", connect_from=connect_from_value, next_url=next_url_value, error=reason
+        )
 
     code = request.GET.get("code")
     state_raw = request.GET.get("state")
@@ -61,6 +63,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
     if authorize_state is None:
         return _error("invalid_state")
 
+    team: Team | None = None
     if authorize_state.flow.creates_team_integration:
         team_id = authorize_state.team_id
         if team_id is None:
@@ -87,6 +90,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
         return _error("invalid_state")
 
     connect_from_value = authorize_state.connect_from
+    next_url_value = authorize_state.personal_finish_next_url
     flow = authorize_state.flow
     installation_ids: list[str] = []
     redirect_uri = github_oauth_redirect_uri() if flow.is_oauth_redirect else None
@@ -105,19 +109,14 @@ def finish_personal(request: HttpRequest) -> FinishResult:
         # instead of a fresh-install authorization. Bounce through OAuth-discover to
         # mint a code, then link the installation(s) the user can already access.
         if flow == FlowKind.PERSONAL_INSTALL and request.GET.get("installation_id"):
-            discover_token = get_random_string(48)
-            discover_state = urlencode({"token": discover_token, "source": "user_integration"})
-            state.store_unified_authorize_state(
-                GitHubAuthorizeState(
-                    token=discover_token,
-                    flow=FlowKind.OAUTH_DISCOVER,
-                    originating_organization_id=authorize_state.originating_organization_id,
-                    flow_id=authorize_state.flow_id,
-                    user_id=user.id,
-                    connect_from=connect_from_value,
-                ),
+            oauth_url = state.build_oauth_discover_authorize_url(
+                user_id=user.id,
+                originating_organization_id=authorize_state.originating_organization_id,
+                connect_from=connect_from_value,
+                next_url=next_url_value,
+                flow_id=authorize_state.flow_id,
             )
-            return FinishResult(redirect_kind="oauth_url", oauth_url=github_oauth_authorize_url(discover_state))
+            return FinishResult(redirect_kind="oauth_url", oauth_url=oauth_url)
         return _error("missing_params")
 
     match flow:
@@ -157,7 +156,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
             # Identity-blind: user OAuth token, metered against the user's budget, not an installation's.
             response = github_request(
                 "GET",
-                "https://api.github.com/user/installations",
+                "/user/installations",
                 source="integration",
                 headers={"Authorization": f"Bearer {authorization.access_token}"},
                 params={"per_page": 100},
@@ -186,6 +185,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
                     flow_id=authorize_state.flow_id,
                     user_id=user.id,
                     connect_from=connect_from_value,
+                    next_url=next_url_value,
                 ),
             )
             return FinishResult(
@@ -200,11 +200,17 @@ def finish_personal(request: HttpRequest) -> FinishResult:
     for installation_id in installation_ids:
         installation_id = str(installation_id)
         if not flow.discovers_installations:
+            require_installation_owner = (
+                flow.creates_team_integration
+                and team is not None
+                and not state.installation_linked_in_accessible_project(user, installation_id, team.organization_id)
+                and not requested_installation_approved(user, installation_id, authorization.gh_id)
+            )
             try:
                 has_access = GitHubIntegration.verify_user_installation_access(
-                    installation_id, authorization.access_token
+                    installation_id, authorization.access_token, require_installation_owner=require_installation_owner
                 )
-            except requests.RequestException:
+            except (requests.RequestException, GitHubEgressBudgetExhausted):
                 logger.warning(
                     "github_link: installation ownership check failed",
                     installation_id=installation_id,
@@ -218,7 +224,9 @@ def finish_personal(request: HttpRequest) -> FinishResult:
                     installation_id=installation_id,
                     user_id=user.id,
                 )
-                return _error("installation_not_authorized")
+                return _error(
+                    "installation_owner_required" if require_installation_owner else "installation_not_authorized"
+                )
 
         try:
             installation_access = GitHubIntegration.fetch_installation_access(installation_id)
@@ -262,7 +270,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
             integration_id=str(team_integration.id),
         )
 
-    return FinishResult(redirect_kind="personal_finish", connect_from=connect_from_value)
+    return FinishResult(redirect_kind="personal_finish", connect_from=connect_from_value, next_url=next_url_value)
 
 
 def finish_personal_setup_update(request: HttpRequest) -> FinishResult:

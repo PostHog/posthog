@@ -115,7 +115,12 @@ async def test_prepare_observation_activity_only_absorbs_a_network_failure(
 @pytest.mark.parametrize("fail", ["mark_succeeded", "event"])
 async def test_finalize_observation_activity_only_raises_when_the_result_write_fails(fail: str) -> None:
     calls: list[str] = []
-    mark_succeeded = MagicMock(side_effect=lambda _: calls.append("mark_succeeded"))
+
+    def record_success(_: object) -> bool:
+        calls.append("mark_succeeded")
+        return True
+
+    mark_succeeded = MagicMock(side_effect=record_success)
     if fail == "mark_succeeded":
         mark_succeeded.side_effect = RuntimeError("db down")
 
@@ -138,6 +143,7 @@ async def test_finalize_observation_activity_only_raises_when_the_result_write_f
         gemini_file_name="files/x",
     )
     with (
+        patch(f"{_APPLY_STEPS}.attempt_can_publish", return_value=True),
         patch(f"{_APPLY_STEPS}.mark_observation_succeeded", mark_succeeded),
         patch(f"{_APPLY_STEPS}.emit_observation_event", emit_event),
         patch(f"{_APPLY_STEPS}.embed_observation", AsyncMock()),
@@ -376,6 +382,7 @@ async def test_finalize_observation_activity_dispatches_deliveries_by_output_typ
         return run
 
     with (
+        patch(f"{_APPLY_STEPS}.attempt_can_publish", return_value=True),
         patch(f"{_APPLY_STEPS}.mark_observation_succeeded"),
         patch(f"{_APPLY_STEPS}.emit_observation_event", record("event")),
         patch(f"{_APPLY_STEPS}.embed_observation", record("embed")),
@@ -388,6 +395,50 @@ async def test_finalize_observation_activity_dispatches_deliveries_by_output_typ
     assert sorted(step for step, _ in delivered) == expected_deliveries
     for step, step_inputs in delivered:
         assert (step_inputs.classifier_output if step == "tags" else step_inputs.model_output) == model_output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("superseded_at", ["start", "result_write"])
+async def test_finalize_observation_activity_publishes_nothing_for_an_attempt_a_retry_superseded(
+    superseded_at: str,
+) -> None:
+    # Signals and deliveries key on the observation id, so the stale attempt's would shadow the retry's.
+    emit_signals = MagicMock(return_value=[])
+    emit_event = AsyncMock()
+    cleanup = AsyncMock()
+    call_output = ScannerCallOutput(
+        model_output=MonitorOutput(verdict="yes", reasoning="stale", confidence=0.9),
+        signals=[
+            SignalFinding(
+                problem_type="bug",
+                headline="Stale finding",
+                start_time=1,
+                end_time=2,
+                url="https://app.example.com/",
+                description="From the superseded attempt",
+                confidence=0.8,
+            )
+        ],
+    )
+    with (
+        patch(f"{_APPLY_STEPS}.attempt_can_publish", return_value=superseded_at != "start"),
+        patch(f"{_APPLY_STEPS}.mark_observation_succeeded", return_value=False) as mark_succeeded,
+        patch(f"{_APPLY_STEPS}.emit_observation_signal_summaries", emit_signals),
+        patch(f"{_APPLY_STEPS}.emit_observation_event", emit_event),
+        patch(f"{_APPLY_STEPS}.embed_observation", AsyncMock()),
+        patch(f"{_APPLY_STEPS}.cleanup_gemini_file", cleanup),
+        patch(f"{_APPLY_STEPS}.database_sync_to_async", _inline_sync_to_async),
+        patch("products.replay_vision.backend.temporal.decorators.close_stale_db_connections"),
+    ):
+        await finalize_observation_activity(
+            _finalize_inputs(call_output).model_copy(update={"gemini_file_name": "files/x"})
+        )
+
+    assert mark_succeeded.called is (superseded_at == "result_write")
+    assert emit_signals.called is (superseded_at == "result_write")
+    emit_event.assert_not_called()
+    # The skipped result still leaves an uploaded video behind, which nothing else in the run deletes.
+    cleanup.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -414,6 +465,7 @@ async def test_finalize_observation_activity_records_the_emitted_signals_on_the_
     )
 
     with (
+        patch(f"{_APPLY_STEPS}.attempt_can_publish", return_value=True),
         patch(f"{_APPLY_STEPS}.emit_observation_signal_summaries", emit),
         patch(f"{_APPLY_STEPS}.mark_observation_succeeded", mark_succeeded),
         patch(f"{_APPLY_STEPS}.emit_observation_event", AsyncMock()),

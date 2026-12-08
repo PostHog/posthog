@@ -14,11 +14,13 @@ from products.replay_vision.backend.core.scanners.classifier import ClassifierOu
 from products.replay_vision.backend.core.scanners.monitor import MonitorScanner
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import (
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.mission import _MissionOutcome
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
+    call_scanner_provider_activity,
+)
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_context import (
     _inject_known_freeform_tags,
     _load_known_freeform_tags,
-    _MissionOutcome,
-    call_scanner_provider_activity,
 )
 from products.replay_vision.backend.temporal.types import (
     CallScannerProviderInputs,
@@ -114,7 +116,7 @@ class TestKnownFreeformTags:
         monitor = MonitorScanner(prompt="x")
         no_freeform = ClassifierScanner(prompt="x", tags=["a"])
         with patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider._load_known_freeform_tags"
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_context._load_known_freeform_tags"
         ) as mock_load:
             # Non-classifiers and classifiers without freeform tags skip the lookup entirely.
             assert await _inject_known_freeform_tags(monitor, inputs) is monitor
@@ -151,12 +153,12 @@ class TestKnownFreeformTags:
 
         with (
             patch(
-                "products.replay_vision.backend.temporal.activities.call_scanner_provider._run_mission",
+                "products.replay_vision.backend.temporal.activities.call_scanner_provider.mission._run_mission",
                 new_callable=AsyncMock,
                 return_value=_MissionOutcome(finalized=model_output, signals=[]),
             ) as mock_run_mission,
             patch(
-                "products.replay_vision.backend.temporal.activities.call_scanner_provider._load_llm_inputs",
+                "products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity._load_llm_inputs",
                 new_callable=AsyncMock,
                 return_value=llm_inputs,
             ),

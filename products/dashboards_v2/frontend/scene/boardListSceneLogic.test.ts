@@ -3,11 +3,11 @@ import { expectLogic } from 'kea-test-utils'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import type { BoardSummaryApi } from 'products/dashboards/frontend/generated/api.schemas'
+import type { BoardListItemApi } from 'products/dashboards/frontend/generated/api.schemas'
 
 import { boardListSceneLogic } from './boardListSceneLogic'
 
-const summary = (uid: string): BoardSummaryApi => ({
+const summary = (uid: string): BoardListItemApi => ({
     id: `00000000-0000-0000-0000-00000000000${uid}`,
     uid,
     title: `Board ${uid}`,
@@ -21,6 +21,8 @@ const summary = (uid: string): BoardSummaryApi => ({
     created_by_id: null,
     last_modified_at: `2026-01-0${uid}T00:00:00Z`,
     last_modified_by_id: null,
+    created_by: null,
+    last_viewed_at: null,
 })
 
 describe('boardListSceneLogic', () => {

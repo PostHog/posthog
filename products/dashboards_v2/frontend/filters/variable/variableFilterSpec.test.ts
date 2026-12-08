@@ -39,6 +39,17 @@ describe('appliedVariables', () => {
         })
     })
 
+    it('sends the value type so SQL binds a pick as a number or a boolean', () => {
+        const count = {
+            ...service,
+            config: { name: 'count', source: 'textbox', valueType: 'number' },
+            value: { values: ['10'] },
+        }
+        expect(appliedVariables([count], 'select {variables.count}')).toEqual({
+            count: { values: ['10'], valueType: 'number' },
+        })
+    })
+
     it.each([
         ['service', 'Another variable is already called service'],
         ['__interval', 'Names starting with two underscores are reserved'],

@@ -3,7 +3,8 @@ import { useActions, useValues } from 'kea'
 import { IconChevronDown } from '@posthog/icons'
 import { LemonButton, LemonMenu } from '@posthog/lemon-ui'
 
-import { getProductIcon, toSentenceCase } from '../shared/utils'
+import { getProductIcon, toSentenceCase } from 'lib/onboarding/utils'
+
 import { onboardingWelcomeLogic, WELCOME_PRODUCTS } from './onboardingWelcomeLogic'
 import { WelcomeAskCard } from './WelcomeAskCard'
 import { WelcomeInstallCard } from './WelcomeInstallCard'

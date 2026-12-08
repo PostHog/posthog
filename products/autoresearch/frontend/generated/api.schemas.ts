@@ -36,6 +36,36 @@ export const TrainingPhaseEnumApi = {
 } as const
 
 /**
+ * * `search` - Search
+ * * `refresh` - Refresh
+ * * `waiting_for_outcomes` - Waiting for outcomes
+ * * `needs_attention` - Needs attention
+ */
+export type AutoresearchPipelineResearchModeEnumApi =
+    (typeof AutoresearchPipelineResearchModeEnumApi)[keyof typeof AutoresearchPipelineResearchModeEnumApi]
+
+export const AutoresearchPipelineResearchModeEnumApi = {
+    Search: 'search',
+    Refresh: 'refresh',
+    WaitingForOutcomes: 'waiting_for_outcomes',
+    NeedsAttention: 'needs_attention',
+} as const
+
+/**
+ * * `backend` - Backend
+ * * `agent` - Agent
+ * * `person` - Person
+ */
+export type AutoresearchPipelineResearchModeSourceEnumApi =
+    (typeof AutoresearchPipelineResearchModeSourceEnumApi)[keyof typeof AutoresearchPipelineResearchModeSourceEnumApi]
+
+export const AutoresearchPipelineResearchModeSourceEnumApi = {
+    Backend: 'backend',
+    Agent: 'agent',
+    Person: 'person',
+} as const
+
+/**
  * * `draft` - Draft
  * * `bootstrapping` - Bootstrapping
  * * `running` - Running
@@ -326,6 +356,29 @@ export interface AutoresearchPipelineApi {
      * @nullable
      */
     readonly research_backoff_failed_runs: number | null
+    /** What the next scheduled research run is. search: the agent's full search, on the explore and maintain schedule. refresh: a run that only refits the champion on fresh data, with 1 iteration, every research_interval_days. waiting_for_outcomes: no scheduled research until the champion has realized results. needs_attention: no scheduled research until a person looks. In every mode a live pipeline keeps scoring, and a champion that cannot score still gets a rescue run.
+     *
+     * * `search` - Search
+     * * `refresh` - Refresh
+     * * `waiting_for_outcomes` - Waiting for outcomes
+     * * `needs_attention` - Needs attention */
+    readonly research_mode: AutoresearchPipelineResearchModeEnumApi
+    /** Who set research_mode: agent (a training run's verdict, which the backend's evidence supported), backend (PostHog moved the pipeline back to search) or person. Null until the mode first changes.
+     *
+     * * `backend` - Backend
+     * * `agent` - Agent
+     * * `person` - Person */
+    readonly research_mode_source: AutoresearchPipelineResearchModeSourceEnumApi | null
+    /**
+     * Why research_mode was set: the agent's verdict reason, or the backend's reason for moving back to search. Null when a person set it, or before the mode first changed.
+     * @nullable
+     */
+    readonly research_mode_reason: string | null
+    /**
+     * When research_mode last changed. Null before the mode first changed.
+     * @nullable
+     */
+    readonly research_mode_changed_at: string | null
     /**
      * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
      * @nullable
@@ -524,6 +577,13 @@ export interface AutoresearchPipelineCreateApi {
      * @nullable
      */
     agent_reasoning_effort?: string | null
+    /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+     *
+     * * `search` - Search
+     * * `refresh` - Refresh
+     * * `waiting_for_outcomes` - Waiting for outcomes
+     * * `needs_attention` - Needs attention */
+    research_mode?: AutoresearchPipelineResearchModeEnumApi
     /**
      * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
      * @minimum 0
@@ -935,6 +995,7 @@ export interface RespondToSuggestionApi {
  * * `scheduled` - Scheduled
  * * `rescue` - Rescue
  * * `manual` - Manual
+ * * `refresh` - Refresh
  */
 export type AutoresearchTrainingRunKickoffReasonEnumApi =
     (typeof AutoresearchTrainingRunKickoffReasonEnumApi)[keyof typeof AutoresearchTrainingRunKickoffReasonEnumApi]
@@ -944,6 +1005,7 @@ export const AutoresearchTrainingRunKickoffReasonEnumApi = {
     Scheduled: 'scheduled',
     Rescue: 'rescue',
     Manual: 'manual',
+    Refresh: 'refresh',
 } as const
 
 /**
@@ -1129,12 +1191,13 @@ export interface AutoresearchTrainingRunApi {
      * * `completed` - Completed
      * * `failed` - Failed */
     readonly status: ZendeskImportJobStatusEnumApi
-    /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
+    /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), refresh (the pipeline's research mode is refresh, so the run only refits the champion), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
      *
      * * `explore` - Explore
      * * `scheduled` - Scheduled
      * * `rescue` - Rescue
-     * * `manual` - Manual */
+     * * `manual` - Manual
+     * * `refresh` - Refresh */
     readonly kickoff_reason: AutoresearchTrainingRunKickoffReasonEnumApi | null
     /**
      * Runtime that drove the training agent, 'claude' or 'codex'. Null for older runs and runs with no task.
@@ -1186,7 +1249,7 @@ export interface AutoresearchTrainingRunApi {
      * @nullable
      */
     readonly next_steps: readonly string[] | null
-    /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Evidence only; it does not change the schedule. Null when the agent gave none.
+    /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Advice: completion applies it to the pipeline's research mode only when the backend's evidence supports it (see verdict_applied). Null when the agent gave none.
      *
      * * `continue` - Continue
      * * `refresh_only` - Refresh only
@@ -1203,6 +1266,11 @@ export interface AutoresearchTrainingRunApi {
      * @nullable
      */
     readonly verdict_next_run_in_days: number | null
+    /**
+     * Whether completion applied the verdict to the pipeline's research mode. False when the run was started by hand or by an external agent (advice only), when a person set the mode, or when the backend's evidence did not support the verdict. Null when the run has no verdict, or completed before verdicts were applied.
+     * @nullable
+     */
+    readonly verdict_applied: boolean | null
     /** Facts the backend computed about the pipeline's research when this run completed. Null until the run completes, and for runs completed before the evidence existed or whose evidence could not be computed. */
     readonly research_evidence: AutoresearchResearchEvidenceApi | null
     /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
@@ -1354,7 +1422,7 @@ export interface CompleteTrainingRunApi {
     next_steps?: string[] | null
     /** Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion. */
     report_notebook_short_id?: string
-    /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend treats it as evidence and checks it against its own data. An unknown value is dropped and does not fail the completion.
+    /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend checks it against its own data and sets the pipeline's research mode only when the data supports it, and never on a run started by hand or by an external agent. An unknown value is dropped and does not fail the completion.
      *
      * * `continue` - Continue
      * * `refresh_only` - Refresh only
@@ -1839,6 +1907,13 @@ export interface PatchedAutoresearchPipelineCreateApi {
      * @nullable
      */
     agent_reasoning_effort?: string | null
+    /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+     *
+     * * `search` - Search
+     * * `refresh` - Refresh
+     * * `waiting_for_outcomes` - Waiting for outcomes
+     * * `needs_attention` - Needs attention */
+    research_mode?: AutoresearchPipelineResearchModeEnumApi
     /**
      * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
      * @minimum 0
@@ -2125,6 +2200,7 @@ export interface AgentModelOptionsApi {
  * * `project` - Project
  * * `default` - Default
  * * `code` - Code
+ * * `project_setting` - Project Setting
  */
 export type LimitSourceEnumApi = (typeof LimitSourceEnumApi)[keyof typeof LimitSourceEnumApi]
 
@@ -2132,6 +2208,7 @@ export const LimitSourceEnumApi = {
     Project: 'project',
     Default: 'default',
     Code: 'code',
+    ProjectSetting: 'project_setting',
 } as const
 
 export interface ProjectLimitsApi {
@@ -2152,34 +2229,49 @@ export interface ProjectLimitsApi {
     live_pipelines: number
     /** The project's monthly training budget, in whole US dollars. A training run is refused once training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off. */
     max_training_spend_usd_per_month: number
+    /** The most the project can set max_training_spend_usd_per_month to, in whole US dollars. Only staff can change it. */
+    training_spend_ceiling_usd_per_month: number
     /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, a run in progress included. A run whose cost is not recorded yet counts as 0. */
     training_spend_usd: number
     /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
     training_spend_resets_at: string
-    /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_training_runs_per_day_source: LimitSourceEnumApi
-    /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_iterations_per_run_source: LimitSourceEnumApi
-    /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_live_pipelines_source: LimitSourceEnumApi
-    /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_training_spend_usd_per_month_source: LimitSourceEnumApi
+}
+
+export interface PatchedProjectLimitsUpdateApi {
+    /**
+     * The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: at the budget a new training run is refused, a run in progress finishes, and scoring continues. Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. Null clears the project's budget, so the ceiling applies.
+     * @minimum 0
+     * @nullable
+     */
+    max_training_spend_usd_per_month?: number | null
 }
 
 /**

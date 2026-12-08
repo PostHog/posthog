@@ -8,6 +8,7 @@ on:
         paths:
             - .github/scripts/**
             - .github/auto-assign-labels.json
+            - .github/pull_request_template.md
             - common/storybook/test-sequencer.js
             - bin/find-affected-stories
             - bin/find-affected-stories.test.mjs

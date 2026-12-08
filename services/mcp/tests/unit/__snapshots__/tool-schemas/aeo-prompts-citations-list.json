@@ -43,7 +43,7 @@
             "description": "Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today."
         },
         "domain": {
-            "description": "List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a host from the overview's top_domains (docs.example.com) or a domain from the rankings (example.com).",
+            "description": "List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a domain from top_domains in the overview or the rankings (example.com), or a host such as docs.example.com.",
             "maxLength": 253,
             "minLength": 1,
             "type": "string"

@@ -145,7 +145,16 @@ The scope is the Azure Resource Manager path to read cost for, without a leading
         }
 
     def get_retryable_errors(self) -> set[str]:
-        return {"Azure Cost Management error (retryable)"}
+        return {
+            "Azure Cost Management error (retryable)",
+            # requests/urllib3 raises this when the connection carrying a query or forecast
+            # response drops mid-stream — `AzureCostManagementClient.request` only retries a
+            # handled status code or a malformed-but-complete body, so this reaches here raw. A
+            # fresh Temporal attempt reopens the connection and resumes from the last saved
+            # window/page, so it's a self-recovering blip (see the ClickHouse source's identical
+            # "Connection broken: IncompleteRead" entry). The byte counts vary; the wording is stable.
+            "Connection broken: IncompleteRead",
+        }
 
     def get_schemas(
         self,

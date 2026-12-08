@@ -128,6 +128,7 @@ export function useNameInputs<T extends { name?: string }>(
     localNames: (string | undefined)[]
     handleNameChange: (index: number, value: string | undefined) => void
 } {
+    // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
     const [localNames, setLocalNames] = useState<(string | undefined)[]>((items ?? []).map((item) => item.name))
 
     // Update local state when items change from external sources

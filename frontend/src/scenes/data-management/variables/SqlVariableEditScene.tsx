@@ -91,6 +91,7 @@ export function SqlVariableEditScene(): JSX.Element {
     const title = isNew ? 'New variable' : variableForm.name || 'Edit variable'
     const codeNameFallback = getCodeName(variableForm.name ?? '')
     const referenceCodeName = variableForm.code_name || codeNameFallback
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const nameLabel = (
         <span className="inline-flex items-center gap-1">
             Name

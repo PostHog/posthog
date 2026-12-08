@@ -9,6 +9,7 @@ from posthog.exceptions_capture import capture_exception
 
 from products.tasks.backend.facade import api as tasks_facade
 
+from ..facade.enums import DocsRequestSource
 from ..settings import WriterSettings
 from .records import HEAD_BRANCH_STATE_KEY, PULL_REQUEST_FAILURE_STATE_KEY, PULL_REQUEST_STATE_KEY
 
@@ -22,15 +23,20 @@ class WriterCapReached(Exception):
     pass
 
 
-def daily_run_cap_reached(writer: WriterSettings) -> bool:
+def cap_for(source: DocsRequestSource, cap: int) -> int:
+    return cap // 2 if source == DocsRequestSource.DOCS_FEEDBACK else cap
+
+
+def daily_run_cap_reached(writer: WriterSettings, source: DocsRequestSource) -> bool:
+    daily_run_cap = cap_for(source, DAILY_RUN_CAP)
     recent_run_ids = tasks_facade.owner_origin_recent_run_ids(
         team_id=writer.team_id,
         created_by_id=writer.user_id,
         origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
         since=timezone.now() - timedelta(days=1),
-        limit=DAILY_RUN_CAP,
+        limit=daily_run_cap,
     )
-    return len(recent_run_ids) >= DAILY_RUN_CAP
+    return len(recent_run_ids) >= daily_run_cap
 
 
 def in_flight_task_ids(writer: WriterSettings) -> set[UUID]:

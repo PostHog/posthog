@@ -126,9 +126,7 @@ extend-select = ["ANN001", "ANN201", "ANN202", "ANN204"]
 
 # Session replay code moved in from posthog/session_recordings/ keeps its existing violations until it is typed.
 "session_replay/backend/models/session_recording.py" = ["ANN", "PLC0415"]
-"session_replay/backend/api/session_recording_api.py" = ["ANN", "PLC0415"]
-"session_replay/backend/api/session_recording_external_reference_api.py" = ["ANN"]
-"session_replay/backend/api/session_recording_playlist_api.py" = ["ANN"]
+"session_replay/backend/presentation/rate_limits.py" = ["ANN"]
 "session_replay/backend/queries/recordings_query_runner.py" = ["ANN"]
 "session_replay/backend/queries/session_recording_list_from_query.py" = ["ANN"]
 "session_replay/backend/queries/session_replay_events.py" = ["ANN", "PLC0415"]

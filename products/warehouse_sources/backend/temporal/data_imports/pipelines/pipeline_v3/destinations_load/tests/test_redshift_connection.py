@@ -1,7 +1,10 @@
+import socket
 from typing import Any
 
 import pytest
 from unittest import mock
+
+import psycopg
 
 from posthog.integrations import IntegrationRecord
 from posthog.models.integration import Integration
@@ -12,6 +15,9 @@ from products.warehouse_sources.backend.temporal.data_imports.destinations.contr
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.errors import (
     DestinationConfigurationError,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.writers.postgres import (
+    CONNECT_TIMEOUT_DETAIL,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.writers.redshift import (
     RedshiftDestinationWriter,
@@ -140,3 +146,25 @@ class TestRedshiftConnection:
 
         session.assert_not_called()
         assert "host" in caught.value.detail
+
+    async def test_an_exhausted_connect_timeout_raises_configuration_error(self) -> None:
+        integration = _password_integration()
+        integration.config["host"] = CLUSTER_HOST
+        writer = LocalRedshiftWriter(_ctx(), integration)
+        addrinfo = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("192.0.2.10", 5555))]
+
+        with (
+            mock.patch("socket.getaddrinfo", return_value=addrinfo),
+            mock.patch.object(
+                psycopg.AsyncConnection,
+                "connect",
+                side_effect=psycopg.errors.ConnectionTimeout("connection timeout expired"),
+            ) as connect,
+            mock.patch("asyncio.sleep", new_callable=mock.AsyncMock),
+            pytest.raises(DestinationConfigurationError) as caught,
+        ):
+            async with writer._client():
+                pass
+
+        assert connect.call_count == 5
+        assert caught.value.detail == CONNECT_TIMEOUT_DETAIL

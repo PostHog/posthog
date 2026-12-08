@@ -136,16 +136,36 @@ def test_execution_requests_and_terminal_page(
 
 
 @pytest.mark.parametrize(
-    "schema,rows,keys",
+    "schema,path,sort,rows,keys",
     [
-        ("flows", [{"namespace": "a", "id": "same"}, {"namespace": "b", "id": "same"}], ["namespace", "id"]),
+        (
+            "flows",
+            "flows/search",
+            ["namespace:asc", "id:asc"],
+            [{"namespace": "a", "id": "same"}, {"namespace": "b", "id": "same"}],
+            ["namespace", "id"],
+        ),
         (
             "triggers",
+            "triggers/search",
+            ["namespace:asc", "flowId:asc", "triggerId:asc"],
             [
                 {"trigger": {"id": "same"}, "state": {"namespace": "a", "flowId": "flow-a", "triggerId": "same"}},
                 {"trigger": {"id": "same"}, "state": {"namespace": "a", "flowId": "flow-b", "triggerId": "same"}},
             ],
             ["namespace", "flow_id", "trigger_id"],
+        ),
+        ("namespaces", "namespaces/search", ["id:asc"], [{"id": "company"}, {"id": "company.team"}], ["id"]),
+        (
+            "concurrency_limits",
+            "concurrency-limit/search",
+            None,
+            [
+                {"tenantId": "main", "namespace": "", "flowId": "", "running": 3, "queued": 1},
+                {"tenantId": "main", "namespace": "company", "flowId": "", "running": 2, "queued": 0},
+                {"tenantId": "main", "namespace": "company", "flowId": "nightly", "running": 1, "queued": 0},
+            ],
+            ["namespace", "flowId"],
         ),
     ],
 )
@@ -154,6 +174,8 @@ def test_catalog_rows_keep_unique_keys(
     inputs: SourceInputs,
     manager: MagicMock,
     schema: str,
+    path: str,
+    sort: list[str] | None,
     rows: list[dict[str, Any]],
     keys: list[str],
 ) -> None:
@@ -162,18 +184,20 @@ def test_catalog_rows_keep_unique_keys(
     with patch(
         "requests.sessions.Session.send",
         side_effect=[
-            response({"results": rows, "total": 2}),
-            response({"results": [], "total": 2}),
+            response({"results": rows, "total": len(rows)}),
+            response({"results": [], "total": len(rows)}),
         ],
     ) as send:
         source = kestra_source(config, inputs, manager)
         result = [row for page in cast(Iterable[list[dict[str, Any]]], source.items()) for row in page]
     assert source.primary_keys == keys
-    assert len({tuple(row[key] for key in keys) for row in result}) == 2
-    for call in send.call_args_list:
-        request = call.args[0]
-        assert urlsplit(request.url or "").path == f"/api/v1/main/{schema}/search"
-        assert not any(key.startswith("filters[") for key in parse_qs(urlsplit(request.url or "").query))
+    assert len({tuple(row[key] for key in keys) for row in result}) == len(rows)
+    send.assert_called_once()
+    request = send.call_args.args[0]
+    params = parse_qs(urlsplit(request.url or "").query)
+    assert urlsplit(request.url or "").path == f"/api/v1/main/{path}"
+    assert params.get("sort") == sort
+    assert not any(key.startswith("filters[") for key in params)
 
 
 @pytest.mark.parametrize(

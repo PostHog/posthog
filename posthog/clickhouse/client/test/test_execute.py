@@ -173,6 +173,30 @@ def test_tagged_ch_user_routing(
 
 
 @pytest.mark.parametrize(
+    "outer_tags,inner_tags,expected_ch_user",
+    [
+        ({"product": Product.BILLING}, {}, ClickHouseUser.BILLING),
+        ({"product": Product.BILLING, "product_from_client": True}, {}, ClickHouseUser.DEFAULT),
+        (
+            {"product": Product.BILLING, "product_from_client": True},
+            {"product": Product.BILLING},
+            ClickHouseUser.BILLING,
+        ),
+    ],
+)
+def test_product_routing_ignores_client_supplied_products(
+    client_from_pool: MagicMock,
+    outer_tags: dict[str, Any],
+    inner_tags: dict[str, Any],
+    expected_ch_user: ClickHouseUser,
+) -> None:
+    with tags_context(kind="temporal", id="billing", **outer_tags), tags_context(**inner_tags):
+        sync_execute("SELECT 1", flush=False)
+
+    assert client_from_pool.call_args[0][3] == expected_ch_user
+
+
+@pytest.mark.parametrize(
     "product,expected_slots",
     [
         (Product.LLM_ANALYTICS, 1),

@@ -34,7 +34,6 @@ import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-pers
 import {
     FlushBatchStoresOutputs,
     createGroupProducePromises,
-    createPersonProducePromises,
 } from '~/ingestion/common/steps/event-processing/flush-batch-stores-step'
 import { TopHog } from '~/ingestion/framework/tophog'
 import {
@@ -259,14 +258,10 @@ export async function startAnalyticsIngestion(
         outputs: ingestionOutputs,
         perDistinctIdOptions: {
             SKIP_UPDATE_EVENT_AND_PROPERTIES_STEP: config.SKIP_UPDATE_EVENT_AND_PROPERTIES_STEP,
-            PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: config.PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT,
-            PERSON_MERGE_ASYNC_ENABLED: config.PERSON_MERGE_ASYNC_ENABLED,
-            PERSON_MERGE_SYNC_BATCH_SIZE: config.PERSON_MERGE_SYNC_BATCH_SIZE,
             PERSON_MERGE_FOLD_ENABLED: config.PERSON_MERGE_FOLD_ENABLED,
             PERSON_MERGE_FOLD_TEAM_ALLOWLIST: config.PERSON_MERGE_FOLD_TEAM_ALLOWLIST,
             PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: config.PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS,
             PERSON_MERGE_RESEND_WAIT_MS: config.PERSON_MERGE_RESEND_WAIT_MS,
-            PERSON_JSONB_SIZE_ESTIMATE_ENABLE: config.PERSON_JSONB_SIZE_ESTIMATE_ENABLE,
             PERSON_PROPERTIES_UPDATE_ALL: config.PERSON_PROPERTIES_UPDATE_ALL,
             FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: config.FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS,
             FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS: config.FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS,
@@ -336,9 +331,8 @@ export function createPersonhogPersonsStore(
         | keyof PersonHogConfig
         | 'PERSONHOG_STORE_MAX_CONCURRENT_UPDATES'
         | 'PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS'
-        | 'PERSONHOG_SYNC_MERGE_MOVE_LIMIT'
+        | 'PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT'
         | 'PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST'
-        | 'PERSON_PROPERTIES_UPDATE_ALL'
     >
 ): { store: PersonhogPersonsStore; closers: Array<() => void> } {
     const missing = [
@@ -386,8 +380,7 @@ export function createPersonhogPersonsStore(
     const store = new PersonhogPersonsStore(writeRepository, {
         maxConcurrentUpdates: config.PERSONHOG_STORE_MAX_CONCURRENT_UPDATES,
         flushTransientRetryBudgetMs: config.PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS,
-        updateAllProperties: config.PERSON_PROPERTIES_UPDATE_ALL,
-        syncMergeMoveLimit: config.PERSONHOG_SYNC_MERGE_MOVE_LIMIT,
+        mergeMoveLimit: config.PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT,
         requestTimeoutMs: config.PERSONHOG_TIMEOUT_MS,
         mergeTimeoutMs: config.PERSONHOG_MERGE_TIMEOUT_MS,
         settleSamePersonMergesTeamAllowlist: config.PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST,
@@ -410,10 +403,7 @@ async function drainPersonsStore(stores: AnalyticsStores): Promise<void> {
     if (!personsStore) {
         return
     }
-    const flushResults = await personsStore.flush()
-    if (stores.ingestionOutputs) {
-        await Promise.all(createPersonProducePromises(flushResults, stores.ingestionOutputs))
-    }
+    await personsStore.flush()
     await personsStore.shutdown()
 }
 
