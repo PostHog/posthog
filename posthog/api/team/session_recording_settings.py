@@ -281,6 +281,9 @@ def verify_session_recording_retention_period(team: "Team", new_retention_period
             f"This organization does not have permission to set retention period of length '{new_retention_period}' - longest allowable retention period is '{check.longest_allowed}'."
         )
 
+    if check.verdict != "allowed":
+        raise exceptions.APIException(detail="Unexpected retention entitlement verdict.")  # HTTP 500
+
 
 def validate_session_recording_network_payload_capture_config(value) -> dict | None:
     if value is None:
