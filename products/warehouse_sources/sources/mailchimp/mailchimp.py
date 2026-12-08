@@ -45,6 +45,9 @@ class MailchimpRetryableError(Exception):
     pass
 
 
+MAILCHIMP_CONNECTION_DROPPED_ERROR = "Connection broken: the response ended before Mailchimp finished sending it"
+
+
 @retry(
     retry=retry_if_exception_type(MailchimpRetryableError),
     stop=stop_after_attempt(MAX_RETRY_ATTEMPTS),
@@ -63,7 +66,11 @@ def _get_with_retry(
         # itself: a connection dropped mid-chunk surfaces here. It's a bare `RequestException`,
         # not a `ConnectionError` subclass, so neither the tracked adapter's retry nor the
         # `HTTPError` handling below ever sees it. Transient like a 5xx, so retry it the same way.
-        raise MailchimpRetryableError(str(e)) from e
+        # `str(e)` can carry raw bytes read off the wire (a malformed chunk-size line), and
+        # Mailchimp responses hold subscriber PII and campaign content that capture=False keeps
+        # out of samples for the same reason — so a fixed, matchable message replaces it, and
+        # `from None` drops the chain, to keep those bytes out of sync logs and error tracking.
+        raise MailchimpRetryableError(f"{MAILCHIMP_CONNECTION_DROPPED_ERROR} ({type(e).__name__})") from None
 
     try:
         response.raise_for_status()
