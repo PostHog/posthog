@@ -26,8 +26,9 @@ We also have a growing collection of Rust services that handle performance-criti
 - property-defs-rs – extracts and infers property definitions from events
 - hook services – manages webhooks with high performance
 - hogvm – evaluates HogQL bytecode via a stack machine implementation
-- personhog-replica – serves person data over gRPC, backed by PostgreSQL
-- personhog-router – routes person data requests to replica instances via gRPC
+- personhog-replica – serves person reads over gRPC, backed by PostgreSQL
+- personhog-router and personhog-router-leader – route person requests to the replica, leader and identity services
+- personhog-leader, personhog-identity, personhog-writer, personhog-publisher and personhog-changelog-relay – own person writes, merges and deletes, and publish person changes. Every local stack runs them, because Django deletes persons through the leader
 
 These components rely on a few external services:
 
@@ -37,6 +38,7 @@ These components rely on a few external services:
 - PostgreSQL – for storing ordinary data (users, projects, saved insights)
 - Redis – for caching and inter-service communication
 - Zookeeper – for coordinating Kafka and ClickHouse clusters
+- etcd – coordination for PersonHog services
 
 When spinning up an instance of PostHog for development, we recommend the following hybrid configuration:
 
@@ -492,6 +494,8 @@ To connect to ClickHouse using a tool like DataGrip or PyCharm, use these connec
 ## Extra: Accessing the Django Admin
 
 If you cannot access the Django admin <http://localhost:8000/admin/>, it could be that your local user is not set up as a staff user. You can connect to the database, find your `posthog_user` and set `is_staff` to `true`. This should make the admin page accessible.
+
+Only a user with an `@posthog.com` email address can be staff. On a local instance, saving a staff user with another email address fails, and so does logging in as that user.
 
 ## Extra: Sending emails
 

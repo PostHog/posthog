@@ -9,30 +9,42 @@ export type ChartOptionField = {
     key: string
     label: string
     group: string
+    default?: OptionValue
 } & (
     | { control: 'switch' }
-    | { control: 'choice'; choices: string[] }
+    | { control: 'choice'; choices: string[]; labels?: Record<string, string> }
     | { control: 'number' }
     | { control: 'text' }
     | { control: 'custom' }
 )
 
+type Shape = Record<string, z.ZodType>
+
+function unwrapped(field: z.ZodType): z.ZodType {
+    return field instanceof z.ZodOptional ? (field.unwrap() as z.ZodType) : field
+}
+
 function optionLabel(name: string, field: z.ZodType): string {
     return field.meta()?.title ?? field.description ?? name.charAt(0).toUpperCase() + name.slice(1)
 }
 
+function optionDefault(field: z.ZodType): OptionValue | undefined {
+    const value = field.meta()?.default
+    return typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string' ? value : undefined
+}
+
 function fieldsOf(
-    shape: Record<string, z.ZodType>,
+    shape: Shape,
     parentKey: string | null,
     parentGroup: string,
     editors: VizDefinition['optionEditors']
 ): ChartOptionField[] {
     return Object.entries(shape).flatMap(([name, field]): ChartOptionField[] => {
-        const inner = field instanceof z.ZodOptional ? (field.unwrap() as z.ZodType) : field
+        const inner = unwrapped(field)
         const key = parentKey ? `${parentKey}.${name}` : name
-        const ownGroup = field.meta()?.group
-        const group = typeof ownGroup === 'string' ? ownGroup : parentGroup
-        const base = { key, label: optionLabel(name, field), group }
+        const meta = field.meta()
+        const group = typeof meta?.group === 'string' ? meta.group : parentGroup
+        const base = { key, label: optionLabel(name, field), group, default: optionDefault(field) }
         if (editors?.[key]) {
             return [{ ...base, control: 'custom' }]
         }
@@ -40,7 +52,8 @@ function fieldsOf(
             return [{ ...base, control: 'switch' }]
         }
         if (inner instanceof z.ZodEnum) {
-            return [{ ...base, control: 'choice', choices: inner.options as string[] }]
+            const labels = meta?.labels as Record<string, string> | undefined
+            return [{ ...base, control: 'choice', choices: inner.options as string[], labels }]
         }
         if (inner instanceof z.ZodNumber) {
             return [{ ...base, control: 'number' }]
@@ -49,17 +62,23 @@ function fieldsOf(
             return [{ ...base, control: 'text' }]
         }
         if (inner instanceof z.ZodObject) {
-            return fieldsOf(inner.shape as Record<string, z.ZodType>, key, group, editors)
+            return fieldsOf(inner.shape as Shape, key, group, editors)
         }
         return []
     })
 }
 
-export function chartOptionFields(viz: VizSpec & Pick<VizDefinition, 'optionEditors'>): ChartOptionField[] {
+export function chartOptionFields(
+    viz: VizSpec & Pick<VizDefinition, 'optionEditors'>,
+    options: VizOptions = {}
+): ChartOptionField[] {
     if (!(viz.optionsSchema instanceof z.ZodObject)) {
         return []
     }
-    return fieldsOf(viz.optionsSchema.shape as Record<string, z.ZodType>, null, DEFAULT_OPTION_GROUP, viz.optionEditors)
+    const unused = viz.unusedOptions?.(options) ?? []
+    return fieldsOf(viz.optionsSchema.shape as Shape, null, DEFAULT_OPTION_GROUP, viz.optionEditors).filter(
+        (field) => !unused.some((key) => field.key === key || field.key.startsWith(`${key}.`))
+    )
 }
 
 export function optionSections(fields: ChartOptionField[]): { group: string; fields: ChartOptionField[] }[] {
@@ -94,6 +113,40 @@ export function optionSlug(key: string): string {
     return key.split('.').join('-')
 }
 
-export function choiceLabel(choice: string): string {
-    return choice.charAt(0).toUpperCase() + choice.slice(1)
+export function choiceLabel(choice: string, labels?: Record<string, string>): string {
+    return labels?.[choice] ?? choice.charAt(0).toUpperCase() + choice.slice(1)
+}
+
+export function optionFallback(field: ChartOptionField): OptionValue | undefined {
+    if (field.default !== undefined) {
+        return field.default
+    }
+    if (field.control === 'switch') {
+        return false
+    }
+    return field.control === 'choice' ? field.choices[0] : undefined
+}
+
+function keptBy(shape: Shape, options: VizOptions): VizOptions {
+    const kept: VizOptions = {}
+    for (const [name, field] of Object.entries(shape)) {
+        const value = options[name]
+        const inner = unwrapped(field)
+        if (value === undefined) {
+            continue
+        }
+        if (inner instanceof z.ZodObject) {
+            const child = keptBy(inner.shape as Shape, childOptions(value))
+            if (Object.keys(child).length > 0) {
+                kept[name] = child
+            }
+        } else if (field.safeParse(value).success) {
+            kept[name] = value
+        }
+    }
+    return kept
+}
+
+export function keptOptions(options: VizOptions, viz: VizSpec): VizOptions {
+    return viz.optionsSchema instanceof z.ZodObject ? keptBy(viz.optionsSchema.shape as Shape, options) : {}
 }

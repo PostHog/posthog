@@ -364,6 +364,24 @@ describe('translation validation', () => {
         expect(payload.appearance?.backButtonText).toBe(expected)
     })
 
+    it.each([
+        ['an optional question with no skip text', true, {}, 'Skip'],
+        ['an optional question with skip text', true, { skipButtonText: 'Pass' }, 'Pass'],
+        ['no optional questions', false, { skipButtonText: 'Pass' }, undefined],
+    ] as const)(
+        'sends the effective skip button text to AI translation for %s',
+        (_name, optional, appearance, expected) => {
+            const survey = createPersistedSurvey()
+            const payload = getSurveyTranslationDraftPayload({
+                ...survey,
+                appearance,
+                questions: survey.questions.map((question) => ({ ...question, optional })),
+            } as Survey)
+
+            expect(payload.appearance?.skipButtonText).toBe(expected)
+        }
+    )
+
     it('does not validate survey root description translations', async () => {
         const survey = {
             ...createPersistedSurvey(),

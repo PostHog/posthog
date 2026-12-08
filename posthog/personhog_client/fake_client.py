@@ -130,8 +130,6 @@ class FakePersonHogClient:
         self._distinct_ids: dict[tuple[int, int], list[person_pb2.DistinctIdWithVersion]] = {}
         # keyed by (team_id, distinct_id): mappings tombstoned alongside their person
         self._tombstoned_distinct_ids: set[tuple[int, str]] = set()
-        self.tombstone_queue: dict[tuple[int, str], int] = {}
-        self.tombstone_queued_at_ms: dict[tuple[int, str], int] = {}
         # Mirrors the replica's TOMBSTONED_DELETE_MAX_ROWS clamp. The fake tracks distinct ids
         # only, so the row budget counts them alone.
         self.tombstoned_delete_max_rows = 5000
@@ -141,6 +139,8 @@ class FakePersonHogClient:
         # (team_id, person_id) held by another live lifecycle op
         self._lifecycle_marks: set[tuple[int, int]] = set()
         self._lifecycle_versionless: set[tuple[int, int]] = set()
+        # (team_id, person_id) -> version the leader raised the person to, not yet in the stored row
+        self._unwritten_raises: dict[tuple[int, int], int] = {}
 
         # keyed by project_id -> list of GroupTypeMapping
         self._group_type_mappings_by_project: dict[int, list[group_pb2.GroupTypeMapping]] = {}
@@ -755,36 +755,14 @@ class FakePersonHogClient:
         for key in [key for key in self._cohort_members if key[1] == person.id]:
             del self._cohort_members[key]
 
-    def delete_persons(
-        self, request: person_pb2.DeletePersonsRequest, timeout: float | None = None
-    ) -> person_pb2.DeletePersonsResponse:
-        self.calls.append(_Call("delete_persons", request))
-        if request.mode == person_pb2.DELETE_PERSONS_MODE_HARD:
-            raise ValueError("DELETE_PERSONS_MODE_HARD is not supported")
-        if request.mode not in (person_pb2.DELETE_PERSONS_MODE_UNSPECIFIED, person_pb2.DELETE_PERSONS_MODE_TOMBSTONE):
-            raise ValueError(f"Unknown DeletePersonsMode {request.mode}")
-        response = person_pb2.DeletePersonsResponse(tombstoned=True)
-        for uuid in request.person_uuids:
-            person = self._persons_by_uuid.get((request.team_id, uuid))
-            if person is None:
-                continue
-            tombstoned = response.tombstones.add(person_uuid=person.uuid)
-            if person.is_deleted:
-                # Mirrors the server: an already tombstoned row is reported with the versions it
-                # holds and not counted, so a retry can publish the same ClickHouse tombstones.
-                tombstoned.version = person.version
-                for did in sorted(
-                    self._distinct_ids.get((request.team_id, person.id), []), key=lambda d: d.distinct_id
-                ):
-                    if (request.team_id, did.distinct_id) in self._tombstoned_distinct_ids:
-                        tombstoned.distinct_ids.add(distinct_id=did.distinct_id, version=did.version)
-                continue
-            response.deleted_count += 1
-            tombstoned.version = self._tombstone_person(request.team_id, person, tombstoned)
-            self.tombstone_queue[(request.team_id, str(person.uuid))] = tombstoned.version
-            self.tombstone_queued_at_ms.setdefault((request.team_id, str(person.uuid)), int(time.time() * 1000))
-        response.tombstones.sort(key=lambda t: t.person_uuid)
-        return response
+    def tombstone_stored_person(self, team_id: int, uuid: str) -> person_pb2.TombstonedPerson:
+        """Seed a live person's tombstone."""
+        person = self._live(self._persons_by_uuid.get((team_id, uuid)))
+        if person is None:
+            raise ValueError(f"no live person {uuid} in team {team_id}")
+        tombstoned = person_pb2.TombstonedPerson(person_uuid=uuid)
+        tombstoned.version = self._tombstone_person(team_id, person, tombstoned)
+        return tombstoned
 
     def _tombstone_person(
         self, team_id: int, person: person_pb2.Person, tombstoned: person_pb2.TombstonedPerson
@@ -872,39 +850,6 @@ class FakePersonHogClient:
             else:
                 return
         raise _FakeRpcError(grpc.StatusCode.INVALID_ARGUMENT, reason)
-
-    def ack_person_tombstones(
-        self, request: person_pb2.AckPersonTombstonesRequest, timeout: float | None = None
-    ) -> person_pb2.AckPersonTombstonesResponse:
-        self.calls.append(_Call("ack_person_tombstones", request))
-        cleared = 0
-        for acked in request.tombstones:
-            key = (request.team_id, acked.person_uuid)
-            if key in self.tombstone_queue and self.tombstone_queue[key] <= acked.version:
-                del self.tombstone_queue[key]
-                self.tombstone_queued_at_ms.pop(key, None)
-                cleared += 1
-        return person_pb2.AckPersonTombstonesResponse(cleared_count=cleared)
-
-    def list_person_tombstone_queue(
-        self, request: person_pb2.ListPersonTombstoneQueueRequest, timeout: float | None = None
-    ) -> person_pb2.ListPersonTombstoneQueueResponse:
-        self.calls.append(_Call("list_person_tombstone_queue", request))
-        after = (request.after_team_id, request.after_person_uuid)
-        keys = sorted(
-            key
-            for key in self.tombstone_queue
-            if key > after and (not request.HasField("team_id") or key[0] == request.team_id)
-        )
-        response = person_pb2.ListPersonTombstoneQueueResponse()
-        for team_id, person_uuid in keys[: request.limit or 1000]:
-            response.entries.add(
-                team_id=team_id,
-                person_uuid=person_uuid,
-                person_version=self.tombstone_queue[(team_id, person_uuid)],
-                tombstoned_at=self.tombstone_queued_at_ms.get((team_id, person_uuid), 0),
-            )
-        return response
 
     def get_person_tombstones(
         self, request: person_pb2.GetPersonTombstonesRequest, timeout: float | None = None
@@ -1218,28 +1163,6 @@ class FakePersonHogClient:
             if len(set(parsed)) != len(parsed):
                 raise ValueError("Duplicate key in request")
 
-    def raise_person_version_floors(
-        self, request: person_pb2.RaisePersonVersionFloorsRequest, timeout: float | None = None
-    ) -> person_pb2.RaisePersonVersionFloorsResponse:
-        self.calls.append(_Call("raise_person_version_floors", request))
-        self._check_repair_batch(
-            [f.person_uuid for f in request.floors], [f.min_version for f in request.floors], uuid_keys=True
-        )
-        response = person_pb2.RaisePersonVersionFloorsResponse()
-        for floor in request.floors:
-            person = self._persons_by_uuid.get((request.team_id, floor.person_uuid))
-            if person is None:
-                outcome, version = person_pb2.RAISE_OUTCOME_MISSING, 0
-            elif person.is_deleted:
-                outcome, version = person_pb2.RAISE_OUTCOME_NOT_LIVE, person.version
-            elif person.version >= floor.min_version:
-                outcome, version = person_pb2.RAISE_OUTCOME_AT_OR_ABOVE, person.version
-            else:
-                person.version = floor.min_version
-                outcome, version = person_pb2.RAISE_OUTCOME_RAISED, person.version
-            response.results.add(person_uuid=floor.person_uuid, outcome=outcome, version=version)
-        return response
-
     def raise_person_version(
         self, request: person_pb2.RaisePersonVersionRequest, timeout: float | None = None
     ) -> person_pb2.RaisePersonVersionResponse:
@@ -1254,10 +1177,20 @@ class FakePersonHogClient:
         # The stored row stays as it is, because Postgres trails the leader until its writer applies the raise.
         written = person_pb2.Person()
         written.CopyFrom(person)
-        raised = person.version < request.min_version
+        key = (request.team_id, request.person_id)
+        written.version = max(person.version, self._unwritten_raises.get(key, 0))
+        raised = written.version < request.min_version
         if raised:
-            written.version = request.min_version
+            written.version = self._unwritten_raises[key] = request.min_version
         return person_pb2.RaisePersonVersionResponse(person=written, raised=raised)
+
+    def apply_leader_writes(self) -> None:
+        """Bring the stored rows up to the leader, as its writer does."""
+        for key, version in self._unwritten_raises.items():
+            person = self._live(self._persons_by_id.get(key))
+            if person is not None:
+                person.version = max(person.version, version)
+        self._unwritten_raises.clear()
 
     def restore_persons(
         self, request: person_pb2.RestorePersonsRequest, timeout: float | None = None

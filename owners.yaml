@@ -45,10 +45,10 @@ teams:
     # PostHog Desktop's channel kept the name it was created under.
     team-posthog-desktop:
         slack: '#team-desktop'
-    # The derived '#team-replay' is right; the entry exists only to drop the daily
-    # stamphog digest, which the team reads on the PRs themselves.
+    # The daily stamphog digest is dropped because the team reads it on the PRs themselves.
     team-replay:
         notifications:
+            mcp_tool_health: '#team-replay-bots'
             stamphog: false
     team-managed-warehouse:
         notifications:
@@ -115,9 +115,10 @@ rules:
           - '/frontend/src/lib/ui/'
           - '/frontend/src/lib/uiSounds/'
       owners: platform-ux
-    # Platform UX owns the nav rail and the UI rules file, so every change to them goes to that team, however small.
+    # Platform UX owns the nav rail and the UI rules files, so every change to them goes to that team, however small.
     - match:
           - '/frontend/src/platform-ux.md'
+          - '/frontend/src/design.md'
           - '/frontend/src/layout/today/TodayRail.tsx'
           - '/frontend/src/layout/today/TodayRailTile.tsx'
           - '/frontend/src/layout/today/todayRailItems.tsx'
@@ -160,8 +161,8 @@ rules:
     # pin that decides which Hoglint every rule runs on, so they are guards too.
     - match:
           - '/.github/scripts/check-no-new-ee-files.py'
+          - '/.github/scripts/hoglint_ci_report.py'
           - '/.github/scripts/hoglint_run.py'
-          - '/.github/scripts/hoglint_shadow.py'
           - '/.github/scripts/migration-deletion-allowlist.txt'
           - '/.github/scripts/test_hoglint_run.py'
           - '/.semgrep/rules/devex/'
@@ -196,6 +197,9 @@ rules:
           - '/tools/openapi-codegen/'
       owners: team-devex
       sensitive: true
+    # The UI rules enforce the designing-ui standards, so platform UX decides their exceptions.
+    - match: '/.semgrep/rules/devex/ui-*'
+      owners: [platform-ux, team-devex]
     - match: '/hoglint.ledger'
       owners: team-devex
     - match: '/posthog/management/commands/find_enum_collisions.py'
@@ -260,6 +264,7 @@ rules:
           - '/frontend/src/lib/hooks/*.test.*'
           - '/frontend/src/lib/logic/scenes/*.test.*'
           - '/frontend/src/lib/memory/*.test.*'
+          - '/frontend/src/lib/utils/safeStorageEngine.*'
           - '/frontend/src/taxonomy/*.test.*'
       owners: platform-ux
     - match:

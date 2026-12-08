@@ -91,6 +91,22 @@ class TestHexCursorPagination:
         assert result.rows == []
         assert len(result.requests) == 1
 
+    def test_topics_walk_cursor_pages_under_topics_key(self) -> None:
+        def topics_page(ids: list[str], after: str | None = None) -> ScriptedResponse:
+            return ScriptedResponse(
+                json={
+                    "topics": [{"id": topic_id, "name": f"Topic {topic_id}"} for topic_id in ids],
+                    "pagination": {"after": after, "before": None},
+                }
+            )
+
+        result = _driver().run("topics", [topics_page(["t1", "t2"], after="cur-1"), topics_page(["t3"])])
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["t1", "t2", "t3"]
+        assert result.paths == ["/api/v1/context/topics", "/api/v1/context/topics"]
+        assert result.requests[1].param("after") == "cur-1"
+
     def test_custom_workspace_url_reaches_requests(self) -> None:
         result = _driver("https://acme.hex.tech").run("projects", [_projects_page(["p1"])])
 
