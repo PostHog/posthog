@@ -1,8 +1,10 @@
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from django.db import transaction
-from django.db.models import Min
+from django.db.models import Min, Value
+from django.db.models.functions import Coalesce, NullIf
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
@@ -35,18 +37,52 @@ def default_capture_mode(team: "Team") -> str:
     return TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST
 
 
+def is_free_plan_capture_url(url: str) -> bool:
+    return "*" not in url
+
+
+def with_root_path(url: str) -> str:
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.netloc or parts.path:
+        return url
+    return urlunsplit(parts._replace(path="/"))
+
+
+def first_distinct(urls: Iterable[str], limit: int) -> list[str]:
+    distinct: list[str] = []
+    for url in urls:
+        if url not in distinct:
+            distinct.append(url)
+            if len(distinct) == limit:
+                break
+    return distinct
+
+
+def saved_heatmap_capture_url(data_url: str | None, url: str) -> str | None:
+    return next((candidate for candidate in (data_url, url) if candidate and is_free_plan_capture_url(candidate)), None)
+
+
 def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_URL_LIMIT) -> list[str]:
-    return list(
-        SavedHeatmap.objects.filter(team=team, deleted=False)
-        .exclude(url="")
-        .values("url")
-        .annotate(first_created_at=Min("created_at"))
-        .order_by("first_created_at", "url")
-        .values_list("url", flat=True)[:limit]
+    heatmaps = (
+        SavedHeatmap.objects.filter(team=team, deleted=False, is_prewarm=False)
+        .annotate(selector=Coalesce(NullIf("data_url", Value("")), "url"))
+        .values("selector")
+        .annotate(first_created_at=Min("created_at"), page_url=Min("url"))
+        .order_by("first_created_at", "selector")
+        .values_list("selector", "page_url")
     )
+    capture_urls = (saved_heatmap_capture_url(selector, page_url) for selector, page_url in heatmaps)
+    return first_distinct((with_root_path(url) for url in capture_urls if url), limit)
+
+
+def has_saved_capture_settings(team: "Team") -> bool:
+    return HeatmapCaptureConfigVersion.objects.for_team(team.pk).exists()
 
 
 def effective_capture_settings(team: "Team", config: TeamHeatmapConfig | None) -> EffectiveCaptureSettings:
+    if config is not None and not has_saved_capture_settings(team):
+        config = None
+
     if is_capture_all_urls_entitled(team):
         if config is None:
             return EffectiveCaptureSettings(capture_mode=TeamHeatmapConfig.CaptureMode.ALL, url_allowlist=[])
@@ -55,7 +91,7 @@ def effective_capture_settings(team: "Team", config: TeamHeatmapConfig | None) -
         )
 
     if config is not None and config.capture_mode == TeamHeatmapConfig.CaptureMode.URL_ALLOWLIST:
-        url_allowlist = list(config.capture_url_allowlist)
+        url_allowlist = [url for url in config.capture_url_allowlist if is_free_plan_capture_url(url)]
     else:
         url_allowlist = oldest_saved_heatmap_urls(team)
     return EffectiveCaptureSettings(
@@ -82,7 +118,8 @@ def save_capture_settings(
         config = TeamHeatmapConfig.objects.select_for_update().get(team_id=team.pk)
         before_mode = config.capture_mode
         before_allowlist = config.capture_url_allowlist
-        if before_mode == capture_mode and before_allowlist == url_allowlist:
+        unchanged = before_mode == capture_mode and before_allowlist == url_allowlist
+        if unchanged and has_saved_capture_settings(team):
             return config
 
         config.capture_mode = capture_mode

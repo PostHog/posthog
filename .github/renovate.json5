@@ -531,8 +531,6 @@
         'beautifulsoup4',
         'pyarrow-stubs',
         'responses',
-        // 2.14.2 and later move to OpenSSL 3.5, which changes TLS to customer brokers
-        'confluent-kafka',
         // 6.1 and later change DST and day-of-week results, which moves scheduled change and reminder times
         'croniter',
         'types-croniter',

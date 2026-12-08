@@ -94,4 +94,23 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "status": "Status of the category. The API returns only active categories.",
         },
     },
+    "coupon_lists": {
+        "description": "Coupon lists in the MoEngage workspace, across the active, archived, and expired statuses, with their total and available coupon counts.",
+        "docs_url": "https://moengage.com/docs/api/coupon-lists/fetch-all-coupon-lists",
+        "columns": {
+            "_id": "Unique identifier of the coupon list.",
+            "name": "Unique name of the coupon list.",
+            "label": "Label of the coupon list.",
+            "status": "Status of the coupon list: ACTIVE, EXPIRED, or ARCHIVED.",
+            "expires_at": "Expiry date of the coupon list, in yyyy-mm-dd format.",
+            "total_coupons": "Total number of coupons in the coupon list.",
+            "available_coupons": "Number of coupons in the list that are still available.",
+            "alert_conditions": "Alert conditions set on the coupon list, and their statuses.",
+            "email_alert_subscribers": "Email address that receives the coupon list alerts.",
+            "personalization_snippet": "Personalization snippet that puts a coupon from this list into a campaign.",
+            "created_by": "User who created the coupon list.",
+            "created_at": "Time the coupon list was created.",
+            "updated_at": "Time the coupon list was last updated.",
+        },
+    },
 }
