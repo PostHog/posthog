@@ -90,7 +90,7 @@ def insight_query_access_error(
     exposure = insight_shared_or_subscribed(insight)
     if exposure is None:
         return None
-    denied_resources = denied_query_resources(user, insight.team, [query])
+    denied_resources = denied_query_resources_where_run(user, insight.team, insight, [query])
     if not denied_resources:
         return None
     denied_names = ", ".join(f"`{name}`" for name in denied_resources)
@@ -139,7 +139,7 @@ def check_can_add_insight_to_dashboard(
         if isinstance(query, dict)
         else []
     )
-    denied_resources = denied_query_resources(user, team, tile_queries)
+    denied_resources = denied_query_resources_where_run(user, team, dashboard, tile_queries)
     if table := table_blocking_property_filters(user, team, dashboard_filter_leaves(tile_overrides)):
         denied_resources = sorted({*denied_resources, table})
     if denied_resources:
@@ -173,7 +173,7 @@ def denied_resources_in_dashboard(user: User, team: Team, dashboard: Any) -> lis
         if isinstance(query, dict)
         for tile_query in dashboard_tile_queries(team, query, dashboard.filters, overrides, dashboard.variables)
     ]
-    denied_resources = denied_query_resources(user, team, queries)
+    denied_resources = denied_query_resources_where_run(user, team, dashboard, queries)
     leaves = dashboard_filter_leaves(dashboard.filters)
     for _query, overrides in tiles:
         leaves += dashboard_filter_leaves(overrides)
@@ -260,33 +260,57 @@ def is_publicly_shared(artifact: GatedDashboard | Notebook | Insight) -> bool:
     """Whether an active share exposes the artifact. Dashboards and notebooks are covered by
     their own share; an insight also transitively - by a shared dashboard's tile or a shared
     notebook embedding it."""
+    return bool(share_team_ids(artifact))
+
+
+def share_team_ids(artifact: GatedDashboard | Notebook | Insight) -> set[int]:
+    """The environments whose active shares expose the artifact. A public link runs its queries in
+    the environment it was shared from, whose warehouse access rules can differ from the root team's."""
     if isinstance(artifact, Insight):
         # nosemgrep: environment-model-scoped-by-project -- a share from any environment exposes this project-scoped insight
         team_shares = SharingConfiguration.objects.filter(
             SharingConfiguration.tokens_active_q(), team__project_id=artifact.team.project_id
         )
         # Scoped to the project, because a share made from a child environment carries that environment's id.
-        # Each exposure route is a separate indexed EXISTS scoped to the team. Written as one
+        # Each exposure route is a separate indexed query scoped to the team. Written as one
         # unscoped OR over the tile join, Postgres left-joins every active share across all teams
         # to every tile before it can apply the predicate.
-        if team_shares.filter(insight=artifact).exists():
-            return True
+        team_ids = set(team_shares.filter(insight=artifact).values_list("team_id", flat=True))
         # Both tile conditions stay in one filter() call so they match the same joined row.
-        if team_shares.filter(
-            Q(dashboard__tiles__deleted__isnull=True) | Q(dashboard__tiles__deleted=False),
-            dashboard__tiles__insight=artifact,
-        ).exists():
-            return True
+        team_ids |= set(
+            team_shares.filter(
+                Q(dashboard__tiles__deleted__isnull=True) | Q(dashboard__tiles__deleted=False),
+                dashboard__tiles__insight=artifact,
+            ).values_list("team_id", flat=True)
+        )
         # Notebooks reference insights inside their content JSON, so the few active notebook
         # shares per team are scanned rather than joined.
-        return any(
-            artifact.short_id in extract_referenced_insight_short_ids(content)
-            for content in team_shares.filter(notebook__isnull=False).values_list("notebook__content", flat=True)
-        )
+        team_ids |= {
+            team_id
+            for team_id, content in team_shares.filter(notebook__isnull=False).values_list(
+                "team_id", "notebook__content"
+            )
+            if artifact.short_id in extract_referenced_insight_short_ids(content)
+        }
+        return team_ids
     shared_artifact = {"notebook": artifact} if isinstance(artifact, Notebook) else {"dashboard_id": artifact.id}
     # Not scoped by team: a share made from a child environment carries that environment's id,
     # while the dashboard it exposes sits on the root team.
-    return SharingConfiguration.objects.filter(SharingConfiguration.tokens_active_q(), **shared_artifact).exists()
+    return set(
+        SharingConfiguration.objects.filter(SharingConfiguration.tokens_active_q(), **shared_artifact).values_list(
+            "team_id", flat=True
+        )
+    )
+
+
+def denied_query_resources_where_run(
+    user: User, team: Team, artifact: GatedDashboard | Insight, queries: list[dict[str, Any]]
+) -> list[str]:
+    """`denied_query_resources` in the artifact's own team and in every environment a share runs it from."""
+    denied = set(denied_query_resources(user, team, queries))
+    for share_team in Team.objects.select_related("organization").filter(id__in=share_team_ids(artifact) - {team.id}):
+        denied.update(denied_query_resources(user, share_team, queries))
+    return sorted(denied)
 
 
 def denied_resources_in_notebook_edit(user: User, notebook: Any, new_content: dict[str, Any] | None) -> list[str]:

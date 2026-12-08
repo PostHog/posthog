@@ -2838,6 +2838,31 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             "source": {"kind": "HogQLQuery", "query": "SELECT 1 AS one"},
         }
 
+    def test_query_update_blocked_when_the_child_environment_sharing_it_denies_the_view(self):
+        # A public link runs in the environment it was shared from, whose warehouse rules differ from the root's.
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        DataWarehouseSavedQuery.objects.create(
+            team=child,
+            name="child_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"},
+            columns={"id": "String"},
+        )
+        AccessControl.objects.create(team=child, resource="warehouse_objects", access_level="none")
+        SharingConfiguration.objects.create(team=child, insight=self.insight, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/insights/{self.insight.id}/",
+            {
+                "query": {
+                    "kind": "DataTableNode",
+                    "source": {"kind": "HogQLQuery", "query": "SELECT id FROM child_view"},
+                }
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "child_view" in str(response.json())
+
     @parameterized.expand(
         [
             ("no_share", {}),

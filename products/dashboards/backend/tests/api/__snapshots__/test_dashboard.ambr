@@ -238,13 +238,12 @@
 # ---
 # name: TestDashboard.test_adding_insights_is_not_nplus1_for_gets.100
   '''
-  SELECT 1 AS "a"
+  SELECT "posthog_sharingconfiguration"."team_id" AS "team_id"
   FROM "posthog_sharingconfiguration"
   WHERE ("posthog_sharingconfiguration"."enabled"
          AND ("posthog_sharingconfiguration"."expires_at" IS NULL
               OR "posthog_sharingconfiguration"."expires_at" > 'SHARING-EXPIRY-TIMESTAMP'::timestamptz)
          AND "posthog_sharingconfiguration"."dashboard_id" = 99999)
-  LIMIT 1
   '''
 # ---
 # name: TestDashboard.test_adding_insights_is_not_nplus1_for_gets.101
@@ -2545,13 +2544,12 @@
 # ---
 # name: TestDashboard.test_adding_insights_is_not_nplus1_for_gets.149
   '''
-  SELECT 1 AS "a"
+  SELECT "posthog_sharingconfiguration"."team_id" AS "team_id"
   FROM "posthog_sharingconfiguration"
   WHERE ("posthog_sharingconfiguration"."enabled"
          AND ("posthog_sharingconfiguration"."expires_at" IS NULL
               OR "posthog_sharingconfiguration"."expires_at" > 'SHARING-EXPIRY-TIMESTAMP'::timestamptz)
          AND "posthog_sharingconfiguration"."dashboard_id" = 99999)
-  LIMIT 1
   '''
 # ---
 # name: TestDashboard.test_adding_insights_is_not_nplus1_for_gets.15
@@ -6472,13 +6470,12 @@
 # ---
 # name: TestDashboard.test_adding_insights_is_not_nplus1_for_gets.50
   '''
-  SELECT 1 AS "a"
+  SELECT "posthog_sharingconfiguration"."team_id" AS "team_id"
   FROM "posthog_sharingconfiguration"
   WHERE ("posthog_sharingconfiguration"."enabled"
          AND ("posthog_sharingconfiguration"."expires_at" IS NULL
               OR "posthog_sharingconfiguration"."expires_at" > 'SHARING-EXPIRY-TIMESTAMP'::timestamptz)
          AND "posthog_sharingconfiguration"."dashboard_id" = 99999)
-  LIMIT 1
   '''
 # ---
 # name: TestDashboard.test_adding_insights_is_not_nplus1_for_gets.51
