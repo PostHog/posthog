@@ -47,6 +47,7 @@ from products.warehouse_sources.backend.connector_gateway.tests.worker_harness i
     local_postgres_database,
     request_of,
     run_runner,
+    server_ssl_mode,
 )
 from products.warehouse_sources.backend.logic.destination_check_messages import FAILURE_MESSAGES, CheckFailure
 from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import get_cdc_adapter_for_type
@@ -325,7 +326,7 @@ class TestPostgresEndToEnd(SimpleTestCase):
             "port": int(self.database["port"]),
             "user": self.database["user"],
             "password": self.password,
-            "ssl_mode": "require",
+            "ssl_mode": server_ssl_mode(self.database),
             "ssl_root_cert": MISSING_CERT_PATH,
             "database": self.database["database"],
             "schema": "posthog_exports",

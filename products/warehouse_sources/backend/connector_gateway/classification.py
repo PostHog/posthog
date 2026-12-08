@@ -209,7 +209,7 @@ def classify_cdc_unsupported(error: CDCUnsupportedSourceTypeError) -> SourceErro
     return source_error(SourceErrorCode.CDC_UNSUPPORTED_SOURCE_TYPE, str(error), error, retryable=False)
 
 
-def make_cdc_classifier(adapter: CDCSourceAdapter[Any]) -> Classifier:
+def make_cdc_classifier(adapter: CDCSourceAdapter[Any]) -> Callable[[Exception, Any], SourceError]:
     """The CDC calls: the user message is `str(error)`, which the views put after their own sentence.
 
     A failure to reach the database is expected. Any other error is one that the views capture.

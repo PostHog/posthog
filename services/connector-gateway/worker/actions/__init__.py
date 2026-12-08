@@ -68,6 +68,8 @@ REGISTRY = ActionRegistry()
 # The handlers register after the registry exists, because they import `ActionRegistry` from this module.
 # nosemgrep: no-init-reexports -- registration boundary, not a re-export of names
 from .families import register_family_handlers  # noqa: E402
+
+# nosemgrep: no-init-reexports -- registration boundary, not a re-export of names
 from .source import register_source_handlers  # noqa: E402
 
 register_source_handlers(REGISTRY)

@@ -109,6 +109,9 @@ def local_postgres_database(*, password: str, replication: bool = False) -> Iter
     except psycopg.OperationalError as error:
         pytest.skip(f"no Postgres server to connect to: {error}")
     with connection:
+        row = connection.execute("SHOW wal_level").fetchone()
+        if replication and (row is None or row[0] != "logical"):
+            pytest.skip("the Postgres server does not run with wal_level=logical")
         connection.execute(
             sql.SQL("CREATE ROLE {} LOGIN {} PASSWORD {}").format(
                 sql.Identifier(role), sql.SQL("REPLICATION" if replication else ""), sql.Literal(password)
@@ -144,3 +147,18 @@ def local_postgres_database(*, password: str, replication: bool = False) -> Iter
             connection.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
             connection.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
             connection.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(readonly_role)))
+
+
+def server_ssl_mode(database: dict[str, Any]) -> str:
+    """`require` when the server has SSL on, else `disable`, so a test connects the way the server allows."""
+    with psycopg.connect(
+        host=database["host"],
+        port=int(database["port"]),
+        user=database["user"],
+        password=database["password"],
+        dbname=database["database"],
+        sslmode="prefer",
+        connect_timeout=5,
+    ) as connection:
+        row = connection.execute("SHOW ssl").fetchone()
+    return "require" if row is not None and row[0] == "on" else "disable"

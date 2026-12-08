@@ -256,7 +256,7 @@ def run_orm_action(encoded: str) -> dict:
 
     class OrmWebhookProbe(WebhookSource):
         source_type = "GatewayWebhookProbe"
-        get_source_config = webhook_template = webhook_resource_map = get_webhook_source_manager = None
+        get_source_config = webhook_template = webhook_resource_map = get_webhook_source_manager = None  # type: ignore[assignment]
 
         def parse_config(self, job_inputs):
             return job_inputs
@@ -274,7 +274,7 @@ def run_orm_action(encoded: str) -> dict:
 
     class OrmCdcProbe(CDCSourceMixin):
         source_type = "GatewayCdcProbe"
-        get_source_config = None
+        get_source_config = None  # type: ignore[assignment]
 
         def parse_config(self, job_inputs):
             return job_inputs
@@ -288,7 +288,7 @@ def run_orm_action(encoded: str) -> dict:
     cast("dict[str, Any]", SourceRegistry._sources)["GatewayCdcProbe"] = OrmCdcProbe()
     request = decode_request(encoded.encode())
     family = str(request.action).split(".")[0]
-    patches = []
+    patches: list[Any] = []
     if family == "cdc":
         patches = [patch.object(cdc_actions, "get_cdc_adapter_for_type", lambda source_type: OrmCdcAdapter())]
     elif family == "destination":

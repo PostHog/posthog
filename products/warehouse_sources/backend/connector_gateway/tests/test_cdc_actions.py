@@ -56,10 +56,10 @@ class EngineSslError(Exception):
     pass
 
 
-class FakeCdcSource(CDCSourceMixin):  # type: ignore[type-arg]
+class FakeCdcSource(CDCSourceMixin):
     """A source with CDC. `check_cdc_prerequisites` records what it got."""
 
-    source_type = SOURCE_TYPE  # type: ignore[assignment]
+    source_type = SOURCE_TYPE
     calls: list[tuple[Any, ...]]
 
     def __init__(self) -> None:
@@ -74,10 +74,10 @@ class FakeCdcSource(CDCSourceMixin):  # type: ignore[type-arg]
         return {}
 
     @property
-    def get_source_config(self) -> Any:  # type: ignore[override]
+    def get_source_config(self) -> Any:
         return None
 
-    def check_cdc_prerequisites(  # type: ignore[override]
+    def check_cdc_prerequisites(
         self,
         config: Any,
         management_mode: str,

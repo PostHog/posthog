@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from django.core.exceptions import ImproperlyConfigured
 
-from products.batch_exports.backend.destination_tests.base import Status
 from products.batch_exports.backend.facade.contracts import DestinationTestStep, DestinationTestStepResult
 from products.warehouse_sources.backend.connector_gateway import destination_checks
 from products.warehouse_sources.backend.connector_gateway.contract import (
@@ -134,8 +133,8 @@ def test_a_test_step_survives_the_contract_models(step: DestinationTestStep) -> 
     assert step_from_contract(step_to_contract(step)) == step
 
 
-def test_the_statuses_of_a_test_step_are_the_statuses_of_the_destination_tests() -> None:
-    assert {status.value for status in DestinationTestStatus} == {status.value for status in Status}
+def test_the_statuses_of_a_test_step_are_the_ones_that_the_destination_tests_write() -> None:
+    assert {status.value for status in DestinationTestStatus} == {"Passed", "Failed", "Skipped"}
 
 
 def test_a_test_step_that_needs_a_store_the_worker_lacks_reaches_the_dispatcher_unclassified() -> None:

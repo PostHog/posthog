@@ -47,7 +47,9 @@ def _check_connection(request: ActionRequest) -> ActionResult:
             )
         )
     with destination_call(request) as team_id:
-        failure = destination_checks.check_connection(destination_type, request.config.job_inputs, team_id)
+        # nosemgrep: warehouse-source-inputs-go-through-store -- the request carries the config, there is no `ExternalDataSource` row
+        config = request.config.job_inputs
+        failure = destination_checks.check_connection(destination_type, config, team_id)
     if failure is None:
         return DestinationCheckResult()
     return DestinationCheckResult(

@@ -314,7 +314,7 @@ class TestLocalExecutorDestinations:
 
     @parameterized.expand([("first_step", 0), ("later_step", 2)])
     def test_run_test_step_executes_the_resolved_config(self, _name: str, step: int) -> None:
-        resolved = {"bucket_name": "exports", "region": None, "integration": {"config": {}}}
+        resolved: dict[str, Any] = {"bucket_name": "exports", "region": None, "integration": {"config": {}}}
         with patch(
             "products.warehouse_sources.backend.connector_gateway.executor.batch_exports_api.execute_destination_test_step",
             return_value=TEST_STEP,
