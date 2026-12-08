@@ -23,20 +23,20 @@ class SessionRecordingPlaylist(FileSystemSyncMixin, models.Model):
     name = models.CharField(max_length=400, null=True, blank=True)
     derived_name = models.CharField(max_length=400, null=True, blank=True)
     description = models.TextField(blank=True)
-    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE)
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
     pinned = models.BooleanField(default=False)
     deleted = models.BooleanField(default=False)
     filters = models.JSONField(default=dict)
     type = models.CharField(max_length=50, choices=PlaylistType, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, blank=True)
-    created_by = models.ForeignKey("posthog.User", on_delete=models.SET_NULL, null=True, blank=True)
+    created_by = models.ForeignKey("posthog.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     last_modified_at = models.DateTimeField(default=timezone.now)
     last_modified_by = models.ForeignKey(
         "posthog.User",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="modified_playlists",
+        related_name="+",
     )
     # playlists are periodically counted,
     # we want to avoid processing the same playlists over and over
@@ -90,9 +90,9 @@ class SessionRecordingPlaylist(FileSystemSyncMixin, models.Model):
 
 class SessionRecordingPlaylistViewed(models.Model):
     viewed_at = models.DateTimeField(auto_now_add=True)
-    user = models.ForeignKey("posthog.User", on_delete=models.CASCADE)
+    user = models.ForeignKey("posthog.User", on_delete=models.CASCADE, related_name="+")
     playlist = models.ForeignKey("SessionRecordingPlaylist", on_delete=models.CASCADE)
-    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE)
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
 
     class Meta:
         db_table = "posthog_sessionrecordingplaylistviewed"

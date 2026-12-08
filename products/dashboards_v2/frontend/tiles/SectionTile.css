@@ -69,6 +69,25 @@
     white-space: nowrap;
 }
 
+/* The description is one line, so its Markdown blocks run on as text instead of stacking. */
+.SectionTile__description .dash-DescriptionMarkdown,
+.SectionTile__inline-description .dash-DescriptionMarkdown {
+    display: inline;
+
+    /* Lists and code blocks too: a list item or `pre` would still break the line. */
+    * {
+        display: inline;
+        padding: 0;
+        margin: 0;
+        white-space: inherit;
+    }
+
+    > * + *::before,
+    li + li::before {
+        content: ' ';
+    }
+}
+
 /* A long title stops here, so the description and the actions keep their room in the header. */
 .SectionTile__title {
     min-width: 0;

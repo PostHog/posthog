@@ -38,7 +38,9 @@ from posthog.utils import (
     HAS_PERSON_EMAIL_ABSENT_TTL_SECONDS,
     HAS_PERSON_EMAIL_ABSENT_YOUNG_PROJECT_TTL_SECONDS,
     HAS_PERSON_EMAIL_PRESENT_TTL_SECONDS,
+    NO_ENTRY_ASSETS,
     DayRange,
+    EntryAssets,
     PotentialSecurityProblemException,
     _build_flag_provider,
     _read_preload_manifest,
@@ -1592,6 +1594,7 @@ VALID_PRELOAD_MANIFEST = {
     "font": "static/assets/Inter-DEF456.woff2",
     "js": ["static/index-GHI789.js", "static/chunk-APP111.js"],
     "authenticatedJs": ["static/chunk-SHELL222.js", "static/chunk-APP111.js"],
+    "loggedOutJs": ["static/Auth-LOGIN333.js"],
 }
 
 
@@ -1611,23 +1614,23 @@ class TestReadPreloadManifest(SimpleTestCase):
     def test_resolves_unauthenticated_urls_as_written_by_the_build(self):
         path = self._write_manifest(json.dumps(VALID_PRELOAD_MANIFEST))
 
-        assert _read_preload_manifest(path, include_authenticated_shell=False) == (
-            "static/index-ABC123.css",
-            ("static/index-GHI789.js", "static/chunk-APP111.js"),
-            "static/assets/Inter-DEF456.woff2",
+        assert _read_preload_manifest(path, is_authenticated=False) == EntryAssets(
+            css_url="static/index-ABC123.css",
+            js_preload_urls=("static/index-GHI789.js", "static/chunk-APP111.js", "static/Auth-LOGIN333.js"),
+            font_url="static/assets/Inter-DEF456.woff2",
         )
 
     def test_appends_authenticated_chunks_deduplicated(self):
         path = self._write_manifest(json.dumps(VALID_PRELOAD_MANIFEST))
 
-        _, js_urls, _ = _read_preload_manifest(path, include_authenticated_shell=True)
+        js_urls = _read_preload_manifest(path, is_authenticated=True).js_preload_urls
 
         assert js_urls == ("static/index-GHI789.js", "static/chunk-APP111.js", "static/chunk-SHELL222.js")
 
     def test_missing_manifest_resolves_empty(self):
         missing = os.path.join(self.tmp_dir, "missing.json")
 
-        assert _read_preload_manifest(missing, include_authenticated_shell=True) == ("", (), "")
+        assert _read_preload_manifest(missing, is_authenticated=True) == NO_ENTRY_ASSETS
 
     @parameterized.expand(
         [
@@ -1640,7 +1643,7 @@ class TestReadPreloadManifest(SimpleTestCase):
     def test_malformed_manifest_resolves_empty_instead_of_garbage(self, _name: str, content: str) -> None:
         path = self._write_manifest(content)
 
-        assert _read_preload_manifest(path, include_authenticated_shell=True) == ("", (), "")
+        assert _read_preload_manifest(path, is_authenticated=True) == NO_ENTRY_ASSETS
 
 
 class TestDayRange(SimpleTestCase):

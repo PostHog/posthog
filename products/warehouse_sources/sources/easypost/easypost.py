@@ -1,4 +1,5 @@
-from collections.abc import Iterable, Iterator
+from bisect import bisect_left
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -6,9 +7,10 @@ import requests
 from structlog.types import FilteringBoundLogger
 from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
-from products.warehouse_sources.sources.easypost.settings import EASYPOST_ENDPOINTS
+from products.warehouse_sources.sources.easypost.settings import EASYPOST_ENDPOINTS, EasypostEndpointConfig
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
+    SortMode,
     SourceResponse,
     format_datetime,
     frozen,
@@ -67,8 +69,17 @@ def _parse_datetime(value: Any) -> datetime | None:
     wait=wait_exponential_jitter(initial=1, max=30),
     reraise=True,
 )
-def _fetch_page(session: requests.Session, url: str, params: dict[str, Any], logger: FilteringBoundLogger) -> Any:
+def _fetch_page(
+    session: requests.Session,
+    url: str,
+    params: dict[str, Any],
+    logger: FilteringBoundLogger,
+    not_found_ok: bool = False,
+) -> Any:
     response = session.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
+
+    if not_found_ok and response.status_code == 404:
+        return None
 
     if response.status_code == 429 or response.status_code >= 500:
         raise EasypostRetryableError(f"EasyPost API error (retryable): status={response.status_code}, url={url}")
@@ -246,6 +257,130 @@ def get_rows(
                 resumable_source_manager.safe_point()
 
 
+def _authed_session(api_key: str) -> requests.Session:
+    session = make_tracked_session(redact_values=(api_key,))
+    session.auth = (api_key, "")
+    return session
+
+
+def _next_month(month: str) -> str:
+    year, month_number = (int(part) for part in month.split("-"))
+    year, month_number = (year + 1, 1) if month_number == 12 else (year, month_number + 1)
+    return f"{year:04d}-{month_number:02d}"
+
+
+def _closed_months(first_month: str, now: datetime) -> list[str]:
+    current_month = f"{now.year:04d}-{now.month:02d}"
+    months: list[str] = []
+    month = first_month
+    while month < current_month:
+        months.append(month)
+        month = _next_month(month)
+    return months
+
+
+def get_monthly_rows(
+    api_key: str,
+    endpoint: str,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[EasypostResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    config = EASYPOST_ENDPOINTS[endpoint]
+    assert config.first_month is not None
+    session = _authed_session(api_key)
+    months = _closed_months(config.first_month, datetime.now(UTC))
+
+    # `path_value` is the first month not read yet.
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    start_index = bisect_left(months, resume.path_value) if resume and resume.path_value else 0
+
+    for month in months[start_index:]:
+        # A month not closed into a snapshot yet, or an account outside the payout flow, gets a 404.
+        data = _fetch_page(session, f"{EASYPOST_BASE_URL}{config.path.format(month)}", {}, logger, not_found_ok=True)
+        resumable_source_manager.save_state(EasypostResumeConfig(path_value=_next_month(month)))
+        if isinstance(data, dict) and data.get("id"):
+            yield [data]
+        else:
+            resumable_source_manager.safe_point()
+
+
+def _fetch_children(
+    session: requests.Session, config: EasypostEndpointConfig, parent_id: str, logger: FilteringBoundLogger
+) -> list[dict[str, Any]]:
+    url = f"{EASYPOST_BASE_URL}{config.path.format(parent_id)}"
+    collection_key = config.response_key or config.name
+    cursor_param = "after_id" if config.ascending else "before_id"
+    children: list[dict[str, Any]] = []
+    cursor_id: str | None = None
+    while True:
+        params: dict[str, Any] = {"page_size": PAGE_SIZE}
+        if cursor_id:
+            params[cursor_param] = cursor_id
+        data = _fetch_page(session, url, params, logger, not_found_ok=True)
+        page = data.get(collection_key, []) if isinstance(data, dict) else []
+        children.extend(
+            {**child, config.parent_id_field: child.get(config.parent_id_field) or parent_id} for child in page
+        )
+        if not page or not data.get("has_more", False):
+            return children
+        cursor_id = page[-1]["id"]
+
+
+def get_fan_out_rows(
+    api_key: str,
+    endpoint: str,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[EasypostResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    config = EASYPOST_ENDPOINTS[endpoint]
+    assert config.parent_endpoint is not None
+    parent = EASYPOST_ENDPOINTS[config.parent_endpoint]
+    parent_key = parent.response_key or parent.name
+    parent_url = f"{EASYPOST_BASE_URL}{parent.path}"
+    session = _authed_session(api_key)
+
+    # The cursor is the parent page in progress. A resumed run reads the children of that page again.
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    parent_before_id = resume.before_id if resume else None
+    resume_window_end = _parse_datetime(resume.window_end) if resume else None
+    run_end = datetime.now(UTC).replace(microsecond=0)
+
+    for window in _date_windows(resume_window_end or run_end, EARLIEST_START_DATETIME):
+        while True:
+            resumable_source_manager.save_state(
+                EasypostResumeConfig(before_id=parent_before_id, window_end=format_datetime(window.end, "iso_z"))
+            )
+            params: dict[str, Any] = {"page_size": PAGE_SIZE, **window.request_params()}
+            if parent_before_id:
+                params["before_id"] = parent_before_id
+
+            data = _fetch_page(session, parent_url, params, logger)
+            parents = data.get(parent_key, [])
+            if not parents:
+                resumable_source_manager.safe_point()
+                break
+
+            reached_window_start = False
+            for parent_row in parents:
+                created = _parse_datetime(parent_row.get("created_at"))
+                if window.is_at_or_before_start(created):
+                    reached_window_start = True
+                    break
+                if window.is_after_end(created):
+                    continue
+                children = _fetch_children(session, config, parent_row["id"], logger)
+                if children:
+                    yield children
+                else:
+                    resumable_source_manager.safe_point()
+
+            if reached_window_start or not data.get("has_more", False):
+                break
+            parent_before_id = parents[-1]["id"]
+
+        parent_before_id = None
+
+
 def easypost_source(
     api_key: str,
     endpoint: str,
@@ -257,9 +392,17 @@ def easypost_source(
 ) -> SourceResponse:
     config = EASYPOST_ENDPOINTS[endpoint]
 
-    return SourceResponse(
-        name=endpoint,
-        items=lambda: get_rows(
+    items: Callable[[], Iterator[list[dict[str, Any]]]]
+    sort_mode: SortMode | None
+    if config.parent_endpoint:
+        items = lambda: get_fan_out_rows(api_key, endpoint, logger, resumable_source_manager)
+        # One ordered series per parent, not one for the whole table.
+        sort_mode = None
+    elif config.first_month:
+        items = lambda: get_monthly_rows(api_key, endpoint, logger, resumable_source_manager)
+        sort_mode = None
+    else:
+        items = lambda: get_rows(
             api_key=api_key,
             endpoint=endpoint,
             logger=logger,
@@ -267,11 +410,16 @@ def easypost_source(
             should_use_incremental_field=should_use_incremental_field,
             db_incremental_field_last_value=db_incremental_field_last_value,
             incremental_field=incremental_field,
-        ),
-        primary_keys=config.primary_keys,
+        )
         # EasyPost list endpoints return records newest-first (descending creation time), except
         # the ones that page forward with `after_id`.
-        sort_mode="asc" if config.ascending else "desc",
+        sort_mode = "asc" if config.ascending else "desc"
+
+    return SourceResponse(
+        name=endpoint,
+        items=items,
+        primary_keys=config.primary_keys,
+        sort_mode=sort_mode,
         partition_count=1,
         partition_size=1,
         partition_mode="datetime" if config.partition_key else None,

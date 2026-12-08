@@ -7,6 +7,7 @@ from requests.exceptions import HTTPError
 from products.warehouse_sources.sources.gitbook._config import GitBookSourceConfig
 from products.warehouse_sources.sources.gitbook.gitbook import (
     GITBOOK_BASE_URL,
+    MAX_CHANGES_PER_REQUEST,
     PAGE_SIZE,
     GitBookResumeConfig,
     validate_credentials,
@@ -137,6 +138,14 @@ class TestFanOut:
                 {"id": "q1"},
             ),
             (
+                "site_scans",
+                "sites",
+                "/orgs/{org}/sites/{parent}/scans",
+                "site_id",
+                {"id": "scan1", "status": "done"},
+                {"id": "scan1", "status": "done"},
+            ),
+            (
                 "site_spaces",
                 "sites",
                 "/orgs/{org}/sites/{parent}/site-spaces",
@@ -231,6 +240,177 @@ class TestFanOut:
         assert len(child_requests) == 2
         # The watermark filter stays on every page, not just the first.
         assert all(request.param(param) == expected_param for request in child_requests)
+
+    @parameterized.expand(
+        [
+            (
+                "change_request_reviews",
+                "reviews",
+                _page(
+                    [
+                        {
+                            "id": "r1",
+                            "status": "approved",
+                            "comment": {"body": {"document": {"meta": {"token": "content-token"}, "nodes": []}}},
+                        }
+                    ]
+                ),
+                [{"id": "r1", "status": "approved", "comment": {"body": {"document": {"meta": {}, "nodes": []}}}}],
+                {"limit": str(PAGE_SIZE), "format": "markdown"},
+            ),
+            (
+                "change_request_changes",
+                "changes",
+                ScriptedResponse(
+                    json={
+                        "changes": [
+                            {"type": "page_edited", "page": {"id": "p1"}},
+                            {
+                                "type": "file_edited",
+                                "file": {"id": "f1", "downloadURL": "https://files.example.com/f1"},
+                                "attributes": {
+                                    "downloadURL": {"before": "https://a.example.com", "after": "https://b.example.com"}
+                                },
+                            },
+                            {"type": "reusable_content_deleted", "reusableContent": {"id": "rc1"}},
+                            {"type": "tag_created", "tag": {"slug": "beta"}},
+                            {"type": "variables_edited", "variables": {}},
+                            {"type": "future_change", "thing": {"key": "a"}},
+                            {"type": "future_change", "thing": {"key": "b"}},
+                        ],
+                        "more": 0,
+                    }
+                ),
+                [
+                    {"type": "page_edited", "page": {"id": "p1"}, "subject_id": "p1", "omitted_changes": 0},
+                    {
+                        "type": "file_edited",
+                        "file": {"id": "f1"},
+                        "attributes": {},
+                        "subject_id": "f1",
+                        "omitted_changes": 0,
+                    },
+                    {
+                        "type": "reusable_content_deleted",
+                        "reusableContent": {"id": "rc1"},
+                        "subject_id": "rc1",
+                        "omitted_changes": 0,
+                    },
+                    {"type": "tag_created", "tag": {"slug": "beta"}, "subject_id": "beta", "omitted_changes": 0},
+                    {"type": "variables_edited", "variables": {}, "subject_id": "variables", "omitted_changes": 0},
+                ],
+                # The changes endpoint returns 10 changes unless a larger limit is sent.
+                {"limit": "1000", "format": None},
+            ),
+        ]
+    )
+    def test_change_request_fanout_covers_every_status_and_binds_space_and_id(
+        self,
+        endpoint: str,
+        segment: str,
+        child_response: ScriptedResponse,
+        expected_rows: list[dict[str, Any]],
+        expected_params: dict[str, Optional[str]],
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            route(
+                {
+                    "/orgs": [_page([{"id": "org1"}])],
+                    "/orgs/org1/change-requests": [_page([{"id": "cr1", "space": "sp1", "status": "merged"}])],
+                    f"/spaces/sp1/change-requests/cr1/{segment}": [child_response],
+                }
+            ),
+        )
+        assert result.raised is None
+        known_rows = [row for row in result.rows if row.get("type") != "future_change"]
+        assert known_rows == [{**row, "space_id": "sp1", "change_request_id": "cr1"} for row in expected_rows]
+        # Unknown change types still get distinct, non-null key values.
+        unknown_ids = [row["subject_id"] for row in result.rows if row.get("type") == "future_change"]
+        assert len(unknown_ids) == (2 if endpoint == "change_request_changes" else 0)
+        assert None not in unknown_ids and len(set(unknown_ids)) == len(unknown_ids)
+        list_request = next(r for r in result.requests if r.path == "/v1/orgs/org1/change-requests")
+        # By default the API lists only open change requests that did not come from site findings.
+        assert list_request.query["status"] == ("draft", "open", "archived", "merged")
+        assert list_request.param("finding") == "all"
+        child_request = result.requests[-1]
+        assert child_request.path == f"/v1/spaces/sp1/change-requests/cr1/{segment}"
+        assert {name: child_request.param(name) for name in expected_params} == expected_params
+
+    @parameterized.expand(
+        [
+            ("retry_returns_every_change", 0, ["p1", "p2", "p3", "p4"]),
+            ("still_truncated_after_retry", 2, ["p1", "p2"]),
+        ]
+    )
+    def test_truncated_change_request_diff_is_retried_then_flagged(
+        self, _name: str, still_omitted: int, retry_page_ids: list[str]
+    ) -> None:
+        def changes(page_ids: list[str], more: int) -> ScriptedResponse:
+            return ScriptedResponse(
+                json={"changes": [{"type": "page_created", "page": {"id": pid}} for pid in page_ids], "more": more}
+            )
+
+        result = _driver().run(
+            "change_request_changes",
+            route(
+                {
+                    "/orgs": [_page([{"id": "org1"}])],
+                    "/orgs/org1/change-requests": [
+                        _page([{"id": "cr1", "space": "sp1"}, {"id": "cr2", "space": "sp1"}])
+                    ],
+                    "/spaces/sp1/change-requests/cr1/changes": [
+                        changes(["p1", "p2"], 2),
+                        changes(retry_page_ids, still_omitted),
+                    ],
+                    "/spaces/sp1/change-requests/cr2/changes": [changes(["q1"], 0)],
+                }
+            ),
+        )
+        assert result.raised is None
+        # The truncated first response loads nothing; the retry asks for every change.
+        assert [(row["change_request_id"], row["subject_id"], row["omitted_changes"]) for row in result.rows] == [
+            *[("cr1", pid, still_omitted) for pid in retry_page_ids],
+            ("cr2", "q1", 0),
+        ]
+        cr1_requests = [r for r in result.requests if r.path == "/v1/spaces/sp1/change-requests/cr1/changes"]
+        assert [r.param("limit") for r in cr1_requests] == ["1000", "4"]
+
+    def test_diff_above_the_retry_ceiling_keeps_the_first_response(self) -> None:
+        more = MAX_CHANGES_PER_REQUEST
+        result = _driver().run(
+            "change_request_changes",
+            route(
+                {
+                    "/orgs": [_page([{"id": "org1"}])],
+                    "/orgs/org1/change-requests": [_page([{"id": "cr1", "space": "sp1"}])],
+                    "/spaces/sp1/change-requests/cr1/changes": [
+                        ScriptedResponse(
+                            json={"changes": [{"type": "page_created", "page": {"id": "p1"}}], "more": more}
+                        )
+                    ],
+                }
+            ),
+        )
+        assert result.raised is None
+        assert [(row["subject_id"], row["omitted_changes"]) for row in result.rows] == [("p1", more)]
+        assert [r.path for r in result.requests].count("/v1/spaces/sp1/change-requests/cr1/changes") == 1
+
+    def test_files_rows_drop_download_url(self) -> None:
+        result = _driver().run(
+            "files",
+            route(
+                {
+                    "/orgs": [_page([{"id": "org1"}])],
+                    "/orgs/org1/spaces": [_page([{"id": "sp1"}])],
+                    "/spaces/sp1/content/files": [
+                        _page([{"id": "f1", "name": "logo.png", "downloadURL": "https://files.example.com/f1"}])
+                    ],
+                }
+            ),
+        )
+        assert result.raised is None
+        assert result.rows == [{"id": "f1", "name": "logo.png", "space_id": "sp1"}]
 
     def test_resume_skips_completed_parents_and_resumes_current_at_token(self) -> None:
         result = _driver().run(

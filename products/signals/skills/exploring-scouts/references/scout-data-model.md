@@ -99,7 +99,7 @@ Read the `summary` and `completed_at` together rather than keying on one status 
 
 The run row tells you exactly what it wrote: `emitted_report_ids` lists the reports the run authored (bumped post-success on each `emit_report`; preflight-skipped / dry-run writes don't count) and `edited_report_ids` the reports it mutated.
 Resolve any id via `inbox-reports-retrieve` to read the report itself.
-Filter the list endpoint with `emitted=true` / `emitted=false` to slice runs by outcome without reading any prose — note `emitted=true` means "authored a report (or, legacy, emitted a finding)"; a run that only _edited_ reads as `emitted=false`.
+Filter the list endpoint to slice runs by outcome without reading any prose: `emitted=true` means "authored or edited a report, or (legacy) emitted a finding", and `touched_report=true` means "authored or edited a report". Neither separates authoring from editing; read the two id lists for that.
 A run with both columns empty closed out empty — expected and correct most of the time, since scouts only write when they clear a high bar.
 On a **measurement scout** the columns say nothing about output at all: it files no report on a normal run, so read `metadata.derived.has_structured_output` and the events themselves.
 
@@ -137,14 +137,19 @@ Returned by `scout-scratchpad-search`.
 One row per `(team, key)`; re-using a key upserts.
 This is the fleet's cross-run memory — prose entries scouts write so future runs are smarter and quieter.
 
-| Field                       | Meaning                                                                                                                                                                                       |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`                       | Agent-chosen semantic key, unique per team. Carries a category prefix.                                                                                                                        |
-| `content`                   | Prose, read verbatim into a future run's prompt.                                                                                                                                              |
-| `created_by_run_id`         | Which run wrote it (`null` if the run was later deleted).                                                                                                                                     |
-| `created_by_skill`          | The original writer: a scout's skill name, or `pipeline:report-research` / `pipeline:implementation` for a report-pipeline stage. An upsert keeps the creator, so the last writer can differ. |
-| `created_at` / `updated_at` | When written / last rewritten.                                                                                                                                                                |
-| `expires_at`                | Optional. Expired entries drop out of searches (unless `include_expired=true`) and a daily janitor deletes them two weeks past expiry.                                                        |
+| Field                                          | Meaning                                                                                                                                                                                       |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`                                          | Agent-chosen semantic key, unique per team. Carries a category prefix.                                                                                                                        |
+| `content`                                      | Prose, read verbatim into a future run's prompt.                                                                                                                                              |
+| `created_by_run_id`                            | Which run wrote it (`null` if the run was later deleted).                                                                                                                                     |
+| `created_by_skill`                             | The original writer: a scout's skill name, or `pipeline:report-research` / `pipeline:implementation` for a report-pipeline stage. An upsert keeps the creator, so the last writer can differ. |
+| `last_changed_by_skill` / `last_changed_at`    | Only on an exact `key` read: the last writer after the creator, and when. Null when nobody else has written the entry.                                                                        |
+| `content_total_length` / `content_next_offset` | On a search that returns bodies: the body's full length, and where the rest starts when `content` stopped early (pass it as `content_offset` with the same `key`).                            |
+| `expired`                                      | Only on an exact `key` read of an expired entry, which comes back with a blank `content` and its `expires_at` instead of not at all.                                                          |
+| `created_at` / `updated_at`                    | When written / last rewritten.                                                                                                                                                                |
+| `expires_at`                                   | Optional. Expired entries drop out of searches (unless `include_expired=true`) and a daily janitor deletes them two weeks past expiry.                                                        |
+
+The version each write or forget replaced is kept for two weeks: read it with `key` and `include_revisions=true`.
 
 The `key` prefix tells you the kind of learning: `pattern:` (baseline), `watch:` (a live issue tracked but still below the report bar), `followup:` (a validation probe a later run re-runs), `noise:` (ignore), `addressed:` (fixed/moved on), `dedupe:` (gate re-filing), `allowlist:` (never re-surface), `not-in-use:` (surface not used), `mcp-gap:` (tooling gap), `report:` (an authored report's `report_id`), `reviewer:` (a cached owner for reviewer routing).
 This vocabulary is open — scouts coin their own prefixes and `<domain>` labels, so treat an unfamiliar prefix as just another category.

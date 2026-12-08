@@ -29,6 +29,8 @@ export const RECOMMENDATION_RULE_LABELS: Record<MarketingAnalyticsRecommendation
     striking_distance: 'Striking distance',
     keyword_tracking: 'Keyword tracking',
     conversion_mismatch: 'Conversion counts differ',
+    search_settings: 'Search campaign settings',
+    ad_copy: 'Ad copy',
 }
 
 export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationRule, string> = {
@@ -49,6 +51,10 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
         'Visits from your Google Ads clicks have no utm_term, so conversion goals cannot be tied to the keyword that brought them.',
     conversion_mismatch:
         'Google Ads counts at least 3 times the conversions your PostHog goals count, because it may count other actions, or PostHog may not tie the visits to your campaigns.',
+    search_settings:
+        'Search campaigns that spend on search partners or the Display Network at 1.5 times or more the cost per Google Ads conversion on Google Search.',
+    ad_copy:
+        'Search ad groups with at least 1% of spend that have no enabled responsive search ad, or, with 1,000 or more impressions a month, only one enabled responsive search ad, or none rated Good or Excellent for ad strength.',
 }
 
 // Completes "Benchmark $40, ...".
@@ -83,6 +89,8 @@ const RULE_CATEGORIES: Record<
     policy_limited: 'fix',
     keyword_tracking: 'fix',
     conversion_mismatch: 'fix',
+    search_settings: 'waste',
+    ad_copy: 'fix',
 }
 
 export const RECOMMENDATION_CATEGORY_LABELS: Record<RecommendationCategory, string> = {
@@ -263,29 +271,69 @@ function campaignOf(recommendation: MarketingAnalyticsRecommendation): string | 
     return recommendation.level === 'campaign' ? recommendation.subject : (recommendation.campaign ?? null)
 }
 
-// The account-wide total, where overlapping recommendations on one campaign count once and "keep" stays out.
+// The total per direction and currency, where overlapping recommendations on one campaign count once and "keep" stays out.
 export function summarizeImpact(recommendations: MarketingAnalyticsRecommendation[]): RecommendationTotal[] {
-    const byCampaign = new Map<string, { whole: number; rest: number; direction: Direction; currency: string | null }>()
+    // Savings only overlap inside one ad account, so each account settles its overlaps before currencies add up.
+    const byAccount = new Map<
+        string,
+        {
+            direction: Direction
+            currency: string | null
+            campaigns: Map<string, { whole: number; network: number; searchTerms: number; rest: number }>
+            sharedSearchTerms: number
+        }
+    >()
     recommendations.forEach((recommendation, index) => {
         const { impact, impactDirection: direction } = recommendation
         if (!impact || direction === 'keep') {
             return
         }
         const currency = recommendation.currency ?? null
+        const accountKey = `${direction}|${currency}|${recommendation.identity.customer_id}`
+        const account = byAccount.get(accountKey) ?? { direction, currency, campaigns: new Map(), sharedSearchTerms: 0 }
+        byAccount.set(accountKey, account)
+        // A shared brand leak spans campaigns, so it cannot share a campaign's bucket with that campaign's network saving.
+        if (recommendation.rule === 'brand_leak' && recommendation.level === 'account') {
+            account.sharedSearchTerms += impact
+            return
+        }
         const campaign = campaignOf(recommendation) ?? `#${index}`
-        const key = `${direction}|${currency}|${campaign}`
-        const bucket = byCampaign.get(key) ?? { whole: 0, rest: 0, direction, currency }
+        const bucket = account.campaigns.get(campaign) ?? { whole: 0, network: 0, searchTerms: 0, rest: 0 }
         if (WHOLE_CAMPAIGN_RULES[direction]?.includes(recommendation.rule)) {
             bucket.whole = Math.max(bucket.whole, impact)
+        } else if (recommendation.rule === 'search_settings') {
+            bucket.network = Math.max(bucket.network, impact)
+        } else if (recommendation.level === 'search_term' || recommendation.rule === 'brand_leak') {
+            bucket.searchTerms += impact
         } else {
             bucket.rest += impact
         }
-        byCampaign.set(key, bucket)
+        account.campaigns.set(campaign, bucket)
     })
     const totals = new Map<string, RecommendationTotal>()
-    for (const { whole, rest, direction, currency } of byCampaign.values()) {
-        // Reviewing a campaign covers every saving inside it; a budget raise and new keywords add up.
-        const amount = direction === 'save' ? Math.max(whole, rest) : whole + rest
+    for (const { direction, currency, campaigns, sharedSearchTerms } of byAccount.values()) {
+        // Network savings can hold any search term spend, brand or not, so the total is the larger of two counts that
+        // never add the same money twice: one with network savings, and one without them but with the shared leak.
+        let withNetwork = 0
+        let withoutNetwork = 0
+        let reviewed = 0
+        for (const { whole, network, searchTerms, rest } of campaigns.values()) {
+            if (direction !== 'save') {
+                // A budget raise and new keywords add up.
+                withNetwork += whole + network + searchTerms + rest
+                continue
+            }
+            // Reviewing a campaign covers every saving inside it.
+            withNetwork += Math.max(whole, rest + Math.max(network, searchTerms))
+            withoutNetwork += Math.max(whole, rest + searchTerms)
+            // Only the part of a review beyond the campaign's other savings can hold shared brand spend.
+            reviewed += Math.max(0, whole - (rest + searchTerms))
+        }
+        // The shared leak carries no campaign field, so it counts only beyond the reviews that could hold its spend.
+        const amount =
+            direction === 'save'
+                ? Math.max(withNetwork, withoutNetwork + Math.max(0, sharedSearchTerms - reviewed))
+                : withNetwork + sharedSearchTerms
         const key = `${direction}|${currency}`
         const total = totals.get(key) ?? { direction, currency, amount: 0 }
         total.amount += amount
@@ -335,7 +383,12 @@ export interface RecommendationDataGap {
     rules: MarketingAnalyticsRecommendationRule[]
 }
 
-const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] = [
+interface DataGapTable extends Omit<RecommendationDataGap, 'sourceId' | 'sourceName'> {
+    // A table that carries the same data, so this one is not missing while that one syncs.
+    coveredBy?: string
+}
+
+const DATA_GAP_TABLES: DataGapTable[] = [
     {
         table: 'search_term_stats',
         purpose: 'get recommendations about the searches that trigger your ads.',
@@ -356,8 +409,19 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
     {
         table: 'ad',
         purpose:
-            'find search terms that waste spend and do not match your ad copy, organic searches that rank on pages your ads link to, and count the ads limited by policy.',
-        rules: ['spend_without_conversions', 'keyword_gap', 'policy_limited'],
+            'find search terms that waste spend and do not match your ad copy, organic searches that rank on pages your ads link to, count the ads limited by policy, and check the ad strength of responsive search ads.',
+        rules: ['spend_without_conversions', 'keyword_gap', 'policy_limited', 'ad_copy'],
+    },
+    {
+        table: 'ad_group',
+        purpose: 'find Search ad groups with no responsive search ad or a weak ad strength.',
+        rules: ['ad_copy'],
+    },
+    {
+        table: 'ad_group_overview_stats',
+        coveredBy: 'ad_group_stats',
+        purpose: 'measure the spend of each ad group.',
+        rules: ['ad_copy'],
     },
     {
         table: 'campaign_impression_share_stats',
@@ -366,12 +430,7 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
     },
 ]
 
-interface SearchConsoleDataGapTable extends Omit<RecommendationDataGap, 'sourceId' | 'sourceName'> {
-    // A table that carries the same data, so this one is not missing while that one syncs.
-    coveredBy?: string
-}
-
-const SEARCH_CONSOLE_DATA_GAP_TABLES: SearchConsoleDataGapTable[] = [
+const SEARCH_CONSOLE_DATA_GAP_TABLES: DataGapTable[] = [
     {
         table: 'search_analytics_by_query',
         coveredBy: 'search_analytics_by_query_page',
@@ -394,7 +453,7 @@ function hasAdsSource(sources: ExternalDataSource[]): boolean {
     return sources.some((source) => source.source_type === 'GoogleAds' && !!recommendationsSource(source))
 }
 
-function dataGapTables(source: ExternalDataSource): SearchConsoleDataGapTable[] {
+function dataGapTables(source: ExternalDataSource): DataGapTable[] {
     if (source.source_type === 'GoogleAds') {
         return recommendationsSource(source) ? DATA_GAP_TABLES : []
     }
@@ -486,7 +545,8 @@ export function conversionSourceLabel(source: MarketingAnalyticsRecommendationsC
 export function recommendationsSource(source: ExternalDataSource): MarketingAnalyticsRecommendationsSource | null {
     if (source.source_type === 'GoogleAds') {
         const campaignTable = syncedTable(source, 'campaign')
-        const campaignStatsTable = syncedTable(source, 'campaign_stats')
+        const campaignStatsTable =
+            syncedTable(source, 'campaign_overview_stats') ?? syncedTable(source, 'campaign_stats')
         if (!campaignTable || !campaignStatsTable) {
             return null
         }
@@ -501,6 +561,7 @@ export function recommendationsSource(source: ExternalDataSource): MarketingAnal
             performanceMaxSearchTermTable: syncedTable(source, 'performance_max_search_term_stats'),
             adTable: syncedTable(source, 'ad'),
             adGroupTable: syncedTable(source, 'ad_group'),
+            adGroupStatsTable: syncedTable(source, 'ad_group_overview_stats') ?? syncedTable(source, 'ad_group_stats'),
             keywordTable: syncedTable(source, 'keyword'),
         }
     }

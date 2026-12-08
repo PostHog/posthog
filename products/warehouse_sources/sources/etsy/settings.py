@@ -46,10 +46,15 @@ class EtsyFanOut:
 
     # Endpoint whose pages supply the ids. Its walk and resume state drive the fan-out.
     parent: str
-    # Appended to /shops/{shop_id}. `{id}` is filled in with each parent row's id.
+    # Absolute path under /v3/application. `{shop_id}` is filled in with the resolved shop and
+    # `{id}` with each parent row's id.
     path: str
     # Field on each parent row that holds the id. Each child row carries it under the same name.
     id_field: str
+    # The child endpoint takes limit/offset, so each parent row's results are offset-paged.
+    paginated: bool = False
+    # Many parent rows share one id, so each id is requested once per run.
+    unique_ids: bool = False
 
 
 @dataclass(frozen=True)
@@ -208,7 +213,7 @@ ETSY_ENDPOINTS: dict[str, EtsyEndpointConfig] = {
         primary_keys=["listing_id", "property_id"],
         # Etsy has no batch read and no listings include for properties, so this costs one request
         # per listing.
-        fan_out=EtsyFanOut(parent="listings", path="/listings/{id}/properties", id_field="listing_id"),
+        fan_out=EtsyFanOut(parent="listings", path="/shops/{shop_id}/listings/{id}/properties", id_field="listing_id"),
     ),
     "seller_taxonomy_nodes": EtsyEndpointConfig(
         name="seller_taxonomy_nodes",
@@ -217,6 +222,47 @@ ETSY_ENDPOINTS: dict[str, EtsyEndpointConfig] = {
         paginated=False,
         shop_scoped=False,
         flatten_key="children",
+    ),
+    "shipping_profile_destinations": EtsyEndpointConfig(
+        name="shipping_profile_destinations",
+        path="",
+        primary_keys=["shipping_profile_id", "shipping_profile_destination_id"],
+        fan_out=EtsyFanOut(
+            parent="shipping_profiles",
+            path="/shops/{shop_id}/shipping-profiles/{id}/destinations",
+            id_field="shipping_profile_id",
+            paginated=True,
+        ),
+    ),
+    "shipping_profile_upgrades": EtsyEndpointConfig(
+        name="shipping_profile_upgrades",
+        path="",
+        primary_keys=["shipping_profile_id", "upgrade_id"],
+        fan_out=EtsyFanOut(
+            parent="shipping_profiles",
+            path="/shops/{shop_id}/shipping-profiles/{id}/upgrades",
+            id_field="shipping_profile_id",
+        ),
+    ),
+    "seller_taxonomy_node_properties": EtsyEndpointConfig(
+        name="seller_taxonomy_node_properties",
+        path="",
+        # Property ids such as color repeat across nodes, each node with its own possible values.
+        primary_keys=["taxonomy_id", "property_id"],
+        # Only the nodes the shop's listings use. The full taxonomy has thousands of nodes, and
+        # each one would cost a request against the app's daily quota.
+        fan_out=EtsyFanOut(
+            parent="listings",
+            path="/seller-taxonomy/nodes/{id}/properties",
+            id_field="taxonomy_id",
+            unique_ids=True,
+        ),
+    ),
+    "production_partners": EtsyEndpointConfig(
+        name="production_partners",
+        path="/production-partners",
+        primary_keys=["production_partner_id"],
+        paginated=False,
     ),
 }
 

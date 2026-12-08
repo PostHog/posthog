@@ -13,6 +13,8 @@ from posthog.enums import LabeledStrEnum
 if TYPE_CHECKING:
     from posthog.schema import MatchedRecordingEvent, QueryTiming
 
+    from posthog.hogql import ast
+
 # Retry envelope for the Node rasterize activity (scheduled in workflow._run). Shared so the relayed
 # recording-api token's TTL (rasterize.py) is derived from the same numbers and can't silently drift.
 RASTERIZE_RENDER_TIMEOUT: timedelta = timedelta(minutes=30)
@@ -199,6 +201,25 @@ class DeletionRequest:
     dry_run: bool
     requested_by_id: int
     requested_by_email: str
+
+
+@frozen
+class ReplaySummarySeed:
+    """Summary metadata for a synthetic recording, written by demo and sample-data generators."""
+
+    session_id: str
+    distinct_id: str
+    first_timestamp: datetime
+    last_timestamp: datetime
+    first_url: str | None = None
+    click_count: int = 0
+    keypress_count: int = 0
+    mouse_activity_count: int = 0
+    active_milliseconds: int = 0
+    console_log_count: int = 0
+    console_warn_count: int = 0
+    console_error_count: int = 0
+    retention_period_days: int | None = None
 
 
 @frozen
@@ -471,13 +492,6 @@ class PlaylistFileSystemEntry:
     surface: str
 
 
-@frozen
-class PlaylistRecordingsPage:
-    # The recordings list response body, as the recordings API renders it.
-    payload: dict[str, JsonValue]
-    timings_header: str
-
-
 class PlaylistNotFoundError(LookupError):
     """No playlist of the team has this short id."""
 
@@ -486,12 +500,71 @@ class PlaylistWriteRejectedError(ValueError):
     """The write breaks a playlist rule; the message is safe to show to the user."""
 
 
-class RateLimitedRequest(Protocol):
-    """The DRF request a recordings rate limit charges, opaque to the facade."""
+@frozen
+class RecordingPerson:
+    """The person a recording belongs to, with the fields the recordings API shows."""
+
+    id: int
+    uuid: UUID
+    distinct_ids: list[str]
+    properties: dict[str, JsonValue]
+    created_at: datetime
+    last_seen_at: datetime | None
 
 
-class RateLimitedView(Protocol):
-    """The DRF view serving that request; the rate limit reads the project from it."""
+@frozen
+class Recording:
+    """A recording as the recordings API shows it: its Postgres row, or a fresh one when it has none yet,
+    with whatever ClickHouse metadata, viewers and person the caller loaded."""
+
+    # A recording with no row gets a fresh id, which no access rule or share names.
+    id: UUID
+    session_id: str
+    team_id: int
+    distinct_id: str | None = None
+    duration: int | None = None
+    active_seconds: int | None = None
+    inactive_seconds: int | None = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
+    click_count: int | None = None
+    keypress_count: int | None = None
+    mouse_activity_count: int | None = None
+    console_log_count: int | None = None
+    console_warn_count: int | None = None
+    console_error_count: int | None = None
+    start_url: str | None = None
+    retention_period_days: int | None = None
+    expiry_time: datetime | None = None
+    recording_ttl: int | None = None
+    snapshot_source: str | None = "web"
+    snapshot_library: str | None = None
+    ongoing: bool | None = None
+    activity_score: float | None = None
+    total_size: int | None = None
+    event_count: int | None = None
+    viewed: bool = False
+    # None when nobody loaded the other viewers, which the API shows as null rather than an empty list.
+    viewers: list[str] | None = None
+    # None when the person was not loaded or has no row; the API then shows a placeholder for the distinct id.
+    person: RecordingPerson | None = None
+    # False when the recording was asked for by id and is listed although it does not match the filters.
+    matches_filters: bool = True
+
+
+@frozen
+class RecordingsPage:
+    recordings: list[Recording]
+    has_next: bool
+    # Absent when the query does not page by cursor, or there is no next page.
+    next_cursor: str | None
+    timings_header: str
+
+
+@frozen
+class RecordingViewers:
+    viewed: bool
+    other_viewers: list[str] | None
 
 
 @frozen
@@ -539,3 +612,66 @@ class RecordingBlockFetchError(Exception):
 
 class RegexSuggestionError(Exception):
     """No regex could be suggested; the message is safe to show to the user."""
+
+
+@frozen
+class ReplayMetadata:
+    """A recording's time range, owner and activity counts, from session_replay_events."""
+
+    start_time: datetime
+    end_time: datetime
+    duration: int
+    distinct_id: str | None = None
+    active_seconds: float | None = None
+    click_count: int | None = None
+    keypress_count: int | None = None
+    mouse_activity_count: int | None = None
+    console_error_count: int | None = None
+    first_url: str | None = None
+    snapshot_source: Literal["web", "mobile"] | None = None
+
+
+@frozen
+class SessionEventsPage:
+    """One page of a recording's analytics events."""
+
+    columns: list | None
+    rows: list | None
+    has_more: bool
+
+
+@frozen
+class SessionRecordingQueryResult:
+    results: list
+    has_more_recording: bool
+    timings: "list[QueryTiming] | None" = None
+    next_cursor: str | None = None
+
+
+GROUP_KEY_RESOLUTION_QUERY_TYPE = "GroupKeyResolutionQuery"
+
+# The group key queries run before the listing query, so all of one listing's lookups share this much time.
+GROUP_KEY_RESOLUTION_MAX_SECONDS = 5
+
+
+class RecordingsListing(Protocol):
+    """A recordings listing query built from a `RecordingsQuery`, to run or to compose into a larger query."""
+
+    # Whether any events subquery read a storage-level sample, so counts from it are estimates.
+    events_subqueries_sampled: bool
+
+    def run(self) -> SessionRecordingQueryResult: ...
+
+    def get_query(self) -> "ast.SelectQuery": ...
+
+    def excluded_sessions_queries(self, session_ids: list[str]) -> "list[ast.SelectQuery]": ...
+
+    def matches_on_events(self) -> bool: ...
+
+
+class RecordingBlockReader(Protocol):
+    """Reads recording blocks from recording-api over one connection pool."""
+
+    async def fetch_block(
+        self, key: str, start_byte: int, end_byte: int, session_id: str, team_id: int, *, decompress: bool = False
+    ) -> bytes: ...

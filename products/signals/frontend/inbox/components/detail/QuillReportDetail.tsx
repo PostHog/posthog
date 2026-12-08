@@ -14,9 +14,11 @@ import { SidebarPinButton } from '~/layout/today/sidebar/SidebarPinButton'
 import { TODAY_REPORT_RECORD_TYPE } from '~/layout/today/todayRecordTypes'
 
 import { captureInboxReportAction } from '../../inboxAnalytics'
+import { inboxFiltersLogic } from '../../logics/inboxFiltersLogic'
 import { inboxReportDetailLogic } from '../../logics/inboxReportDetailLogic'
 import { SignalReport } from '../../types'
 import { reportNotesFromArtefacts } from '../../utils/reportNotes'
+import { ReportTagChips } from '../badges/ReportTagChips'
 import { QuillReportFactLine } from './QuillReportFactLine'
 import { QuillReportNav } from './QuillReportNav'
 import { QuillReportNavActions } from './QuillReportNavActions'
@@ -57,6 +59,7 @@ export function QuillReportDetail({
     const { report: currentReport, reportArtefacts, prioritySaving } = useValues(detailLogic)
     const { updatePriority } = useActions(detailLogic)
     const { reportChanged } = useActions(todayReportLogic({ reportId: report.id }))
+    const { tagFilterAvailable } = useValues(inboxFiltersLogic)
     const liveReport = currentReport ?? report
     const claim = useQuillReportClaim(liveReport)
     const artefacts = reportArtefacts ?? []
@@ -111,6 +114,7 @@ export function QuillReportDetail({
                                 }}
                             />
                             <TodayReportTitle report={liveReport} followSummary />
+                            {tagFilterAvailable && <ReportTagChips report={liveReport} />}
                             <TodayReportFeedback report={liveReport} surface="detail_footer" />
                             {claim.dialog}
                         </header>

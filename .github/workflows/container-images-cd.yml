@@ -162,7 +162,7 @@ jobs:
                   # posthog-cloud is published to the shared-services ECR, where prod and Kargo pull it.
                   aws-role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
                   github-token: ${{ secrets.GITHUB_TOKEN }}
-                  dockerhub-username: ${{ secrets.DOCKERHUB_USER }}
+                  dockerhub-username: ${{ vars.DOCKERHUB_USER }}
                   dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
 
             # Idempotency preflight. If this commit's image is already in ECR (a manual
@@ -275,7 +275,7 @@ jobs:
               if: steps.build.outcome == 'failure'
               uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
-                  username: ${{ secrets.DOCKERHUB_USER }}
+                  username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
 
             - name: Re-login to ghcr.io (retry)
