@@ -23,7 +23,8 @@ const external = {
     regex: {
         match: (regex: string, value: string): boolean => compileRegex(regex).matcher(value).find(),
         extract: (regex: string, value: string): string => {
-            const matcher = compileRegex(regex).matcher(value)
+            // Not cached, because a compiled pattern keeps the buffers of its last capture.
+            const matcher = compileRegex(regex, false).matcher(value)
             if (!matcher.find()) {
                 return ''
             }
@@ -156,7 +157,7 @@ const MAX_CACHED_REGEX_SIZE = 10 * MAX_EXPANDED_REGEX_SIZE
 const MAX_CACHED_REGEXES = 100
 let cachedRegexSize = 0
 
-function compileRegex(regex: string): RE2JS {
+function compileRegex(regex: string, cache = true): RE2JS {
     // Checked on the raw pattern, so modifier groups that compile to nothing cannot pad it.
     if (regex.length > MAX_EXPANDED_REGEX_SIZE) {
         throw new Error('Regular expression is too large')
@@ -165,7 +166,7 @@ function compileRegex(regex: string): RE2JS {
     const flags =
         (insensitive ? RE2JS.CASE_INSENSITIVE : 0) | (multiline ? RE2JS.MULTILINE : 0) | (dotall ? RE2JS.DOTALL : 0)
     const key = `${flags}:${newRegex}`
-    const cached = compiledRegexes.get(key)
+    const cached = cache ? compiledRegexes.get(key) : undefined
     if (cached) {
         compiledRegexes.delete(key)
         compiledRegexes.set(key, cached)
@@ -176,6 +177,9 @@ function compileRegex(regex: string): RE2JS {
         throw new Error('Regular expression is too large')
     }
     const compiled = RE2JS.compile(newRegex, flags)
+    if (!cache) {
+        return compiled
+    }
     for (const [oldestKey, oldest] of compiledRegexes) {
         if (compiledRegexes.size < MAX_CACHED_REGEXES && cachedRegexSize + size <= MAX_CACHED_REGEX_SIZE) {
             break
