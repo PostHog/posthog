@@ -1541,7 +1541,7 @@ class TestWebOverviewSessionIdSetFastPath(ClickhouseTestMixin, APIBaseTest):
         for day in ("2025-01-09", "2025-01-10", "2025-01-11", "2025-01-12", "2025-01-13"):
             _create_event(
                 team=self.team,
-                event="$ai_generation",
+                event="invoice_paid",
                 distinct_id="user_a",
                 timestamp=f"{day}T08:00:00Z",
                 properties={"$session_id": str(uuid7(day))},

@@ -10,13 +10,14 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
-from posthog.hogql.parser import parse_select
+from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import action_to_expr, get_property_type, property_to_expr
 from posthog.hogql.query import execute_hogql_query
 
 from products.actions.backend.facade.api import list_top_actions
 from products.web_analytics.backend.hogql_queries.web_analytics_query_runner import WebAnalyticsQueryRunner
 from products.web_analytics.backend.hogql_queries.web_goals_lazy_precompute import (
+    GOAL_SESSION_START_TIMESTAMP_SQL,
     can_use_lazy_precompute,
     execute_lazy_precomputed_read,
 )
@@ -145,10 +146,10 @@ class WebGoalsQueryRunner(WebAnalyticsQueryRunner[WebGoalsQueryResponse]):
                 """
 SELECT
     any(events.person_id) as web_goals_person_id,
-    min(session.$start_timestamp) as start_timestamp
+    {session_start_timestamp} as start_timestamp
 FROM events
 WHERE and(
-    {events_session_id} IS NOT NULL,
+    {events_session_id_present},
     event = '$pageview' OR event = '$screen' OR {action_where},
     {periods_expression},
     {event_properties},
@@ -157,11 +158,13 @@ WHERE and(
 GROUP BY {events_session_id}
         """,
                 placeholders={
+                    "session_start_timestamp": parse_expr(GOAL_SESSION_START_TIMESTAMP_SQL),
                     "periods_expression": self._periods_expression("timestamp"),
                     "event_properties": self.event_properties(),
                     "session_properties": self.session_properties(),
                     "action_where": ast.Or(exprs=action_exprs),
                     "events_session_id": self.events_session_property,
+                    "events_session_id_present": self.events_session_id_present,
                 },
             )
             assert isinstance(inner_select, ast.SelectQuery)
