@@ -2,6 +2,8 @@ const ABSOLUTE_HTTPS_URL = /https:\/\/[^\s"'`()<>\\,]+/gi
 const UPLOADED_IMAGE_URL = /(?:https?:\/\/[a-z0-9.:-]+|(?<=["'(=\s]))\/uploaded_media\/[0-9a-f-]+(?=["'\s)])/gi
 // Uploaded images are small, and a larger file would only slow the editor down.
 const MAX_UPLOADED_IMAGE_BYTES = 5 * 1024 * 1024
+// Bounds what one preview downloads and holds, however many images or spellings of one image the html names.
+const MAX_UPLOADED_IMAGES = 20
 // Each place the html names an image gets its own copy, so repeating one url can't build a string too long to render.
 const MAX_INLINED_IMAGE_BYTES = 20 * 1024 * 1024
 // Google Fonts stylesheets load their font files from this host, which the html itself never names.
@@ -41,19 +43,48 @@ function previewSources(html: string, appOrigin: string): string {
     return ['data:', ...origins].join(' ')
 }
 
-/** The app's own uploaded images the html shows, as written in it. */
-export function uploadedImageUrls(html: string, appOrigin: string): string[] {
-    const urls = [...html.matchAll(UPLOADED_IMAGE_URL)].map(([url]) => url)
-    return [...new Set(urls)].filter(
-        (url) => URL.canParse(url, appOrigin) && new URL(url, appOrigin).origin === appOrigin
-    )
+/** The path of an uploaded image on the app, or nothing when the url points elsewhere or can't be read. */
+function uploadedImagePath(url: string, appOrigin: string): string | undefined {
+    if (!URL.canParse(url, appOrigin)) {
+        return undefined
+    }
+    const parsed = new URL(url, appOrigin)
+    return parsed.origin === appOrigin ? parsed.pathname.toLowerCase() : undefined
+}
+
+/** The paths of the app's own uploaded images the html shows, each once, up to the number one preview loads. */
+export function uploadedImagePaths(html: string, appOrigin: string): string[] {
+    const paths = [...html.matchAll(UPLOADED_IMAGE_URL)].map(([url]) => uploadedImagePath(url, appOrigin))
+    return [...new Set(paths)].filter((path): path is string => !!path).slice(0, MAX_UPLOADED_IMAGES)
 }
 
 /**
- * An uploaded image as a data url, which the preview can show without requesting anything from PostHog. The image is
- * fetched without cookies, and nothing comes back when it isn't an image or the request is redirected.
+ * Uploaded images as data urls keyed by path, which the preview can show without requesting anything from PostHog.
+ * Images in `known` are reused. The rest are fetched one at a time and stop once the preview holds its limit.
  */
-export async function uploadedImageDataUrl(url: string, appOrigin: string): Promise<string> {
+export async function uploadedImageDataUrls(
+    paths: string[],
+    appOrigin: string,
+    known: Record<string, string> = {}
+): Promise<Record<string, string>> {
+    const images: Record<string, string> = {}
+    let bytes = 0
+    for (const path of paths) {
+        const image = path in known ? known[path] : await uploadedImageDataUrl(path, appOrigin)
+        if (bytes + image.length > MAX_INLINED_IMAGE_BYTES) {
+            break
+        }
+        bytes += image.length
+        images[path] = image
+    }
+    return images
+}
+
+/**
+ * One uploaded image as a data url. The image is fetched without cookies, and nothing comes back when it isn't an
+ * image or the request is redirected.
+ */
+async function uploadedImageDataUrl(url: string, appOrigin: string): Promise<string> {
     try {
         const response = await fetch(new URL(url, appOrigin), {
             credentials: 'omit',
@@ -77,7 +108,7 @@ export async function uploadedImageDataUrl(url: string, appOrigin: string): Prom
 
 /**
  * The html block's html as its preview shows it, with a policy that runs no script, loads no frame, and requests
- * nothing from PostHog. Uploaded images show from `uploadedImages`, keyed by their url as written. Its requests send no
+ * nothing from PostHog. Uploaded images show from `uploadedImages`, keyed by their path. Its requests send no
  * referrer, because the measuring copy shares the editor's url, which names the destination. The html sent in the
  * email is not changed.
  */
@@ -104,7 +135,8 @@ export function htmlBlockPreviewDocument(
     let inlinedBytes = 0
     const preview = html
         .replace(UPLOADED_IMAGE_URL, (url) => {
-            const image = uploadedImages[url]
+            const path = uploadedImagePath(url, appOrigin)
+            const image = path ? uploadedImages[path] : undefined
             if (!image || inlinedBytes + image.length > MAX_INLINED_IMAGE_BYTES) {
                 return url
             }

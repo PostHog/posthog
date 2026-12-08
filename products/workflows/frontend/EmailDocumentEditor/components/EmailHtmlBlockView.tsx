@@ -10,7 +10,7 @@ import { CodeEditor } from 'lib/monaco/CodeEditor'
 
 import { EmailBlockStyle, emailFontUrls, resolvePageStyle } from '../emailDocument'
 import { useEmailEditorContext } from '../emailEditorContext'
-import { htmlBlockPreviewDocument, uploadedImageDataUrl, uploadedImageUrls } from '../htmlBlockPreview'
+import { htmlBlockPreviewDocument, uploadedImageDataUrls, uploadedImagePaths } from '../htmlBlockPreview'
 import { isFullHtmlDocument, lineHeightCss, oldEditorCss } from '../renderEmailHtml'
 
 // Past the usual 600px and 640px phone breakpoints, so the desktop layout shows even in a narrow editor.
@@ -64,27 +64,25 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
         () => htmlBlockPreviewDocument(editorHtml, window.location.origin, uploadedImages),
         [editorHtml, uploadedImages]
     )
-    const missingImages = uploadedImageUrls(editorHtml, window.location.origin)
-        .filter((url) => !(url in uploadedImages))
-        .join(' ')
+    const imagePaths = uploadedImagePaths(editorHtml, window.location.origin).join(' ')
+    const uploadedImagesRef = useRef(uploadedImages)
+    uploadedImagesRef.current = uploadedImages
     useEffect(() => {
-        if (!missingImages) {
+        if (!imagePaths) {
             return
         }
         let cancelled = false
-        void Promise.all(
-            missingImages
-                .split(' ')
-                .map(async (url) => [url, await uploadedImageDataUrl(url, window.location.origin)] as const)
-        ).then((loaded) => {
-            if (!cancelled) {
-                setUploadedImages((current) => ({ ...current, ...Object.fromEntries(loaded) }))
+        void uploadedImageDataUrls(imagePaths.split(' '), window.location.origin, uploadedImagesRef.current).then(
+            (images) => {
+                if (!cancelled) {
+                    setUploadedImages(images)
+                }
             }
-        })
+        )
         return () => {
             cancelled = true
         }
-    }, [missingImages])
+    }, [imagePaths])
 
     // The shown frame has no origin, so its size is read from a hidden copy that shares the app's origin. The copy runs
     // no script either, and its policy keeps it from requesting anything from PostHog.
