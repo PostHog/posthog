@@ -37,7 +37,7 @@ from posthog.hogql_queries.access_controlled_resources import (
     shared_warehouse_lookups,
 )
 
-from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP
+from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP, WAREHOUSE_ACCESS_SCOPES
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
@@ -453,6 +453,14 @@ class TestQueriedAccessControlledResources(BaseTest):
                 query, self.team, bypassed_scopes=frozenset({"warehouse_table"})
             )
         assert result == {"notebook", "dashboard"}
+
+    @parameterized.expand([("system.activity_logs",), ("system._data_quality_check_ids",)])
+    def test_bypassing_principal_keeps_the_warehouse_scope_a_system_table_reads(self, table_name: str) -> None:
+        result = queried_access_controlled_resources(
+            HogQLQuery(query=f"select * from {table_name}"), self.team, bypassed_scopes=WAREHOUSE_ACCESS_SCOPES
+        )
+        assert result is not None
+        assert "warehouse_view" in result
 
     def test_catalog_fetch_loads_only_name_fields(self):
         source = ExternalDataSource.objects.create(

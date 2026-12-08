@@ -360,7 +360,9 @@ def queried_access_controlled_resources(
             scopes.add("ticket")
 
         for name in table_names:
-            scopes |= _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
+            transitive_scopes = _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
+            scopes |= transitive_scopes
+            scopes_from_system_tables |= transitive_scopes
 
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
         # `access_controlled_system_tables()`; gate them explicitly on `data_catalog` read access.

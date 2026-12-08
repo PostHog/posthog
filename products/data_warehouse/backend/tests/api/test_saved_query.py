@@ -1019,9 +1019,12 @@ class TestSavedQuery(APIBaseTest):
         assert response.json()["detail"].startswith("Invalid query: jev exceeds the query budget")
         post.assert_not_called()
 
-    def test_delete(self):
+    @parameterized.expand([("alias_free", False), ("alias_held_by_another_view", True)])
+    def test_delete(self, _name: str, another_view_holds_the_alias: bool):
         query_name = "test_query"
         saved_query = DataWarehouseSavedQuery.objects.create(team=self.team, name=query_name)
+        if another_view_holds_the_alias:
+            DataWarehouseSavedQuery.objects.create(team=self.team, name=f"models.{query_name}")
         joins = {
             spelling: DataWarehouseJoin.objects.create(
                 team=self.team,
@@ -1048,7 +1051,7 @@ class TestSavedQuery(APIBaseTest):
         assert saved_query.name.startswith("POSTHOG_DELETED_")
         assert {spelling: DataWarehouseJoin.objects.get(id=join.id).deleted for spelling, join in joins.items()} == {
             query_name: True,
-            f"models.{query_name}": True,
+            f"models.{query_name}": not another_view_holds_the_alias,
             "other_view": False,
         }
 

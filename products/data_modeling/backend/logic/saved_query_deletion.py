@@ -23,9 +23,15 @@ DELETED_ACTIVITY = "deleted"
 
 
 def join_names(saved_query: DataWarehouseSavedQuery) -> list[str]:
-    """The names a join can store for the saved query: its stored name and its `models.` name."""
+    """The names a join can store for the saved query: its stored name, and its `models.` name unless another view holds it."""
     chain = models_namespace_chain(saved_query)
-    return [saved_query.name] if chain is None else [saved_query.name, ".".join(chain)]
+    if chain is None:
+        return [saved_query.name]
+    models_name = ".".join(chain)
+    live_views = DataWarehouseSavedQuery.objects.filter(team_id=saved_query.team_id).exclude(deleted=True)
+    if live_views.filter(name=models_name).exists():
+        return [saved_query.name]
+    return [saved_query.name, models_name]
 
 
 def delete_saved_query(saved_query: DataWarehouseSavedQuery) -> None:
