@@ -98,7 +98,7 @@ from posthog.tasks.usage_report import (
     get_teams_with_workflow_transactional_emails_sent_in_period,
     get_teams_with_zero_duration_recording_count_in_period,
 )
-from posthog.usage_counters import UsageCounter, UsageCounterService
+from posthog.usage_counters import UsageCounter, UsageCounterService, usage_counter_window
 
 from products.dashboards.backend.facade.enums import DashboardUsageCount
 from products.error_tracking.backend.facade import api as error_tracking_api
@@ -581,7 +581,9 @@ QUERIES: list[QuerySpec] = [
     ),
     QuerySpec(
         name="teams_with_workflow_transactional_emails_sent_in_period",
-        fn=get_teams_with_workflow_transactional_emails_sent_in_period,
+        # The marketing email count comes from the counter report, which reads up to next midnight. This split of
+        # the same rows has to end there too, or a send in the last second of the day bills in neither field.
+        fn=lambda b, e: get_teams_with_workflow_transactional_emails_sent_in_period(b, usage_counter_window(b).end),
     ),
     QuerySpec(
         name="teams_with_workflow_push_sent_in_period",

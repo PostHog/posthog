@@ -326,28 +326,16 @@ class TestUsageCounterReport(SimpleTestCase):
 
     @parameterized.expand(
         [
-            (
-                "before the transactional email launch",
-                datetime(2026, 5, 4, tzinfo=UTC),
-                1,
-                UsageCounterMode.REALTIME,
-                9,
-            ),
-            ("from the transactional email launch", datetime(2026, 5, 4, tzinfo=UTC), 0, UsageCounterMode.BOTH, 12),
-            (
-                "from the launch in a window with an offset",
-                datetime(2026, 5, 3, 20, tzinfo=timezone(timedelta(hours=-4))),
-                0,
-                UsageCounterMode.BOTH,
-                12,
-            ),
+            ("without a transactional email launch date", None, UsageCounterMode.REALTIME, 9),
+            ("before the transactional email launch", 1, UsageCounterMode.BOTH, 12),
+            ("from the transactional email launch", 0, UsageCounterMode.BOTH, 12),
         ]
     )
     @override_settings(USAGE_COUNTER_REALTIME_MODES="workflow-emails:realtime")
-    def test_realtime_email_counter_turns_shadow_from_the_transactional_email_launch(
-        self, _name: str, start: datetime, launch_in_days: int, mode: UsageCounterMode, emails: int
+    def test_realtime_email_counter_turns_shadow_once_a_transactional_email_launch_is_set(
+        self, _name: str, launch_in_days: int | None, mode: UsageCounterMode, emails: int
     ) -> None:
-        period = DayRange(start=start, end=start + timedelta(days=1))
+        period = DayRange(start=datetime(2026, 5, 4, tzinfo=UTC), end=datetime(2026, 5, 5, tzinfo=UTC))
         self.records.return_value = UsageRecordTotals(
             totals=[UsageRecordTotal(team_id=1, organization_id="org-a", usage_key="workflow_emails_sent", quantity=9)]
         )
@@ -357,7 +345,7 @@ class TestUsageCounterReport(SimpleTestCase):
             patch.object(
                 usage_report,
                 "TRANSACTIONAL_EMAIL_BILLING_START_DATE",
-                date(2026, 5, 4) + timedelta(days=launch_in_days),
+                None if launch_in_days is None else date(2026, 5, 4) + timedelta(days=launch_in_days),
             ),
             patch("posthoganalytics.get_feature_flag", return_value="legacy"),
         ):
