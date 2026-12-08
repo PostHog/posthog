@@ -36,6 +36,7 @@ export type PgFaults = {
     refusePg(): string | undefined
     pgRefusalAnswered(token: string): void
     losePgCommitReply(): boolean
+    answerPgCommitUnknown?(): boolean
     pgWriterDown(): boolean
 }
 
@@ -192,6 +193,12 @@ function errorResponseOf(fields: Record<string, string>): Buffer {
 
 // PgBouncer closes a client whose query waited past query_wait_timeout for a server connection with this error.
 const POOL_WAIT_TIMEOUT = errorResponseOf({ S: 'ERROR', V: 'ERROR', C: '08P01', M: 'query_wait_timeout' })
+const STATEMENT_COMPLETION_UNKNOWN = errorResponseOf({
+    S: 'ERROR',
+    V: 'ERROR',
+    C: '40003',
+    M: 'statement completion unknown',
+})
 
 function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void, shape: Shaper = UNSHAPED): void {
     let delivered = Promise.resolve()
@@ -421,10 +428,17 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads
             insertedInCycle = false
             const status = message[TYPED_HEADER_BYTES]
             insertedInTransaction = status === IN_TRANSACTION && inserted
-            if (status === IDLE && inserted && committed(replies) && faults.losePgCommitReply()) {
-                client.destroy()
-                server.destroy()
-                return
+            if (status === IDLE && inserted && committed(replies)) {
+                if (faults.losePgCommitReply()) {
+                    client.destroy()
+                    server.destroy()
+                    return
+                }
+                if (faults.answerPgCommitUnknown?.()) {
+                    answer(STATEMENT_COMPLETION_UNKNOWN)
+                    answer(message)
+                    return
+                }
             }
             replies.forEach(answer)
         }

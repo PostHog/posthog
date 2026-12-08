@@ -2,7 +2,7 @@ import { chunk } from 'lodash'
 import { performance } from 'perf_hooks'
 import { setTimeout as sleep } from 'timers/promises'
 
-import { isDefiniteRefusal } from '../services/cyclotron-v2/manager'
+import { isDefiniteRefusal, isUnknownStatementOutcome } from '../services/cyclotron-v2/manager'
 import { CyclotronJobInvocation } from '../types'
 
 const FIRST_RETRY_DELAY_MS = 100
@@ -58,16 +58,19 @@ export async function queueRetryingRefusals(
     const timeLeft = (): number => deadline - clock.now()
 
     const queueChunk = async (c: (typeof chunks)[number]): Promise<void> => {
+        let outcomeUnknown = false
         for (let delayMs = FIRST_RETRY_DELAY_MS; !failure; delayMs = Math.min(delayMs * 2, MAX_RETRY_DELAY_MS)) {
             c.mayHaveWritten = true
             try {
                 await options.queue(c.runs)
                 return
             } catch (error) {
-                if (!isDefiniteRefusal(error)) {
+                const unknown = isUnknownStatementOutcome(error)
+                if (!unknown && !isDefiniteRefusal(error)) {
                     return fail(error)
                 }
-                c.mayHaveWritten = false
+                outcomeUnknown ||= unknown
+                c.mayHaveWritten = outcomeUnknown
                 if (retriesStopped() || timeLeft() <= LAST_ATTEMPT_HEADROOM_MS) {
                     return fail(error)
                 }
