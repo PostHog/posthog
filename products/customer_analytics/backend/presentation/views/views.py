@@ -161,7 +161,11 @@ _ICON_DOMAIN_VALIDATOR = DomainNameValidator(accept_idna=False)
 def _custom_property_access(request: Request) -> contracts.CustomPropertyAccess:
     return contracts.CustomPropertyAccess(
         subject=Subject(user_id=request.user.pk),
-        missing_scopes=frozenset(scopes_caller_lacks(request, contracts.CUSTOM_PROPERTY_ACCESS_SCOPES.values())),
+        missing_scopes=frozenset(
+            scopes_caller_lacks(
+                request, [*contracts.CUSTOM_PROPERTY_ACCESS_SCOPES.values(), contracts.CUSTOM_PROPERTY_QUERY_SCOPE]
+            )
+        ),
     )
 
 

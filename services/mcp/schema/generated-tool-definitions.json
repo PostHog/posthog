@@ -142,11 +142,11 @@
         "feature_entitlement": "access_control"
     },
     "access-control-members-list": {
-        "description": "For every organization member, the access enforced in the project: to the project itself and to each tool (dashboards, insights, feature flags, and so on). Per entry, `access_level` is the member's own stored rule (null when none), `effective_access_level` is what is enforced, and `inherited_access` says where that level comes from when it is not the member's own rule: `source_subject` is `role` or `default`, and `source` is `org_admin` when the member is an organization admin with full access to everything. Pass `member_id` (an `organization_membership_id`, from this tool or org-members-list) for one member. The checking-member-access skill explains how the levels combine.",
+        "description": "List members and their project and product permissions, including service accounts. Set user_type to human or service_account to filter by account type. Each entry includes project access and permissions for each product, such as dashboards, insights, and feature flags. access_level is the member's assigned permission, or null if no rule is set. effective_access_level is the permission actually enforced. inherited_access explains where inherited permissions come from, such as a role, the project default, or organization admin access. Pass member_id to return one member, using organization_membership_id from this response or id from org-members-list. See the checking-member-access skill for how to interpret the results.",
         "category": "Access control",
         "feature": "access_control",
-        "summary": "Resolve every member's access in the project",
-        "title": "Resolve every member's access in the project",
+        "summary": "Resolve member access in the project",
+        "title": "Resolve member access in the project",
         "required_scopes": ["access_control:read"],
         "api_operations": ["GET /api/organizations/{organization_id}/projects/{id}/access_control_members/"],
         "annotations": {
