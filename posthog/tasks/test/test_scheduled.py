@@ -212,3 +212,18 @@ class TestSignalsRatedUsageScheduling(SimpleTestCase):
             assert schedule.minute == {17}
             assert signature.type.name == "products.signals.backend.rated_usage_tasks.enqueue_signals_rated_usage"
             assert signature.type.queue == "usage_reports"
+
+
+class TestHogFunctionsDailyDigestScheduling(SimpleTestCase):
+    def test_eu_and_us_send_the_digest_at_different_times(self) -> None:
+        schedules = {}
+        for deployment in ("US", "EU"):
+            sender = MagicMock()
+            with self.settings(CLOUD_DEPLOYMENT=deployment):
+                setup_periodic_tasks(sender)
+            (schedules[deployment],) = [
+                (call.args[0].hour, call.args[0].minute)
+                for call in sender.add_periodic_task.call_args_list
+                if call.kwargs.get("name") == "send HogFunctions daily digest"
+            ]
+        assert schedules["US"] != schedules["EU"]

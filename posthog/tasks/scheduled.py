@@ -700,15 +700,17 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         name="sync community skills catalog",
     )
 
-    # Send HogFunctions daily digest at 9:30 AM UTC (good for US and EU)
+    cloud_deployment = (settings.CLOUD_DEPLOYMENT or "").upper()
+
+    # Morning in both US and EU. Both regions send these emails through the Workflows API on one US project, so they
+    # spend one send rate limit. The US digest uses up its burst, so EU starts after the limit has refilled.
     sender.add_periodic_task(
-        crontab(hour="9", minute="30"),
+        crontab(hour="9", minute="45" if cloud_deployment == "EU" else "30"),
         send_hog_functions_daily_digest.s(),
         name="send HogFunctions daily digest",
     )
 
     # Send materialized view failure digest daily at morning local time per region
-    cloud_deployment = (settings.CLOUD_DEPLOYMENT or "").upper()
     if cloud_deployment == "EU":
         matview_digest_hour = "8"
     elif cloud_deployment == "US":
