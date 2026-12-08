@@ -381,7 +381,7 @@ class AssistantContextManager(AssistantContextMixin):
                 # The name comes from exception events, so it must not start a line or a tag of its own.
                 name = escape_tag_openers(
                     collapse_to_single_line(issue.name or f"Issue {issue.id}"),
-                    ["error_tracking_context", "system_reminder"],
+                    ["attached_context", "error_tracking_context", "system_reminder"],
                 )
                 issue_details.append(f'- Issue ID: "{issue.id}", Name: "{name}"')
             if issue_details:
