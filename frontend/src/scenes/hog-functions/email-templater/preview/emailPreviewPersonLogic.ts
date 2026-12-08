@@ -1,8 +1,10 @@
 import { MakeLogicType, actions, kea, key, listeners, path, props, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 import { subscriptions } from 'kea-subscriptions'
+import posthog from 'posthog-js'
 
-import api from 'lib/api'
+import api, { ApiConfig } from 'lib/api'
+import { uuid } from 'lib/utils/dom'
 
 import { ActorsQuery, EventsQuery, NodeKind, ProductKey } from '~/queries/schema/schema-general'
 import { AnyPersonScopeFilter, AnyPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
@@ -293,7 +295,7 @@ export const emailPreviewPersonLogic = kea<emailPreviewPersonLogicType>([
         ],
     }),
 
-    loaders(({ values }) => ({
+    loaders(({ values, cache }) => ({
         persons: [
             [] as PreviewPerson[],
             {
@@ -373,22 +375,43 @@ export const emailPreviewPersonLogic = kea<emailPreviewPersonLogicType>([
             {
                 setSearch: async ({ search }, breakpoint) => {
                     await breakpoint(300)
+                    cache.disposables.dispose('previewPersonSearch')
                     if (!search.trim()) {
                         return []
                     }
+                    const teamId = ApiConfig.getCurrentTeamId()
+                    const clientQueryId = uuid()
+                    const controller = new AbortController()
+                    let finished = false
+                    cache.disposables.add(
+                        () => () => {
+                            if (!finished) {
+                                controller.abort()
+                                // The server keeps running after the HTTP request is aborted.
+                                void api.cancelQuery(clientQueryId, teamId).catch(() => {})
+                            }
+                        },
+                        'previewPersonSearch',
+                        { pauseOnPageHidden: false }
+                    )
                     let response
                     try {
-                        response = await api.query<ActorsQuery>({
-                            kind: NodeKind.ActorsQuery,
-                            tags: { productKey: ProductKey.WORKFLOWS },
-                            search,
-                            select: ['id', 'person_display_name -- Person', 'properties'],
-                            limit: PREVIEW_PERSON_LIMIT,
-                        })
+                        response = await api.query<ActorsQuery>(
+                            {
+                                kind: NodeKind.ActorsQuery,
+                                tags: { productKey: ProductKey.WORKFLOWS },
+                                search,
+                                select: ['id', 'person_display_name -- Person', 'properties'],
+                                limit: PREVIEW_PERSON_LIMIT,
+                            },
+                            { clientQueryId, teamId, requestOptions: { signal: controller.signal } }
+                        )
                     } catch (error) {
                         // As above, a search that a newer one replaced must not fail the newer one.
                         breakpoint()
                         throw error
+                    } finally {
+                        finished = true
                     }
                     breakpoint()
                     return (response.results ?? []).map(parsePerson)
@@ -398,12 +421,21 @@ export const emailPreviewPersonLogic = kea<emailPreviewPersonLogicType>([
     })),
 
     listeners(({ actions, values }) => ({
+        loadPersonsSuccess: ({ persons }) => {
+            if (persons.length === 0) {
+                posthog.capture('email preview person suggestions unavailable', { reason: 'empty' })
+            }
+        },
+        loadPersonsFailure: () => {
+            posthog.capture('email preview person suggestions unavailable', { reason: 'failed' })
+        },
         shufflePerson: () => {
             const others = values.persons.filter(
                 (person) => !!person.properties.email && person.id !== values.previewPerson?.id
             )
             if (others.length > 0) {
                 actions.selectPerson(others[Math.floor(Math.random() * others.length)].id)
+                posthog.capture('email preview person selected', { source: 'random' })
             }
         },
     })),

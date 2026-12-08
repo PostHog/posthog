@@ -2,7 +2,7 @@ import '@testing-library/jest-dom'
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
-import { HttpResponse } from 'msw'
+import posthog from 'posthog-js'
 import { createElement } from 'react'
 
 import api from 'lib/api'
@@ -23,27 +23,43 @@ const ADA = ['person-ada', { display_name: 'Ada' }, JSON.stringify({ email: 'ada
 const PRO_PLAN = { key: 'plan', type: 'event', value: ['Pro'], operator: 'exact' } as any
 const GRACE = { id: 'person-grace', displayName: 'Grace', properties: { email: 'grace@example.com' } }
 const QUERY_ROUTE = '/api/environments/:team_id/query/:kind'
+type QueryFixture = [status: number, body: { results?: unknown[][]; detail?: string }]
 
 describe('emailPreviewPersonLogic', () => {
     let logic: ReturnType<typeof emailPreviewPersonLogic.build>
     let queries: ActorsQuery[]
 
-    function useActorsQueryMock(respond: (query: ActorsQuery) => HttpResponse): void {
+    function useActorsQueryMock(
+        respond: (query: ActorsQuery, queryId?: string) => QueryFixture | Promise<QueryFixture>
+    ): void {
         useMocks({
             post: {
                 [QUERY_ROUTE]: async ({ request }) => {
-                    const { query } = (await request.json()) as { query: ActorsQuery }
+                    const { query, client_query_id } = (await request.json()) as {
+                        query: ActorsQuery
+                        client_query_id?: string
+                    }
                     queries.push(query)
-                    return respond(query)
+                    return respond(query, client_query_id)
                 },
             },
         })
     }
 
+    function renderPicker(scope: string): void {
+        render(
+            createElement(
+                EmailPreviewScopeContext.Provider,
+                { value: scope },
+                createElement(EmailPreviewPersonBar, { templates: [], unresolvedCount: 0 })
+            )
+        )
+    }
+
     beforeEach(async () => {
         initKeaTests()
         queries = []
-        useActorsQueryMock(() => HttpResponse.json({ results: [ADA] }))
+        useActorsQueryMock(() => [200, { results: [ADA] }])
         logic = emailPreviewPersonLogic({ scope: 'test' })
         logic.mount()
         await expectLogic(logic).toDispatchActions(['loadPersonsSuccess'])
@@ -78,8 +94,9 @@ describe('emailPreviewPersonLogic', () => {
     })
 
     it('can select a default person from the opposite end when the first sample is empty', async () => {
-        useActorsQueryMock((query) =>
-            HttpResponse.json({
+        useActorsQueryMock((query) => [
+            200,
+            {
                 results:
                     Array.isArray(query.properties) &&
                     query.properties.some(
@@ -87,57 +104,57 @@ describe('emailPreviewPersonLogic', () => {
                     )
                         ? [ADA]
                         : [],
-            })
-        )
+            },
+        ])
 
         await expectLogic(logic, () => logic.actions.loadPersons()).toDispatchActions(['loadPersonsSuccess'])
         expect(logic.values.previewPerson?.displayName).toBe('Ada')
     })
 
     it.each([
-        { outcome: 'times out', message: "Couldn't load a person to preview.", timesOut: true },
-        { outcome: 'finds no suggestions', message: 'No suggested person.', timesOut: false },
-    ])('lets the editor search the full project when the sample $outcome', async ({ message, timesOut }) => {
+        { outcome: 'times out', timesOut: true },
+        { outcome: 'finds no suggestions', timesOut: false },
+    ])('lets the editor search the full project when the sample $outcome', async ({ timesOut }) => {
         silenceKeaLoadersErrors()
         const toast = jest.spyOn(lemonToast, 'error').mockReturnValue('preview-error')
-        const timeout = (): HttpResponse => HttpResponse.json({ detail: 'The query timed out.' }, { status: 504 })
+        const capture = jest.spyOn(posthog, 'capture')
         useActorsQueryMock(({ search }) => {
             if (search === 'Sam') {
-                return HttpResponse.json({ results: [['person-sam', { display_name: 'Sam' }, '{"plan":"Pro"}']] })
+                return [200, { results: [['person-sam', { display_name: 'Sam' }, '{"plan":"Pro"}']] }]
             }
-            return search || timesOut ? timeout() : HttpResponse.json({ results: [] })
+            return search || timesOut ? [504, { detail: 'The query timed out.' }] : [200, { results: [] }]
         })
-        render(
-            createElement(
-                EmailPreviewScopeContext.Provider,
-                { value: 'picker-test' },
-                createElement(EmailPreviewPersonBar, { templates: [], unresolvedCount: 0 })
-            )
-        )
+        renderPicker('picker-test')
 
         const picker = screen.getByTestId('email-preview-person-picker')
         await waitFor(() => expect(picker).toHaveAttribute('aria-disabled', 'false'))
         expect(picker).toHaveTextContent('Choose a person')
+        const failure = "Couldn't load a person to preview."
+        expect(screen.queryByText(failure) !== null).toBe(timesOut)
         fireEvent.click(picker)
-        const hint = `${message} Search for a person or fill in a custom person.`
+        const hint = `${timesOut ? '' : 'No suggested person. '}Search for a person or fill in a custom person.`
         expect(screen.getByText(hint)).toBeVisible()
 
         const searchbox = screen.getByRole('searchbox')
         fireEvent.change(searchbox, { target: { value: 'Grace' } })
-        if (timesOut) {
-            expect(emailPreviewPersonLogic({ scope: 'picker-test' }).values.searchResultsLoading).toBe(false)
-            fireEvent.click(screen.getByText('Search'))
-        }
+        expect(emailPreviewPersonLogic({ scope: 'picker-test' }).values.searchResultsLoading).toBe(false)
+        fireEvent.click(screen.getByTestId('email-preview-person-search'))
         expect(await screen.findByText("Couldn't search people. Try searching again.")).toBeVisible()
         fireEvent.change(searchbox, { target: { value: 'Sam' } })
-        if (timesOut) {
-            fireEvent.keyDown(searchbox, { key: 'Enter' })
-        }
+        fireEvent.keyDown(searchbox, { key: 'Enter' })
         fireEvent.click(await screen.findByText('Sam'))
         expect(queries.at(-1)).toMatchObject({ kind: NodeKind.ActorsQuery, search: 'Sam' })
         expect(queries.at(-1)).not.toHaveProperty('properties')
         expect(picker).toHaveTextContent('Sam')
         expect(toast).not.toHaveBeenCalled()
+        expect(screen.queryByText(failure)).not.toBeInTheDocument()
+        expect(capture.mock.calls.filter(([event]) => event.startsWith('email preview person '))).toEqual([
+            ['email preview person suggestions unavailable', { reason: timesOut ? 'failed' : 'empty' }],
+            ['email preview person picker opened', { suggestion: timesOut ? 'failed' : 'empty' }],
+            ['email preview person search submitted'],
+            ['email preview person search submitted'],
+            ['email preview person selected', { source: 'search' }],
+        ])
         fireEvent.click(picker)
         expect(screen.queryByText(hint)).not.toBeInTheDocument()
     })
@@ -192,15 +209,43 @@ describe('emailPreviewPersonLogic', () => {
         expect(logic.values.searchFailed).toBe(false)
     })
 
-    it('keeps the results of a newer search when an older one fails late', async () => {
-        let failOlder: (error: Error) => void = () => {}
-        const query = jest.spyOn(api, 'query').mockReturnValueOnce(new Promise((_, reject) => (failOlder = reject)))
-        logic.actions.setSearch('ad')
-        await waitFor(() => expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'ad' })))
-
-        logic.actions.setSearch('ada')
-        failOlder(new Error('offline'))
-        await waitFor(() => expect(logic.values.searchResults).toHaveLength(1))
+    it('cancels a pending search when the editor submits a corrected term', async () => {
+        let firstQueryId: string | undefined
+        let finishFirstSearch: (response: QueryFixture) => void = () => {}
+        const canceled: string[] = []
+        useActorsQueryMock(({ search }, queryId) => {
+            if (search === 'graec') {
+                firstQueryId = queryId
+                return new Promise<QueryFixture>((resolve) => (finishFirstSearch = resolve))
+            }
+            return [
+                200,
+                { results: [[GRACE.id, { display_name: GRACE.displayName }, JSON.stringify(GRACE.properties)]] },
+            ]
+        })
+        useMocks({
+            delete: {
+                '/api/environments/:team_id/query/:queryId': ({ params }) => {
+                    canceled.push(String(params.queryId))
+                    return [200, {}]
+                },
+            },
+        })
+        renderPicker('test')
+        const picker = screen.getByTestId('email-preview-person-picker')
+        fireEvent.click(picker)
+        const searchbox = screen.getByRole('searchbox')
+        try {
+            fireEvent.change(searchbox, { target: { value: 'graec' } })
+            fireEvent.click(screen.getByTestId('email-preview-person-search'))
+            await waitFor(() => expect(firstQueryId).toBeTruthy())
+            fireEvent.change(searchbox, { target: { value: 'grace' } })
+            fireEvent.click(screen.getByTestId('email-preview-person-search'))
+            await waitFor(() => expect(canceled).toEqual([firstQueryId]))
+            expect(await screen.findByText('Grace')).toBeVisible()
+        } finally {
+            finishFirstSearch([504, { detail: 'The query was canceled.' }])
+        }
         expect(logic.values.searchFailed).toBe(false)
     })
 })

@@ -1,4 +1,5 @@
 import { useActions, useValues } from 'kea'
+import posthog from 'posthog-js'
 import { useContext, useState } from 'react'
 
 import { IconShuffle } from '@posthog/icons'
@@ -6,8 +7,8 @@ import { LemonButton, LemonDivider, LemonDropdown } from '@posthog/lemon-ui'
 
 import { CustomPersonForm } from './CustomPersonForm'
 import { emailPreviewPersonLogic } from './emailPreviewPersonLogic'
+import { EmailPreviewPersonSearch } from './EmailPreviewPersonSearch'
 import { EmailPreviewScopeContext } from './EmailPreviewScopeContext'
-import { PersonSearch } from './PersonSearch'
 
 /** Says whose values fill the preview, and lets the viewer swap who that is. */
 export function EmailPreviewPersonBar({
@@ -37,21 +38,26 @@ export function EmailPreviewPersonBar({
                         <div className="ph-no-capture flex flex-col gap-2 p-1 w-64">
                             {!previewPerson && (
                                 <span className="text-muted text-xs">
-                                    {personsFailed
-                                        ? "Couldn't load a person to preview. Search for a person or fill in a custom person."
-                                        : 'No suggested person. Search for a person or fill in a custom person.'}
+                                    {personsFailed ? '' : 'No suggested person. '}
+                                    Search for a person or fill in a custom person.
                                 </span>
                             )}
-                            <PersonSearch
-                                requireSubmit={personsFailed}
+                            <EmailPreviewPersonSearch
                                 onPick={(person) => {
                                     pickPerson(person)
+                                    posthog.capture('email preview person selected', { source: 'search' })
                                     setOpen(false)
                                 }}
                             />
                             <LemonDivider className="my-0" />
                             <span className="font-semibold">Custom person</span>
-                            <CustomPersonForm templates={templates} onDone={() => setOpen(false)} />
+                            <CustomPersonForm
+                                templates={templates}
+                                onDone={() => {
+                                    posthog.capture('email preview person selected', { source: 'custom' })
+                                    setOpen(false)
+                                }}
+                            />
                         </div>
                     }
                 >
@@ -59,7 +65,14 @@ export function EmailPreviewPersonBar({
                         size="xsmall"
                         type="secondary"
                         loading={personsLoading}
-                        onClick={() => setOpen(!open)}
+                        onClick={() => {
+                            if (!open) {
+                                posthog.capture('email preview person picker opened', {
+                                    suggestion: previewPerson ? 'available' : personsFailed ? 'failed' : 'empty',
+                                })
+                            }
+                            setOpen(!open)
+                        }}
                         className="min-w-0"
                         data-attr="email-preview-person-picker"
                     >
@@ -77,6 +90,11 @@ export function EmailPreviewPersonBar({
                 )}
                 {actions && <div className="ml-auto shrink-0">{actions}</div>}
             </div>
+            {personsFailed && !previewPerson && (
+                <span className="text-warning" role="status">
+                    Couldn't load a person to preview.
+                </span>
+            )}
             {unresolvedCount > 0 && (
                 <span className="text-warning">
                     {unresolvedCount === 1 ? '1 field' : `${unresolvedCount} fields`} empty for this person
