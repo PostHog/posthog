@@ -34,14 +34,9 @@ import { DataNodeLogicProps, dataNodeLogic } from '~/queries/nodes/DataNode/data
 import { DataTable } from '~/queries/nodes/DataTable/DataTable'
 import type {
     AccountsTableCustomPropertyDefinition,
-    AccountsTableQuery,
     AccountsTableRelationshipDefinition,
 } from '~/queries/schema/schema-general'
-import {
-    AccountsTableAccountField,
-    AccountsTableAccountFieldOperator,
-    DataTableNode,
-} from '~/queries/schema/schema-general'
+import { DataTableNode } from '~/queries/schema/schema-general'
 import { QueryContext, QueryContextColumn, QueryContextColumnComponent } from '~/queries/types'
 
 import { ACCOUNTS_TABLE_DATA_NODE_KEY } from '../../constants'
@@ -50,6 +45,7 @@ import { AccountPinnedPropertiesExpansion } from './AccountPinnedPropertiesExpan
 import { AccountColumnDisplayConfig, accountsColumnConfigLogic } from './accountsColumnConfigLogic'
 import { accountsExpansionLogic } from './accountsExpansionLogic'
 import { accountsLogic, customPropertySavingKey, savingRoleKey } from './accountsLogic'
+import { getAccountsTableSearchEmptyState } from './accountsTableEmptyState'
 import { AccountsTableNameCell } from './AccountsTableNameCell'
 import { accountsTableCell, isAccountsTableRow } from './accountsTableQuery'
 import { accountsViewsLogic } from './accountsViewsLogic'
@@ -899,43 +895,6 @@ function AccountsTableSkeleton(): JSX.Element {
     )
 }
 
-export function getAccountsTableSearchEmptyState(query: AccountsTableQuery | null): {
-    emptyStateHeading: string
-    emptyStateDetail: string
-} | null {
-    if (!query?.filters?.some((filter) => filter.kind === 'search')) {
-        return null
-    }
-
-    const accountFieldFilters = [...query.filters, ...(query.filterGroups ?? []).flat()].filter(
-        (filter) => filter.kind === 'account_field'
-    )
-    const hasLifecycleInclusionFilter = accountFieldFilters.some(
-        (filter) =>
-            (filter.field === AccountsTableAccountField.ChurnedAt ||
-                filter.field === AccountsTableAccountField.IgnoredAt) &&
-            filter.operator !== AccountsTableAccountFieldOperator.IsNotSet
-    )
-    const hasChurnExclusion = accountFieldFilters.some(
-        (filter) =>
-            filter.field === AccountsTableAccountField.ChurnedAt &&
-            filter.operator === AccountsTableAccountFieldOperator.IsNotSet
-    )
-
-    let emptyStateDetail =
-        'Churned accounts are hidden by default. To search them, add the “Churned at” filter and choose “is set”.'
-    if (query.includeChurned || hasLifecycleInclusionFilter) {
-        emptyStateDetail = 'Try a different search or adjust your filters.'
-    } else if (hasChurnExclusion) {
-        emptyStateDetail = 'Change the “Churned at” filter to “is set” to search churned accounts.'
-    }
-
-    return {
-        emptyStateHeading: 'No accounts match your search with these filters',
-        emptyStateDetail,
-    }
-}
-
 export function AccountsTable(): JSX.Element {
     const { accountsDataTableQuery, accountsQuerySource, sortedRowsTransformer } = useValues(accountsLogic)
     const { columnWidths } = useValues(accountsViewsLogic)
@@ -974,6 +933,7 @@ export function AccountsTable(): JSX.Element {
             ref={tableRef}
             className={clsx(
                 '@container',
+                // Keep DataTable's empty message within the visible table width when columns overflow.
                 searchEmptyState &&
                     '[&_[data-attr=insight-empty-state]]:sticky [&_[data-attr=insight-empty-state]]:left-0 [&_[data-attr=insight-empty-state]]:w-[100cqw] [&_[data-attr=insight-empty-state]]:max-w-full'
             )}
