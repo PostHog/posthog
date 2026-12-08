@@ -284,7 +284,6 @@ describe('a client shared by users in both regions', () => {
                 if (body.get('client_id') !== expectedClient) {
                     return new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401 })
                 }
-                // A region answers 200 whether or not it issued the token.
                 if (region === 'eu') {
                     revoked.push(body.get('token')!)
                 }
