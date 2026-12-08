@@ -98,9 +98,16 @@ def recreate_cdc_stream(source: ExternalDataSource, tables: list[str]) -> dict[s
     )
 
 
-def add_cdc_table(source: ExternalDataSource, schema: str, table: str) -> None:
-    """Add a table to the source's capture set. Raises when the table cannot join it."""
+def add_cdc_table(
+    source: ExternalDataSource, schema: str, table: str, active_cdc_tables: list[str] | None = None
+) -> None:
+    """Add a table to the source's capture set. Raises when the table cannot join it.
+
+    With no `active_cdc_tables`, the source's stored CDC tables are read.
+    """
     target = _resolve(source)
+    if active_cdc_tables is None:
+        active_cdc_tables = read_active_cdc_tables(source.team_id, source.id, target.default_schema)
     get_executor(source.team_id).cdc_alter_tables(
         known_source_key(source.source_type),
         target,
@@ -108,7 +115,7 @@ def add_cdc_table(source: ExternalDataSource, schema: str, table: str) -> None:
             table_schema=schema,
             table=table,
             add=True,
-            active_cdc_tables=read_active_cdc_tables(source.team_id, source.id, target.default_schema),
+            active_cdc_tables=active_cdc_tables,
         ),
     )
 

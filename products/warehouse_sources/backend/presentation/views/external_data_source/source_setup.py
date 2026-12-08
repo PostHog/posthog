@@ -46,6 +46,7 @@ from products.warehouse_sources.backend.facade.api import (
     validate_source_prefix,
     webhook_issues,
 )
+from products.warehouse_sources.backend.facade.connector_cdc import add_cdc_table, cleanup_cdc_resources
 from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor, get_executor
 from products.warehouse_sources.backend.facade.contracts import (
     CREDENTIALS_REFERENCE_INPUT_KEY,
@@ -1614,12 +1615,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # A hard delete leaves no source row for the orphan-slot sweeper to find, so drop the slot
         # and publication created for this source first.
         if cdc_adapter is not None:
-            try:
-                cdc_target = cdc_adapter.resolve_target(source)
-            except Exception:
-                base.logger.exception("Failed to read the new source for CDC cleanup", source_id=str(source.pk))
-            else:
-                cdc_adapter.cleanup_resources(cdc_target)
+            cleanup_cdc_resources(source)
         SourceInputsStore.discard_created(source)
 
     def _create_external_data_source(
@@ -2029,8 +2025,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         direct_engine_adapter = get_direct_query_engine(new_source_model.direct_engine)
 
         # The source is new, so its active CDC tables are the ones this loop creates. Tracking them
-        # here keeps each `add_table` from re-reading the growing schema set.
-        cdc_target = None
+        # here keeps each `add_cdc_table` from re-reading the growing schema set.
         created_cdc_tables: list[str] = []
 
         # Create all ExternalDataSchema objects and enable syncing for active schemas
@@ -2311,11 +2306,9 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             # without a runtime check. The adapter no-ops for self-managed / no-publication.
             if is_cdc_schema and should_sync and cdc_enabled and cdc_adapter is not None:
                 try:
-                    if cdc_target is None:
-                        cdc_target = cdc_adapter.resolve_target(new_source_model)
                     created_cdc_tables.append(f"{metadata_source_schema}.{metadata_source_table_name}")
-                    cdc_adapter.add_table(
-                        cdc_target,
+                    add_cdc_table(
+                        new_source_model,
                         cast(str, metadata_source_schema),
                         cast(str, metadata_source_table_name),
                         created_cdc_tables,

@@ -222,7 +222,15 @@ class TestDjangoSideCDCCalls:
 
         get_executor.assert_not_called()
 
-    def test_add_table_sends_the_active_cdc_tables_of_the_source(self) -> None:
+    @parameterized.expand(
+        [
+            ("reads_stored_tables", None, ["public.users"]),
+            ("uses_caller_tables", ["public.orders"], ["public.orders"]),
+        ]
+    )
+    def test_add_table_sends_the_active_cdc_tables(
+        self, _name: str, passed_tables: list[str] | None, expected_tables: list[str]
+    ) -> None:
         source = self._source()
         for name, fields in [
             ("users", {"should_sync": True, "sync_type": "cdc"}),
@@ -242,10 +250,10 @@ class TestDjangoSideCDCCalls:
             patch(f"{_GATEWAY_CDC}.get_cdc_adapter_for_type", return_value=adapter),
             patch(f"{_GATEWAY_CDC}.get_executor") as get_executor,
         ):
-            add_cdc_table(source, "public", "orders")
+            add_cdc_table(source, "public", "orders", passed_tables)
 
         get_executor.return_value.cdc_alter_tables.assert_called_once_with(
             ExternalDataSourceType.POSTGRES,
             adapter.resolve_target.return_value,
-            CdcAlterTablesArgs(table_schema="public", table="orders", add=True, active_cdc_tables=["public.users"]),
+            CdcAlterTablesArgs(table_schema="public", table="orders", add=True, active_cdc_tables=expected_tables),
         )
