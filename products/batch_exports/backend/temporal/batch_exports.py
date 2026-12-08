@@ -64,7 +64,7 @@ from products.notifications.backend.facade.api import (
 )
 from products.notifications.backend.facade.enums import NotificationOnlyResourceType
 
-from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, list_limited_team_attributes
+from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
 
 LOGGER = get_write_only_logger(__name__)
 EXTERNAL_LOGGER = get_logger("EXTERNAL")
@@ -614,19 +614,12 @@ async def check_is_over_limit(team_id: int) -> bool:
     """
     team: Team = await Team.objects.aget(id=team_id)
 
-    # The quota resource stores a team attribute for each team that has
-    # exceeded their quota and thus is limited. The term "attribute" refers to
-    # a team identifier, which in our case is the team's API token.
-    limited_team_tokens = await asyncio.to_thread(
-        list_limited_team_attributes,
+    return await asyncio.to_thread(
+        is_team_limited,
+        team.api_token,
         billed_quota_resource(dt.datetime.now(dt.UTC)),
         QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY,
     )
-
-    if team.api_token in limited_team_tokens:
-        return True
-
-    return False
 
 
 def billed_quota_resource(at: dt.datetime) -> QuotaResource:
