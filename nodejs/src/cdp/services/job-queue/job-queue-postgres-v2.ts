@@ -431,15 +431,20 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
     }
 
     public async deferInvocations(
-        deferrals: { invocation: CyclotronJobInvocation; scheduledAt: Date }[]
+        deferrals: { invocation: CyclotronJobInvocation; scheduledAt: Date; keepStoredState?: boolean }[]
     ): Promise<void> {
         await settleAllThenThrowFirst(
-            deferrals.map(async ({ invocation, scheduledAt }) => {
+            deferrals.map(async ({ invocation, scheduledAt, keepStoredState }) => {
                 const job = this.pendingJobOf(invocation)
                 if (job) {
                     try {
                         await this.resultWrites.schedule(
-                            job.defer({ scheduledAt, state: encodeStateColumns(this.sanitizer.seal(invocation)).state })
+                            job.defer({
+                                scheduledAt,
+                                state: keepStoredState
+                                    ? undefined
+                                    : encodeStateColumns(this.sanitizer.seal(invocation)).state,
+                            })
                         )
                     } finally {
                         this.forgetPendingJob(job, 'parked')

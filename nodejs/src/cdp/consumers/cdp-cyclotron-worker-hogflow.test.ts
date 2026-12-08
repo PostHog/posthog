@@ -962,6 +962,21 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 expect(dequeuedIds()).toEqual([skipped.id])
             })
 
+            it('keeps a run queued when its row cannot be built', async () => {
+                recordTerminalFailure().mockResolvedValue('unbuildable')
+                const skipped = runOf(hogFlows[0])
+
+                await worker.processInvocations([skipped])
+                await worker.skippedRunsSettled()
+
+                expect(dequeuedIds()).toEqual([])
+                expect(
+                    jest
+                        .mocked(jobQueue.deferInvocations)
+                        .mock.calls.flatMap(([deferred]) => deferred.map((x) => x.invocation.id))
+                ).toEqual([skipped.id])
+            })
+
             it('keeps a transactional email run queued when its email status produce is rejected', async () => {
                 const outputs = worker['invocationResultsService'].emailStatusService['outputs']
                 const produce = outputs.produce.bind(outputs)
@@ -979,8 +994,10 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 expect(
                     jest
                         .mocked(jobQueue.deferInvocations)
-                        .mock.calls.flatMap(([deferred]) => deferred.map((x) => x.invocation.id))
-                ).toEqual([skipped.id])
+                        .mock.calls.flatMap(([deferred]) =>
+                            deferred.map((x) => ({ id: x.invocation.id, keepStoredState: x.keepStoredState }))
+                        )
+                ).toEqual([{ id: skipped.id, keepStoredState: true }])
             })
         })
 

@@ -253,7 +253,9 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                 }
             }
             const scheduledAt = new Date(Date.now() + SKIPPED_RUN_REQUEUE_DELAY_MS)
-            await this.cyclotronJobQueue.deferInvocations(pending.map((invocation) => ({ invocation, scheduledAt })))
+            await this.cyclotronJobQueue.deferInvocations(
+                pending.map((invocation) => ({ invocation, scheduledAt, keepStoredState: true }))
+            )
         } catch (error) {
             logger.error('⚠️', 'Could not end the runs of deactivated organizations', { error: String(error) })
         }
@@ -283,6 +285,6 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
             }),
             this.invocationResultsService.emailStatusService.recordUnavailableRun(run),
         ])
-        return row !== 'produce_failed' && emailStatus
+        return (row === 'recorded' || row === 'disabled') && emailStatus
     }
 }
