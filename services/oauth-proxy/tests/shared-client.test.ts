@@ -4,7 +4,7 @@ import { handleAuthorize } from '@/handlers/authorize'
 import { handleCallback } from '@/handlers/callback'
 import { handleRevoke } from '@/handlers/passthrough'
 import { handleToken } from '@/handlers/token'
-import { hashKey, putPendingCallback } from '@/lib/kv'
+import { hashKey, putPendingCallback, putRefreshRoute } from '@/lib/kv'
 
 import { createInMemoryKV } from './helpers'
 
@@ -86,6 +86,42 @@ async function token(kv: KVNamespace, params: Record<string, string>): Promise<R
         }),
         kv,
         {}
+    )
+}
+
+function stubRevokeRegions(statuses: Partial<Record<Region, number>> = {}): { called: Region[]; revoked: string[] } {
+    const regions = { called: [] as Region[], revoked: [] as string[] }
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const region: Region = new URL(String(input)).hostname.startsWith('eu.') ? 'eu' : 'us'
+            regions.called.push(region)
+            const status = statuses[region]
+            if (status) {
+                return new Response(null, { status, headers: { 'Retry-After': '30' } })
+            }
+            const body = new URLSearchParams(await new Response(init?.body).text())
+            const expectedClient = region === 'eu' ? MAPPING.eu_client_id : MAPPING.us_client_id
+            const expectedSecret = region === 'eu' ? MAPPING.eu_client_secret : MAPPING.us_client_secret
+            const secret = body.get('client_secret')
+            if (body.get('client_id') !== expectedClient || (secret !== null && secret !== expectedSecret)) {
+                return new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401 })
+            }
+            regions.revoked.push(`${region}:${body.get('token')}`)
+            return new Response(null, { status: 200 })
+        })
+    )
+    return regions
+}
+
+async function revoke(params: Record<string, string>, headers: Record<string, string> = {}): Promise<Response> {
+    return handleRevoke(
+        new Request('https://oauth.posthog.com/oauth/revoke/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers },
+            body: new URLSearchParams(params).toString(),
+        }),
+        kv
     )
 }
 
@@ -274,78 +310,64 @@ describe('a client shared by users in both regions', () => {
         if (selection) {
             await kv.put(`region:${await hashKey(PROXY_CLIENT_ID)}`, selection)
         }
-        const revoked: string[] = []
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-                const region: Region = new URL(String(input)).hostname.startsWith('eu.') ? 'eu' : 'us'
-                const body = new URLSearchParams(String(init?.body ?? ''))
-                const expectedClient = region === 'eu' ? MAPPING.eu_client_id : MAPPING.us_client_id
-                if (body.get('client_id') !== expectedClient) {
-                    return new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401 })
-                }
-                if (region === 'eu') {
-                    revoked.push(body.get('token')!)
-                }
-                return new Response(null, { status: 200 })
-            })
-        )
+        const regions = stubRevokeRegions()
 
-        const response = await handleRevoke(
-            new Request('https://oauth.posthog.com/oauth/revoke/', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ client_id: PROXY_CLIENT_ID, token: 'rt_eu' }).toString(),
-            }),
-            kv
+        const response = await revoke({ client_id: PROXY_CLIENT_ID, client_secret: 'us_secret', token: 'rt_eu' })
+
+        expect(response.status).toBe(200)
+        expect(regions.revoked).toContain('eu:rt_eu')
+    })
+
+    it('revokes an EU token in EU for a client that authenticates with HTTP Basic', async () => {
+        const regions = stubRevokeRegions()
+
+        const response = await revoke(
+            { token: 'rt_eu' },
+            { Authorization: `Basic ${btoa(`${PROXY_CLIENT_ID}:us_secret`)}` }
         )
 
         expect(response.status).toBe(200)
-        expect(revoked).toEqual(['rt_eu'])
+        expect(regions.revoked).toContain('eu:rt_eu')
     })
 
-    it.each([401, 429, 503])("returns a %d from one region instead of the other region's 200", async (status) => {
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async (input: RequestInfo | URL) =>
-                new URL(String(input)).hostname.startsWith('eu.')
-                    ? new Response(null, { status, headers: { 'Retry-After': '30' } })
-                    : new Response(null, { status: 200 })
-            )
-        )
+    it.each([401, 429, 503])('returns a %d from EU instead of the US 200', async (status) => {
+        stubRevokeRegions({ eu: status })
 
-        const response = await handleRevoke(
-            new Request('https://oauth.posthog.com/oauth/revoke/', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ client_id: PROXY_CLIENT_ID, token: 'rt_eu' }).toString(),
-            }),
-            kv
-        )
+        const response = await revoke({ client_id: PROXY_CLIENT_ID, client_secret: 'us_secret', token: 'rt_eu' })
 
         expect(response.status).toBe(status)
         expect(response.headers.get('Retry-After')).toBe('30')
     })
 
-    it('returns 200 for a client without a mapping when only the other region rejects the client', async () => {
-        await kv.delete(`client:${PROXY_CLIENT_ID}`)
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(
-                async (input: RequestInfo | URL) =>
-                    new Response(null, { status: new URL(String(input)).hostname.startsWith('eu.') ? 401 : 200 })
-            )
-        )
+    it('does not send a revoke to EU for a client that US rejects', async () => {
+        const regions = stubRevokeRegions({ us: 401 })
 
-        const response = await handleRevoke(
-            new Request('https://oauth.posthog.com/oauth/revoke/', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ client_id: PROXY_CLIENT_ID, token: 'rt_us' }).toString(),
-            }),
-            kv
-        )
+        const response = await revoke({ client_id: PROXY_CLIENT_ID, client_secret: 'us_secret', token: 'rt_eu' })
+
+        expect(response.status).toBe(401)
+        expect(regions.called).toEqual(['us'])
+    })
+
+    it.each([
+        [401, 200],
+        [400, 400],
+    ])('returns %d from EU as %d for a client without a mapping', async (euStatus, expected) => {
+        await kv.delete(`client:${PROXY_CLIENT_ID}`)
+        stubRevokeRegions({ eu: euStatus })
+
+        const response = await revoke({ client_id: PROXY_CLIENT_ID, token: 'rt_us' })
+
+        expect(response.status).toBe(expected)
+    })
+
+    it('sends a revoke only to the region recorded for a refresh token of a client without a mapping', async () => {
+        await kv.delete(`client:${PROXY_CLIENT_ID}`)
+        await putRefreshRoute(kv, 'rt_us', 'us')
+        const regions = stubRevokeRegions()
+
+        const response = await revoke({ client_id: PROXY_CLIENT_ID, token: 'rt_us' })
 
         expect(response.status).toBe(200)
+        expect(regions.called).toEqual(['us'])
     })
 })

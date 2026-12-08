@@ -1,6 +1,6 @@
 import { POSTHOG_EU_BASE_URL, POSTHOG_US_BASE_URL, type Region } from '@/lib/constants'
 import { type SigningKeyEnv, proxyJwks } from '@/lib/idtoken'
-import { getClientMapping, resolveMappingRewrite } from '@/lib/kv'
+import { getClientMapping, getRefreshRoute, resolveMappingRewrite } from '@/lib/kv'
 import { preferClientError, proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
 import { errorResponse } from '@/lib/validation'
 
@@ -149,27 +149,40 @@ function jwksResponse(body: string, complete = true): Response {
 }
 
 async function revokeInBothRegions(request: Request, kv: KVNamespace, path: string): Promise<Response> {
-    const body = await request.text()
+    let body = await request.text()
+    const headers = new Headers(request.headers)
 
     const contentType = request.headers.get('content-type') || ''
     let clientId: string | null = null
+    let token: string | null = null
 
     if (contentType.includes('application/json')) {
         try {
             const json = JSON.parse(body) as Record<string, unknown>
             clientId = (json.client_id as string) || null
+            token = typeof json.token === 'string' ? json.token : null
         } catch {
             return errorResponse({ error: 'invalid_request', error_description: 'Malformed JSON body' })
         }
     } else {
         const params = new URLSearchParams(body)
-        clientId = params.get('client_id')
+        token = params.get('token')
+        const basic = params.get('client_id') ? null : basicCredentials(headers.get('authorization'))
+        clientId = params.get('client_id') ?? basic?.clientId ?? null
+        // The client_id and secret rewrite only reads the body, so Basic credentials move there for both regions.
+        if (basic && (await getClientMapping(kv, basic.clientId))) {
+            params.set('client_id', basic.clientId)
+            params.set('client_secret', basic.clientSecret)
+            body = params.toString()
+            headers.delete('authorization')
+            headers.delete('content-length')
+        }
     }
 
     const rebuild = (): Request =>
         new Request(request.url, {
             method: request.method,
-            headers: request.headers,
+            headers,
             body,
         })
 
@@ -191,21 +204,54 @@ async function revokeInBothRegions(request: Request, kv: KVNamespace, path: stri
         return proxyToRegion(rebuild(), region, path)
     }
 
+    if (!mapping) {
+        const recorded = token ? await getRefreshRoute(kv, token) : null
+        if (recorded) {
+            return revokeIn(recorded)
+        }
+    } else {
+        // US holds the credentials the client was given, so a client US rejects never reaches EU,
+        // where the proxy would substitute the EU secret for a retired one.
+        const us = await revokeIn('us')
+        return us.status === 401 ? us : pickRevokeResponse(us, await revokeIn('eu'), true)
+    }
+
     // A region answers 200 for a token it never issued (RFC 7009 §2.2), so no region hint or
     // first success proves the token is gone: only the issuing region can revoke it.
     const [us, eu] = await Promise.all([revokeIn('us'), revokeIn('eu')])
-    return pickRevokeResponse(us, eu, mapping !== null)
+    return pickRevokeResponse(us, eu, false)
+}
+
+function basicCredentials(header: string | null): { clientId: string; clientSecret: string } | null {
+    if (!header?.toLowerCase().startsWith('basic ')) {
+        return null
+    }
+    try {
+        const decoded = atob(header.slice(6).trim())
+        const separator = decoded.indexOf(':')
+        if (separator < 0) {
+            return null
+        }
+        return {
+            clientId: decodeURIComponent(decoded.slice(0, separator)),
+            clientSecret: decodeURIComponent(decoded.slice(separator + 1)),
+        }
+    } catch {
+        return null
+    }
 }
 
 // A region that answers 429 or 5xx may still hold the token, so its error wins over a 200 and the client retries.
-// Both regions know a mapped client, so any rejection from either one means its token may still be live there.
+// Both regions know a mapped client, so any rejection means its token may still be live there. For any other
+// client, only 401 says the client is not registered in that region.
 function pickRevokeResponse(us: Response, eu: Response, mapped: boolean): Response {
     const unavailable = [us, eu].find((response) => response.status === 429 || response.status >= 500)
     if (unavailable) {
         return unavailable
     }
-    if (mapped) {
-        return us.ok ? eu : us
+    const rejected = [us, eu].find((response) => !response.ok && (mapped || response.status !== 401))
+    if (rejected) {
+        return rejected
     }
     return us.ok ? us : eu.ok ? eu : preferClientError(us, eu)
 }
