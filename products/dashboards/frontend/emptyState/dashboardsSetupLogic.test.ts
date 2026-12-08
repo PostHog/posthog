@@ -62,7 +62,7 @@ describe('dashboardsSetupLogic', () => {
             expect(productSetupStatusLogic({ productKey: ProductKey.DASHBOARDS }).values.status).toBe('has-data')
 
             if (method === 'bulk') {
-                dashboardsModel.actions.bulkDeleteDashboardsSuccess({ deleted: [1], skipped: [] })
+                dashboardsModel.actions.bulkDeleteDashboardsSuccess({ deleted: [1], skipped: [], skipped_insights: [] })
             } else {
                 dashboardsModel.actions.deleteDashboardSuccess({ id: 1, name: 'Last', deleted: true } as any)
             }

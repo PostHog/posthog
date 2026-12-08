@@ -71,7 +71,7 @@ describe('dashboardsLogic', () => {
             logic.actions.bulkDeleteDashboards({ ids: [first.id], onStillSelected: jest.fn() })
             logic.unmount()
             await expectLogic(dashboardsModel, () =>
-                finishRequest!({ deleted: [first.id], skipped: [] })
+                finishRequest!({ deleted: [first.id], skipped: [], skipped_insights: [] })
             ).toDispatchActions(['bulkDeleteDashboardsSuccess', 'removeDashboardsFromCache'])
             logic.mount()
             expect(logic.values.dashboards.map(({ id }) => id)).not.toContain(first.id)

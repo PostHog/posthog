@@ -6686,6 +6686,10 @@ export namespace Schemas {
          */
         delete_insights?: boolean | undefined;
         /**
+         * IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise.
+         */
+        skipped_insights: Array<number>;
+        /**
          * Serializer mixin that handles tags for objects.
          */
         _create_in_folder?: string | undefined;

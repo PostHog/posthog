@@ -1026,6 +1026,10 @@ class DashboardBulkDeleteResponseSerializer(serializers.Serializer):
         child=serializers.IntegerField(), help_text="IDs of dashboards that were soft-deleted."
     )
     skipped = DashboardBulkDeleteSkippedSerializer(many=True, help_text="Dashboards that were not deleted.")
+    skipped_insights = serializers.ListField(
+        child=serializers.IntegerField(),
+        help_text="IDs of insights kept despite `delete_insights` because you can't edit them.",
+    )
 
 
 class CanEditDashboard(BasePermission):
@@ -2065,6 +2069,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         default=False,
         help_text="When deleting, also delete insights that are only on this dashboard.",
     )
+    skipped_insights = serializers.SerializerMethodField(
+        help_text="IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise."
+    )
     _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
 
     class Meta:
@@ -2075,6 +2082,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             "use_template",
             "use_dashboard",
             "delete_insights",
+            "skipped_insights",
             "_create_in_folder",
         ]
         read_only_fields = [
@@ -2083,6 +2091,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
             "user_access_level",
             "last_accessed_at",
         ]
+
+    @extend_schema_field(serializers.ListField(child=serializers.IntegerField()))
+    def get_skipped_insights(self, instance: Dashboard) -> list[int]:
+        return getattr(self, "_skipped_insight_ids", [])
 
     def validate_variables(self, value) -> dict:
         if not isinstance(value, dict):
@@ -3034,12 +3046,14 @@ class DashboardSerializer(DashboardMetadataSerializer):
         """The cascade writes each insight's `deleted` flag, so it needs what the insight endpoint needs:
         `insight:write` on the token and editor access on each insight. Takes (id, team_id, created_by_id)."""
         if scopes_caller_lacks(self.context["request"], ["insight:write"]):
-            return []
-        denied = set(
-            self.context["view"].user_access_control.denied_object_ids(
-                "insight", [(str(id), team_id, created_by_id) for id, team_id, created_by_id in insights], "editor"
+            denied = {str(id) for id, _, _ in insights}
+        else:
+            denied = set(
+                self.context["view"].user_access_control.denied_object_ids(
+                    "insight", [(str(id), team_id, created_by_id) for id, team_id, created_by_id in insights], "editor"
+                )
             )
-        )
+        self._skipped_insight_ids = sorted(int(id) for id in denied)
         return [id for id, _, _ in insights if str(id) not in denied]
 
     def _delete_related_tiles(self, instance: Dashboard, delete_related_insights: bool) -> None:
@@ -3413,6 +3427,7 @@ class DashboardsViewSet(
         dashboards = {dashboard.id: dashboard for dashboard in self.get_queryset().filter(id__in=ids)}
         deleted: list[int] = []
         skipped: list[dict[str, int | str]] = []
+        skipped_insights: list[int] = []
         serializer_context = self.get_serializer_context()
         serializer_context["group_type_mapping_dashboard_ids"] = get_group_type_mapping_dashboard_ids(
             self.team.project_id
@@ -3437,6 +3452,7 @@ class DashboardsViewSet(
                 serializer.is_valid(raise_exception=True)
                 self.perform_update(serializer)
             deleted.append(dashboard_id)
+            skipped_insights.extend(getattr(serializer, "_skipped_insight_ids", []))
         report_user_action(
             request.user,
             "dashboards bulk deleted",
@@ -3449,7 +3465,11 @@ class DashboardsViewSet(
             team=self.team,
             request=request,
         )
-        return Response(DashboardBulkDeleteResponseSerializer(instance={"deleted": deleted, "skipped": skipped}).data)
+        return Response(
+            DashboardBulkDeleteResponseSerializer(
+                instance={"deleted": deleted, "skipped": skipped, "skipped_insights": skipped_insights}
+            ).data
+        )
 
     @tracer.start_as_current_span("DashboardViewSet.get_serializer_context")
     def get_serializer_context(self) -> dict[str, Any]:

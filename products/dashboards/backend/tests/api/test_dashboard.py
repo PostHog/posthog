@@ -1428,14 +1428,20 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         member = self._create_user("member@example.com", level=OrganizationMembership.Level.MEMBER)
         self.client.force_login(member)
 
-        self.dashboard_api.soft_delete(dashboard_id, "dashboards", {"delete_insights": True})
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/bulk_delete/",
+            {"ids": [dashboard_id], "delete_insights": True},
+            format="json",
+        )
 
+        assert response.json()["skipped_insights"] == [locked_id]
         assert Insight.objects_including_soft_deleted.get(id=locked_id).deleted is False
         assert Insight.objects_including_soft_deleted.get(id=open_id).deleted is True
 
         Insight.objects_including_soft_deleted.filter(id=locked_id).update(deleted=True)
-        self.dashboard_api.update_dashboard(dashboard_id, {"deleted": False})
+        response = self.client.patch(f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/", {"deleted": False})
 
+        assert response.json()["skipped_insights"] == [locked_id]
         assert Insight.objects_including_soft_deleted.get(id=locked_id).deleted is True
         assert Insight.objects_including_soft_deleted.get(id=open_id).deleted is False
 
@@ -1520,6 +1526,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response.json() == {
             "deleted": [first_id, second_id],
             "skipped": [{"id": other_dashboard.id, "reason": "Dashboard not found"}],
+            "skipped_insights": [],
         }
         bulk_events = [
             call for call in mock_report_user_action.call_args_list if call.args[1] == "dashboards bulk deleted"
@@ -1579,6 +1586,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response.json() == {
             "deleted": [editable_id],
             "skipped": [{"id": viewer_id, "reason": "You do not have permission to edit this dashboard"}],
+            "skipped_insights": [],
         }
         assert Dashboard.objects.filter(team=self.team, id=viewer_id).exists()
 
