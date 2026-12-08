@@ -23,18 +23,18 @@ The script always exits 0: telemetry never changes what a hook decides.
         [--telemetry-opt-out <value>]
     hoglint_hook_telemetry.py <json file> --hook pre-push --status <exit> --base <sha> --head <sha> --ref <ref>
         [--started-ns <ns>] [--telemetry-opt-out <value>]
-    hoglint_hook_telemetry.py <json file> --hook warm-<trigger> --status <exit> --base <sha> --head <sha>
-        [--started-ns <ns>] [--telemetry-opt-out <value>]
     hoglint_hook_telemetry.py --hook <hook> --could-not-run <reason> [--pinned <version>] [--found <version>]
         [--ref <ref>] [--telemetry-opt-out <value>]
 
-A `warm-<trigger>` hook is the background `compare --base <merge base> --head <merge base>` that
-bin/helpers/hoglint-command.sh starts after a checkout, merge, rebase or commit, so that the
-pre-push compare reads the merge base's summary from the store. Its event measures that run.
+bin/helpers/hoglint-command.sh starts a background `compare` of the merge base against itself after a
+checkout, merge, rebase or commit, so that the pre-push compare reads the merge base's summary from
+the store. That warm runs inside the dev sandbox, where hogli cannot read its telemetry settings, so
+it sends no event of its own. It leaves an outcome file, and the pre-push event for that merge base
+carries it (`--warm-outcome`), with the seconds the push waited for a running warm.
 
 A hook sends `--could-not-run` when it never started hoglint: no hoglint is installed, the installed
 one is not the version the commit pins, a push has no merge base with master, or a push's check
-or a warm took longer than the hook waits.
+took longer than the hook waits.
 """
 
 from __future__ import annotations
@@ -65,9 +65,11 @@ MAX_PAYLOAD_BYTES = 32 * 1024
 TELEMETRY_KEY_FILE = "hoglint-telemetry-key"
 # The hex text of 32 random bytes.
 TELEMETRY_KEY_LENGTH = 64
-# The hooks whose hoglint run is a `compare`: the pre-push check and the background warms.
-COMPARE_HOOKS = ["pre-push", "warm-post-checkout", "warm-post-merge", "warm-post-rewrite", "warm-post-commit"]
-HOOKS = ["pre-commit", *COMPARE_HOOKS]
+# The warm's outcome file is written inside the dev sandbox, so it is read as untrusted input: at
+# most this many bytes, and only the keys and values WarmOutcome knows.
+MAX_WARM_OUTCOME_BYTES = 1024
+WARM_TRIGGERS = ("post-checkout", "post-merge", "post-rewrite", "post-commit")
+WARM_WORD_STATUSES = ("timeout", "not_installed")
 # compare's JSON says where each summary came from only in words: a stored summary that stood in for
 # the scan starts with STORED_SUMMARY, and a base scan that ran ends with BASE_SCAN_RAN.
 STORED_SUMMARY = "the stored summary "
@@ -201,12 +203,52 @@ class CompareRun:
         }
 
 
+class WarmOutcome:
+    """How the last background warm of the pushed commit's merge base ended, as its outcome file
+    says. Every value that is missing or not of the known form becomes None."""
+
+    def __init__(self, path: str | None, waited_s: str | None) -> None:
+        self.path = Path(path) if path else None
+        self.waited_s = waited_s
+
+    def read(self) -> dict[str, Any]:
+        if self.path is None:
+            return {}
+        try:
+            with self.path.open("rb") as file:
+                raw = file.read(MAX_WARM_OUTCOME_BYTES + 1)
+            data = json.loads(raw) if len(raw) <= MAX_WARM_OUTCOME_BYTES else None
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def seconds(value: Any) -> int | None:
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+    def properties(self) -> dict[str, Any]:
+        data = self.read()
+        trigger = data.get("trigger")
+        status = data.get("status")
+        if not (isinstance(status, str) and ((status.isdigit() and len(status) <= 3) or status in WARM_WORD_STATUSES)):
+            status = None
+        ended_at = self.seconds(data.get("ended_at"))
+        age = int(time.time()) - ended_at if ended_at is not None else None
+        return {
+            "warm_trigger": trigger if trigger in WARM_TRIGGERS else None,
+            "warm_status": status,
+            "warm_seconds": self.seconds(data.get("seconds")),
+            "warm_age_s": age if age is not None and age >= 0 else None,
+            "warm_waited_s": int(self.waited_s) if self.waited_s and self.waited_s.isdigit() else None,
+        }
+
+
 def git_text(*args: str) -> str:
     return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
 
 
 def changed_file_count(args: argparse.Namespace) -> int | None:
-    if args.hook in COMPARE_HOOKS:
+    if args.hook == "pre-push":
         if not (args.base and args.head):
             return None
         names = git_text("diff", "--name-only", args.base, args.head)
@@ -243,8 +285,11 @@ def run_properties(args: argparse.Namespace) -> dict[str, Any]:
             pass
     if not isinstance(report, dict):
         properties: dict[str, Any] = {"outcome": "report_unreadable", "hoglint_status": args.status}
-    elif args.hook in COMPARE_HOOKS:
-        properties = CompareRun(report, args.status).properties()
+    elif args.hook == "pre-push":
+        properties = {
+            **CompareRun(report, args.status).properties(),
+            **WarmOutcome(args.warm_outcome, args.warm_waited_s).properties(),
+        }
     else:
         properties = CheckRun(report, args.status).properties()
     return {
@@ -258,7 +303,7 @@ def run_properties(args: argparse.Namespace) -> dict[str, Any]:
 def sender_env(hook: str, telemetry_opt_out: str) -> dict[str, str]:
     """The pre-commit hook sets POSTHOG_TELEMETRY_OPT_OUT=1 for every formatter it starts, which
     would also stop this event. The sender gets the developer's own value back instead.
-    HOGLI_GIT_HOOK becomes the event's `git_hook`, which tells the hooks apart."""
+    HOGLI_GIT_HOOK becomes the event's `git_hook`, which tells the two hooks apart."""
     env = dict(os.environ)
     env["HOGLI_GIT_HOOK"] = hook
     env.pop("POSTHOG_TELEMETRY_OPT_OUT", None)
@@ -422,12 +467,14 @@ def report_run(args: argparse.Namespace) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("report", type=Path, nargs="?", help="the file hoglint's --json-out wrote")
-    parser.add_argument("--hook", choices=HOOKS, default="pre-commit")
+    parser.add_argument("--hook", choices=["pre-commit", "pre-push"], default="pre-commit")
     parser.add_argument("--status", type=int, default=0, help="hoglint's exit code")
-    parser.add_argument("--base", help="pre-push and warm: the merge base hoglint compared against")
-    parser.add_argument("--head", help="pre-push: the pushed commit; warm: the merge base again")
+    parser.add_argument("--base", help="pre-push: the merge base hoglint compared against")
+    parser.add_argument("--head", help="pre-push: the pushed commit")
     parser.add_argument("--ref", help="pre-push: the local ref or source the push names")
     parser.add_argument("--started-ns", help="the time the hook started hoglint, from time.time_ns()")
+    parser.add_argument("--warm-outcome", help="pre-push: the outcome file of the merge base's background warm")
+    parser.add_argument("--warm-waited-s", help="pre-push: the seconds the push waited for a running warm")
     parser.add_argument(
         "--could-not-run",
         choices=["not_installed", "version_mismatch", "no_pin", "no_merge_base", "timeout"],

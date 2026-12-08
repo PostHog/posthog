@@ -91,12 +91,27 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def properties_of(repo: Path, report: dict[str, Any] | str, status: int, hook: str = "pre-commit") -> dict[str, Any]:
+def properties_of(
+    repo: Path,
+    report: dict[str, Any] | str,
+    status: int,
+    hook: str = "pre-commit",
+    warm_outcome: str | None = None,
+    warm_waited_s: str | None = None,
+) -> dict[str, Any]:
     path = repo / "hoglint.json"
     path.write_text(report if isinstance(report, str) else json.dumps(report))
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
     args = argparse.Namespace(
-        report=path, hook=hook, status=status, base=head, head=head, started_ns="", could_not_run=None
+        report=path,
+        hook=hook,
+        status=status,
+        base=head,
+        head=head,
+        started_ns="",
+        could_not_run=None,
+        warm_outcome=warm_outcome,
+        warm_waited_s=warm_waited_s,
     )
     return hoglint_hook_telemetry.run_properties(args)
 
@@ -227,6 +242,49 @@ class TestRunProperties:
         properties = properties_of(repo, report, 0, hook="pre-push")
         assert (properties["base_from_store"], properties["head_from_store"]) == expected
 
+    # The outcome file is written inside the dev sandbox, so a value of the wrong form reads as None.
+    @pytest.mark.parametrize(
+        "outcome, waited, expected",
+        [
+            (
+                '{"trigger": "post-merge", "status": "0", "seconds": 41, "ended_at": 1000}',
+                "12",
+                {"warm_trigger": "post-merge", "warm_status": "0", "warm_seconds": 41, "warm_waited_s": 12},
+            ),
+            (
+                '{"trigger": "post-checkout", "status": "timeout", "seconds": 300, "ended_at": 1000}',
+                "0",
+                {"warm_trigger": "post-checkout", "warm_status": "timeout", "warm_seconds": 300, "warm_waited_s": 0},
+            ),
+            (
+                None,
+                "0",
+                {"warm_trigger": None, "warm_status": None, "warm_seconds": None, "warm_waited_s": 0},
+            ),
+            (
+                '{"trigger": "pre-commit", "status": "../x", "seconds": true, "ended_at": "soon"}',
+                "",
+                {"warm_trigger": None, "warm_status": None, "warm_seconds": None, "warm_waited_s": None},
+            ),
+            (
+                '{"trigger": "post-merge", "status": "0", "seconds": 1, "ended_at": 1, "pad": "' + "x" * 2000 + '"}',
+                "3",
+                {"warm_trigger": None, "warm_status": None, "warm_seconds": None, "warm_waited_s": 3},
+            ),
+        ],
+        ids=["warmed_after_merge", "warm_timed_out", "no_warm", "tampered_values", "oversized_file"],
+    )
+    def test_the_pre_push_event_carries_the_merge_base_warm(
+        self, outcome: str | None, waited: str, expected: dict[str, Any], repo: Path, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "warm.outcome"
+        if outcome is not None:
+            path.write_text(outcome)
+        report = {"format": 1, "command": "compare", "base": {"source": ""}, "head": {"source": ""}}
+        properties = properties_of(repo, report, 0, hook="pre-push", warm_outcome=str(path), warm_waited_s=waited)
+        assert {key: properties[key] for key in expected} == expected
+        assert (properties["warm_age_s"] is None) == (expected["warm_seconds"] is None)
+
     def test_a_finding_has_one_fingerprint_in_both_hooks_wherever_its_line_is(self, repo: Path) -> None:
         moved = {**BLOCKING_FINDING, "line": 400, "message": f"{FACADE} imports django.db at line 400"}
         commit = properties_of(repo, check_report([BLOCKING_FINDING]), 1)
@@ -279,12 +337,8 @@ class TestHookContract:
                 ["--hook", "pre-push", "--could-not-run", "no_merge_base", "--pinned", "0.3.6", "--ref", "HEAD"],
                 {"could_not_run_reason": "no_merge_base", "hoglint_pinned": "0.3.6", "staged_file_count": None},
             ),
-            (
-                ["--hook", "warm-post-checkout", "--could-not-run", "timeout"],
-                {"could_not_run_reason": "timeout", "staged_file_count": None},
-            ),
         ],
-        ids=["no_hoglint", "stale_hoglint", "push_without_merge_base", "warm_that_timed_out"],
+        ids=["no_hoglint", "stale_hoglint", "push_without_merge_base"],
     )
     def test_a_hook_that_never_started_hoglint_sends_why(
         self,

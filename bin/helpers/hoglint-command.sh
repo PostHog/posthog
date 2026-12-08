@@ -87,12 +87,23 @@ posthog_hoglint_watchdog() {
 # warm that dies without removing its lock leaves that merge base unwarmed on this machine, and the
 # pre-push hook does not wait for a lock whose warm is gone. A branch that renames modules still
 # scans the base at push, because the stored summary holds no couplings for the renamed modules.
+#
+# The warm runs inside bin/dev-sandbox, like the dev stack's services. It runs hoglint from a venv,
+# which code inside the sandbox can write, and nobody starts it on purpose, so outside the sandbox it
+# would hand a planted executable the developer's privileges on a plain checkout. Inside, hogli
+# cannot read its telemetry settings, so the warm sends no event: it leaves an outcome file, and the
+# pre-push event for that merge base carries it (.github/scripts/hoglint_hook_telemetry.py).
 
-# Set _ph_warm_dir, _ph_warm_lock and _ph_warm_done for merge base $1 and hoglint version $2.
+# Set _ph_warm_dir, _ph_warm_lock, _ph_warm_done and _ph_warm_outcome for merge base $1 and hoglint
+# version $2. Fail for a version that is not a plain version: it names the files, so a uv.lock that
+# pins a path could otherwise point them out of the cache.
 posthog_hoglint_warm_paths() {
+    _ph_warm_outcome=""
+    case "$2" in '' | *[!0-9A-Za-z.+-]*) return 1 ;; esac
     _ph_warm_dir="${XDG_CACHE_HOME:-$HOME/.cache}/hoglint/warm"
     _ph_warm_lock="$_ph_warm_dir/$1-$2.lock"
     _ph_warm_done="$_ph_warm_dir/$1-$2.done"
+    _ph_warm_outcome="$_ph_warm_dir/$1-$2.outcome"
 }
 
 # Succeed when a live warm holds the lock $1. A lock older than six minutes is stale whatever its pid
@@ -110,49 +121,48 @@ posthog_hoglint_warm_lock_live() {
     [ -z "$(find "$1" -prune -mmin +1 2>/dev/null)" ]
 }
 
-# The detached warm, started by posthog_hoglint_warm in the checkout's root with the helpers'
-# directory ($1), the trigger ($2) and the developer's POSTHOG_TELEMETRY_OPT_OUT ($3). Its git reads
-# and its hoglint lookup run here and not in the hook, because git waits for the hook, and each
-# `hoglint --version` starts Python. hoglint comes from the clone that holds these helpers, never
-# from the checkout: a checkout of an untrusted branch must not run that branch's executables. Exit
-# 0 or 1 marks the merge base done, and so does the deadline, because hoglint 0.3.6 leaves its base
-# checkout behind when it is stopped, and a retry on every trigger would pile them up. Exit 2 does
-# not: hoglint 0.3.6 exits 2 when the base engine cannot run, which stores no summary, so the next
-# trigger tries again. The event goes through the telemetry script next to these helpers, which
-# knows the warm's hook names.
+# Record how the warm ended for the pre-push event: trigger $1, status $2 (hoglint's exit code,
+# timeout or not_installed), started at $3 in epoch seconds.
+posthog_hoglint_warm_outcome() {
+    _ph_now="$(date +%s)"
+    printf '{"trigger": "%s", "status": "%s", "seconds": %s, "ended_at": %s}\n' \
+        "$1" "$2" "$((_ph_now - $3))" "$_ph_now" >"$_ph_warm_outcome"
+}
+
+# The detached warm, started by posthog_hoglint_warm inside bin/dev-sandbox, in the checkout's root,
+# with the helpers' directory ($1) and the trigger ($2). Its git reads and its hoglint lookup run
+# here and not in the hook, because git waits for the hook, and each `hoglint --version` starts
+# Python. hoglint comes from the clone that holds these helpers, never from the checkout: a checkout
+# of an untrusted branch must not run that branch's executables. Exit 0 or 1 marks the merge base
+# done, and so does the deadline, because hoglint 0.3.6 leaves its base checkout behind when it is
+# stopped, and a retry on every trigger would pile them up. Exit 2 does not: hoglint 0.3.6 exits 2
+# when the base engine cannot run, which stores no summary, so the next trigger tries again.
 posthog_hoglint_warm_run() {
     # Fully qualified, because git resolves a tag named origin/master before the remote branch.
     _ph_base="$(git merge-base refs/remotes/origin/master HEAD 2>/dev/null || true)"
     [ -n "$_ph_base" ] || return 0
     _ph_pin="$(posthog_hoglint_pin HEAD:uv.lock)"
-    # The pin names the marker and the lock, so a uv.lock that pins a path cannot point them elsewhere.
-    case "$_ph_pin" in '' | *[!0-9A-Za-z.+-]*) return 0 ;; esac
-    posthog_hoglint_warm_paths "$_ph_base" "$_ph_pin"
+    posthog_hoglint_warm_paths "$_ph_base" "$_ph_pin" || return 0
     [ -e "$_ph_warm_done" ] && return 0
     mkdir -p "$_ph_warm_dir" 2>/dev/null || return 0
     mkdir "$_ph_warm_lock" 2>/dev/null || return 0
     echo "$$" >"$_ph_warm_lock/pid"
+    _ph_started="$(date +%s)"
     posthog_find_hoglint "$(cd "$1/../.." && pwd)" "$_ph_pin"
     if [ -z "$hoglint_bin" ]; then
+        posthog_hoglint_warm_outcome "$2" not_installed "$_ph_started"
         rm -rf "$_ph_warm_lock"
         return 0
     fi
-    _ph_telemetry="$1/../../.github/scripts/hoglint_hook_telemetry.py"
-    _ph_json="$_ph_warm_lock/compare.json"
-    _ph_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
     _ph_status=0
-    "$hoglint_bin" compare --base "$_ph_base" --head "$_ph_base" --json-out "$_ph_json" </dev/null &
+    "$hoglint_bin" compare --base "$_ph_base" --head "$_ph_base" </dev/null &
     _ph_pid=$!
-    posthog_hoglint_watchdog "$_ph_pid" 300 "$_ph_json.timeout"
+    posthog_hoglint_watchdog "$_ph_pid" 300 "$_ph_warm_lock/timeout"
     wait "$_ph_pid" || _ph_status=$?
     kill "$hoglint_watchdog" 2>/dev/null || true
-    if [ -f "$_ph_json.timeout" ]; then
-        mkdir "$_ph_warm_done" 2>/dev/null
-        "$hoglint_python" "$_ph_telemetry" --hook "warm-$2" --could-not-run timeout --telemetry-opt-out "$3" </dev/null || true
-    else
-        case "$_ph_status" in 0 | 1) mkdir "$_ph_warm_done" 2>/dev/null ;; esac
-        "$hoglint_python" "$_ph_telemetry" "$_ph_json" --hook "warm-$2" --status "$_ph_status" --base "$_ph_base" --head "$_ph_base" --started-ns "$_ph_started_ns" --telemetry-opt-out "$3" </dev/null || true
-    fi
+    [ -f "$_ph_warm_lock/timeout" ] && _ph_status=timeout
+    case "$_ph_status" in 0 | 1 | timeout) mkdir "$_ph_warm_done" 2>/dev/null ;; esac
+    posthog_hoglint_warm_outcome "$2" "$_ph_status" "$_ph_started"
     rm -rf "$_ph_warm_lock"
     find "$_ph_warm_dir" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} + 2>/dev/null
     return 0
@@ -181,27 +191,31 @@ EOF
             done
             ;;
     esac
-    _ph_opt_out="${POSTHOG_TELEMETRY_OPT_OUT:-}"
+    [ -x "$2/../bin/dev-sandbox" ] || return 0
     (
         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
             GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE
-        cd "$_ph_root" && exec nohup nice -n 19 sh -c \
-            '. "$1/worktree-borrow.sh" && . "$1/hoglint-command.sh" && posthog_hoglint_warm_run "$@"' sh \
-            "$2/../bin/helpers" "$1" "$_ph_opt_out"
+        export PH_WARM_HELPERS="$2/../bin/helpers" PH_WARM_TRIGGER="$1"
+        # bin/dev-sandbox takes one command string, so the arguments travel in the environment.
+        cd "$_ph_root" && exec nohup nice -n 19 "$2/../bin/dev-sandbox" \
+            '. "$PH_WARM_HELPERS/worktree-borrow.sh" && . "$PH_WARM_HELPERS/hoglint-command.sh" && posthog_hoglint_warm_run "$PH_WARM_HELPERS" "$PH_WARM_TRIGGER"'
     ) </dev/null >/dev/null 2>&1 &
     return 0
 }
 
 # Wait for a warm of merge base $1 and hoglint version $2 to end, at most $3 seconds by the clock. A
 # compare started while the warm runs would scan the same base a second time. Prints one line when it
-# waits.
+# waits. Sets hoglint_warm_waited to the seconds it waited, and _ph_warm_outcome to the warm's
+# outcome file.
 posthog_hoglint_warm_wait() {
-    posthog_hoglint_warm_paths "$1" "$2"
+    hoglint_warm_waited=0
+    posthog_hoglint_warm_paths "$1" "$2" || return 0
     posthog_hoglint_warm_lock_live "$_ph_warm_lock" || return 0
     echo "pre-push: waiting for hoglint's background check of the merge base"
-    _ph_until=$(($(date +%s) + $3))
-    while [ "$(date +%s)" -lt "$_ph_until" ] && posthog_hoglint_warm_lock_live "$_ph_warm_lock"; do
+    _ph_since="$(date +%s)"
+    while [ "$(date +%s)" -lt $((_ph_since + $3)) ] && posthog_hoglint_warm_lock_live "$_ph_warm_lock"; do
         sleep 1
     done
+    hoglint_warm_waited=$(($(date +%s) - _ph_since))
     return 0
 }

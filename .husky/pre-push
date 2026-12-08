@@ -228,7 +228,7 @@ do
         hoglint_not_judged timeout "it took longer than $hoglint_timeout seconds"
         continue
     fi
-    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py "$hoglint_json" --hook pre-push --status "$hoglint_status" --base "$merge_base" --head "$local_sha" --ref "$local_ref" --started-ns "$hoglint_started_ns" --telemetry-opt-out "${POSTHOG_TELEMETRY_OPT_OUT:-}" </dev/null || true
+    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py "$hoglint_json" --hook pre-push --status "$hoglint_status" --base "$merge_base" --head "$local_sha" --ref "$local_ref" --started-ns "$hoglint_started_ns" --warm-outcome "$_ph_warm_outcome" --warm-waited-s "$hoglint_warm_waited" --telemetry-opt-out "${POSTHOG_TELEMETRY_OPT_OUT:-}" </dev/null || true
     rm -f "$hoglint_json"
     case "$hoglint_status" in
         0) ;;
