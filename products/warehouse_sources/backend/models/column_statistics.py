@@ -6,7 +6,10 @@ from django.db import models
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import CreatedMetaFields, UpdatedMetaFields, UUIDTModel, sane_repr
 
-from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import (
+    NamingConvention,
+    fold_column_name,
+)
 
 
 class WarehouseColumnStatistics(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, UUIDTModel):
@@ -71,9 +74,22 @@ class WarehouseColumnStatistics(TeamScopedRootMixin, CreatedMetaFields, UpdatedM
         ]
 
 
+COLUMN_STATISTICS_NAME_MAX_LENGTH = 400
+
+
+def folded_stat_column_names(names: Iterable[str]) -> set[str]:
+    result: set[str] = set()
+    for name in names:
+        if isinstance(name, str):
+            result.add(fold_column_name(name))
+            normalized = NamingConvention.normalize_identifier(name, max_length=COLUMN_STATISTICS_NAME_MAX_LENGTH)
+            result.add(fold_column_name(normalized))
+    return result
+
+
 def clear_masked_column_bounds(team_id: int, table_id: uuid.UUID | None, masked_columns: list[str] | None) -> None:
     """Drop the stored min and max of masked columns. They hold plaintext from before the mask."""
-    masked = {fold_column_name(column) for column in masked_columns or []}
+    masked = folded_stat_column_names(masked_columns or ())
     if not masked or table_id is None:
         return
     statistics = WarehouseColumnStatistics.objects.for_team(team_id).filter(table_id=table_id, has_min_max=True)
@@ -88,7 +104,7 @@ def delete_stale_column_statistics(team_id: int, table_id: uuid.UUID | None, ret
     """Delete stored column statistics for columns no longer selected or present on the table."""
     if table_id is None:
         return
-    retained = {fold_column_name(column) for column in retained_columns if isinstance(column, str)}
+    retained = folded_stat_column_names(retained_columns)
     statistics = WarehouseColumnStatistics.objects.for_team(team_id).filter(table_id=table_id)
     stale = [
         stat_id

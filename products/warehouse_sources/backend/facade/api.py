@@ -166,6 +166,7 @@ __all__ = [
     "build_file_upload_s3_path",
     "build_file_upload_url_pattern",
     "compute_schema_projection_revision",
+    "folded_stat_column_names",
     "hosted_upload_s3_path",
     "schema_projection_revision",
 ]
@@ -1297,3 +1298,12 @@ def schema_projection_revision(team_id: int, schema_id: str | UUID) -> str | Non
         mask_rebuild_generation=raw_generation if isinstance(raw_generation, int) else None,
         mask_rebuild_pending=bool(config.get("mask_rebuild_pending")),
     )
+
+
+def folded_stat_column_names(names: Collection[str]) -> set[str]:
+    """Folded raw and 400-char normalized column names matching WarehouseColumnStatistics storage."""
+    from products.warehouse_sources.backend.models.column_statistics import (
+        folded_stat_column_names as _folded_stat_column_names,
+    )
+
+    return _folded_stat_column_names(names)

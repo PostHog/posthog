@@ -6895,20 +6895,36 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             table=chained_backing_table,
             last_run_at=timezone.now(),
         )
-        unresolvable_backing_table = DataWarehouseTable.objects.create(
-            name="broken_customer_model",
+        unresolvable_origin_backing_table = DataWarehouseTable.objects.create(
+            name="broken_events_customer_model",
             format="DeltaS3Wrapper",
             team=self.team,
-            url_pattern="https://bucket.s3/broken/*",
+            url_pattern="https://bucket.s3/broken_origin/*",
             columns={"email": {"clickhouse": "Nullable(String)"}},
         )
-        unresolvable_model = DataWarehouseSavedQuery.objects.create(
+        unresolvable_origin_model = DataWarehouseSavedQuery.objects.create(
             team=self.team,
-            name="broken_customer_model",
+            name="broken_events_customer_model",
+            query={"kind": "HogQLQuery", "query": "SELECT e.customer.email, nonexistent_col FROM events AS e"},
+            external_tables=[],
+            is_materialized=True,
+            table=unresolvable_origin_backing_table,
+            last_run_at=timezone.now(),
+        )
+        unresolvable_unrelated_backing_table = DataWarehouseTable.objects.create(
+            name="broken_unrelated_customer_model",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/broken_unrelated/*",
+            columns={"email": {"clickhouse": "Nullable(String)"}},
+        )
+        unresolvable_unrelated_model = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="broken_unrelated_customer_model",
             query={"kind": "HogQLQuery", "query": "SELECT d.customer.email FROM missing_deleted_table AS d"},
             external_tables=[],
             is_materialized=True,
-            table=unresolvable_backing_table,
+            table=unresolvable_unrelated_backing_table,
             last_run_at=timezone.now(),
         )
         linked_rebuilt_table = DataWarehouseTable.objects.create(
@@ -6930,11 +6946,13 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert deselect_response.status_code == 200, deselect_response.json()
         linked_model.refresh_from_db()
         chained_model.refresh_from_db()
-        unresolvable_model.refresh_from_db()
+        unresolvable_origin_model.refresh_from_db()
+        unresolvable_unrelated_model.refresh_from_db()
         same_field_unrelated_model.refresh_from_db()
         assert linked_model.table_id is None
         assert chained_model.table_id is None
-        assert unresolvable_model.table_id is None
+        assert unresolvable_origin_model.table_id is None
+        assert unresolvable_unrelated_model.table_id == unresolvable_unrelated_backing_table.id
         assert same_field_unrelated_model.table_id == same_field_unrelated_backing_table.id
 
     def test_trino_model_stays_blocked_until_masked_source_lands_in_trino(self) -> None:
@@ -7178,9 +7196,12 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert schema.sync_type_config.get("mask_rebuild_pending") is True
         assert schema.sync_type_config.get("pending_masked_columns") == ["email"]
 
+        from posthog.hogql.database.s3_table import DataWarehouseTable as HogQLDataWarehouseTable
+
         paused_def = source_table.hogql_definition()
+        assert isinstance(paused_def, HogQLDataWarehouseTable)
         assert "email" not in paused_def.fields
-        assert "email" not in paused_def.structure
+        assert "email" not in (paused_def.structure or "")
         assert "id" in paused_def.fields
         assert "phone" in paused_def.fields
         assert "email" in {col["name"] for col in source_table.get_user_facing_columns(raw_names=True)}
@@ -7230,6 +7251,116 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         unmask_def = source_table.hogql_definition()
         assert "email" in unmask_def.fields
         assert "phone" in unmask_def.fields
+
+    def test_cdc_history_table_hides_pending_masks_and_retires_on_empty_rebuild(self) -> None:
+        from django.conf import settings
+
+        from posthog.hogql.database.database import _preload_active_external_data_schemas
+
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+            retire_table_for_empty_mask_rebuild,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        consolidated = DataWarehouseTable.objects.create(
+            name="postgres_orders",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/orders/*",
+            queryable_folder="orders__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_orders_cdc",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/orders_cdc/*",
+            queryable_folder="orders_cdc__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table.mark_as_history_table(ph_naming=False)
+        history_table.save(update_fields=["options"])
+
+        schema = ExternalDataSchema.objects.create(
+            name="orders",
+            team=self.team,
+            source=source,
+            table=consolidated,
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={
+                "cdc_table_mode": "both",
+                "primary_key_columns": ["id"],
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+
+        assert "email" in history_table.hogql_definition().fields
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["email"]},
+            )
+        assert response.status_code == 200, response.json()
+        schema.refresh_from_db()
+
+        assert "email" not in history_table.hogql_definition().fields
+        _preload_active_external_data_schemas([consolidated, history_table])
+        assert "email" not in history_table.hogql_definition().fields
+        assert "id" in history_table.hogql_definition().fields
+
+        mock_s3 = mock.MagicMock()
+        base = f"{settings.BUCKET_URL}/{schema.folder_path()}"
+        mock_s3.ls.return_value = [
+            f"{base}/orders",
+            f"{base}/orders__query_1",
+            f"{base}/orders_cdc",
+            f"{base}/orders_cdc__query_1",
+        ]
+        with mock.patch("products.data_warehouse.backend.facade.api.get_s3_client", return_value=mock_s3):
+            retire_table_for_empty_mask_rebuild(
+                schema, "orders", expected_mask_generation=schema.sync_type_config.get("mask_rebuild_generation")
+            )
+        consolidated.refresh_from_db()
+        history_table.refresh_from_db()
+        assert consolidated.queryable_folder is None
+        assert history_table.queryable_folder is None
+        assert history_table.row_count == 0
+
+    def test_revenuecat_events_webhook_only_rejects_masked_columns(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.REVENUECAT)
+        schema = ExternalDataSchema.objects.create(
+            name="events",
+            team=self.team,
+            source=source,
+            sync_type=ExternalDataSchema.SyncType.WEBHOOK,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "app_user_id", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+            data={"masked_columns": ["app_user_id"]},
+        )
+        assert response.status_code == 400
+        assert "webhook-only" in str(response.json()).lower()
 
 
 class TestExternalDataSchemaRetrieveSource(APIBaseTest):

@@ -1398,6 +1398,7 @@ class PipelineV3(Generic[ResumableData]):
             await self._stamp_full_run()
             if (
                 self._resource.cdc_write_mode != "scd2_append"
+                and not self._resource.webhook_only
                 and isinstance(self._schema.sync_type_config, dict)
                 and self._schema.sync_type_config.get("mask_rebuild_pending") is True
             ):

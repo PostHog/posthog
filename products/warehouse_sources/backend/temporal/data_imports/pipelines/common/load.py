@@ -711,26 +711,45 @@ def retire_table_for_empty_mask_rebuild(
         if not _mask_generation_matches(config, expected_mask_generation):
             return
 
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import companion_resource_name
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import _registered_history
+
         table = locked.table
         existing_queryable_folder = table.queryable_folder if table is not None else None
         _delete_queryable_snapshot_folders(locked, resource_name, existing_queryable_folder)
 
+        tables_to_retire: list[tuple[DataWarehouseTable, str]] = []
         if table is not None:
-            data_modeling_api.invalidate_materializations_for_warehouse_table(locked.team_id, table.id)
-            delete_stale_column_statistics(locked.team_id, table.id, ())
-            table.queryable_folder = None
-            table.row_count = 0
-            table.size_in_s3_mib = None
-            table.save(update_fields=["queryable_folder", "row_count", "size_in_s3_mib", "updated_at"])
+            tables_to_retire.append((table, query_folder_key))
+
+        history_entry = _registered_history(locked)
+        if history_entry is not None:
+            history_table, history_naming = history_entry
+            if table is None or history_table.id != table.id:
+                history_resource_name = companion_resource_name(locked.name, history_naming)
+                _delete_queryable_snapshot_folders(locked, history_resource_name, history_table.queryable_folder)
+                tables_to_retire.append(
+                    (history_table, f"{NamingConvention.normalize_identifier(history_resource_name)}__query")
+                )
+
+        states = config.get(QUERY_FOLDER_STATE_KEY)
+        updated_states = dict(states) if isinstance(states, dict) else None
+        for retire_table, retire_folder_key in tables_to_retire:
+            data_modeling_api.invalidate_materializations_for_warehouse_table(locked.team_id, retire_table.id)
+            delete_stale_column_statistics(locked.team_id, retire_table.id, ())
+            retire_table.queryable_folder = None
+            retire_table.row_count = 0
+            retire_table.size_in_s3_mib = None
+            retire_table.save(update_fields=["queryable_folder", "row_count", "size_in_s3_mib", "updated_at"])
+            if updated_states is not None:
+                updated_states.pop(retire_folder_key, None)
         config.pop("mask_rebuild_pending", None)
         config.pop("pending_masked_columns", None)
         config["last_mask_rebuild_at"] = rebuilt_at
         config["materialization_invalidated_at"] = rebuilt_at
-        states = config.get(QUERY_FOLDER_STATE_KEY)
-        if isinstance(states, dict):
-            states = dict(states)
-            states.pop(query_folder_key, None)
-            config[QUERY_FOLDER_STATE_KEY] = states
+        if updated_states is not None:
+            updated_states.pop(query_folder_key, None)
+            config[QUERY_FOLDER_STATE_KEY] = updated_states
         locked.sync_type_config = config
         locked.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
 
@@ -896,6 +915,7 @@ async def run_post_load_operations(
         await finalize_sync_bookkeeping(job, schema, resource, last_incremental_field_value, logger)
         if (
             cdc_write_mode != "scd2_append"
+            and not (resource is not None and resource.webhook_only)
             and isinstance(schema.sync_type_config, dict)
             and schema.sync_type_config.get("mask_rebuild_pending") is True
         ):

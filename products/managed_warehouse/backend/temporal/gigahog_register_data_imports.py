@@ -563,7 +563,7 @@ def register_prepared_files_in_gigahog(
 
     prepared = _read_prepared_files(filesystem, sorted(landing_paths))
     columns = gigahog_columns([(file.path, file.schema) for file in prepared])
-    if enforce_declared_columns and declared_columns:
+    if enforce_declared_columns:
         allowed = {column.name.lower() for column in declared_columns}
         columns = tuple(column for column in columns if column.name.lower() in allowed)
         if not columns:

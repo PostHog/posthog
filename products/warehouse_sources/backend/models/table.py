@@ -1121,19 +1121,61 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             raise
         return s3_table_func, placeholder_context
 
+    @classmethod
+    def owning_schemas_by_history_table_id(
+        cls, history_tables: Iterable["DataWarehouseTable"]
+    ) -> dict[UUID, list[ExternalDataSchema]]:
+        """Map standalone CDC history/companion tables (with no direct schema.table FK) to their owning schemas."""
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+            HISTORY_NAMING,
+            LEGACY_HISTORY_NAMING,
+            companion_resource_name,
+        )
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.helpers import build_table_name
+
+        candidates = [t for t in history_tables if t.is_history_table and t.external_data_source_id is not None]
+        if not candidates:
+            return {}
+        source_ids = {t.external_data_source_id for t in candidates if t.external_data_source_id is not None}
+        sources_by_id = {
+            t.external_data_source_id: t.external_data_source
+            for t in candidates
+            if t.external_data_source_id is not None and t.external_data_source is not None
+        }
+        schemas_by_source_and_name: dict[tuple[UUID, str], list[ExternalDataSchema]] = {}
+        for schema in (
+            ExternalDataSchema.objects.filter(source_id__in=source_ids).exclude(deleted=True).select_related("source")
+        ):
+            source = sources_by_id.get(schema.source_id) or schema.source
+            for naming in (HISTORY_NAMING, LEGACY_HISTORY_NAMING):
+                companion_name = build_table_name(source, companion_resource_name(schema.name, naming))
+                schemas_by_source_and_name.setdefault((schema.source_id, companion_name), []).append(schema)
+
+        matched: dict[UUID, list[ExternalDataSchema]] = {}
+        for table in candidates:
+            if table.external_data_source_id is None:
+                continue
+            owners = schemas_by_source_and_name.get((table.external_data_source_id, table.name))
+            if owners:
+                matched[table.id] = owners
+        return matched
+
     def _table_mask_state(self) -> _TableMaskState:
         """Folded raw column names masked (and newly masked while a rebuild is pending) on active schema(s)."""
         schema_rows = self.__dict__.get("_active_external_data_schemas")
         if schema_rows is None:
             if self.external_data_source_id is None:
                 return _TableMaskState(masked=set(), pending_masked=set())
-            rows: Iterable[tuple[Any, Any]] = (
+            rows: list[tuple[Any, Any]] = list(
                 ExternalDataSchema.objects.filter(team_id=self.team_id, table_id=self.id)
                 .exclude(deleted=True)
                 .values_list("masked_columns", "sync_type_config")
             )
         else:
             rows = [(row.masked_columns, row.sync_type_config) for row in schema_rows]
+        if not rows and self.is_history_table and self.external_data_source_id is not None:
+            owners = self.owning_schemas_by_history_table_id([self]).get(self.id, [])
+            rows = [(owner.masked_columns, owner.sync_type_config) for owner in owners]
 
         masked: set[str] = set()
         pending_masked: set[str] = set()

@@ -2039,6 +2039,19 @@ def test_trino_registration_drops_deselected_file_columns_before_publish(monkeyp
     )
     assert unenforced_fake.statements_matching("DROP COLUMN") == []
 
+    empty_fake = _FakeTrino(row_count=2)
+    with pytest.raises(ApplicationError) as empty_exc:
+        _register_through_trino(
+            monkeypatch,
+            empty_fake,
+            tmp_path / "empty_projection",
+            {"part-0.parquet": historical_table},
+            declared_columns=(),
+            enforce_declared_columns=True,
+        )
+    assert empty_exc.value.non_retryable is True
+    assert empty_fake.statements_matching("publish_as") == []
+
 
 def test_trino_registration_replays_finished_batches_on_a_second_attempt(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(trino_module, "add_files_batches", partial(trino_module.add_files_batches, max_files=1))

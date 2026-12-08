@@ -8,6 +8,7 @@ from rest_framework import serializers, viewsets
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
+from products.warehouse_sources.backend.facade.api import folded_stat_column_names
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
     ExternalDataSchema,
@@ -114,18 +115,16 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
             "id", "columns"
         ):
             if isinstance(columns, dict) and columns:
-                allowed_by_table[table_id] = {fold_column_name(col) for col in columns if isinstance(col, str)}
+                allowed_by_table[table_id] = folded_stat_column_names(columns.keys())
 
         schemas = ExternalDataSchema.objects.filter(team_id=self.team_id, table_id__in=table_ids).exclude(deleted=True)
         for schema in schemas:
             if schema.table_id is None or schema.enabled_columns is None:
                 continue
-            schema_allowed = {fold_column_name(col) for col in schema.enabled_columns if isinstance(col, str)}
-            schema_allowed.update(
-                fold_column_name(col) for col in (schema.primary_key_columns or []) if isinstance(col, str)
-            )
+            schema_allowed = folded_stat_column_names(schema.enabled_columns)
+            schema_allowed.update(folded_stat_column_names(schema.primary_key_columns or ()))
             if schema.incremental_field:
-                schema_allowed.add(fold_column_name(schema.incremental_field))
+                schema_allowed.update(folded_stat_column_names((schema.incremental_field,)))
             existing = allowed_by_table.get(schema.table_id)
             allowed_by_table[schema.table_id] = existing & schema_allowed if existing is not None else schema_allowed
         return allowed_by_table

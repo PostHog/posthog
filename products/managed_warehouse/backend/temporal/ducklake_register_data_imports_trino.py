@@ -435,9 +435,22 @@ def register_prepared_files_through_trino(
 
         if not should_publish():
             return TrinoRegistrationResult(published=False, row_count=registered_count)
-        if enforce_declared_columns and declared_columns:
+        if enforce_declared_columns:
+            if not declared_columns:
+                raise ApplicationError(
+                    f"No declared columns match the column selection for Trino table {ducklake_schema}.{ducklake_table}",
+                    non_retryable=True,
+                )
             allowed = {column.name.lower() for column in declared_columns}
             partitions = {name.lower() for name in staging_schema.partition_columns}
+            if not any(
+                column.name.lower() in allowed or column.name.lower() in partitions for column in staging_schema.columns
+            ):
+                raise ApplicationError(
+                    f"None of the selected columns exist in the prepared files for Trino table "
+                    f"{ducklake_schema}.{ducklake_table}",
+                    non_retryable=True,
+                )
             for column in staging_schema.columns:
                 lowered = column.name.lower()
                 if lowered not in allowed and lowered not in partitions:

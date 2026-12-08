@@ -428,11 +428,53 @@ class _ResolutionCache:
     modifiers: "HogQLQueryModifiers"
 
 
+def _sql_references_link_origin(sql: str, origin_table_names: set[str], is_dag_candidate: bool) -> bool:
+    if is_dag_candidate:
+        return True
+    if not origin_table_names:
+        return False
+
+    import re
+
+    from posthog.hogql import ast
+    from posthog.hogql.parser import parse_select
+    from posthog.hogql.visitor import TraversingVisitor
+
+    folded_origins = {name.lower() for name in origin_table_names}
+
+    class _TableRefFinder(TraversingVisitor):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tables: set[str] = set()
+
+        def visit_join_expr(self, node: ast.JoinExpr) -> None:
+            if isinstance(node.table, ast.Field):
+                chain = [str(part).lower() for part in node.table.chain]
+                if chain:
+                    self.tables.add(".".join(chain))
+                    self.tables.add(chain[-1])
+            super().visit_join_expr(node)
+
+    try:
+        parsed = parse_select(sql)
+    except Exception:
+        sql_lower = sql.lower()
+        return any(
+            re.search(rf"(?<![a-z0-9_]){re.escape(origin)}(?![a-z0-9_])", sql_lower) for origin in folded_origins
+        )
+
+    finder = _TableRefFinder()
+    finder.visit(parsed)
+    return bool(finder.tables & folded_origins)
+
+
 def _saved_query_resolves_to_warehouse_tables(
     team_id: int,
     sql: str,
     target_table_names: set[str],
     join_field_names: set[str],
+    link_origin_tables: set[str],
+    is_dag_candidate: bool,
     resolution_cache: list[_ResolutionCache],
 ) -> bool:
     from posthog.hogql import ast
@@ -488,7 +530,7 @@ def _saved_query_resolves_to_warehouse_tables(
         _TruncateJoinChains().visit(truncated)
         return bool(_collect_s3_tables(truncated) & target_table_names)
     except Exception:
-        return True
+        return _sql_references_link_origin(sql, link_origin_tables | target_table_names, is_dag_candidate)
 
 
 def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) -> set[UUID]:
@@ -555,7 +597,13 @@ def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) 
                 sql
                 and _saved_query_references_field(sql, join_sources.field_names)
                 and _saved_query_resolves_to_warehouse_tables(
-                    team_id, sql, table_names, join_sources.field_names, resolution_cache
+                    team_id,
+                    sql,
+                    table_names,
+                    join_sources.field_names,
+                    join_sources.source_tables,
+                    saved_query.id in candidate_ids,
+                    resolution_cache,
                 )
             ):
                 saved_query_ids.add(saved_query.id)
