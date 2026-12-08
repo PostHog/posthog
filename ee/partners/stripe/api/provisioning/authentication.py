@@ -26,7 +26,7 @@ from posthog.models.user import User
 
 from products.security.backend.facade.api import REFUSAL_CODE as SECURITY_REFUSAL_CODE
 
-from ee.partners.stripe.api.provisioning.core import is_stripe_oauth_app
+from ee.partners.stripe.api.provisioning.core import is_stripe_oauth_app, login_policy_refusal_reason
 from ee.partners.stripe.api.provisioning.exceptions import SpecError
 
 # The response reaches Stripe, not a PostHog page, so the message names PostHog. The code is
@@ -85,6 +85,9 @@ class StripeBearerAuthentication(ActivityCredentialMixin, BaseAuthentication):
         ):
             # Stripe's provisioning spec defines the error codes, so the refusal uses its `forbidden`.
             raise SpecError("forbidden", ACCOUNT_BLOCKED_MESSAGE, status=403)
+        # The token was issued without a login, so it stops working once the account must sign in with 2FA or SSO.
+        if login_policy_refusal_reason(user) is not None:
+            raise SpecError("forbidden", "This account must sign in to PostHog; re-authorize.", status=403)
 
         self.access_token = access_token
         try:

@@ -69,14 +69,14 @@ class TestResources(StripeProvisioningTestBase):
 
         assert TeamProvisioningConfig.objects.get(team=self.team).service_id == "analytics"
 
-    def test_create_mints_no_pat_once_the_account_enrolls_2fa(self):
+    def test_bearer_refused_once_the_account_enrolls_2fa(self):
         token = self._get_bearer_token()
         TOTPDevice.objects.create(user=self.user, name="default", confirmed=True)
 
         res = self._post_signed_with_bearer(RESOURCES_URL, data={"service_id": "analytics"}, token=token)
 
-        assert res.status_code == 200
-        assert "personal_api_key" not in res.json()["complete"]["access_configuration"]
+        assert res.status_code == 403
+        assert res.json()["error"]["code"] == "forbidden"
         assert not PersonalAPIKey.objects.filter(user=self.user).exists()
 
     def test_create_mints_granted_scopes_for_an_app_without_ceiling_or_key_flag(self) -> None:

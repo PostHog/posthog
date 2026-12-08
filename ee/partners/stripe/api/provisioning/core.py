@@ -929,7 +929,7 @@ def maybe_create_provisioned_pat(
         else:
             bearer_covers_team = access_token is None or _lock_access_token_for_team(access_token, team.id)
 
-        if not bearer_covers_team or login_policy_refusal_reason(user) is not None:
+        if not bearer_covers_team:
             return None
 
         return _mint_provisioned_pat(user, team, app, pat_scopes, label_prefix)
