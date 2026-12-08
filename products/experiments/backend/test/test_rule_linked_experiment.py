@@ -402,6 +402,17 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
         [compile_check] = [check for check in health.json()["checks"] if check["key"] == "metric_cannot_compile"]
         assert compile_check["reason"] == "Couldn't check because the experiment's feature flag rule can't be read"
 
+    def test_exposure_criteria_a_rule_cannot_count_stop_the_compile(self) -> None:
+        experiment = self._draft(metrics=[MEAN_METRIC], allow_unknown_events=True)
+        # Written past the API, which refuses these criteria on a rule.
+        Experiment.objects.filter(pk=experiment.pk).update(exposure_criteria=CUSTOM_EXPOSURE)
+
+        health = self.client.get(f"{self.url}{experiment.id}/health/")
+
+        assert health.status_code == status.HTTP_200_OK, health.json()
+        [compile_check] = [check for check in health.json()["checks"] if check["key"] == "metric_cannot_compile"]
+        assert compile_check["reason"] == "Couldn't check because the exposure criteria can't be built into a query"
+
     def test_no_write_starts_an_experiment_without_its_snapshot(self) -> None:
         experiment = self._draft()
         experiment.start_date = timezone.now()
@@ -433,7 +444,6 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
         assert [finding["check"] for finding in response.json()["findings"]] == ["no_metric"]
         statuses = {check["key"]: (check["status"], check["reason"]) for check in response.json()["checks"]}
         assert {key for key, (status, _) in statuses.items() if status != "not_checked"} == {
-            "flag_shared",
             "forced_variant_release_condition",
             "no_metric",
             "metric_event_not_ingested",

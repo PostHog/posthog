@@ -193,9 +193,6 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "the same users."
         ),
         run=flag_shared,
-        skip_on_flag_rule=not_applicable(
-            "Doesn't run on experiments on a feature flag rule, because each experiment has its own rule"
-        ),
         read=flag_shared_values,
     ),
     HealthCheck(

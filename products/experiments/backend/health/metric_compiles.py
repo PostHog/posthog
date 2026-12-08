@@ -45,7 +45,10 @@ from posthog.models.user import User
 from products.ai_observability.backend.facade.api import mentions_evaluation_pass_markers
 from products.experiments.backend.facade.contracts import ExperimentHealthMetricCompileErrorKind
 from products.experiments.backend.health.context import MetricCompileFailure, MetricCompiles
-from products.experiments.backend.hogql_queries.base_query_utils import ExperimentRuleUnreadableError
+from products.experiments.backend.hogql_queries.base_query_utils import (
+    ExperimentRuleCriteriaError,
+    ExperimentRuleUnreadableError,
+)
 from products.experiments.backend.hogql_queries.error_handling import get_user_friendly_message
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.metric_calculation.config import (
@@ -209,9 +212,8 @@ class _MetricCompiler:
             )
         except ExperimentRuleUnreadableError:
             return _Outcome.RULE_UNREADABLE
-        except ValidationError:
-            # The runner raises it when the exposure criteria name what a rule's exposures can't count, which every
-            # metric's query includes.
+        except ExperimentRuleCriteriaError:
+            # Every metric's query includes the exposure criteria.
             return _Outcome.EXPOSURE_QUERY_FAILS
         if self._database is None:
             # A compile only validates the query, as editor assist does, so it can read the team's catalog from HogQL's
