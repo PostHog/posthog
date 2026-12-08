@@ -481,14 +481,6 @@ class PlaylistWriteRejectedError(ValueError):
     """The write breaks a playlist rule; the message is safe to show to the user."""
 
 
-class RateLimitedRequest(Protocol):
-    """The DRF request a recordings rate limit charges, opaque to the facade."""
-
-
-class RateLimitedView(Protocol):
-    """The DRF view serving that request; the rate limit reads the project from it."""
-
-
 @frozen
 class RecordingPerson:
     """The person a recording belongs to, with the fields the recordings API shows."""
