@@ -21,7 +21,6 @@ from posthog.dataclasses import frozen
 from posthog.models import Comment, Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
 
-from products.exports.backend.models.exported_asset import ExportedAsset
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
@@ -178,26 +177,19 @@ class SharedPlaylistSource(QuerySetPlaylistSource):
 
 @frozen
 class ExportedPlaylistSource(SyntheticPlaylistSource):
-    @staticmethod
-    def _session_exports(team: Team) -> QuerySet[ExportedAsset]:
-        return (
-            ExportedAsset.objects.filter(team=team)
-            .filter(export_context__has_key="session_recording_id")
-            .exclude(export_context__session_recording_id__isnull=True)
-            .exclude(export_context__session_recording_id="")
+    def get_session_ids(self, team: Team, user: User, limit: int | None = None, offset: int | None = None) -> list[str]:
+        from products.exports.backend.facade import (  # noqa: PLC0415 -- exports imports back into replay
+            api as exports_api,
         )
 
-    def get_session_ids(self, team: Team, user: User, limit: int | None = None, offset: int | None = None) -> list[str]:
-        qs = (
-            self._session_exports(team)
-            .order_by("-created_at")
-            .values_list("export_context__session_recording_id", flat=True)
-        )
-        session_ids = list(dict.fromkeys(qs))
-        return self._paginate_list(session_ids, limit, offset)
+        return self._paginate_list(exports_api.exported_session_recording_ids(team_id=team.pk), limit, offset)
 
     def count_session_ids(self, team: Team, user: User) -> int:
-        return self._session_exports(team).values("export_context__session_recording_id").distinct().count()
+        from products.exports.backend.facade import (  # noqa: PLC0415 -- exports imports back into replay
+            api as exports_api,
+        )
+
+        return exports_api.count_exported_session_recordings(team_id=team.pk)
 
     def to_synthetic_playlist(self) -> "SyntheticPlaylistDefinition":
         return SyntheticPlaylistDefinition(

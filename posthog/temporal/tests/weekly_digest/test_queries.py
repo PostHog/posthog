@@ -12,10 +12,8 @@ from posthog.models.user import User
 from posthog.temporal.weekly_digest.queries import query_new_error_issues, query_saved_filters, query_teams_for_digest
 
 from products.error_tracking.backend.facade.testing import create_issue
-from products.session_replay.backend.models.session_recording_playlist import (
-    SessionRecordingPlaylist,
-    SessionRecordingPlaylistViewed,
-)
+from products.session_replay.backend.facade.contracts import Playlist, PlaylistType
+from products.session_replay.backend.facade.testing import create_playlist_row, record_playlist_view
 
 pytestmark = pytest.mark.django_db
 
@@ -54,14 +52,12 @@ def test_query_saved_filters_counts_only_views_inside_the_period(team):
     period_end = datetime(2024, 1, 8, tzinfo=UTC)
     period_start = period_end - timedelta(days=7)
     user = User.objects.create(email="viewer@example.com")
-    busy = SessionRecordingPlaylist.objects.create(team=team, name="Busy filter", type="filters")
-    quiet = SessionRecordingPlaylist.objects.create(team=team, name="Quiet filter", type="filters")
-    unviewed = SessionRecordingPlaylist.objects.create(team=team, name="Unviewed filter", type="filters")
+    busy = create_playlist_row(team_id=team.id, name="Busy filter", type=PlaylistType.FILTERS)
+    quiet = create_playlist_row(team_id=team.id, name="Quiet filter", type=PlaylistType.FILTERS)
+    unviewed = create_playlist_row(team_id=team.id, name="Unviewed filter", type=PlaylistType.FILTERS)
 
-    def view(playlist: SessionRecordingPlaylist, viewed_at: datetime) -> None:
-        # viewed_at is auto_now_add, so the timestamp has to be set after the insert.
-        created = SessionRecordingPlaylistViewed.objects.create(user=user, playlist=playlist, team=team)
-        SessionRecordingPlaylistViewed.objects.filter(id=created.id).update(viewed_at=viewed_at)
+    def view(playlist: Playlist, viewed_at: datetime) -> None:
+        record_playlist_view(team_id=team.id, user_id=user.id, playlist_id=playlist.id, viewed_at=viewed_at)
 
     view(busy, period_start + timedelta(days=1))
     view(busy, period_end)

@@ -129,6 +129,18 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "anyOf": [
+                        {
+                            "maxLength": 200,
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope."
                 }
             },
             "type": "object"

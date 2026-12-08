@@ -121,6 +121,10 @@ class GoogleSheetsSource(SimpleSource[GoogleSheetsSourceConfig]):
             "Error 502 (",
             "Error 503 (",
             "Error 504 (",
+            # `_read_worksheet_cells` reads the worksheet again when rows move during the read, and
+            # raises `GoogleSheetsRowsMovedError` only when the last attempt still sees moved rows.
+            # The move comes from an edit during the sync, so a later attempt succeeds.
+            "Rows in the worksheet moved while PostHog read it",
         }
 
     def get_schemas(
