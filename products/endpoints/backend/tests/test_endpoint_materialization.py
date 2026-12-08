@@ -2955,6 +2955,33 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, expected_status, response.json())
         self.assertIsNotNone(endpoint.get_version().saved_query_id)
 
+    @parameterized.expand(
+        [
+            ("deleted_from_the_warehouse", lambda sq: (sq.revert_materialization(), sq.soft_delete())),
+            ("schedule_disabled", lambda sq: type(sq).objects.filter(pk=sq.pk).update(is_materialized=False)),
+        ]
+    )
+    def test_source_check_runs_when_the_linked_materialization_is_gone(self, _name, break_materialization):
+        endpoint = create_endpoint_with_version(
+            name="stale-link-endpoint",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            created_by=self.user,
+            is_active=True,
+        )
+        url = f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/"
+        enabled = self.client.patch(url, {"is_materialized": True, "data_freshness_seconds": 86400}, format="json")
+        self.assertEqual(enabled.status_code, status.HTTP_200_OK, enabled.json())
+        break_materialization(endpoint.get_version().saved_query)
+
+        with mock.patch(
+            "products.endpoints.backend.logic.materialization.assert_user_can_read_saved_query",
+            side_effect=PermissionDenied("denied"),
+        ):
+            response = self.client.patch(url, {"description": "renamed", "is_materialized": True}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.json())
+
     def test_query_change_denied_on_enable_is_refused_without_a_new_version(self):
         endpoint = create_endpoint_with_version(
             name="denied-on-enable-endpoint",
