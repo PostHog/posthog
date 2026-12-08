@@ -110,6 +110,7 @@ If you also changed the app's PostHog SDK setup so it requests flags, say this a
 ## Step 7: Close with one question
 
 End with one question that offers two or more next steps inside it, and mark one as recommended, for example "Should I schedule the flag to turn on the day your code ships (recommended), turn it on now, or add the flag check to your code first?".
+Every report ends with this question, whatever kind of flag you created, including a flag created on or a `disable-` kill switch.
 Don't add options or questions after it.
 Offer the options that fit this flag:
 
