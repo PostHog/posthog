@@ -42,6 +42,21 @@ describe('InboxUsageWidget', () => {
         expect(queryByText('Could not load Self-driving usage. Try again.')).toBeNull()
     })
 
+    it('shows the dollar limit on the per-PR card when PRs have no price', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/trial/': { enabled: false, grant_status: 'not_claimed' },
+                '/api/organizations/:organization_id/billing/': {
+                    products: [{ type: 'inbox', subscribed: true, display_divisor: 100, current_usage: 15700 }],
+                    custom_limits_usd: { inbox: 500 },
+                },
+            },
+        })
+        const { findByText } = render(<InboxUsageWidget />)
+        expect(await findByText('Pull requests')).toBeTruthy()
+        expect(await findByText('$500')).toBeTruthy()
+    })
+
     it.each(['continue_paid', 'increase_limit'])(
         'shows paid spending and billing access after the trial when continuation is %s',
         async (continuation) => {
