@@ -1,6 +1,6 @@
 import * as React from 'react'
 
-import { Button, cn, Input } from '@posthog/quill-primitives'
+import { Button, cn, Input, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill-primitives'
 
 export interface EditableTextProps {
     value: string
@@ -12,6 +12,8 @@ export interface EditableTextProps {
     disabledReason?: string | null
     forceEdit?: boolean
     saveOnBlur?: boolean
+    /** Fills the free space before it truncates. Without it, a name stops at 240px and a description at 640px. */
+    fluid?: boolean
     render?: React.ReactElement<{ className?: string; children?: React.ReactNode }>
     className?: string
     'data-attr'?: string
@@ -35,6 +37,7 @@ export function EditableText({
     disabledReason,
     forceEdit = false,
     saveOnBlur = true,
+    fluid = false,
     render,
     className,
     'data-attr': dataAttr,
@@ -46,6 +49,9 @@ export function EditableText({
     // Enter and Escape close the field from the keyboard, so focus goes back to the text instead of the page body.
     const refocusRef = React.useRef(false)
     const buttonRef = React.useRef<HTMLButtonElement>(null)
+    const textRef = React.useRef<HTMLSpanElement>(null)
+    const [truncated, setTruncated] = React.useState(false)
+    const maxWidth = fluid ? undefined : MAX_WIDTH[size]
     const hintId = React.useId()
     const canEdit = !!onSave && !disabledReason
     const fieldOpen = canEdit && (editing || forceEdit)
@@ -56,6 +62,20 @@ export function EditableText({
             setEditing(false)
         }
     }, [canEdit])
+
+    // A cut name shows in full in a tooltip. Measuring on resize, not on hover, keeps the tooltip ready before the
+    // pointer arrives.
+    React.useLayoutEffect(() => {
+        const element = buttonRef.current ?? textRef.current
+        if (fieldOpen || !element) {
+            return
+        }
+        const measure = (): void => setTruncated(element.scrollWidth > element.clientWidth)
+        measure()
+        const observer = new ResizeObserver(measure)
+        observer.observe(element)
+        return () => observer.disconnect()
+    }, [fieldOpen, value])
 
     React.useLayoutEffect(() => {
         if (!fieldOpen && refocusRef.current) {
@@ -120,11 +140,11 @@ export function EditableText({
                 }}
                 autoFocus={!forceEdit}
                 data-attr={dataAttr ? `${dataAttr}-input` : undefined}
-                className={cn(BOX, SIZE_CLASSES[size], MAX_WIDTH[size], 'w-auto min-w-35 [field-sizing:content]')}
+                className={cn(BOX, SIZE_CLASSES[size], maxWidth, 'w-auto min-w-35 [field-sizing:content]')}
             />
         )
         // The field stays in the render element, so a page name is still the page's heading while it is edited.
-        const editingClasses = cn('m-0 flex min-w-0', MAX_WIDTH[size], className)
+        const editingClasses = cn('m-0 flex min-w-0', maxWidth, className)
         if (render) {
             return React.cloneElement(
                 render,
@@ -145,7 +165,19 @@ export function EditableText({
 
     const text = value || placeholder || ariaLabel
     const boxClasses = cn(BOX, SIZE_CLASSES[size], 'block min-w-0 truncate border-transparent text-start')
-    let content: React.ReactNode = <span className={boxClasses}>{text}</span>
+    const fullText = truncated ? text : undefined
+    let content: React.ReactNode = (
+        <Tooltip disabled={!fullText}>
+            <TooltipTrigger
+                render={
+                    <span ref={textRef} className={boxClasses}>
+                        {text}
+                    </span>
+                }
+            />
+            {fullText && <TooltipContent>{fullText}</TooltipContent>}
+        </Tooltip>
+    )
 
     if (onSave) {
         content = (
@@ -154,6 +186,7 @@ export function EditableText({
                 size={size}
                 onClick={open}
                 disabledReason={disabledReason}
+                tooltip={disabledReason ? undefined : fullText}
                 aria-describedby={hintId}
                 data-attr={dataAttr}
                 className={cn(
@@ -180,7 +213,7 @@ export function EditableText({
     }
 
     // Clip, so the box's padding does not spill under a neighbor when a crowded row shrinks the text.
-    const wrapperClasses = cn('m-0 flex min-w-0 overflow-hidden', MAX_WIDTH[size], className)
+    const wrapperClasses = cn('m-0 flex min-w-0 overflow-hidden', maxWidth, className)
     if (render) {
         return React.cloneElement(
             render,

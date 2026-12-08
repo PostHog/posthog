@@ -106,7 +106,8 @@ Use it for the name or description of the thing a page shows, edited where it is
 
 Rules:
 
-- The text and its field share one box, so opening the field moves nothing. `size="default"` is 28px high and stops at 240px. `size="sm"` is 24px, muted, and stops at 640px.
+- The text and its field share one box, so opening the field moves nothing. `size="default"` is 28px high and stops at 240px. `size="sm"` is 24px, muted, and stops at 640px. `fluid` lets the text fill the free space first, for names that often run long, such as an error message.
+- Text that is cut shows in full in a tooltip on hover or focus.
 - Enter saves and Escape throws the change away. Leaving the field saves too, unless `saveOnBlur={false}`. The saved value is trimmed, and an unchanged value does not call `onSave`.
 - Enter and Escape close the field and put focus back on the text. Escape closes only the field, not a dialog or popover around it.
 - An empty value with no `placeholder` shows the `aria-label`, muted, so the text never collapses to an empty box.
