@@ -1,7 +1,8 @@
-from typing import Any
 from uuid import uuid4
 
 from posthog.test.base import TestMigrations
+
+from django.db.migrations.state import StateApps
 
 from posthog.models.user import User
 
@@ -11,12 +12,12 @@ class TestRecordTheCreatorAsDefinitionAuthor(TestMigrations):
     migrate_from = "0017_squash_2026_11_02_schema_addons"
     migrate_to = "0018_record_the_creator_as_definition_author"
 
-    def setUpBeforeMigration(self, apps: Any) -> None:
+    def setUpBeforeMigration(self, apps: StateApps) -> None:
         DataQualityCheck = apps.get_model("data_quality", "DataQualityCheck")
         ActivityLog = apps.get_model("posthog", "ActivityLog")
         editor = User.objects.create_and_join(self.organization, "editor@example.com", None)
 
-        def create_check(**fields: Any) -> str:
+        def create_check(**fields: object) -> str:
             return str(
                 DataQualityCheck.objects.create(
                     team_id=self.team.id,

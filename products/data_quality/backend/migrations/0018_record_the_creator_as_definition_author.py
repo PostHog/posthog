@@ -1,11 +1,13 @@
 from django.db import migrations
+from django.db.backends.base.schema import BaseDatabaseSchemaEditor
+from django.db.migrations.state import StateApps
 from django.db.models import F, Q
 
 BATCH_SIZE = 1000
 DEFINITION_FIELDS = ("check_type", "column_name", "config", "fingerprint")
 
 
-def record_the_creator_as_definition_author(apps, schema_editor):
+def record_the_creator_as_definition_author(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:
     DataQualityCheck = apps.get_model("data_quality", "DataQualityCheck")
     ActivityLog = apps.get_model("posthog", "ActivityLog")
     checks = DataQualityCheck.objects.order_by("id")
@@ -37,7 +39,7 @@ def record_the_creator_as_definition_author(apps, schema_editor):
         ).update(definition_author_id=F("created_by_id"))
 
 
-def _changes_any_of(fields):
+def _changes_any_of(fields: tuple[str, ...]) -> Q:
     condition = Q()
     for field in fields:
         condition |= Q(detail__changes__contains=[{"field": field}])
