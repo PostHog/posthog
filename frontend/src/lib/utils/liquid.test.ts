@@ -1,3 +1,5 @@
+import { getTemplatingError } from 'products/workflows/frontend/Workflows/hogflows/steps/templatingError'
+
 import { LiquidRenderer } from './liquid'
 
 describe('LiquidRenderer', () => {
@@ -99,6 +101,22 @@ describe('LiquidRenderer', () => {
             expect(() => LiquidRenderer.parse(`{% ${tag} prefix-{{ unclosed %}`)).toThrow(
                 `liquid tag ${tag} is not supported`
             )
+        }
+    )
+
+    it.each(['{% layout none %}', '{%- layout  none -%}'])(
+        'validates and renders the file-free %s form like a template without it',
+        (tag) => {
+            const template = `${tag}Hello {{ name }}`
+            expect(getTemplatingError(template, 'liquid')).toBeUndefined()
+            expect(LiquidRenderer.render(template, { name: 'Ada' })).toBe('Hello Ada')
+        }
+    )
+
+    it.each(["{% layout 'base' %}", "{% include 'x' %}", "{% render 'x' %}", "{% layout 'none' %}"])(
+        'still rejects the file-backed partial %s in editor validation',
+        (tag) => {
+            expect(getTemplatingError(`${tag}Hello {{ name }}`, 'liquid')).toMatch(/is not supported/)
         }
     )
 })

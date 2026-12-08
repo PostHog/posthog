@@ -178,14 +178,22 @@ class UnsubscribeUrlTag extends Tag {
     }
 }
 
+function isLayoutNone(token: TagToken): boolean {
+    return token.name === 'layout' && token.args.trim() === 'none'
+}
+
 class UnsupportedPartialTag extends Tag {
     constructor(token: TagToken, remainTokens: TopLevelToken[], liquid: Liquid) {
         super(token, remainTokens, liquid)
-        throw new Error(`liquid tag ${token.name} is not supported`)
+        if (!isLayoutNone(token)) {
+            throw new Error(`liquid tag ${token.name} is not supported`)
+        }
     }
 
     *render(): Generator<unknown, void, unknown> {
-        throw new Error(`liquid tag ${this.token.name} is not supported`)
+        if (!isLayoutNone(this.token)) {
+            throw new Error(`liquid tag ${this.token.name} is not supported`)
+        }
     }
 }
 
