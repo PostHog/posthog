@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
-from django.db.models import Case, Count, When
+from django.db.models import Case, Count, Q, When
 from django.utils import timezone
 
 from posthog.models.organization import OrganizationMembership
@@ -165,14 +165,17 @@ def fetch_page_session_observations(
     return as_untrusted_data("observations", lines)
 
 
-def has_signal_emitting_scanner(team_id: int) -> bool:
+def has_signal_emitting_scanner(team_id: int, *, include_child_teams: bool = False) -> bool:
     """Whether any of the team's scanners feeds findings into the Signals inbox.
 
     Replay Vision authorizes signal emission per scanner (`emits_signals`) instead of writing a
     `SignalSourceConfig` row, so callers asking "is this source on?" can't answer it from the
     signals tables alone. See `SignalSourceConfig.is_source_enabled`.
     """
-    return ReplayScanner.objects.filter(team_id=team_id, enabled=True, emits_signals=True).exists()
+    scope = Q(team_id=team_id)
+    if include_child_teams:
+        scope |= Q(team__parent_team_id=team_id)
+    return ReplayScanner.objects.filter(scope, enabled=True, emits_signals=True).exists()
 
 
 def team_ids_with_signal_emitting_scanner() -> set[int]:
