@@ -2,7 +2,7 @@ import re
 import time
 from enum import StrEnum
 from typing import Any
-from urllib.parse import urljoin, urlparse, urlsplit
+from urllib.parse import unquote, urljoin, urlparse, urlsplit
 
 import requests
 
@@ -81,17 +81,20 @@ def _is_slack_web_api_path(path: str) -> bool:
     segments before it decodes ``%2E``, and a server can read ``//``, letter case, ``%2F``, a ``;``
     suffix or a percent-escape in the first segment differently than this code. So those forms are
     refused instead of normalized. Slack file paths start with a plain segment such as ``files-pri``.
+
+    Each segment is decoded and loses its ``;`` suffix before empty ones are dropped, the order in
+    which a server that does all three would read it.
     """
     lowered = path.lower()
     if "%2f" in lowered or "%5c" in lowered:
         return True
-    segments = [segment for segment in lowered.split("/") if segment]
-    if any(segment.split(";")[0] in (".", "..") for segment in segments):
+    raw_segments = [segment for segment in lowered.split("/") if segment]
+    if raw_segments and "%" in raw_segments[0]:
         return True
-    if not segments:
-        return False
-    first = segments[0]
-    return first == "api" or first.startswith("api;") or "%" in first
+    names = [name for name in (unquote(segment).split(";")[0] for segment in raw_segments) if name]
+    if any(name in (".", "..") for name in names):
+        return True
+    return bool(names) and names[0] == "api"
 
 
 def _prepared_slack_file_url(url: str) -> str | None:

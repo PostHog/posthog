@@ -139,16 +139,12 @@ class TestSlackImageIngest(SimpleTestCase):
     def test_extract_slack_files_skips_remote_files(
         self, _label: str, remote: dict[str, object], mock_download: MagicMock
     ) -> None:
-        remote_file = {
-            "id": "F123",
-            "mimetype": "application/pdf",
-            "name": "report.pdf",
-            "url_private": "https://files.slack.com/files-pri/T/F/report.pdf",
-            **remote,
-        }
+        remote_file = {"id": "F123", "mimetype": "application/pdf", "name": "report.pdf", **remote}
+        client = fake_slack_client()
 
-        extract_slack_files([remote_file], fake_slack_team(), fake_slack_client())
+        extract_slack_files([remote_file], fake_slack_team(), client)
 
+        client.files_info.assert_not_called()
         mock_download.assert_not_called()
 
     @parameterized.expand(

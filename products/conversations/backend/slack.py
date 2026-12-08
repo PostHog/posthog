@@ -347,6 +347,10 @@ def split_slack_attachments(attachments: list[dict]) -> SplitAttachments:
     return SplitAttachments(images=images, files=files)
 
 
+def _is_remote_slack_file(f: dict) -> bool:
+    return f.get("is_external") is True or f.get("mode") == "external"
+
+
 def _rehost_slack_file(f: dict, team: Team, bot_token: str | None) -> dict | None:
     """Copy one Slack file into UploadedMedia, or None when it can't be read or stored."""
     mimetype = f.get("mimetype", "")
@@ -354,7 +358,7 @@ def _rehost_slack_file(f: dict, team: Team, bot_token: str | None) -> dict | Non
     file_id = f.get("id")
 
     # A remote file points at storage outside Slack, so there is nothing to fetch with the bot token.
-    if f.get("is_external") is True or f.get("mode") == "external":
+    if _is_remote_slack_file(f):
         logger.info("🖼️ slack_file_external_skipped", file_id=file_id)
         return None
 
@@ -458,7 +462,8 @@ def extract_slack_files(files: list[dict] | None, team: Team, client: WebClient 
     unavailable_count = 0
     for f in files[:MAX_ATTACHMENTS_PER_MESSAGE]:
         attachment: dict | None = None
-        if can_read_files:
+        # A file already marked remote has nothing to copy, so it skips the files.info lookup too.
+        if can_read_files and not _is_remote_slack_file(f):
             f = _resolve_slack_file_stub(f, client)
             attachment = _rehost_slack_file(f, team, bot_token)
         if attachment is None:
