@@ -1956,6 +1956,7 @@ class HogFlowActionConfigField(serializers.JSONField):
 
 MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE = 20
 MAX_RENDERED_EMAIL_BYTES_PER_SAVE = 5_000_000
+EMAIL_RENDER_SECONDS_PER_SAVE = 20
 _DOCUMENT_EMAIL_ACTION_TYPES = ("function_email", SANDBOX_EMAIL_ACTION_TYPE)
 
 
@@ -1988,7 +1989,16 @@ def _needs_document_render(value: dict) -> bool:
 
 
 def _prerender_key(value: dict, previous: dict | None) -> str:
-    return json.dumps([value, previous], sort_keys=True, default=str)
+    return hashlib.sha256(json.dumps([value, previous], sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _check_render_deadline(context: dict) -> None:
+    """One save's renders share a time budget, so a slow document can't hold a worker for every email in the save."""
+    started = context.setdefault("_email_render_started", monotonic())
+    if monotonic() - started > EMAIL_RENDER_SECONDS_PER_SAVE:
+        raise serializers.ValidationError(
+            {"actions": "Rendering the emails in this save took too long. Save fewer of them at a time."}
+        )
 
 
 def _refuse_too_many_document_renders(count: int) -> None:
@@ -2013,7 +2023,9 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         pending.setdefault(_prerender_key(value, previous), (value, previous))
     _refuse_too_many_document_renders(len(pending))
     prerendered: dict[str, Any] = {}
+    deadline: dict = {}
     for key, (value, previous) in pending.items():
+        _check_render_deadline(deadline)
         rendered = deepcopy(value)
         try:
             render_document_email(rendered, previous, error_key="inputs")
@@ -2661,6 +2673,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                     key = _prerender_key(email, previous_email)
                     if key not in rendered_documents:
                         _refuse_too_many_document_renders(len(rendered_documents) + 1)
+                        _check_render_deadline(self.context)
                         try:
                             render_document_email(email, previous_email, error_key="inputs")
                             _charge_rendered_email(self.context, email)
