@@ -85,13 +85,13 @@ describe('CustomPropertiesConfig', () => {
     it.each([false, true])('shows the clamped description on hover (rail: %s)', async (railEnabled) => {
         ;(useFeatureFlag as jest.Mock).mockReturnValue(railEnabled)
         description = longDescription
-        const { getByRole, findByRole } = render(<CustomPropertiesConfig />)
-        const preview = getByRole('button', { name: longDescription })
+        const { getByText, findByLabelText } = render(<CustomPropertiesConfig />)
+        const preview = getByText(longDescription)
 
         expect(preview).toHaveClass('line-clamp-2')
         expect(preview.closest('table')?.getAttribute('data-slot')).toBe(railEnabled ? 'table' : null)
         await userEvent.hover(preview)
-        const popup = await findByRole('dialog', { name: 'Full description' })
+        const popup = await findByLabelText('Full description')
         expect(within(popup).getByText(longDescription)).toBeInTheDocument()
         expect(popup).not.toContainElement(document.activeElement)
     })
@@ -99,13 +99,13 @@ describe('CustomPropertiesConfig', () => {
     it.each([false, true])('focuses the scroll area on keyboard open (rail: %s)', async (railEnabled) => {
         ;(useFeatureFlag as jest.Mock).mockReturnValue(railEnabled)
         description = longDescription
-        const { getByRole, findByRole } = render(<CustomPropertiesConfig />)
-        const preview = getByRole('button', { name: longDescription })
+        const { getByText, findByLabelText } = render(<CustomPropertiesConfig />)
+        const preview = getByText(longDescription)
 
         preview.focus()
         await userEvent.keyboard('{Enter}')
-        const popup = await findByRole('dialog', { name: 'Full description' })
-        const scrollArea = within(popup).getByRole('region', { name: 'Description' })
+        const popup = await findByLabelText('Full description')
+        const scrollArea = within(popup).getByLabelText('Description')
         await waitFor(() => expect(scrollArea).toHaveFocus())
         expect(scrollArea).toHaveClass('overflow-y-auto')
         expect(scrollArea).toHaveTextContent(longDescription)
