@@ -136,8 +136,16 @@ export function getQuestionLabel(question: SurveyQuestionForNotification, index:
     return question.question?.trim() || `Question ${index + 1}`
 }
 
+function escapeHogTemplateLiteral(text: string): string {
+    return text.replace(/[\\{]/g, '\\$&')
+}
+
+function getQuestionLabelLiteral(question: SurveyQuestionForNotification, index: number): string {
+    return escapeHogTemplateLiteral(getQuestionLabel(question, index))
+}
+
 function getQuestionLine(question: SurveyQuestionForNotification, index: number): string {
-    return `- ${getQuestionLabel(question, index)}: ${getResponseToken(question.id!)}`
+    return `- ${getQuestionLabelLiteral(question, index)}: ${getResponseToken(question.id!)}`
 }
 
 export function getDefaultSurveyMessage(questions: SurveyQuestionForNotification[] = []): string {
@@ -242,7 +250,7 @@ export function buildWebhookBodyTemplate(questions: SurveyQuestionForNotificatio
         responses: questions
             .filter((question) => question.id && question.type !== SurveyQuestionType.Link)
             .map((question, index) => ({
-                question: getQuestionLabel(question, index),
+                question: getQuestionLabelLiteral(question, index),
                 answer: getResponseToken(question.id!),
             })),
     }
