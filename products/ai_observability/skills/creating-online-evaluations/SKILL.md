@@ -47,9 +47,10 @@ debugging a live eval), defer to `exploring-llm-evaluations`.
 | `posthog:llma-evaluation-judge-models`      | List valid provider+model combos                              |
 | `posthog:llma-evaluation-directory-list`    | List directories available for organizing the evaluation      |
 | `posthog:llma-evaluation-directory-create`  | Create a directory when the user asks for a new one           |
-| `posthog:llma-evaluation-test-hog`          | Dry-run Hog source against recent generations before creating |
+| `posthog:llma-evaluation-test-hog`          | Dry-run Hog source on recent or chosen units before creating  |
+| `posthog:llma-evaluation-test-judge`        | Dry-run an LLM judge on up to 3 units before creating         |
 | `posthog:llma-evaluation-create`            | Create the evaluation (always `enabled: false` first)         |
-| `posthog:llma-evaluation-run`               | Spot-run a draft eval against one generation                  |
+| `posthog:llma-evaluation-run`               | Record a real result for one generation (costs a run)         |
 | `posthog:llma-evaluation-update`            | Iterate config, then flip `enabled: true`                     |
 | `posthog:llma-evaluation-backfill-estimate` | Count what a backfill over past data would evaluate           |
 | `posthog:llma-evaluation-backfill-create`   | Evaluate past data, only after the user confirms the estimate |
@@ -275,7 +276,7 @@ No usable key does not block creating the judge. Keys cannot be added through MC
 
 - If the team has an `ok` key that the judge isn't set to use, pin it with `provider_key_id` instead of asking
   for a new one.
-- If the team has no usable key, still create the judge with `enabled: false`. Do not spot-run or enable it.
+- If the team has no usable key, still create the judge with `enabled: false`. Do not test, run or enable it.
 - Tell the user plainly that the judge starts scoring once a project admin adds a key in Settings > AI
   observability > Bring your own key (BYOK) and enables it. A judge left disabled with no word to the user
   never runs, so this message is part of the job, including when a create with `enabled: true` is rejected
@@ -331,12 +332,12 @@ For generation targets, `count()` is the run volume. For trace targets, count di
 `$ai_trace_id` values because matching generations from the same trace schedule only one run.
 
 If volume is high, set `rollout_percentage` below 100 to sample. Spot-check the evaluator with
-`llma-evaluation-test-hog` (hog) or `llma-evaluation-run` against one generation (llm_judge; skip the
-spot-run for a judge with no usable key, per 2.3). For a numeric or categorical Hog eval, pass the same
-`output_type` and `output_config` to `llma-evaluation-test-hog`, so the preview validates the scores or
-category keys the saved eval will accept.
-Both tools currently use generation samples; for a trace target they can check shared source or prompt behavior,
-but they do not reproduce the complete settled trace. Review the first live trace results before increasing rollout.
+`llma-evaluation-test-hog` (hog) or `llma-evaluation-test-judge` (llm_judge; skip it for a judge with no usable
+key, per 2.3). Both save nothing and record no results. Pass the eval's `target`, so the test runs on whole traces
+or sessions the way the saved eval will. When the user named a failure the eval should catch, pass its trace ID
+in `sample_ids` and check that its `outcome` is `fail`. Pass the same `output_type` and `output_config` too, so the
+preview grades scores and category keys the way the saved eval will.
+Review the first live trace results before increasing rollout.
 For an LLM judge on a trace target, check `$ai_evaluation_input_truncated` on those results: `true` means the trace
 did not fit the judge's budget (300,000 characters, or 150,000 when the judge model's context window rejects the
 longer transcript) and the judge saw shortened content, so a verdict or N/A on that run can come from the missing part. Move checks that need the full input to a Hog eval, which reads the complete trace.

@@ -9,9 +9,10 @@ description: >
   specific generations, query individual results, and set up scheduled reports
   on an evaluation.
   Use when the user asks to debug why an evaluation is failing, why an evaluation
-  shows no results or stopped running, surface common failure modes, compare
-  results across filters, dry-run a Hog evaluator, prototype a new LLM-judge
-  prompt, inspect sentiment classifications, or manage the evaluation lifecycle.
+  shows no results or stopped running, whether an evaluation would have caught
+  a past failure, surface common failure modes, compare results across filters,
+  dry-run a Hog evaluator, prototype a new LLM-judge prompt, inspect sentiment
+  classifications, or manage the evaluation lifecycle.
 ---
 
 # Exploring AI observability evaluations
@@ -73,8 +74,9 @@ reports that summarize recent runs on a schedule.
 | `posthog:llma-evaluation-create`          | Create a new `llm_judge`, `hog`, or `sentiment` evaluation     |
 | `posthog:llma-evaluation-update`          | Update an existing evaluation (name, prompt, enabled, …)       |
 | `posthog:llma-evaluation-delete`          | Soft-delete an evaluation                                      |
-| `posthog:llma-evaluation-run`             | Run an evaluation against a specific `$ai_generation` event    |
-| `posthog:llma-evaluation-test-hog`        | Dry-run Hog source against recent generations (no save)        |
+| `posthog:llma-evaluation-run`             | Record a real result for one `$ai_generation` (costs a run)    |
+| `posthog:llma-evaluation-test-hog`        | Dry-run Hog source on recent or chosen units (no save)         |
+| `posthog:llma-evaluation-test-judge`      | Dry-run an LLM judge on up to 3 units (no save, no results)    |
 | `posthog:llma-evaluation-report-list`     | List the report configs attached to an evaluation              |
 | `posthog:llma-evaluation-report-create`   | Schedule an AI report on an evaluation (email or Slack)        |
 | `posthog:llma-evaluation-report-run-list` | Past report runs, including the report content that was sent   |
@@ -259,23 +261,39 @@ posthog:query-llm-trace
 (If you only have a generation ID, query for it via `execute-sql` first to find the
 parent trace ID.)
 
-## Workflow: run an evaluation against a specific generation
+## Workflow: check a past failure against an evaluation
 
-Use this when the user pastes a trace/generation URL and asks "what would evaluation X
-say about this?".
+Use this when the user points at a trace that went wrong and asks whether an evaluation would have caught it, or how it would score it.
+Try the check that records nothing first. Spend money only after the user agrees.
+
+1. **Get the IDs.** Take the trace ID from the user, or find it with `query-llm-traces-list`.
+   For a `generation` target, use the `$ai_generation` UUIDs in that trace.
+2. **Test without recording anything**, when the trace is from the last 7 days.
+   Pass the evaluation's own config, `target`, `output_type` and `output_config`, with the IDs in `sample_ids`.
+   - Hog: `llma-evaluation-test-hog`. It costs nothing.
+   - LLM judge: `llma-evaluation-test-judge`, up to 3 units. Each unit is one model call on the team's provider key. PostHog records and bills nothing.
+
+   Report each unit's `outcome` (pass, fail, na or error) and its reasoning.
+
+3. **Record a real result** only when the user wants the verdict on the trace, or the trace is older than 7 days.
+   Each unit costs one evaluation run, plus a model call for a judge, and counts toward the evaluation's pass rate.
+   Tell the user that, and wait for a yes.
+   - `generation` target: `llma-evaluation-run` once per generation. It also runs a paused evaluation. Pass `timestamp`, and `distinct_id` if you have it, for a fast lookup.
+   - `trace` or `session` target: a one-trace backfill, which needs the evaluation enabled. Call `llma-evaluation-backfill-estimate` with a condition on `$ai_trace_id` (or `$ai_session_id`), a window that contains it, and `rerun_existing: true`. Show the count, then call `llma-evaluation-backfill-create` with the returned window.
+4. **If the evaluation missed the failure**, change the prompt or code and repeat step 2 before you save or enable it.
 
 ```json
-posthog:llma-evaluation-run
+posthog:llma-evaluation-test-judge
 {
-  "evaluationId": "<eval_uuid>",
-  "target_event_id": "<generation_event_uuid>",
-  "timestamp": "2026-04-01T19:39:20Z",
-  "event": "$ai_generation"
+  "evaluation_type": "llm_judge",
+  "evaluation_config": { "prompt": "<the evaluation's prompt>" },
+  "model_configuration": { "provider": "openai", "model": "<the evaluation's model>" },
+  "output_type": "boolean",
+  "output_config": { "allows_na": true },
+  "target": "trace",
+  "sample_ids": ["<failing_trace_id>"]
 }
 ```
-
-The `timestamp` is required for an efficient ClickHouse lookup of the target event.
-Pass `distinct_id` if you have it — it speeds up the lookup further.
 
 ## Workflow: build and test a new evaluator
 
@@ -319,11 +337,10 @@ trivially diff-able.
 ### LLM-judge evaluator (subjective, prompt-based)
 
 Use this when the criterion is fuzzy and a code rule would be brittle (tone, factuality,
-helpfulness, on-topic-ness). There's no equivalent of `llma-evaluation-test-hog` for LLM
-judges — the typical loop is to create the evaluator with `enabled: false`, run it
-manually against a handful of representative generations via `llma-evaluation-run`, inspect
-the results, refine the prompt with `llma-evaluation-update`, and then flip `enabled: true`
-when you're satisfied:
+helpfulness, on-topic-ness). Prototype the prompt with `llma-evaluation-test-judge` before you save anything.
+Pass a few known-good and known-bad units in `sample_ids`, or leave them out to judge the latest matching units.
+It saves nothing and records no results.
+Refine the prompt until the verdicts match what you expect, then create the evaluator:
 
 ```json
 posthog:llma-evaluation-create
@@ -341,17 +358,6 @@ posthog:llma-evaluation-create
     "model": "gpt-6-luna"
   },
   "enabled": false
-}
-```
-
-Then dry-run against a known-good and a known-bad generation:
-
-```json
-posthog:llma-evaluation-run
-{
-  "evaluationId": "<new_eval_uuid>",
-  "target_event_id": "<generation_uuid>",
-  "timestamp": "2026-04-01T19:39:20Z"
 }
 ```
 
@@ -477,8 +483,9 @@ thing. If a run looks like something that should have been scored:
 
 ### "Score this single generation right now"
 
-`llma-evaluation-run` with the trace's generation ID and timestamp. Useful for spot-checking
-or wiring evaluations into a larger agent loop.
+Preview it with `llma-evaluation-test-judge` or `llma-evaluation-test-hog`, with the unit in `sample_ids`. That records nothing.
+`llma-evaluation-run` records a real result that costs a run, so confirm with the user first.
+See "Workflow: check a past failure against an evaluation".
 
 ## Constructing UI links
 

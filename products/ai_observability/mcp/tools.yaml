@@ -901,7 +901,11 @@ tools:
             llma-evaluation-backfill-create with a condition on $ai_trace_id (or $ai_session_id), a window that contains
             it, and rerun_existing true. Enqueues a Temporal workflow that asynchronously executes the evaluation and
             stores the result as a '$ai_evaluation' event. Returns a workflow_id and status "started". Pair with
-            execute-sql to query results: SELECT * FROM events WHERE event = '$ai_evaluation'.
+            execute-sql to query results: SELECT * FROM events WHERE event = '$ai_evaluation'. It also runs a paused
+            evaluation. The result is real: it counts toward the evaluation's pass rate and costs one evaluation run,
+            plus a model call on the team's provider key for an llm_judge. To preview a verdict without recording
+            anything, use llma-evaluation-test-judge or llma-evaluation-test-hog instead. Tell the user what this run
+            records and costs, and call it only after they agree.
         param_overrides:
             evaluation_id:
                 aliases:
@@ -925,7 +929,28 @@ tools:
             aggregation window; for session previews, pass target_config.quiet_period_seconds to match its quiet period.
             For numeric or categorical evaluations, pass the saved output_type and output_config. Returns per-sample raw
             boolean, numeric, or categorical results, N/A when allowed, errors, reasoning, and input/output previews.
-            Use this to validate Hog code before creating or updating a 'hog' type evaluation.
+            Use this to validate Hog code before creating or updating a 'hog' type evaluation. To check a known past
+            failure, pass its generation UUID, trace ID, or session ID in `sample_ids`.
+    llma-evaluation-test-judge:
+        operation: evaluations_test_on_sample_create
+        enabled: true
+        scopes:
+            - evaluation:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        title: Test LLM judge
+        description: >
+            Run an unsaved llm_judge on up to 3 units and return each verdict, its reasoning, and its pass or fail
+            `outcome`. Saves nothing and records no '$ai_evaluation' results. Use it to check a judge prompt before
+            you create or enable it, or to check whether an evaluation would have caught a known past failure: pass the
+            failing trace IDs, generation UUIDs, or session IDs (matching `target`) in `sample_ids`, with the same
+            evaluation_config, model_configuration, output_type, output_config, and target as the evaluation. Without
+            `sample_ids` it judges the latest units that match `conditions`. Only units from the last 7 days can be
+            tested, and unknown IDs are skipped. Each unit is one model call on the team's own provider key, so it needs
+            a usable key and editor access to evaluations. PostHog bills no evaluation runs for it. One test runs per
+            user at a time. For Hog code, use llma-evaluation-test-hog.
     llma-evaluation-update:
         operation: evaluations_partial_update
         enabled: true
