@@ -5,7 +5,7 @@ Call `scheduled-changes-create` with:
 - `record_id`: the flag's id.
 - `model_name`: `"FeatureFlag"`.
 - `payload`: one of the payloads below.
-- `scheduled_at`: the time the person asked for, with its offset.
+- `scheduled_at`: the time the person asked for, with its offset. If that time has already passed, ask for a new one instead of creating the schedule.
 
 Use the payload for the change:
 
