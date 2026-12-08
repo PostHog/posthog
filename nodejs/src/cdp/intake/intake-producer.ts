@@ -72,6 +72,7 @@ export type IntakeRun = {
     kind: RunKind
     invocation: CyclotronJobInvocation
     fingerprint?: string
+    alsoMatches?: string[]
     reply?: Record<string, unknown>
 }
 
@@ -99,11 +100,18 @@ export class IntakeProducer {
 
     // Encoding seals and serializes on the event loop, so a caller with a deadline encodes all its runs, checks its
     // clock, and only then publishes them.
-    encode({ kind, invocation, fingerprint, reply }: IntakeRun): EncodedIntakeRun | 'too_large' | 'invalid' {
+    encode({
+        kind,
+        invocation,
+        fingerprint,
+        alsoMatches,
+        reply,
+    }: IntakeRun): EncodedIntakeRun | 'too_large' | 'invalid' {
         const cluster = this.cluster
         const encoded = encodeIntakeMessage({
             kind,
             fingerprint,
+            alsoMatches,
             reply,
             job: { ...encodeJob(this.seal(invocation)), id: invocation.id },
         })

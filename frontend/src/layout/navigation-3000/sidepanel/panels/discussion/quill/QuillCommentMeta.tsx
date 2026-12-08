@@ -3,7 +3,11 @@ import { router } from 'kea-router'
 import { IconEye } from '@posthog/icons'
 import { Button, Text } from '@posthog/quill'
 
-import { getRecordingLinkInfo, isViewingRecording } from 'lib/components/Comments/commentUtils'
+import {
+    getRecordingLinkInfo,
+    isViewingRecording,
+    linkedSlackThreadImportNote,
+} from 'lib/components/Comments/commentUtils'
 import { IconSlack } from 'lib/lemon-ui/icons'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { colonDelimitedDuration } from 'lib/utils/durations'
@@ -15,8 +19,9 @@ export function QuillCommentMeta({ comment }: { comment: CommentType }): JSX.Ele
     const recordingLink = getRecordingLinkInfo(comment)
     const slackThread = comment.slack_thread
     const millisecondsIntoRecording = comment.item_context?.milliseconds_into_recording
+    const importNote = linkedSlackThreadImportNote(comment)
 
-    if (!recordingLink && !slackThread && !comment.version) {
+    if (!recordingLink && !slackThread && !comment.version && !importNote) {
         return null
     }
 
@@ -33,6 +38,11 @@ export function QuillCommentMeta({ comment }: { comment: CommentType }): JSX.Ele
 
     return (
         <div className="flex flex-wrap items-center gap-1 pt-1">
+            {importNote ? (
+                <Text size="xs" variant="muted" render={<p className="m-0 w-full" />}>
+                    {importNote}
+                </Text>
+            ) : null}
             {recordingLink && (
                 <Button
                     size="sm"

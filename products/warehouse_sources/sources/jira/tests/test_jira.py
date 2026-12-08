@@ -257,27 +257,31 @@ class TestWorklogs:
         assert result.params("since") == [expected_since]
 
 
-class TestSprints:
-    def test_skips_boards_without_sprints_and_dedupes_sprints_shared_by_boards(self) -> None:
+class TestBoardFanOut:
+    @parameterized.expand([("sprints", "sprint"), ("epics", "epic")])
+    def test_skips_boards_without_support_and_dedupes_rows_shared_by_boards(self, endpoint: str, child: str) -> None:
         result = _driver().run(
-            "sprints",
+            endpoint,
             route(
                 {
                     "/rest/agile/1.0/board": [
                         ScriptedResponse(
-                            json={"values": [{"id": 1}, {"id": 2}, {"id": 3}], "isLast": True, "startAt": 0}
+                            json={"values": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}], "isLast": True, "startAt": 0}
                         )
                     ],
-                    "/rest/agile/1.0/board/1/sprint": [
+                    f"/rest/agile/1.0/board/1/{child}": [
                         ScriptedResponse(json={"values": [{"id": 10}, {"id": 11}], "isLast": True})
                     ],
-                    "/rest/agile/1.0/board/2/sprint": [
+                    f"/rest/agile/1.0/board/2/{child}": [
                         ScriptedResponse(
-                            status=400, json={"errorMessages": ["The board does not support sprints"], "errors": {}}
+                            status=400, json={"errorMessages": [f"The board does not support {endpoint}"], "errors": {}}
                         )
                     ],
-                    "/rest/agile/1.0/board/3/sprint": [
+                    f"/rest/agile/1.0/board/3/{child}": [
                         ScriptedResponse(json={"values": [{"id": 11}, {"id": 12}], "isLast": True})
+                    ],
+                    f"/rest/agile/1.0/board/4/{child}": [
+                        ScriptedResponse(status=404, json={"errorMessages": ["Board does not exist"], "errors": {}})
                     ],
                 }
             ),
@@ -285,7 +289,69 @@ class TestSprints:
 
         assert result.raised is None
         assert [row["id"] for row in result.rows] == [10, 11, 12]
-        assert result.params("maxResults") == ["50", "50", "50", "50"]
+        assert result.params("maxResults") == ["50", "50", "50", "50", "50"]
+
+
+class TestProjectFanOut:
+    @parameterized.expand([("versions", "version"), ("components", "component")])
+    def test_walks_each_project_and_skips_deleted_projects(self, endpoint: str, child: str) -> None:
+        result = _driver().run(
+            endpoint,
+            route(
+                {
+                    "/rest/api/3/project/search": [
+                        ScriptedResponse(json={"values": [{"id": "1"}, {"id": "2"}], "isLast": True})
+                    ],
+                    f"/rest/api/3/project/1/{child}": [
+                        ScriptedResponse(json={"values": [{"id": f"{n}"} for n in range(50)]}),
+                        ScriptedResponse(json={"values": [{"id": "50"}], "isLast": True}),
+                    ],
+                    f"/rest/api/3/project/2/{child}": [
+                        ScriptedResponse(status=404, json={"errorMessages": ["No project could be found"]})
+                    ],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == [str(n) for n in range(51)]
+        assert result.paths == [
+            "/rest/api/3/project/search",
+            f"/rest/api/3/project/1/{child}",
+            f"/rest/api/3/project/1/{child}",
+            f"/rest/api/3/project/2/{child}",
+        ]
+        assert result.params("startAt") == ["0", "0", "50", "0"]
+
+
+class TestLookupEndpoints:
+    @parameterized.expand(
+        [
+            (
+                "status_categories_bare_array",
+                "status_categories",
+                ScriptedResponse(json=[{"id": 2, "key": "new"}, {"id": 4, "key": "indeterminate"}]),
+                [2, 4],
+            ),
+            (
+                "issue_link_types_wrapped",
+                "issue_link_types",
+                ScriptedResponse(json={"issueLinkTypes": [{"id": "1000", "name": "Duplicate"}]}),
+                ["1000"],
+            ),
+            (
+                "issue_link_types_linking_disabled",
+                "issue_link_types",
+                ScriptedResponse(status=404, json={"errorMessages": ["Issue linking is disabled."]}),
+                [],
+            ),
+        ]
+    )
+    def test_reads_rows(self, _name: str, endpoint: str, response: ScriptedResponse, expected_ids: list[Any]) -> None:
+        result = _driver().run(endpoint, [response])
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == expected_ids
 
 
 SPRINT_FIELDS_RESPONSE = ScriptedResponse(

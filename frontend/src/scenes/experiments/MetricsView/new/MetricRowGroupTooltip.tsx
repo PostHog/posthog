@@ -19,7 +19,7 @@ import {
     isSignificant,
     isWinning,
     metricSupportsTimeseries,
-} from '../shared/utils'
+} from 'products/experiments/frontend/components/MetricsView/shared/utils'
 
 const renderValueRows = (
     variantResult: ExperimentVariantResult,

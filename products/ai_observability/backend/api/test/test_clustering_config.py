@@ -28,11 +28,12 @@ class TestClusteringConfigViewSet(APIBaseTest):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            list(ClusteringJob.objects.filter(team=self.team).values_list("event_filters", flat=True)), [filters] * 3
+            list(ClusteringJob.objects.filter(team=self.team).values_list("event_filters", flat=True)), [filters] * 2
         )
 
-    @parameterized.expand([(8,), (9,), (10,)])
-    def test_enabling_adds_defaults_only_within_the_job_limit(self, count):
+    @parameterized.expand([(8, 9), (9, 10), (10, 10)])
+    def test_enabling_adds_defaults_only_within_the_job_limit(self, count, expected_count):
+        ClusteringJob.objects.create(team=self.team, name="Default - evaluations", analysis_level="evaluation")
         for i in range(count):
             ClusteringJob.objects.create(team=self.team, name=f"Traces {i}", analysis_level="trace")
         response = self.client.post(
@@ -42,7 +43,9 @@ class TestClusteringConfigViewSet(APIBaseTest):
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.assertTrue(response.data["enabled"])
-        self.assertEqual(ClusteringJob.objects.filter(team=self.team).count(), 10)
+        self.assertEqual(
+            ClusteringJob.objects.filter(team=self.team).exclude(analysis_level="evaluation").count(), expected_count
+        )
 
     @parameterized.expand(
         [
@@ -112,12 +115,12 @@ class TestClusteringConfigViewSet(APIBaseTest):
         ClusteringConfig.objects.create(team=self.team, enabled=True)
         url = f"/api/projects/{self.team.id}/llm_analytics/clustering_jobs/"
         response = self.client.post(
-            url, {"name": "Filtered", "analysis_level": "evaluation", "event_filters": filters}, format="json"
+            url, {"name": "Filtered", "analysis_level": "generation", "event_filters": filters}, format="json"
         )
         self.assertEqual(response.status_code, 201, response.data)
         self.client.force_login(reader)
         response = self.client.post(
-            url, {"name": "Reader job", "analysis_level": "evaluation", "event_filters": filters}, format="json"
+            url, {"name": "Reader job", "analysis_level": "generation", "event_filters": filters}, format="json"
         )
         self.assertEqual(response.status_code, 403, response.data)
 
@@ -143,7 +146,7 @@ class TestClusteringConfigViewSet(APIBaseTest):
             self.assertTrue(response.data["enabled"])
         self.assertCountEqual(
             ClusteringJob.objects.filter(team=self.team, enabled=True).values_list("analysis_level", flat=True),
-            ["trace", "generation", "evaluation"],
+            ["trace", "generation"],
         )
 
     def test_disable_and_reenable_preserve_custom_jobs_and_filters(self):

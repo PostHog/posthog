@@ -6,11 +6,11 @@ from posthog.models import Team
 from products.messaging.backend.facade.api import list_email_templates
 from products.messaging.backend.facade.categories import list_categories
 from products.workflows.backend.facade.contracts import SetupStep
-from products.workflows.backend.facade.enums import SetupStepKey
+from products.workflows.backend.facade.enums import SetupStepKey, WorkflowKind
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.services.data_suggestions.team_context import has_verified_email_sender
-from products.workflows.backend.services.hog_flow_reads import workflow_type_q
+from products.workflows.backend.services.workflow_classification import kind_q
 
 
 def _frequency_cap_set(team: Team) -> bool:
@@ -40,7 +40,7 @@ def get_setup_steps(team: Team) -> tuple[SetupStep, ...]:
         SetupStepKey.EMAIL_TEMPLATE: len(list_email_templates(team.id, limit=1)) > 0,
         SetupStepKey.FIRST_WORKFLOW: HogFlow.objects.filter(team_id=team.id)
         .exclude(status=HogFlow.State.ARCHIVED)
-        .filter(workflow_type_q({"messaging"}))
+        .filter(kind_q({WorkflowKind.MESSAGING}))
         .exists(),
     }
     return tuple(SetupStep(key=key, done=done[key]) for key in SetupStepKey)

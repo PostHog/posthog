@@ -8,7 +8,7 @@ from django.utils import timezone
 import structlog
 from rest_framework.serializers import ValidationError as DRFValidationError
 
-from posthog.egress.github.transport import github_request
+from posthog.egress.github.transport import github_raw_request
 from posthog.egress.limiter.policies import Priority
 
 from ..marketplace.packaging import SPEC_DESCRIPTION_MAX_LENGTH
@@ -68,9 +68,7 @@ def _field_max_length(model: type[Model], field_name: str) -> int | None:
 
 COMMUNITY_SKILLS_REPO = "PostHog/community-skills"
 COMMUNITY_SKILLS_BRANCH = "main"
-COMMUNITY_SKILLS_REGISTRY_URL = (
-    f"https://raw.githubusercontent.com/{COMMUNITY_SKILLS_REPO}/{COMMUNITY_SKILLS_BRANCH}/registry.json"
-)
+COMMUNITY_SKILLS_REGISTRY_PATH = f"/{COMMUNITY_SKILLS_REPO}/{COMMUNITY_SKILLS_BRANCH}/registry.json"
 COMMUNITY_SKILLS_SYNC_TIMEOUT_SECONDS = 30
 
 
@@ -284,7 +282,7 @@ def _upsert_community_skill(entry: dict[str, Any]) -> bool:
     return True
 
 
-def sync_community_skills_from_github(registry_url: str = COMMUNITY_SKILLS_REGISTRY_URL) -> dict[str, int]:
+def sync_community_skills_from_github(registry_path: str = COMMUNITY_SKILLS_REGISTRY_PATH) -> dict[str, int]:
     """Pull the community-skills registry and reconcile the local read-model.
 
     The registry.json is generated in the repo's CI and embeds each skill's content, so a
@@ -294,9 +292,9 @@ def sync_community_skills_from_github(registry_url: str = COMMUNITY_SKILLS_REGIS
     # Identity-blind GitHub egress: an unauthenticated CDN fetch with no installation to meter,
     # so it records request volume only and skips the limiter, but still goes through the gated,
     # recorded transport rather than hand-rolled requests.
-    response = github_request(
+    response = github_raw_request(
         "GET",
-        registry_url,
+        registry_path,
         source="community_skills",
         installation_id=None,
         timeout=COMMUNITY_SKILLS_SYNC_TIMEOUT_SECONDS,

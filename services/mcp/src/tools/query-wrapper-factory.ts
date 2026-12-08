@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { PostHogValidationError } from '@/lib/errors'
 import { type TraceDetail, compactTraceResponse } from '@/lib/trace-compaction'
 import { redactTraceResults } from '@/lib/trace-redaction'
+import { casingAliasMap } from '@/tools/casing-aliases'
+import { normalizeParamAliases, registerKeyPreservingPreprocess } from '@/tools/cast-helpers'
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     POSTHOG_META_KEY,
@@ -42,6 +44,38 @@ function withTraceDetail<T extends ZodObjectAny>(schema: T, kind: string): T {
             .describe(TRACE_DETAIL_DESCRIPTION),
     }) as unknown as T
 }
+
+const RECORDINGS_QUERY_KIND = 'RecordingsQuery'
+const SPACED_ORDER = /^(\S+)\s+(asc|desc)$/
+
+/** Agents send recording sorts as `desc`, `-start_time` or `start_time desc`, which the strict enums reject. */
+export function normalizeRecordingsOrder(input: unknown): unknown {
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+        return input
+    }
+    const result = { ...(input as Record<string, unknown>) }
+    if (typeof result.order_direction === 'string') {
+        result.order_direction = result.order_direction.trim().toUpperCase()
+    }
+    if (typeof result.order === 'string') {
+        let order = result.order.trim().toLowerCase()
+        let direction: string | undefined
+        const [, spacedOrder, spacedDirection] = SPACED_ORDER.exec(order) ?? []
+        if (spacedOrder && spacedDirection) {
+            order = spacedOrder
+            direction = spacedDirection.toUpperCase()
+        } else if (order.startsWith('-')) {
+            order = order.slice(1)
+            direction = 'DESC'
+        }
+        result.order = order
+        if (direction && result.order_direction === undefined) {
+            result.order_direction = direction
+        }
+    }
+    return result
+}
+registerKeyPreservingPreprocess(normalizeRecordingsOrder)
 
 interface QueryWrapperConfig<T extends ZodObjectAny> {
     name: string
@@ -206,12 +240,16 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
     // default and make omission indistinguishable from an explicit `false`.
     const schema = withTraceDetail(withoutTestAccountFilterDefault(config.schema), config.kind)
     const isTraceQuery = TRACE_QUERY_KINDS.has(config.kind)
+    const toolSchema =
+        config.kind === RECORDINGS_QUERY_KIND
+            ? (z.preprocess(normalizeRecordingsOrder, schema) as unknown as T)
+            : schema
     return () => ({
         name: config.name,
-        schema,
+        schema: toolSchema,
         handler: async (context: Context, rawParams: z.infer<T>) => {
             const projectId = await context.stateManager.getProjectId()
-            const params = schema.parse(rawParams)
+            const params = toolSchema.parse(rawParams)
             // `output_format` is a tool-level control, not part of the query body. Strip it before
             // POSTing so it doesn't leak into the backend `kind: ...Query` payload.
             const { output_format: callerOutputFormat, ...queryParams } = params as typeof params & {
@@ -325,6 +363,88 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
         _meta: {
             ...(config.uiResourceUri ? { ui: { resourceUri: config.uiResourceUri } } : {}),
             ...(config.outputFormat ? { [POSTHOG_META_KEY]: { outputFormat: config.outputFormat } } : {}),
+        },
+    })
+}
+
+const OUTPUT_FORMAT_FIELD = 'output_format'
+
+interface CombinedQueryWrapperConfig {
+    name: string
+    combines: (() => ToolBase<ZodObjectAny>)[]
+    uiResourceUri?: string
+}
+
+function literalKind(tool: ToolBase<ZodObjectAny>): string {
+    let field: unknown = tool.schema instanceof z.ZodObject ? tool.schema.shape.kind : undefined
+    if (field instanceof z.ZodDefault) {
+        field = field.unwrap()
+    }
+    if (!(field instanceof z.ZodLiteral) || typeof field.value !== 'string') {
+        throw new Error(`Query wrapper "${tool.name}" has no literal \`kind\` to combine on`)
+    }
+    return field.value
+}
+
+/**
+ * One tool that hands each `query` to the wrapper that owns its `kind`. `output_format` stays at the
+ * top level, where the tool result builder reads it.
+ */
+export function createCombinedQueryWrapper(config: CombinedQueryWrapperConfig): () => ToolBase<ZodObjectAny> {
+    const toolsByKind = new Map<string, ToolBase<ZodObjectAny>>()
+    const kindSchemas: z.ZodObject<z.ZodRawShape>[] = []
+    const aliasMaps = new Map<string, Record<string, readonly string[]>>()
+    const outputFormatByKind: Record<string, 'optimized' | 'json'> = {}
+    for (const tool of config.combines.map((make) => make())) {
+        const kind = literalKind(tool)
+        toolsByKind.set(kind, tool)
+        const schema = tool.schema as z.ZodObject<z.ZodRawShape>
+        // A wrapper defaults its own `kind`; here `kind` picks the wrapper, so the caller must send it.
+        const kindSchema = (
+            OUTPUT_FORMAT_FIELD in schema.shape ? schema.omit({ [OUTPUT_FORMAT_FIELD]: true }) : schema
+        ).extend({ kind: z.literal(kind) })
+        kindSchemas.push(kindSchema)
+        const aliasMap = casingAliasMap(kindSchema)
+        if (aliasMap) {
+            aliasMaps.set(kind, aliasMap)
+        }
+        const outputFormat = tool._meta?.[POSTHOG_META_KEY]?.outputFormat
+        if (outputFormat) {
+            outputFormatByKind[kind] = outputFormat
+        }
+    }
+    // Direct calls accept either casing for each param (see `withCasingAliases`), which only reaches top-level params.
+    const normalizeQueryCasing = (input: unknown): unknown => {
+        const kind = (input as { kind?: unknown } | null)?.kind
+        const aliasMap = typeof kind === 'string' ? aliasMaps.get(kind) : undefined
+        return aliasMap ? normalizeParamAliases(aliasMap)(input) : input
+    }
+    const schema = z.object({
+        query: z.preprocess(
+            normalizeQueryCasing,
+            z.discriminatedUnion('kind', kindSchemas as [z.ZodObject<z.ZodRawShape>, ...z.ZodObject<z.ZodRawShape>[]])
+        ),
+        [OUTPUT_FORMAT_FIELD]: z
+            .enum(['optimized', 'json'])
+            .optional()
+            .describe(
+                'Output format. "optimized" returns a human-readable summary when the query kind has one. "json" returns the raw query results as JSON.'
+            ),
+    })
+    return () => ({
+        name: config.name,
+        schema,
+        handler: async (context: Context, rawParams: unknown) => {
+            const { query, output_format } = schema.parse(rawParams) as {
+                query: Record<string, unknown> & { kind: string }
+                output_format?: 'optimized' | 'json'
+            }
+            const tool = toolsByKind.get(query.kind)!
+            return tool.handler(context, { ...query, ...(output_format ? { output_format } : {}) })
+        },
+        _meta: {
+            ...(config.uiResourceUri ? { ui: { resourceUri: config.uiResourceUri } } : {}),
+            ...(Object.keys(outputFormatByKind).length > 0 ? { [POSTHOG_META_KEY]: { outputFormatByKind } } : {}),
         },
     })
 }

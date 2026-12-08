@@ -46,11 +46,12 @@ export function TraceDrawerToolbar({
                     data-attr="trace-drawer-back"
                     truncate
                     className="min-w-0 max-w-60"
-                    tooltip={<span className="ph-sensitive ph-mask">{back.label}</span>}
+                    tooltip={<span className="ph-sensitive ph-mask select-none">{back.label}</span>}
                 >
-                    {/* The label can be customer text, such as an error message. ph-sensitive keeps the click in
-                    autocapture without its text, and ph-mask masks the text in session replay. */}
-                    <span className="ph-sensitive ph-mask">{back.label}</span>
+                    {/* The label can be customer text, such as an error message or a person's email. ph-sensitive
+                    keeps the click in autocapture without its text, ph-mask masks the text in session replay, and
+                    select-none keeps it out of copied-text capture, which ph-sensitive does not cover. */}
+                    <span className="ph-sensitive ph-mask select-none">{back.label}</span>
                 </LemonButton>
             )}
             {showNavigation && (
@@ -92,7 +93,8 @@ export function TraceDrawerToolbar({
                     ) : null}
                     {label ? (
                         <span
-                            className="ml-2 min-w-0 truncate text-xs"
+                            // The label can carry raw event text, such as an evaluator's reasoning.
+                            className="ph-no-capture ml-2 min-w-0 truncate text-xs"
                             title={label}
                             data-attr="trace-drawer-row-label"
                         >

@@ -13,6 +13,7 @@ import { REPORT_AI_PANEL } from '~/layout/ai/aiPanelIds'
 import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
+import { todaySpacesLogic } from '~/layout/today/todaySpacesLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { SidePanelTab } from '~/types'
@@ -882,6 +883,28 @@ describe('inboxTaskKickoffLogic', () => {
                 taskId: 'report-task',
                 runId: 'report-run',
             })
+        })
+
+        it('refreshes Recent so the AI panel header shows the new task title', async () => {
+            // Recent lists whatever tasks the server has; the new one exists only once the kickoff created it.
+            useMocks({
+                get: {
+                    '/api/projects/:team/tasks/': () => [
+                        200,
+                        { results: createdTasks.map((task) => ({ id: 'report-task', title: task.title })), count: 0 },
+                    ],
+                },
+            })
+            const recent = todaySpacesLogic()
+            recent.mount()
+            await expectLogic(recent).toDispatchActions(['loadRecentTasksSuccess']).toFinishAllListeners()
+            expect(recent.values.allRecentItems).toEqual([])
+
+            await expectLogic(logic, () => logic.actions.createPrFromReport(report)).toFinishAllListeners()
+            await expectLogic(recent).toFinishAllListeners()
+
+            expect(recent.values.allRecentItems).toMatchObject([{ id: 'report-task', title: report.title }])
+            recent.unmount()
         })
 
         it('keeps the optimistic stream when View task opens the run already shown in the panel', () => {

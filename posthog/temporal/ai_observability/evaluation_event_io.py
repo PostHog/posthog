@@ -52,8 +52,8 @@ def extract_event_tools(properties: dict[str, Any]) -> Any:
 def hydrate_event_reference(event_data: dict[str, Any]) -> dict[str, Any]:
     """Load the generation when `event_data` carries only a reference to it.
 
-    Capture accepts an AI event up to 8 MiB while a Temporal payload is capped near 2 MiB, so a
-    large generation cannot cross the workflow boundary at all. A backfill dispatcher therefore
+    Capture accepts AI events several times larger than a Temporal payload, which is capped near
+    2 MiB, so a large generation cannot cross the workflow boundary at all. A backfill dispatcher therefore
     ships the uuid, plus the timestamp and trace id that turn the read into a point lookup on the
     ai_events sort key, and every activity that needs the body reads it here. The live scheduler
     sends the same reference, marked `awaiting_ingestion`, for an event over its size threshold.

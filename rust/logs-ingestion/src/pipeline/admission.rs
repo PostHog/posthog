@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use ingestion_framework::{drop, ok, ChunkProcessingStep, PipelineResult};
+use ingestion_framework_node_port::{drop, ok, ChunkProcessingStep, PipelineResult};
 use metrics::counter;
 
 use crate::rate_limiter::RateLimitedMessage;

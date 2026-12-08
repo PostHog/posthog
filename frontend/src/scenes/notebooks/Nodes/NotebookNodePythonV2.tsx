@@ -110,6 +110,7 @@ const Component = ({
     // grows up to a cap. Only grows, and only for a run we haven't sized yet, so a deliberate
     // resize is left untouched.
     const sizedRunIdRef = useRef<string | null | undefined>(
+        // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
         initialSizedRunId({ hasResult: !!result, height: attributes.height, runId: attributes.runId ?? null })
     )
     useEffect(() => {

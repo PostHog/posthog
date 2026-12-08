@@ -1,15 +1,18 @@
-import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
+import { waitFor } from '@testing-library/dom'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
+import type { AppContext } from '~/types'
 
 import type { CustomerSubmissionStateApi } from '../generated/api.schemas'
 import { REQUEST_DISMISSED_EVENT, agentTranscriptRequestLogic } from './agentTranscriptRequestLogic'
@@ -115,6 +118,46 @@ describe('agentTranscriptRequestLogic', () => {
         }
 
         expect(logic.values.shouldShowRequest).toBe(expected)
+    })
+
+    it('asks once the organization arrives after the card mounts', async () => {
+        const appContext = window.POSTHOG_APP_CONTEXT
+        window.POSTHOG_APP_CONTEXT = {
+            ...appContext,
+            current_user: { ...MOCK_DEFAULT_USER, organization: null },
+        } as unknown as AppContext
+        try {
+            let releaseOrganization = (): void => {}
+            const organizationResponse = new Promise<void>((resolve) => {
+                releaseOrganization = resolve
+            })
+            initKeaTests(false)
+            useMocks({
+                get: {
+                    [SUBMISSION_URL.replace(':organization_id', MOCK_DEFAULT_ORGANIZATION.id)]: () => [
+                        200,
+                        submissionWith(null),
+                    ],
+                    '/api/organizations/@current/': async () => {
+                        await organizationResponse
+                        return [200, MOCK_DEFAULT_ORGANIZATION]
+                    },
+                },
+            })
+            organizationLogic.mount()
+            featureFlagLogic.mount()
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.AGENT_TRANSCRIPT_REQUEST]: 'control' })
+
+            logic = agentTranscriptRequestLogic()
+            logic.mount()
+            expect(logic.values.shouldShowRequest).toBe(false)
+
+            releaseOrganization()
+
+            await waitFor(() => expect(logic.values.shouldShowRequest).toBe(true))
+        } finally {
+            window.POSTHOG_APP_CONTEXT = appContext
+        }
     })
 
     it('does not read the submission for an organization outside the experiment', async () => {

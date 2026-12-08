@@ -1,3 +1,4 @@
+import re
 import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -14,6 +15,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     frozen,
     make_tracked_session,
+    parse_datetime_value,
     retry_with_deadline,
 )
 
@@ -34,6 +36,12 @@ REQUEST_TIMEOUT_SECONDS = 60
 MAX_RETRY_ATTEMPTS = 6
 # How far back the first sync of a time-series table reaches when the user leaves `start_date` blank.
 DEFAULT_LOOKBACK_DAYS = 365
+# Windowed history endpoints return every symbol of an exchange per request, so the window also shrinks
+# with the period to hold each symbol to this many candles and keep one response's memory bounded.
+CANDLES_PER_WINDOW = 100
+
+_PERIOD_PATTERN = re.compile(r"^(\d+)(SEC|MIN|HRS|DAY|MTH|YRS)$")
+_PERIOD_UNIT_SECONDS = {"SEC": 1, "MIN": 60, "HRS": 3600, "DAY": 86400}
 
 
 class CoinApiRetryableError(Exception):
@@ -128,6 +136,8 @@ def _resolve_timeseries_request(
     exchange_rate_base_asset: str,
     exchange_rate_quote_asset: str,
     time_end: str,
+    exchange_id: str = "",
+    asset_id: str = "",
 ) -> CoinApiTimeseriesRequest:
     path = config.path
     params: dict[str, Any] = {}
@@ -139,6 +149,15 @@ def _resolve_timeseries_request(
         else:
             params["symbol_id"] = symbol_id
         row_defaults["symbol_id"] = symbol_id
+    if config.requires_exchange:
+        if "{exchange_id}" in path:
+            path = path.replace("{exchange_id}", exchange_id)
+        else:
+            params["exchange_id"] = exchange_id
+        row_defaults["exchange_id"] = exchange_id
+    if config.requires_asset:
+        params["asset_id"] = asset_id
+        row_defaults["asset_id"] = asset_id
     if config.requires_metric:
         params["metric_id"] = metric_id
         row_defaults["metric_id"] = metric_id
@@ -155,6 +174,77 @@ def _resolve_timeseries_request(
     return CoinApiTimeseriesRequest(path=path, params=params, row_defaults=row_defaults)
 
 
+def _window_for_period(endpoint: str, period_id: str, max_window: timedelta) -> timedelta:
+    match = _PERIOD_PATTERN.match(period_id)
+    unit_seconds = _PERIOD_UNIT_SECONDS.get(match.group(2)) if match else None
+    if match is None or unit_seconds is None or int(match.group(1)) * unit_seconds > max_window.total_seconds():
+        raise ValueError(
+            f"CoinAPI endpoint '{endpoint}' only accepts a Period ID of 1DAY or shorter (e.g. 1HRS or 1DAY), "
+            f"but the source has '{period_id}'. Change the Period ID field on the source to sync this table."
+        )
+    return min(max_window, timedelta(seconds=int(match.group(1)) * unit_seconds * CANDLES_PER_WINDOW))
+
+
+def _flatten_options(groups: Any, exchange_id: str) -> list[dict[str, Any]]:
+    """One row per call or put contract, carrying its strike and the fields of its expiry group."""
+    rows: list[dict[str, Any]] = []
+    if not isinstance(groups, list):
+        return rows
+    for group in groups:
+        group_fields = {key: value for key, value in group.items() if key != "strikes"}
+        for strike in group.get("strikes") or []:
+            for option_type in ("call", "put"):
+                quote = strike.get(option_type)
+                if not quote:
+                    continue
+                rows.append(
+                    {
+                        **group_fields,
+                        **quote,
+                        "exchange_id": exchange_id,
+                        "strike_price": strike.get("strike_price"),
+                        "option_type": option_type.upper(),
+                    }
+                )
+    return rows
+
+
+def _get_windowed_rows(
+    fetch: Any,
+    path: str,
+    extra_params: dict[str, Any],
+    row_defaults: dict[str, Any],
+    window: timedelta,
+    initial_time_start: str,
+    sync_time_end: datetime,
+    resumable_source_manager: ResumableSourceManager[CoinApiResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    start_value = resume.time_start if resume is not None and resume.time_start else initial_time_start
+    window_start = parse_datetime_value(start_value)
+    if window_start is None:
+        raise ValueError(
+            f"CoinAPI: cannot read '{start_value}' as a start time. Use ISO 8601, e.g. 2024-01-01T00:00:00."
+        )
+
+    while window_start < sync_time_end:
+        window_end = min(window_start + window, sync_time_end)
+        data = fetch(
+            _build_url(
+                path, {**extra_params, "time_start": _format_time(window_start), "time_end": _format_time(window_end)}
+            )
+        )
+        resumable_source_manager.save_state(CoinApiResumeConfig(time_start=_format_time(window_end)))
+        if isinstance(data, list) and data:
+            for row in data:
+                row.update(row_defaults)
+            yield data
+        else:
+            # Quiet stretches of an exchange return no rows, so let a shutdown hand the run over here.
+            resumable_source_manager.safe_point()
+        window_start = window_end
+
+
 def _get_timeseries_rows(
     config: CoinApiEndpointConfig,
     logger: FilteringBoundLogger,
@@ -166,13 +256,14 @@ def _get_timeseries_rows(
     initial_time_start: str,
     resumable_source_manager: ResumableSourceManager[CoinApiResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
+    page_limit = config.page_limit or PAGE_LIMIT
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     time_start = resume.time_start if resume is not None and resume.time_start else initial_time_start
     if resume is not None and resume.time_start:
         logger.debug(f"CoinAPI: resuming {config.name} from time_start={time_start}")
 
     while True:
-        params: dict[str, Any] = {**extra_params, "time_start": time_start, "limit": PAGE_LIMIT}
+        params: dict[str, Any] = {**extra_params, "time_start": time_start, "limit": page_limit}
 
         data = fetch(_build_url(path, params))
         if not isinstance(data, list) or not data:
@@ -186,7 +277,7 @@ def _get_timeseries_rows(
         yield data
 
         # A short page is the last page.
-        if len(data) < PAGE_LIMIT:
+        if len(data) < page_limit:
             break
 
         next_time_start = _format_time(data[-1][incremental_field])
@@ -215,6 +306,8 @@ def get_rows(
     metric_id: str = "",
     exchange_rate_base_asset: str = "USD",
     exchange_rate_quote_asset: str = "",
+    exchange_id: str = "",
+    asset_id: str = "",
     start_date: str = "",
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Any = None,
@@ -233,10 +326,48 @@ def get_rows(
     def fetch(url: str) -> Any:
         return _fetch(session, url, headers, logger)
 
+    if config.requires_symbol and not symbol_id:
+        raise ValueError(
+            f"CoinAPI endpoint '{endpoint}' requires a symbol_id. Set the Symbol ID field on the source "
+            f"(e.g. BITSTAMP_SPOT_BTC_USD) to sync this table."
+        )
+    if config.requires_exchange and not exchange_id:
+        raise ValueError(
+            f"CoinAPI endpoint '{endpoint}' requires an exchange_id. Set the Exchange ID field on the source "
+            f"(e.g. BINANCE, from the exchanges table) to sync this table."
+        )
+    if config.requires_asset and not asset_id:
+        raise ValueError(
+            f"CoinAPI endpoint '{endpoint}' requires an asset_id. Set the Asset ID field on the source "
+            f"(e.g. BTC, from the assets table) to sync this table."
+        )
+    if config.requires_metric and not metric_id:
+        raise ValueError(
+            f"CoinAPI endpoint '{endpoint}' requires a metric_id. Set the Metric ID field on the source "
+            f"(e.g. FUNDING_RATE, from the metrics_listing table) to sync this table."
+        )
+    if config.requires_quote_asset and not exchange_rate_quote_asset:
+        raise ValueError(
+            f"CoinAPI endpoint '{endpoint}' requires a quote asset. Set the Exchange rate quote asset field "
+            f"on the source (e.g. BTC) to sync this table."
+        )
+    window = (
+        _window_for_period(endpoint, period_id or "1DAY", config.max_window) if config.max_window is not None else None
+    )
+
     if config.kind == "reference":
-        data = fetch(_build_url(config.path, {}))
+        data = fetch(_build_url(config.path.replace("{exchange_id}", exchange_id), {}))
         if isinstance(data, list) and data:
+            if config.requires_exchange:
+                for row in data:
+                    row["exchange_id"] = exchange_id
             yield data
+        return
+
+    if config.kind == "options_chain":
+        rows = _flatten_options(fetch(_build_url(config.path.replace("{exchange_id}", exchange_id), {})), exchange_id)
+        if rows:
+            yield rows
         return
 
     if config.kind == "exchange_rate":
@@ -249,23 +380,7 @@ def get_rows(
             yield rows
         return
 
-    # Time-series endpoint.
-    if config.requires_symbol and not symbol_id:
-        raise ValueError(
-            f"CoinAPI endpoint '{endpoint}' requires a symbol_id. Set the Symbol ID field on the source "
-            f"(e.g. BITSTAMP_SPOT_BTC_USD) to sync this table."
-        )
-    if config.requires_metric and not metric_id:
-        raise ValueError(
-            f"CoinAPI endpoint '{endpoint}' requires a metric_id. Set the Metric ID field on the source "
-            f"(e.g. FUNDING_RATE, from the metrics_listing table) to sync this table."
-        )
-    if config.requires_quote_asset and not exchange_rate_quote_asset:
-        raise ValueError(
-            f"CoinAPI endpoint '{endpoint}' requires a quote asset. Set the Exchange rate quote asset field "
-            f"on the source (e.g. BTC) to sync this table."
-        )
-
+    sync_time_end = datetime.now(UTC)
     request = _resolve_timeseries_request(
         config=config,
         symbol_id=symbol_id,
@@ -273,13 +388,28 @@ def get_rows(
         metric_id=metric_id,
         exchange_rate_base_asset=exchange_rate_base_asset or "USD",
         exchange_rate_quote_asset=exchange_rate_quote_asset,
+        exchange_id=exchange_id,
+        asset_id=asset_id,
         # Bounded once per sync. Rows arriving after this point are picked up by the next sync,
         # which starts from the watermark this one leaves behind.
-        time_end=_format_time(datetime.now(UTC)),
+        time_end=_format_time(sync_time_end),
     )
 
     cursor = incremental_field or config.incremental_fields[0]["field"]
     initial_time_start = _initial_time_start(should_use_incremental_field, db_incremental_field_last_value, start_date)
+
+    if window is not None:
+        yield from _get_windowed_rows(
+            fetch=fetch,
+            path=request.path,
+            extra_params=request.params,
+            row_defaults=request.row_defaults,
+            window=window,
+            initial_time_start=initial_time_start,
+            sync_time_end=sync_time_end,
+            resumable_source_manager=resumable_source_manager,
+        )
+        return
 
     yield from _get_timeseries_rows(
         config=config,
@@ -304,6 +434,8 @@ def coin_api_source(
     metric_id: str = "",
     exchange_rate_base_asset: str = "USD",
     exchange_rate_quote_asset: str = "",
+    exchange_id: str = "",
+    asset_id: str = "",
     start_date: str = "",
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Optional[Any] = None,
@@ -323,6 +455,8 @@ def coin_api_source(
             metric_id=metric_id,
             exchange_rate_base_asset=exchange_rate_base_asset,
             exchange_rate_quote_asset=exchange_rate_quote_asset,
+            exchange_id=exchange_id,
+            asset_id=asset_id,
             start_date=start_date,
             should_use_incremental_field=should_use_incremental_field,
             db_incremental_field_last_value=db_incremental_field_last_value,

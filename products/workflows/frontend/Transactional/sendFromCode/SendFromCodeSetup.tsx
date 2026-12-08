@@ -6,7 +6,7 @@ import { LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { preflightLogic } from 'lib/logic/preflightLogic'
-import { WizardCommandBlock } from 'scenes/onboarding/shared/wizard-command/WizardCommandBlock'
+import { WizardCommandBlock } from 'lib/onboarding/wizard-command/WizardCommandBlock'
 
 import { SendFromCodeSurface } from './firstCodeSendLogic'
 import { SendFromCodeAgentPrompt } from './SendFromCodeAgentPrompt'

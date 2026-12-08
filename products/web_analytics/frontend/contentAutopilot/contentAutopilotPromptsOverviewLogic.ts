@@ -14,6 +14,7 @@ import type {
     BrandedSegmentEnumApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import { aiVisibilityDataFreshnessLogic } from './aiVisibilityDataFreshnessLogic'
 import { type AiVisibilityFilters, filtersToQueryParams } from './aiVisibilityFilters'
 import type { AiVisibilityFilterTab } from './aiVisibilityFilters'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
@@ -297,6 +298,9 @@ export const contentAutopilotPromptsOverviewLogic = kea<contentAutopilotPromptsO
         setPromptArchivedSuccess: () => actions.loadPromptSetOverview(),
         addPromptsSuccess: () => actions.loadPromptSetOverview(),
         savePromptEditSuccess: () => actions.loadPromptSetOverview(),
+        // A run can finish while the page stays open, so the freshness chip reads the run time again with the new numbers.
+        // findMounted leaves the chip's logic alone on a page without it.
+        loadPromptSetOverviewSuccess: () => aiVisibilityDataFreshnessLogic.findMounted()?.actions.loadLastRun(),
     })),
     afterMount(({ actions }) => {
         actions.loadPromptSetOverview()

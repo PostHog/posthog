@@ -1,0 +1,56 @@
+rules:
+    - id: ui-icon-button-needs-a-name
+      message: |
+          An icon-only button with no accessible name. A screen reader announces it as "button".
+
+          Fix: on `LemonButton`, add `tooltip="<what a click does>"`. LemonButton copies a string
+          tooltip to `aria-label` on a button, but not on a link (`to`), so a link needs `aria-label` too.
+          On a quill `Button` with an icon size, add `aria-label="<what a click does>"`. Its `tooltip`
+          prop shows the same words to sighted people, but it does not name the button.
+
+          Exceptions: none. Every icon-only button can have a name.
+          Unsure: ask in #team-platform-ux. Do not edit this rule to pass a PR.
+          Why, fixes and escalation: .agents/skills/designing-ui/references/ci-rules.md
+      severity: WARNING
+      metadata:
+          category: accessibility
+          owner: platform-ux
+          references:
+              - .agents/skills/designing-ui/references/ci-rules.md#ui-icon-button-needs-a-name
+      languages: [typescript]
+      paths:
+          include:
+              - /frontend/src
+              - /products/*/frontend
+          exclude:
+              - '*.stories.tsx'
+              - '*.test.tsx'
+      pattern-either:
+          - patterns:
+                - pattern: <LemonButton icon={$ICON} />
+                - pattern-not: <LemonButton tooltip=$T />
+                - pattern-not: <LemonButton aria-label=$L />
+                - pattern-not: <LemonButton title=$L />
+                - pattern-not: <LemonButton {...$PROPS} />
+                # Children name the button. `<X />` also matches an element with children, so each shape is excluded.
+                - pattern-not: <LemonButton>$C</LemonButton>
+                - pattern-not: <LemonButton>{$C}</LemonButton>
+                - pattern-not: <LemonButton>$C ...</LemonButton>
+                - pattern-not: <LemonButton>{$C} ...</LemonButton>
+                - pattern-not: <LemonButton><$T ...>...</$T>...</LemonButton>
+                - pattern-not: <LemonButton><$T ... />...</LemonButton>
+                # Report the icon line only, so a later edit elsewhere on the button does not re-report it.
+                - focus-metavariable: $ICON
+          # A quill Button with an icon size shows no text, so its children do not name it.
+          - patterns:
+                - pattern: <Button size="$SIZE" />
+                - metavariable-regex:
+                      metavariable: $SIZE
+                      regex: ^icon
+                - pattern-not: <Button aria-label=$L />
+                - pattern-not: <Button aria-labelledby=$L />
+                - pattern-not: <Button title=$L />
+                - pattern-not: <Button {...$PROPS} />
+                # A Button passed to `render` takes its props, the name included, from the outer element.
+                - pattern-not-inside: <$EL render={$RENDER} />
+                - focus-metavariable: $SIZE

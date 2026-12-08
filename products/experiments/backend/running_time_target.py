@@ -321,7 +321,7 @@ def _sizing(
     baseline = response.baseline
     if baseline is None or baseline.number_of_samples < 2:
         return None
-    variant_results = [_as_stats(variant) for variant in response.variant_results or []]
+    variant_results = [as_stats_base(variant) for variant in response.variant_results or []]
     shares = _traffic_shares(split, baseline.key, [variant.key for variant in variant_results])
     if shares is None:
         return None
@@ -353,10 +353,23 @@ def _confidence_level(calculation_config: MetricCalculationConfig) -> float:
 
 
 def planned_minimum_detectable_effect(experiment: Experiment, team_config: TeamExperimentsConfig) -> float:
-    planned = _running_time_calculation(experiment).get("minimum_detectable_effect")
-    if isinstance(planned, int | float) and not isinstance(planned, bool) and planned > 0:
-        return float(planned)
+    # The API still accepts the effect in `parameters`. `initialConfig` in `runningTimeLogic.ts` reads the same keys in
+    # the same order, so that saving the running time settings keeps the effect this target is sized for.
+    for source in (_running_time_calculation(experiment), _parameters(experiment)):
+        planned = valid_minimum_detectable_effect(source.get("minimum_detectable_effect"))
+        if planned is not None:
+            return planned
     return float(team_config.default_minimum_detectable_effect or PRODUCT_DEFAULT_MINIMUM_DETECTABLE_EFFECT)
+
+
+def valid_minimum_detectable_effect(value: object) -> float | None:
+    if not isinstance(value, int | float) or isinstance(value, bool) or value <= 0:
+        return None
+    try:
+        return float(value)
+    except OverflowError:
+        # The JSON fields store integers of any size, and one past the float range must not fail the request.
+        return None
 
 
 def is_manual_running_time(experiment: Experiment) -> bool:
@@ -379,6 +392,10 @@ def _saved_sample_size(experiment: Experiment) -> int | None:
 
 def _running_time_calculation(experiment: Experiment) -> dict:
     return experiment.running_time_calculation if isinstance(experiment.running_time_calculation, dict) else {}
+
+
+def _parameters(experiment: Experiment) -> dict:
+    return experiment.parameters if isinstance(experiment.parameters, dict) else {}
 
 
 def _comparison_variance(
@@ -441,5 +458,5 @@ def _analyzed_metric(definition: dict) -> ExperimentMetric | None:
         return None
 
 
-def _as_stats(variant: VariantResult) -> ExperimentStatsBaseValidated:
+def as_stats_base(variant: VariantResult) -> ExperimentStatsBaseValidated:
     return ExperimentStatsBaseValidated.model_validate(variant.model_dump(include=_STATS_FIELDS))

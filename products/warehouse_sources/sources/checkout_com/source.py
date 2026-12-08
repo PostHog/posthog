@@ -10,6 +10,16 @@ from products.warehouse_sources.sources.checkout_com.checkout_com import (
     checkout_com_source,
     validate_credentials as validate_checkout_credentials,
 )
+from products.warehouse_sources.sources.checkout_com.dispute_evidence import (
+    DISPUTE_FANOUT_ENDPOINTS,
+    DISPUTE_FANOUT_INCREMENTAL_FIELD,
+    checkout_com_dispute_fanout_source,
+)
+from products.warehouse_sources.sources.checkout_com.issuing import (
+    ISSUING_ENDPOINTS,
+    ISSUING_INCREMENTAL_FIELD,
+    checkout_com_issuing_source,
+)
 from products.warehouse_sources.sources.checkout_com.payments import (
     FANOUT_INCREMENTAL_FIELD,
     FINANCIAL_ACTIONS_UNAVAILABLE_MARKER,
@@ -72,6 +82,17 @@ _PAYMENTS_INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     "financial_actions": [incremental_field(FANOUT_INCREMENTAL_FIELD)],
     "customers": [incremental_field(FANOUT_INCREMENTAL_FIELD)],
     "instruments": [incremental_field(FANOUT_INCREMENTAL_FIELD)],
+}
+
+# Both follow the disputes listing, which filters server-side on `last_update`.
+_DISPUTE_FANOUT_INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
+    name: [incremental_field(DISPUTE_FANOUT_INCREMENTAL_FIELD)] for name in DISPUTE_FANOUT_ENDPOINTS
+}
+
+_EXTRA_ENDPOINT_DESCRIPTIONS: dict[str, str] = {
+    "issuing_transactions": "Card issuing transactions for your issued cards. Status changes on a transaction after it syncs need a full refresh to appear.",
+    "dispute_evidence": "Evidence files and descriptions provided for each dispute.",
+    "dispute_scheme_files": "Card scheme files for each dispute (Visa disputes only).",
 }
 
 _PAYMENTS_ENDPOINT_DESCRIPTIONS: dict[str, str] = {
@@ -182,7 +203,10 @@ class CheckoutComSource(ResumableSource[CheckoutComSourceConfig, CheckoutComResu
         }
         for host in ("https://api.checkout.com", "https://api.sandbox.checkout.com"):
             errors[f"403 Client Error: Forbidden for url: {host}/disputes"] = (
-                "Checkout.com denied access. Please check that your access key has the disputes scope."
+                "Checkout.com denied access. Please check that your access key has the disputes scope, and the disputes:scheme-files scope for the dispute scheme files table."
+            )
+            errors[f"403 Client Error: Forbidden for url: {host}/issuing/transactions"] = (
+                "Checkout.com denied access to issuing transactions. Please check that your access key has the issuing:transactions-read scope."
             )
             errors[f"403 Client Error: Forbidden for url: {host}/reports"] = (
                 "Checkout.com denied access to reports. Please check that your access key has the reports scope."
@@ -239,7 +263,7 @@ class CheckoutComSource(ResumableSource[CheckoutComSourceConfig, CheckoutComResu
             label="Checkout.com",
             caption="""Enter your Checkout.com API access keys to pull your payments data into the PostHog Data warehouse.
 
-Create an access key in the [Checkout.com dashboard](https://dashboard.checkout.com/) under Settings > Access keys. Grant it the scopes for the tables you want to sync: `disputes`, `reports`, `payments` (search), `gateway` (payment actions and instruments), `financial-actions` (the settlement ledger), and `vault` (customers and instruments).
+Create an access key in the [Checkout.com dashboard](https://dashboard.checkout.com/) under Settings > Access keys. Grant it the scopes for the tables you want to sync: `disputes`, `reports`, `payments` (search), `gateway` (payment actions and instruments), `financial-actions` (the settlement ledger), `vault` (customers and instruments), `disputes:scheme-files` (dispute scheme files), and `issuing:transactions-read` (issuing transactions).
 
 Payments, payment actions, financial actions, customers and instruments sync from the payments search API. It reaches back 90 days by default. Set a start date to sync more history. Financial reporting data (financial actions, payouts, balances) syncs from your generated report files: each report type available for your account becomes a table. If no report tables show up, set up scheduled reports in your Checkout.com dashboard first.""",
             iconPath="/static/services/checkout_com.png",
@@ -301,22 +325,26 @@ Payments, payment actions, financial actions, customers and instruments sync fro
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Disputes support a server-side `from` filter on last_update; the reports
+        # Disputes (and the dispute evidence tables that follow them) support a server-side
+        # `from` filter on last_update, and issuing transactions one on created_on; the reports
         # tables filter on report creation time and the payments tables on payment
         # request time. Boundary re-reads on those inclusive range filters make append
         # unsafe, so everything except disputes is merge-only.
         schemas = build_endpoint_schemas(
-            (*ENDPOINTS, REPORTS_METADATA_ENDPOINT, *PAYMENTS_ENDPOINTS),
+            (*ENDPOINTS, REPORTS_METADATA_ENDPOINT, *PAYMENTS_ENDPOINTS, *DISPUTE_FANOUT_ENDPOINTS, *ISSUING_ENDPOINTS),
             {
                 "disputes": _DISPUTES_INCREMENTAL_FIELDS,
                 REPORTS_METADATA_ENDPOINT: _REPORTS_INCREMENTAL_FIELDS,
                 **_PAYMENTS_INCREMENTAL_FIELDS,
+                **_DISPUTE_FANOUT_INCREMENTAL_FIELDS,
+                "issuing_transactions": [incremental_field(ISSUING_INCREMENTAL_FIELD)],
             },
             None,
-            merge_only=(REPORTS_METADATA_ENDPOINT, *PAYMENTS_ENDPOINTS),
+            merge_only=(REPORTS_METADATA_ENDPOINT, *PAYMENTS_ENDPOINTS, *DISPUTE_FANOUT_ENDPOINTS, *ISSUING_ENDPOINTS),
             descriptions={
                 REPORTS_METADATA_ENDPOINT: "Generated report files available for your account.",
                 **_PAYMENTS_ENDPOINT_DESCRIPTIONS,
+                **_EXTRA_ENDPOINT_DESCRIPTIONS,
             },
         )
 
@@ -403,6 +431,25 @@ Payments, payment actions, financial actions, customers and instruments sync fro
                 logger=inputs.logger,
                 resumable_source_manager=resumable_source_manager,
                 start_date=config.start_date,
+                should_use_incremental_field=inputs.should_use_incremental_field,
+                db_incremental_field_last_value=inputs.db_incremental_field_last_value
+                if inputs.should_use_incremental_field
+                else None,
+            )
+
+        if inputs.schema_name in DISPUTE_FANOUT_ENDPOINTS or inputs.schema_name in ISSUING_ENDPOINTS:
+            build_source = (
+                checkout_com_dispute_fanout_source
+                if inputs.schema_name in DISPUTE_FANOUT_ENDPOINTS
+                else checkout_com_issuing_source
+            )
+            return build_source(
+                environment=config.environment,
+                client_id=config.client_id,
+                client_secret=config.client_secret,
+                schema_name=inputs.schema_name,
+                logger=inputs.logger,
+                resumable_source_manager=resumable_source_manager,
                 should_use_incremental_field=inputs.should_use_incremental_field,
                 db_incremental_field_last_value=inputs.db_incremental_field_last_value
                 if inputs.should_use_incremental_field

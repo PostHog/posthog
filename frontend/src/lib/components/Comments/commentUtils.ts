@@ -39,6 +39,24 @@ export function scopeSyncsToSlack(scope: string): boolean {
     return !SCOPES_WITHOUT_SLACK_SYNC.has(scope)
 }
 
+/** How far PostHog got copying a linked thread's earlier replies, kept on its opening comment. */
+export type LinkedSlackThreadImport = 'pending' | 'done' | 'truncated' | 'failed'
+
+// Said only while it matters; a finished import needs no word.
+const LINKED_THREAD_IMPORT_NOTES: Record<LinkedSlackThreadImport, string | null> = {
+    pending: 'Bringing in the earlier replies from Slack…',
+    done: null,
+    truncated: 'Only the earliest messages came in from Slack',
+    failed: "The earlier replies didn't come in from Slack. Unlinking the thread and linking it again retries, but deletes the replies written here",
+}
+
+/** The note under a linked thread's opening comment about its earlier replies, or null when there's nothing to say. */
+export function linkedSlackThreadImportNote(comment: Pick<CommentType, 'item_context'>): string | null {
+    // Only a linked thread's opening comment carries an import state; PostHog sets it and nothing else can.
+    const importState: LinkedSlackThreadImport | undefined = comment.item_context?.slack_import_state
+    return (importState && LINKED_THREAD_IMPORT_NOTES[importState]) || null
+}
+
 export function getCommentText(comment: { content?: string | null; rich_content?: JSONContent | null }): string {
     // This is only temporary until all comments are backfilled to rich content
     const content = comment.rich_content

@@ -48,9 +48,9 @@ class CoinApiSource(ResumableSource[CoinApiSourceConfig, CoinApiResumeConfig]):
 
 Create a key in the [CoinAPI customer portal](https://customer.coinapi.io/). CoinAPI uses a credit/quota-based (pay-as-you-go) model with a daily credit limit, so large time-series tables can consume significant credits.
 
-The **reference** tables (assets, exchanges, symbols, metrics listing) and **exchange rates** sync with just an API key.
+The **reference** tables (assets, exchanges, symbols, chains, metrics listing, OHLCV periods) and **exchange rates** sync with just an API key.
 
-The history tables each cover one series, so they need a bit more setup. Set the **Symbol ID** field (and the **Period ID**) for OHLCV, trades, quotes and symbol metrics history. Symbol metrics history also needs a **Metric ID**, which you can pick from the metrics listing table. Exchange rates history needs an **Exchange rate quote asset** to pair with the base asset.""",
+The history tables each cover one series, so they need a bit more setup. Set the **Symbol ID** field for OHLCV, trades, quotes, order books and symbol metrics history. OHLCV, exchange OHLCV, exchange rates history and the metric history tables also use the **Period ID**. The metric history tables also need a **Metric ID**, which you can pick from the metrics listing table. Exchange metrics history, exchange OHLCV history, symbols map and current options need an **Exchange ID**, and asset metrics history needs both an **Exchange ID** and an **Asset ID**. Exchange OHLCV history accepts a **Period ID** of 1DAY or shorter. Exchange rates history needs an **Exchange rate quote asset** to pair with the base asset.""",
             iconPath="/static/services/coin_api.png",
             docsUrl="https://posthog.com/docs/cdp/sources/coin-api",
             fields=cast(
@@ -110,6 +110,24 @@ The history tables each cover one series, so they need a bit more setup. Set the
                         secret=False,
                     ),
                     SourceFieldInputConfig(
+                        name="exchange_id",
+                        sync_setting=True,
+                        label="Exchange ID",
+                        type=SourceFieldInputConfigType.TEXT,
+                        required=False,
+                        placeholder="BINANCE",
+                        secret=False,
+                    ),
+                    SourceFieldInputConfig(
+                        name="asset_id",
+                        sync_setting=True,
+                        label="Asset ID",
+                        type=SourceFieldInputConfigType.TEXT,
+                        required=False,
+                        placeholder="BTC",
+                        secret=False,
+                    ),
+                    SourceFieldInputConfig(
                         name="start_date",
                         sync_setting=True,
                         label="Start date",
@@ -151,6 +169,10 @@ The history tables each cover one series, so they need a bit more setup. Set the
             requirements = []
             if endpoint_config.requires_symbol:
                 requirements.append("a Symbol ID")
+            if endpoint_config.requires_exchange:
+                requirements.append("an Exchange ID")
+            if endpoint_config.requires_asset:
+                requirements.append("an Asset ID")
             if endpoint_config.requires_metric:
                 requirements.append("a Metric ID")
             if endpoint_config.requires_quote_asset:
@@ -211,6 +233,8 @@ The history tables each cover one series, so they need a bit more setup. Set the
             metric_id=config.metric_id or "",
             exchange_rate_base_asset=config.exchange_rate_base_asset or "USD",
             exchange_rate_quote_asset=config.exchange_rate_quote_asset or "",
+            exchange_id=config.exchange_id or "",
+            asset_id=config.asset_id or "",
             start_date=config.start_date or "",
             should_use_incremental_field=inputs.should_use_incremental_field,
             db_incremental_field_last_value=inputs.db_incremental_field_last_value

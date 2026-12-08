@@ -1,8 +1,6 @@
 import { render } from '@testing-library/react'
 
 import type { SizeProps } from 'lib/components/AutoSizer/AutoSizer'
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, AppContext } from '~/types'
@@ -35,9 +33,18 @@ describe('ServicesList', () => {
     })
 
     const renderList = (services: ServiceRow[] = SERVICES, dateFrom = '-1h'): HTMLElement =>
-        render(<ServicesList services={services} loading={false} searchTerm="" dateFrom={dateFrom} />).container
+        render(
+            <ServicesList
+                services={services}
+                loading={false}
+                searchTerm=""
+                dateFrom={dateFrom}
+                sparklineByService={{}}
+                onVisibleServicesChange={() => {}}
+            />
+        ).container
 
-    /** The metrics link is gated on the alpha flag and on metrics access, so a row only shows it for both. */
+    /** The metrics link is gated on metrics access, so a row only shows it with that access. */
     const enableMetricsLink = (): void => {
         window.POSTHOG_APP_CONTEXT = {
             ...window.POSTHOG_APP_CONTEXT,
@@ -46,14 +53,11 @@ describe('ServicesList', () => {
                 [AccessControlResourceType.Metrics]: AccessControlLevel.Viewer,
             },
         } as AppContext
-        featureFlagLogic.mount()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.METRICS]: true })
     }
 
     it('keeps the DOM bounded by the viewport, not by the number of services', () => {
         const rows = renderList().querySelectorAll('[data-attr="logs-services-row"]')
 
-        // 600px of viewport at 30px rows holds ~18 rows, plus 5 of overscan either side.
         // A count anywhere near 2,400 means the list stopped virtualizing.
         expect(rows.length).toBeGreaterThan(15)
         expect(rows.length).toBeLessThan(40)
@@ -77,8 +81,13 @@ describe('ServicesList', () => {
         expect(row?.querySelector('[data-attr="logs-services-row-share"]')).toBeNull()
     })
 
-    it('states how many services matched and how far they scroll', () => {
-        expect(renderList().textContent).toContain('2,400 services, about 134 screens')
+    it('counts the services with a high error rate next to the total', () => {
+        const services = [
+            { ...service('healthy'), error_rate: 0.01 },
+            { ...service('failing'), error_rate: 0.2 },
+        ]
+
+        expect(renderList(services).textContent).toContain('2 services · 1 above 5% error rate')
     })
 
     // Metrics defaults to the last hour. Without the window the user picked here, a service

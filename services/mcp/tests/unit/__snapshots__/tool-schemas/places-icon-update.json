@@ -1,0 +1,77 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "icon": {
+            "anyOf": [
+                {
+                    "description": "* `home` - Home\n* `chats` - Chats\n* `analytics` - Analytics\n* `people` - People\n* `release` - Release\n* `monitor` - Monitor\n* `automate` - Automate\n* `data` - Data\n* `star` - Star\n* `bolt` - Bolt\n* `bug` - Bug\n* `flask` - Flask\n* `rocket` - Rocket\n* `heart` - Heart\n* `target` - Target\n* `book` - Book\n* `globe` - Globe\n* `letter` - Letter\n* `sparkles` - Sparkles\n* `folder` - Folder\n* `bell` - Bell\n* `code` - Code\n* `shield` - Shield\n* `stack` - Stack\n* `dashboard` - Dashboard\n* `list` - List\n* `graph` - Graph\n* `pulse` - Pulse\n* `bulb` - Light bulb\n* `calendar` - Calendar\n* `cake` - Cake\n* `megaphone` - Megaphone\n* `wrench` - Wrench\n* `testtube` - Test tube\n* `notebook` - Notebook\n* `piggy` - Piggy bank\n* `coffee` - Coffee\n* `puzzle` - Puzzle\n* `lock` - Lock\n* `headset` - Headset",
+                    "enum": [
+                        "home",
+                        "chats",
+                        "analytics",
+                        "people",
+                        "release",
+                        "monitor",
+                        "automate",
+                        "data",
+                        "star",
+                        "bolt",
+                        "bug",
+                        "flask",
+                        "rocket",
+                        "heart",
+                        "target",
+                        "book",
+                        "globe",
+                        "letter",
+                        "sparkles",
+                        "folder",
+                        "bell",
+                        "code",
+                        "shield",
+                        "stack",
+                        "dashboard",
+                        "list",
+                        "graph",
+                        "pulse",
+                        "bulb",
+                        "calendar",
+                        "cake",
+                        "megaphone",
+                        "wrench",
+                        "testtube",
+                        "notebook",
+                        "piggy",
+                        "coffee",
+                        "puzzle",
+                        "lock",
+                        "headset"
+                    ],
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.\n\n* `home` - Home\n* `chats` - Chats\n* `analytics` - Analytics\n* `people` - People\n* `release` - Release\n* `monitor` - Monitor\n* `automate` - Automate\n* `data` - Data\n* `star` - Star\n* `bolt` - Bolt\n* `bug` - Bug\n* `flask` - Flask\n* `rocket` - Rocket\n* `heart` - Heart\n* `target` - Target\n* `book` - Book\n* `globe` - Globe\n* `letter` - Letter\n* `sparkles` - Sparkles\n* `folder` - Folder\n* `bell` - Bell\n* `code` - Code\n* `shield` - Shield\n* `stack` - Stack\n* `dashboard` - Dashboard\n* `list` - List\n* `graph` - Graph\n* `pulse` - Pulse\n* `bulb` - Light bulb\n* `calendar` - Calendar\n* `cake` - Cake\n* `megaphone` - Megaphone\n* `wrench` - Wrench\n* `testtube` - Test tube\n* `notebook` - Notebook\n* `piggy` - Piggy bank\n* `coffee` - Coffee\n* `puzzle` - Puzzle\n* `lock` - Lock\n* `headset` - Headset"
+        },
+        "item_id": {
+            "anyOf": [
+                {
+                    "maxLength": 64,
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Id of a link inside the place. Leave out to change the icon of the place's tile on the rail."
+        },
+        "place_id": {
+            "pattern": "^(?!(?:display|reset|create|icons)(?:\\/|$))[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+        }
+    },
+    "required": ["place_id"],
+    "type": "object"
+}

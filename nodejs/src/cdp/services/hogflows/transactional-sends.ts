@@ -23,11 +23,11 @@ import { StateOpener, v2JobToInvocation } from '../cyclotron-v2/job-codec'
 import type { InvocationResultsService } from '../invocation-results.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { AttachmentUploads, MessageBodySizing, SendRefusal } from '../messaging/attachment-uploads'
-import { EMAIL_QUEUE_PRIORITY } from '../messaging/email-priority'
+import { EMAIL_QUEUE_PRIORITY, EmailQueuePriorityClass } from '../messaging/email-priority'
 import {
-    EmailSkipReason,
     EmailStatusService,
     EmailStatusUpdate,
+    RefusedSendReason,
     isKeyedMessageId,
     jobTriggerEvent,
     messageCreatedAtOf,
@@ -54,6 +54,7 @@ const ACCEPTED_SEND_FINGERPRINT_MARKER = 'accepted_send'
 const SCHEDULED_AT_FINGERPRINT_MARKER = 'scheduled_at'
 const MAX_SCHEDULE_AHEAD_MS = 30 * 24 * 60 * 60 * 1000
 const NO_ATTACHMENTS = { attachment_count: 0, attachment_bytes: 0 }
+const PRIORITY_CLASS: EmailQueuePriorityClass = 'fast'
 const RUN_SCOPE = 'transactional-email'
 export const FINGERPRINT_PURPOSE = 'transactional_email_idempotency_fingerprint'
 const ASYNC_REFUSAL_BUDGET_MS = 1_000
@@ -80,7 +81,8 @@ const claimFor = (
         ? { runId: transactionalEmailRunId(teamId, idempotencyKey), fingerprint: fingerprint.current }
         : undefined
 
-type TransactionalEmailFingerprint = { current: string; alsoMatches: string[] }
+// `published` holds only sealed-key signatures: the unkeyed hash and shared-key signatures must never leave this process.
+type TransactionalEmailFingerprint = { current: string; alsoMatches: string[]; published?: string[] }
 
 const claimedBySameRequest = (fingerprint: TransactionalEmailFingerprint, claimed: string | undefined): boolean =>
     claimed !== undefined && fingerprint.alsoMatches.includes(claimed)
@@ -98,7 +100,8 @@ const transactionalEmailFingerprint = (
     hogFlowId: string,
     { to, distinct_id, variables }: TransactionalEmailRequest,
     send: AcceptedSend | undefined,
-    scheduledAt: Date | null
+    scheduledAt: Date | null,
+    sealedSigner?: EncryptedFields
 ): TransactionalEmailFingerprint => {
     const request: unknown[] = [hogFlowId, to, distinct_id, variables]
     const schedule: unknown[] = scheduledAt ? [SCHEDULED_AT_FINGERPRINT_MARKER, scheduledAt.toISOString()] : []
@@ -106,12 +109,17 @@ const transactionalEmailFingerprint = (
         ? [
               ...request,
               ACCEPTED_SEND_FINGERPRINT_MARKER,
-              { ...send, from: senderTheCallerChose(send.from), category: send.category?.id },
+              { ...send, from: senderTheCallerChose(send.from) },
               ...schedule,
           ]
         : [...request, ...schedule]
     const fingerprints = fingerprintsOf(encryptedFields, shape)
-    return { current: fingerprints[0], alsoMatches: fingerprints }
+    const unkeyed = fingerprints[fingerprints.length - 1]
+    return {
+        current: fingerprints[0],
+        alsoMatches: fingerprints,
+        published: sealedSigner?.signatures(FINGERPRINT_PURPOSE, unkeyed),
+    }
 }
 
 const warnTelemetryFlushFailed = (error: unknown, invocationId: string): void => {
@@ -134,15 +142,39 @@ const writeStatus = (
     void emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, update.messageId))
 }
 
-// The refusals that the email worker records as a skipped send when it finds the same problem. A quota limit and an
-// inactive workflow are not skipped sends, because the caller can send again after it waits or fixes the workflow.
-const isSkippedSendRefusal = (
-    refusal: TransactionalSendRefusal
-): refusal is TransactionalSendRefusal & EmailSkipReason =>
-    refusal === 'sending_suspended' ||
-    refusal === 'sending_paused' ||
-    refusal === 'recipient_suppressed' ||
-    refusal === 'recipient_unreachable'
+const LOGGED_REFUSALS: Record<TransactionalSendRefusal, RefusedSendReason | null> = {
+    sending_suspended: 'sending_suspended',
+    sending_paused: 'sending_paused',
+    recipient_suppressed: 'recipient_suppressed',
+    recipient_unreachable: 'recipient_unreachable',
+    not_sendable: 'transactional_email_paused',
+    sandbox_recipient_not_member: 'sandbox_recipient_not_member',
+    idempotency_key_reused: null,
+    intake_unavailable: null,
+    invalid_request: null,
+    quota_limited: null,
+    invalid_scheduled_at: null,
+    sandbox_fields_unsupported: null,
+    sandbox_sender_unavailable: null,
+}
+
+const OWN_MESSAGE_REFUSALS: ReadonlySet<RefusedSendReason> = new Set([
+    'transactional_email_paused',
+    'sandbox_recipient_not_member',
+])
+
+const refusedMessageId = (reason: RefusedSendReason, runId: string): string =>
+    OWN_MESSAGE_REFUSALS.has(reason) ? new UUIDT().toString() : runId
+
+const warnRefusedSendsDropped = (teamId: number, droppedReasons: RefusedSendReason[]): void => {
+    if (droppedReasons.length) {
+        logger.warn('⚠️', 'dropped the rows of refused sends while too many are in flight', {
+            team_id: teamId,
+            reasons: [...new Set(droppedReasons)],
+            dropped: droppedReasons.length,
+        })
+    }
+}
 
 // The intake consumer counts the queued email and writes its status once it inserts the run, so a retry counts once.
 const producedResult = (
@@ -183,6 +215,8 @@ const recipientOf = (job: CyclotronJobInvocation): string | undefined => {
 export type TransactionalSendsDeps = {
     siteUrl: string
     encryptedFields: EncryptedFields
+    // Signs with the sealed state keys only. Unset, a published claim carries no other fingerprints.
+    sealedFingerprintSigner?: EncryptedFields
     runIntake: RunIntake
     emailStatus: EmailStatusService
     teamWorkflowsConfig: TeamWorkflowsConfigService
@@ -327,14 +361,19 @@ export class TransactionalSends {
             hogFlow.id,
             request,
             send,
-            requestedAt
+            requestedAt,
+            this.deps.sealedFingerprintSigner
         )
         const claim = claimFor(team.id, idempotencyKey, fingerprint)
         if (claim) {
             invocation.id = claim.runId
         }
         const run: Run = claim
-            ? { kind: 'transactional-email', invocation, claim: { fingerprint: claim.fingerprint } }
+            ? {
+                  kind: 'transactional-email',
+                  invocation,
+                  claim: { fingerprint: claim.fingerprint, alsoMatches: fingerprint.published },
+              }
             : { kind: 'transactional-email', invocation }
         if (sender.kind === 'refused') {
             return { outcome: sender.refusal }
@@ -358,16 +397,20 @@ export class TransactionalSends {
             ? 'invalid_scheduled_at'
             : await this.refusalWithinBudget(team.id, hogFlow, recipients, senderKind)
         if (refusal) {
-            if (isSkippedSendRefusal(refusal)) {
-                this.deps.emailStatus.queueRefusedSend({
+            const reason = LOGGED_REFUSALS[refusal]
+            if (reason) {
+                const messageId = refusedMessageId(reason, invocation.id)
+                const written = this.deps.emailStatus.queueRefusedSend({
                     teamId: team.id,
-                    messageId: invocation.id,
+                    messageId,
                     recipient: to,
                     functionId: hogFlow.id,
-                    reason: refusal,
+                    reason,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.event),
+                    capped: OWN_MESSAGE_REFUSALS.has(reason),
                 })
-                void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, invocation.id))
+                warnRefusedSendsDropped(team.id, written === 'dropped' ? [reason] : [])
+                void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageId))
             }
             return { outcome: refusal }
         }
@@ -429,6 +472,7 @@ export class TransactionalSends {
             (quotaLimited): BatchChecks => checksOf(lookups, quotaLimited, requests.length)
         )
         if (checks.refusal) {
+            this.recordRefusedBatch(team.id, hogFlow, requests, checks.refusal)
             return { refused: checks.refusal }
         }
 
@@ -440,7 +484,8 @@ export class TransactionalSends {
                 hogFlow.id,
                 request,
                 request.send,
-                null
+                null,
+                this.deps.sealedFingerprintSigner
             )
             invocation.id = transactionalEmailRunId(team.id, request.idempotency_key)
             return { invocation, fingerprint }
@@ -480,7 +525,13 @@ export class TransactionalSends {
             }
             invocation.state.statusAt = statusAt
             const reply: QueuedReply = { replayFields: NO_ATTACHMENTS, senderKind }
-            return [{ kind: 'transactional-email', invocation, claim: { fingerprint: fingerprint.current, reply } }]
+            return [
+                {
+                    kind: 'transactional-email',
+                    invocation,
+                    claim: { fingerprint: fingerprint.current, alsoMatches: fingerprint.published, reply },
+                },
+            ]
         })
         const produced = await this.deps.runIntake.produceAllBy(toPublish, publishBy)
         if (produced === 'deadline_exceeded') {
@@ -497,6 +548,37 @@ export class TransactionalSends {
         }
     }
 
+    private recordRefusedBatch(
+        teamId: number,
+        hogFlow: HogFlow,
+        requests: KeyedTransactionalEmailRequest[],
+        refusal: TransactionalSendRefusal
+    ): void {
+        const reason = LOGGED_REFUSALS[refusal]
+        if (!reason || !requests.length) {
+            return
+        }
+        const dropped: RefusedSendReason[] = []
+        const messageIds = requests.map((request) => {
+            const messageId = new UUIDT().toString()
+            const written = this.deps.emailStatus.queueRefusedSend({
+                teamId,
+                messageId,
+                recipient: request.to,
+                functionId: hogFlow.id,
+                reason,
+                messageCreatedAt: undefined,
+                capped: true,
+            })
+            if (written === 'dropped') {
+                dropped.push(reason)
+            }
+            return messageId
+        })
+        warnRefusedSendsDropped(teamId, dropped)
+        void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageIds[0]))
+    }
+
     private recordRefusedRecipients(
         hogFlow: HogFlow,
         requests: KeyedTransactionalEmailRequest[],
@@ -504,21 +586,28 @@ export class TransactionalSends {
         results: (TransactionalSendResult | null)[]
     ): void {
         let recorded = false
+        const dropped: RefusedSendReason[] = []
         results.forEach((result, i) => {
-            if (result && 'outcome' in result && isSkippedSendRefusal(result.outcome as TransactionalSendRefusal)) {
+            const reason = result && 'outcome' in result && LOGGED_REFUSALS[result.outcome as TransactionalSendRefusal]
+            if (reason) {
                 const { invocation } = runs[i]
-                this.deps.emailStatus.queueRefusedSend({
+                const written = this.deps.emailStatus.queueRefusedSend({
                     teamId: invocation.teamId,
-                    messageId: invocation.id,
+                    messageId: refusedMessageId(reason, invocation.id),
                     recipient: requests[i].to,
                     functionId: hogFlow.id,
-                    reason: result.outcome as TransactionalSendRefusal & EmailSkipReason,
+                    reason,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.event),
+                    capped: OWN_MESSAGE_REFUSALS.has(reason),
                 })
                 recorded = true
+                if (written === 'dropped') {
+                    dropped.push(reason)
+                }
             }
         })
         if (recorded) {
+            warnRefusedSendsDropped(runs[0].invocation.teamId, dropped)
             void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, runs[0].invocation.id))
         }
     }
@@ -633,7 +722,7 @@ export class TransactionalSends {
         // Straight to the email queue: the flow's only step is the email, so a hop through the
         // workflow queue would only add latency to a password reset or a verification code.
         invocation.queue = 'email'
-        invocation.queuePriority = EMAIL_QUEUE_PRIORITY[send?.category?.type === 'marketing' ? 'bulk' : 'fast']
+        invocation.queuePriority = EMAIL_QUEUE_PRIORITY[PRIORITY_CLASS]
         return invocation
     }
 

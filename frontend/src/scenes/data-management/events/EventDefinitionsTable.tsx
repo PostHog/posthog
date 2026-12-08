@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
 import { IconApps, IconChevronDown, IconPlus } from '@posthog/icons'
-import { LemonButton, LemonInput, LemonSelect, LemonSelectOptions, Link } from '@posthog/lemon-ui'
+import { LemonButton, LemonCheckbox, LemonInput, LemonSelect, LemonSelectOptions, Link } from '@posthog/lemon-ui'
 
 import { BulkUpdateTagsModal } from 'lib/components/BulkActions/BulkUpdateTagsModal'
 import { ObjectTags } from 'lib/components/ObjectTags/ObjectTags'
@@ -15,6 +15,7 @@ import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonMenu } from 'lib/lemon-ui/LemonMenu'
 import { LemonTable, LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { cn } from 'lib/utils/css-classes'
+import { DefinitionQueryUsageCell } from 'scenes/data-management/definition/usage/DefinitionQueryUsageCell'
 import { DefinitionsSceneTabs } from 'scenes/data-management/DefinitionsSceneTabs'
 import { DefinitionHeader, getEventDefinitionIcon } from 'scenes/data-management/events/DefinitionHeader'
 import { EventDefinitionModal } from 'scenes/data-management/events/EventDefinitionModal'
@@ -44,8 +45,16 @@ const eventTypeOptions: LemonSelectOptions<EventDefinitionType> = [
 ]
 
 export function EventDefinitionsTable(): JSX.Element {
-    const { eventDefinitions, eventDefinitionsLoading, filters, showVerifiedFilter, showBulkHide, bulkEditLoading } =
-        useValues(eventDefinitionsTableLogic)
+    const {
+        eventDefinitions,
+        eventDefinitionsLoading,
+        filters,
+        showVerifiedFilter,
+        showBulkHide,
+        showQueryUsage,
+        queryUsageRequested,
+        bulkEditLoading,
+    } = useValues(eventDefinitionsTableLogic)
     const { loadEventDefinitions, setFilters, applyBulkTagUpdates, bulkUpdateVerified, bulkUpdateHidden } =
         useActions(eventDefinitionsTableLogic)
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
@@ -82,6 +91,21 @@ export function EventDefinitionsTable(): JSX.Element {
             },
             sorter: true,
         },
+        ...(showQueryUsage
+            ? [
+                  {
+                      title: 'Queries (last 30 days)',
+                      key: 'query_usage',
+                      align: 'right',
+                      sorter: true,
+                      render: function Render(_, definition: EventDefinition) {
+                          return (
+                              <DefinitionQueryUsageCell usage={definition.query_usage} loading={!queryUsageRequested} />
+                          )
+                      },
+                  } as LemonTableColumn<EventDefinition, keyof EventDefinition | undefined>,
+              ]
+            : []),
         {
             title: 'Tags',
             key: 'tags',
@@ -133,33 +157,35 @@ export function EventDefinitionsTable(): JSX.Element {
                     forceIcon: <IconApps />,
                 }}
             />
-            <LemonBanner type="info">
-                Looking for{' '}
-                {filters.event_type === 'event_custom'
-                    ? 'custom '
-                    : filters.event_type === 'event_posthog'
-                      ? 'PostHog '
-                      : ''}
-                event usage statistics?{' '}
-                <Link
-                    to={urls.insightNewHogQL({
-                        query:
-                            'SELECT event, count()\n' +
-                            'FROM events\n' +
-                            'WHERE {filters}\n' +
-                            (filters.event_type === 'event_custom'
-                                ? "AND event NOT LIKE '$%'\n"
-                                : filters.event_type === 'event_posthog'
-                                  ? "AND event LIKE '$%'\n"
-                                  : '') +
-                            'GROUP BY event\n' +
-                            'ORDER BY count() DESC',
-                        filters: { dateRange: { date_from: '-24h' } },
-                    })}
-                >
-                    Query with SQL
-                </Link>
-            </LemonBanner>
+            {!showQueryUsage && (
+                <LemonBanner type="info">
+                    Looking for{' '}
+                    {filters.event_type === 'event_custom'
+                        ? 'custom '
+                        : filters.event_type === 'event_posthog'
+                          ? 'PostHog '
+                          : ''}
+                    event usage statistics?{' '}
+                    <Link
+                        to={urls.insightNewHogQL({
+                            query:
+                                'SELECT event, count()\n' +
+                                'FROM events\n' +
+                                'WHERE {filters}\n' +
+                                (filters.event_type === 'event_custom'
+                                    ? "AND event NOT LIKE '$%'\n"
+                                    : filters.event_type === 'event_posthog'
+                                      ? "AND event LIKE '$%'\n"
+                                      : '') +
+                                'GROUP BY event\n' +
+                                'ORDER BY count() DESC',
+                            filters: { dateRange: { date_from: '-24h' } },
+                        })}
+                    >
+                        Query with SQL
+                    </Link>
+                </LemonBanner>
+            )}
 
             <div className={cn('flex flex-wrap justify-between items-center gap-2')}>
                 <LemonInput
@@ -170,6 +196,15 @@ export function EventDefinitionsTable(): JSX.Element {
                     className="flex-1 min-w-60"
                 />
                 <div className="flex items-center gap-2 flex-shrink-0">
+                    {showQueryUsage && (
+                        <LemonCheckbox
+                            label="Not seen in last 30 days"
+                            checked={!!filters.only_stale}
+                            onChange={(checked) => setFilters({ only_stale: checked || undefined })}
+                            data-attr="event-not-seen-filter"
+                            size="small"
+                        />
+                    )}
                     <span>Tags:</span>
                     <TagSelect
                         defaultLabel="Any tags"

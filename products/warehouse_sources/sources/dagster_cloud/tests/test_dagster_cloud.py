@@ -178,6 +178,17 @@ class TestPagination:
         assert isinstance(result.raised, Exception)
         assert "PythonError" in str(result.raised)
 
+    def test_graphql_error_on_bad_status_surfaces_message(self) -> None:
+        # A query that fails schema validation can come back on a 4xx status with the real error
+        # in the body; the generic "400 Client Error" fallback must not swallow it.
+        result = _driver().run(
+            "runs",
+            [ScriptedResponse(status=400, json={"errors": [{"message": 'Cannot query field "bogus" on type "Run".'}]})],
+        )
+
+        assert isinstance(result.raised, Exception)
+        assert "Cannot query field" in str(result.raised)
+
     def test_incremental_runs_send_server_filter(self) -> None:
         # The whole point of incremental: the watermark must reach the API as a server-side filter,
         # not be applied client-side after fetching everything.
@@ -358,6 +369,60 @@ class TestRepositoryFanOut:
         assert result.raised is None
         assert [row["name"] for row in result.rows] == ["s"]
 
+    def test_unreadable_instigator_state_is_skipped(self) -> None:
+        # Dagster+ wraps a corrupted instigator state in a PythonError, not a dedicated member.
+        logger = MagicMock()
+        result = _driver().run(
+            "instigation_states",
+            _route(
+                {
+                    "Repositories": _repositories_response([("r1", "repo_a", "loc_a"), ("r2", "repo_b", "loc_b")]),
+                    "RepositoryInstigationStates": [
+                        _gql_response(
+                            "instigationStatesOrError",
+                            {
+                                "__typename": "PythonError",
+                                "message": (
+                                    "dagster._core.errors.DagsterInvariantViolationError: "
+                                    "Invalid serialized InstigatorID: deadbeef"
+                                ),
+                            },
+                        ),
+                        _gql_response(
+                            "instigationStatesOrError",
+                            {"__typename": "InstigationStates", "results": [{"name": "s"}]},
+                        ),
+                    ],
+                }
+            ),
+            logger=logger,
+        )
+
+        assert result.raised is None
+        assert [row["name"] for row in result.rows] == ["s"]
+        # A silently skipped repository is otherwise invisible: the sync just reports success.
+        warning = logger.warning.call_args[0][0]
+        assert "repo_a" in warning
+        assert "Invalid serialized InstigatorID" in warning
+
+    def test_unrelated_error_with_a_matching_message_still_raises(self) -> None:
+        # A domain-specific member must still fail the sync even with a matching message.
+        result = _driver().run(
+            "instigation_states",
+            _route(
+                {
+                    "Repositories": _repositories_response([("r1", "repo_a", "loc_a")]),
+                    "RepositoryInstigationStates": _gql_response(
+                        "instigationStatesOrError",
+                        {"__typename": "RepositoryNotFoundError", "message": "Invalid serialized InstigatorID: x"},
+                    ),
+                }
+            ),
+        )
+
+        assert isinstance(result.raised, Exception)
+        assert "RepositoryNotFoundError" in str(result.raised)
+
     def test_resume_skips_finished_parents(self) -> None:
         result = _driver().run(
             "schedules",
@@ -402,6 +467,30 @@ class TestTwoLevelFanOut:
         tick_variables = _variables(result, "InstigationTicks")[0]
         # ticks(afterTimestamp:) is a Float of epoch seconds, not the asset resolvers' millis string.
         assert tick_variables["afterTimestamp"] == EPOCH_2024
+
+    def test_an_unreadable_repository_fails_the_tick_parent_walk(self) -> None:
+        # This index-based resume would shift onto the wrong parent if one were dropped.
+        result = _driver().run(
+            "instigation_ticks",
+            _route(
+                {
+                    "Repositories": _repositories_response([("repo-id-1", "repo_a", "loc_a")]),
+                    "RepositoryInstigationStates": _gql_response(
+                        "instigationStatesOrError",
+                        {
+                            "__typename": "PythonError",
+                            "message": (
+                                "dagster._core.errors.DagsterInvariantViolationError: "
+                                "Invalid serialized InstigatorID: deadbeef"
+                            ),
+                        },
+                    ),
+                }
+            ),
+        )
+
+        assert isinstance(result.raised, Exception)
+        assert "Invalid serialized InstigatorID" in str(result.raised)
 
 
 class TestAssetEventFanOut:
@@ -649,6 +738,50 @@ class TestBatchedFanOut:
             ('["sales", "orders"]', ISO_2024),
             ('["sales/orders"]', ISO_2024),
         ]
+
+    @parameterized.expand(
+        [
+            ("double_quotes_on_400", 400, 'Cannot query field "slasForAssets" on type "CloudQuery".'),
+            ("single_quotes_on_200", 200, "Cannot query field 'slasForAssets' on type 'CloudQuery'."),
+        ]
+    )
+    def test_deployment_without_slas_field_syncs_no_rows(self, _name: str, status: int, message: str) -> None:
+        result = _driver().run(
+            "asset_slas",
+            _route(
+                {
+                    "PaginatedAssets": _assets_page(["first"], cursor=None),
+                    "AssetSlas": ScriptedResponse(status=status, json={"errors": [{"message": message}]}),
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == []
+        assert result.saved_states == []
+
+    @parameterized.expand(
+        [
+            # Another missing field means our query is wrong, not that the deployment lacks SLAs.
+            ("asset_slas", "AssetSlas", 'Cannot query field "since" on type "AssetSla".'),
+            # Only endpoints marked root_field_optional may treat a missing root field as empty.
+            ("asset_nodes", "AssetNodes", 'Cannot query field "assetNodes" on type "CloudQuery".'),
+        ]
+    )
+    def test_other_missing_fields_still_fail(self, endpoint: str, operation: str, message: str) -> None:
+        result = _driver().run(
+            endpoint,
+            _route(
+                {
+                    "PaginatedAssets": _assets_page(["first"], cursor=None),
+                    operation: ScriptedResponse(status=400, json={"errors": [{"message": message}]}),
+                }
+            ),
+        )
+
+        assert isinstance(result.raised, Exception)
+        assert message in str(result.raised)
+        assert result.rows == []
 
 
 class TestFanOutRouting:

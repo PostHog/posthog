@@ -1,5 +1,5 @@
 import addressparser from 'nodemailer/lib/addressparser'
-import { Counter } from 'prom-client'
+import { Counter, Histogram } from 'prom-client'
 
 import { MinimalAppMetric } from '~/cdp/types'
 import { parseJSON } from '~/common/utils/json-parse'
@@ -17,7 +17,7 @@ import {
     TRACKING_CODE_HEADER_NAME,
     trackingCodeFormatCounter,
 } from './tracking-code'
-import { sentTransactionalEmailIdentity } from './transactional-email-identity'
+import { sentCallerEmailTags, sentTransactionalEmailIdentity } from './transactional-email-identity'
 
 // Below the default, so a batch records well within the 30s heartbeat health check.
 export const SES_NOTIFICATIONS_PER_BATCH = 200
@@ -106,11 +106,22 @@ export const SES_LINK_INDEX_TAG = 'phl'
 // reset token, so its events keep no subject and only each clicked link's origin. `$link_index` still
 // tells the links apart.
 export const SES_SENSITIVE_TAG = 'ph_sensitive'
+export const SES_MESSAGE_ID_TAG = 'ph_msg'
 
 // SES message tag set at send time on transactional emails, the only emails whose status is recorded,
 // and echoed back on every event for that message. SES allows only ASCII letters, digits, underscores
 // and dashes in a tag, so the value is 'true' as for SES_SENSITIVE_TAG.
 export const SES_EMAIL_STATUS_TAG = 'ph_email_status'
+
+export type SesSentMessage = {
+    teamId: string
+    functionId?: string
+    actionId: string
+    messageTag: string
+    sesMessageId: string
+}
+
+const SENT_MESSAGE_EVENT_TYPES = new Set<SesEventRecord['eventType']>(['Send', 'Delivery', 'Bounce'])
 
 const isTransactionalMail = (mail: { tags?: Record<string, string[]> }): boolean =>
     mail.tags?.[SES_EMAIL_STATUS_TAG]?.[0] === 'true'
@@ -178,6 +189,13 @@ const reportsToRecipient = (rec: SesEventRecord, entries: string[]): boolean => 
 const sesDeliveriesNotToRecipientCounter = new Counter({
     name: 'email_tracking_deliveries_not_to_recipient_total',
     help: 'SES Delivery records left out of email_delivered because they reached only cc or bcc recipients',
+})
+
+const sesDeliveryProcessingTimeMs = new Histogram({
+    name: 'cdp_email_ses_processing_time_ms',
+    help: 'Milliseconds reported by AWS SES delivery.processingTimeMillis from SES acceptance to recipient MX delivery, per trusted-topic, signed-header attributed, non-test SES Delivery event on the standard (non-sandbox) sender path, split by source (transactional_api or workflow).',
+    labelNames: ['source'],
+    buckets: [50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000],
 })
 
 // SES reports one Delivery per receiving server, so a send with cc or bcc set gets several, while email_sent counts
@@ -494,6 +512,10 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
 
     async verifyDelivery(body: unknown): Promise<{ status: number; body: unknown } | { envelope: SnsEnvelope }> {
         const check = await this.verifyEnvelope(body, { verifySignature: true })
+        // SNS retries a 5xx but drops the delivery after a 403.
+        if (check.kind === 'reject' && check.certificateUnavailable) {
+            return { status: 503, body: { error: 'SNS signing certificate unavailable' } }
+        }
         if (check.kind === 'reject') {
             return { status: check.status, body: { error: check.error } }
         }
@@ -572,6 +594,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         }[]
         // Status changes of transactional emails, for the email_status table.
         emailStatusUpdates?: SesEmailStatusUpdate[]
+        sentMessages?: SesSentMessage[]
     }> {
         // Payloads carry recipients and clicked links, including reset links from sensitive emails,
         // so the logs keep identifiers only.
@@ -634,6 +657,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
         // affects every team, so it only takes events from a configured topic.
         const fromTrustedTopic = verdict.fromEnvelope && this.allowedTopicArns.size > 0
         const emailStatusUpdates: SesEmailStatusUpdate[] = []
+        const sentMessages: SesSentMessage[] = []
 
         for (const rec of records) {
             logger.info('[SesWebhookHandler] processing record', {
@@ -668,6 +692,19 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                 continue
             }
 
+            if (
+                rec.eventType === 'Delivery' &&
+                !isTest &&
+                fromTrustedTopic &&
+                parsedCode?.format === 'signed' &&
+                rec.delivery.processingTimeMillis !== undefined &&
+                rec.delivery.processingTimeMillis >= 0
+            ) {
+                sesDeliveryProcessingTimeMs
+                    .labels({ source: isTransactionalMail(rec.mail) ? 'transactional_api' : 'workflow' })
+                    .observe(rec.delivery.processingTimeMillis)
+            }
+
             const metricName = EVENT_TYPE_TO_METRIC_NAME[rec.eventType]
             // Test sends (from the editor's "Run test") are not production activity, so we skip
             // their delivery/open/click metrics — otherwise a draft/never-enabled workflow shows
@@ -679,7 +716,11 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     $email_message_id: rec.mail.messageId,
                     ...(isSensitive ? {} : { $email_subject: rec.mail.commonHeaders?.subject }),
                     ...(isTransactionalMail(rec.mail)
-                        ? { $email_transactional: true, ...sentTransactionalEmailIdentity(rec.mail.tags) }
+                        ? {
+                              $email_transactional: true,
+                              ...sentTransactionalEmailIdentity(rec.mail.tags),
+                              ...sentCallerEmailTags(rec.mail.tags),
+                          }
                         : {}),
                 }
 
@@ -804,6 +845,17 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             // able to perturb production suppression state by targeting a bad recipient.
             const suppressionAllowed = teamId && codeIsTrusted && !isTest
 
+            const messageTag = rec.mail.tags?.[SES_MESSAGE_ID_TAG]?.[0]
+            if (
+                suppressionAllowed &&
+                fromTrustedTopic &&
+                messageTag &&
+                actionId &&
+                SENT_MESSAGE_EVENT_TYPES.has(rec.eventType)
+            ) {
+                sentMessages.push({ teamId, functionId, actionId, messageTag, sesMessageId: rec.mail.messageId })
+            }
+
             // Record permanent bounces in the suppression list so future sends to the address are
             // blocked. The SMTP diagnostic is threaded through for operator visibility on the row.
             if (suppressionAllowed && rec.eventType === 'Bounce' && rec.bounce.bounceType === 'Permanent') {
@@ -908,6 +960,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
             complainedRecipients,
             deliveredRecipients,
             emailStatusUpdates,
+            sentMessages,
         }
     }
 }

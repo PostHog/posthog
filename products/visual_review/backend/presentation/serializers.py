@@ -350,6 +350,22 @@ class RunSerializer(DataclassSerializer):
             "current `commit_status` pull request runs, and only on the single-run read: 0 elsewhere and in lists."
         ),
     )
+    stale_approval_identifiers = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text=(
+            "The identifiers of the snapshots counted in `stale_approval_count`, sorted. Empty wherever "
+            "`stale_approval_count` is 0."
+        ),
+    )
+    stale_approvals_block_finalize = serializers.BooleanField(
+        read_only=True,
+        help_text=(
+            "Whether a finalize leaves the run red because of stale approvals. False when finalizing replaces each "
+            "of them, which happens when another merge landed the same picture this run shows for the snapshot. "
+            "When true, update the branch and review the new run instead."
+        ),
+    )
 
     class Meta:
         dataclass = Run

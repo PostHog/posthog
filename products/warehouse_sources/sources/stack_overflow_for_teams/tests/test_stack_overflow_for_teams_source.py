@@ -55,3 +55,8 @@ class TestStackOverflowForTeamsSource:
 
         assert is_valid is False
         assert "Invalid Stack Overflow for Teams team name" in (error_message or "")
+
+    def test_only_linked_questions_start_disabled(self):
+        schemas = self.source.get_schemas(self.config, self.team_id)
+
+        assert [s.name for s in schemas if not s.should_sync_default] == ["LinkedQuestions"]

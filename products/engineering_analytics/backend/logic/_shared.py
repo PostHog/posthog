@@ -1,4 +1,7 @@
+import re
 from datetime import datetime, timedelta
+
+from dateutil.parser import isoparse
 
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
@@ -11,18 +14,33 @@ _DEFAULT_WINDOW = f"-{DEFAULT_WINDOW.days}d"
 # grows with the range.
 _MAX_WINDOW_DAYS = 366
 
+# The offsets relative_date_parse gives a meaning to. It reads any other string that is not ISO 8601 as now.
+_RELATIVE_DATE = re.compile(r"-?(\d+[hdwmqyMs]|\d*[hdwmqy](Start|End))")
 
-def _parse_date(team: Team, value: str) -> datetime:
-    return relative_date_parse(value, team.timezone_info)
+
+def _parse_date(team: Team, value: str, *, param: str) -> datetime:
+    """Raises ValueError, naming ``param``, for a value that is neither ISO 8601 nor a relative offset."""
+    if not _RELATIVE_DATE.fullmatch(value):
+        try:
+            isoparse(value)
+        except ValueError:
+            raise ValueError(
+                f"{param} must be an ISO 8601 date or datetime, such as 2026-01-31 or 2026-01-31T09:30:00Z, "
+                "or a relative offset, such as -24h, -7d, -2w, -3m, -1y or dStart"
+            ) from None
+    try:
+        return relative_date_parse(value, team.timezone_info)
+    except OverflowError:
+        raise ValueError(f"{param} is out of range") from None
 
 
 def _parse_window(
     team: Team, date_from: str | None, date_to: str | None, *, default: str, max_days: int = _MAX_WINDOW_DAYS
 ) -> tuple[datetime, datetime | None]:
-    """Resolve the window in the team's timezone. Raises ValueError when it is reversed or spans
-    more than ``max_days``."""
-    parsed_from = _parse_date(team, date_from or default)
-    parsed_to = _parse_date(team, date_to) if date_to else None
+    """Resolve the window in the team's timezone. Raises ValueError when a date does not parse, or the
+    window is reversed or spans more than ``max_days``."""
+    parsed_from = _parse_date(team, date_from or default, param="date_from")
+    parsed_to = _parse_date(team, date_to, param="date_to") if date_to else None
     span_days = ((parsed_to or datetime.now(tz=parsed_from.tzinfo)) - parsed_from).days
     if span_days < 0:
         raise ValueError("date_to must be on or after date_from")

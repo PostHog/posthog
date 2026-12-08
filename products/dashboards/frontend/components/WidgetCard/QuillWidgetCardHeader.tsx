@@ -35,7 +35,7 @@ export function QuillWidgetCardHeader({
         <>
             <span className="truncate">{displayTitle}</span>
             {loading && (
-                <span className="ml-1.5 inline-flex items-center gap-1.5 text-sm font-medium text-accent">
+                <span className="ml-1.5 inline-flex h-5 items-center gap-1.5 align-top text-sm leading-none font-medium text-accent">
                     <Spinner />
                     <span>Loading</span>
                 </span>

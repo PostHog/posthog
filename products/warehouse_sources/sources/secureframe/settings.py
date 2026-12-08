@@ -126,6 +126,26 @@ SECUREFRAME_ENDPOINTS: dict[str, SecureframeEndpointConfig] = {
         path="/ssp_report_assessment_objectives",
         partition_key="created_at",
     ),
+    "ssp_roles": SecureframeEndpointConfig(
+        name="ssp_roles",
+        path="/ssp_roles",
+        partition_key="created_at",
+    ),
+    "ssp_duties": SecureframeEndpointConfig(
+        name="ssp_duties",
+        path="/ssp_duties",
+        partition_key="created_at",
+    ),
+    "ssp_duty_roles": SecureframeEndpointConfig(
+        name="ssp_duty_roles",
+        path="/ssp_duty_roles",
+        partition_key="created_at",
+    ),
+    "ssp_vendors": SecureframeEndpointConfig(
+        name="ssp_vendors",
+        path="/ssp_vendors",
+        partition_key="created_at",
+    ),
     # Secureframe lists framework scopes only per asset, so this fans out over every device, cloud
     # resource and repository. Each row carries its own asset_type and asset_id.
     "framework_asset_scopes": SecureframeEndpointConfig(

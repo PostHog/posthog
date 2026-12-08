@@ -165,6 +165,16 @@ PERIGON_ENDPOINTS: dict[str, PerigonEndpointConfig] = {
         full_refresh_sort_by="id",
         extra_params={"sortOrder": "asc"},
     ),
+    # Same contract as source groups: sortBy and sortOrder are required, and the API has
+    # no timestamp filter, so the table syncs as full refresh.
+    "watchlists": PerigonEndpointConfig(
+        name="watchlists",
+        path="/v1/api/watchlists",
+        data_selector="data",
+        primary_keys=["id"],
+        full_refresh_sort_by="id",
+        extra_params={"sortOrder": "asc"},
+    ),
     # Wikipedia pages. `wikiRevisionFrom` filters on the last edit time and `revisionTsAsc`
     # is a documented ascending sort on the same field. The revision time changes on each
     # edit, so it is not a partition key.

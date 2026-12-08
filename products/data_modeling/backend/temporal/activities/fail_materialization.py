@@ -10,7 +10,7 @@ from temporalio import activity
 from posthog.exceptions_capture import capture_exception
 from posthog.sync import database_sync_to_async_pool
 
-from products.data_modeling.backend.facade.api import update_node_type
+from products.data_modeling.backend.facade.api import deserialize_watermark, get_incremental_state, update_node_type
 from products.data_modeling.backend.facade.models import (
     TERMINAL_JOB_STATUSES,
     DataModelingJob,
@@ -27,6 +27,7 @@ from .utils import (
     CONSECUTIVE_FAILURES_TO_SUSPEND,
     bind_data_modeling_log_context,
     maybe_suspend_node_for_engine,
+    progress_saved_error,
     strip_hostname_from_error,
     update_node_system_properties,
     was_suspended_by_job,
@@ -69,13 +70,19 @@ def _fail_node(inputs: FailMaterializationInputs, sanitized_error: str) -> Node 
 
 
 @database_sync_to_async_pool
-def _fail_node_and_data_modeling_job(inputs: FailMaterializationInputs):
+def _fail_node_and_data_modeling_job(inputs: FailMaterializationInputs) -> tuple[Node | None, DataModelingJob]:
     # strip hostnames from error for user-facing storage while preserving original for logging
     sanitized_error = strip_hostname_from_error(inputs.error)
 
+    # The node is failed even when the job is gone, so the lookup does not raise before it.
+    job = DataModelingJob.objects.filter(id=inputs.job_id).first()
+    if job is not None and not inputs.cancelled:
+        sanitized_error = _with_saved_progress(job, sanitized_error)
+
     node = _fail_node(inputs, sanitized_error) if inputs.update_node else None
 
-    job = DataModelingJob.objects.get(id=inputs.job_id)
+    if job is None:
+        raise DataModelingJob.DoesNotExist(f"DataModelingJob {inputs.job_id} does not exist")
 
     # if the job is already in a terminal state, don't overwrite it — preserves the first error
     if job.status in TERMINAL_JOB_STATUSES:
@@ -88,6 +95,20 @@ def _fail_node_and_data_modeling_job(inputs: FailMaterializationInputs):
     job.save()
 
     return node, job
+
+
+def _with_saved_progress(job: DataModelingJob, error: str) -> str:
+    """Say how far the build got when this job moved it forward before failing."""
+    if not job.saved_query_id:
+        return error
+    saved_query = DataWarehouseSavedQuery.objects.filter(id=job.saved_query_id).first()
+    if saved_query is None:
+        return error
+    state = get_incremental_state(saved_query)
+    through = deserialize_watermark(state.watermark, state.watermark_type)
+    if state.progress_job_id != str(job.id) or through is None:
+        return error
+    return progress_saved_error(through, error)
 
 
 @database_sync_to_async_pool

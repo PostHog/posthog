@@ -58,8 +58,12 @@ class PostHogConfig(AppConfig):
         import posthog.request_log_signal_handlers  # noqa: F401, PLC0415
         import posthog.workos_radar_signal_handlers  # noqa: F401, PLC0415
         import posthog.models.file_system.signal_handlers  # noqa: F401, PLC0415
+        import posthog.integrations.mirror.signal_handlers  # noqa: F401, PLC0415
         import posthog.caching.organization_serializer_cache  # noqa: F401, PLC0415
         import posthog.models.activity_logging.signal_handlers  # noqa: F401, PLC0415
+        from posthog import proxy_tunnel_errors  # noqa: PLC0415
+
+        proxy_tunnel_errors.install()
 
         if settings.COMMAND_EXEC_AUDIT_ENABLED:
             from posthog.security.command_exec_audit import install as install_command_exec_audit  # noqa: PLC0415

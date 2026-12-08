@@ -53,6 +53,7 @@ UsageType = Literal[
     "logs_retention_30d_mb_in_period",
     "logs_retention_mb_days_in_period",
     "replay_vision_credits_used_in_period",
+    "mcp_event_count_in_period",
     "data_pipelines",
     "group_analytics",
 ]
@@ -101,6 +102,7 @@ USAGE_TYPE_OPTIONS: tuple[UsageTypeOption, ...] = (
     {"label": "Traces ingested (MB)", "value": "apm_tracing_mb_in_period"},
     {"label": "Logs 30-day retention (MB)", "value": "logs_retention_30d_mb_in_period"},
     {"label": "Logs retention (MB-days)", "value": "logs_retention_mb_days_in_period"},
+    {"label": "MCP analytics events", "value": "mcp_event_count_in_period"},
 )
 
 USAGE_TYPE_VALUES: tuple[UsageType, ...] = cast(tuple[UsageType, ...], get_args(UsageType))

@@ -6,6 +6,7 @@ from parameterized import parameterized
 from products.warehouse_sources.sources.sdk import RESTClientRetryableError
 from products.warehouse_sources.sources.sdk.testing import (
     DriveResult,
+    RecordedRequest,
     Script,
     ScriptedResponse,
     SourceDriver,
@@ -18,6 +19,7 @@ from products.warehouse_sources.sources.tremendous.source import TremendousSourc
 from products.warehouse_sources.sources.tremendous.tremendous import (
     TremendousResumeConfig,
     _balance_transaction_row_id,
+    _fraud_review_reward_id,
     _to_iso_datetime,
     base_url_for_environment,
     validate_credentials,
@@ -121,6 +123,41 @@ class TestPagination:
         assert isinstance(result.raised, RESTClientRetryableError)
 
 
+class TestConnectedOrganizationMembersFanOut:
+    def test_walks_every_page_of_every_parent(self) -> None:
+        page_size = TREMENDOUS_ENDPOINTS["connected_organization_members"].page_size
+        members = {
+            "ORG_A": [{"id": f"MEMBER_A{i}", "connected_organization_id": "ORG_A"} for i in range(page_size + 1)],
+            "ORG_B": [],
+        }
+
+        def answer(request: RecordedRequest) -> ScriptedResponse:
+            if request.path.endswith("/connected_organizations"):
+                # One id-less parent must be skipped, not bound as an empty filter.
+                parents: list[dict[str, Any]] = [{"id": "ORG_A"}, {"id": None}, {"id": "ORG_B"}]
+                return _response(parents, data_key="connected_organizations")
+            offset = int(request.param("offset") or 0)
+            rows = members[request.param("connected_organization_id") or ""][offset : offset + page_size]
+            return _response(rows, data_key="connected_organization_members")
+
+        result = _run("connected_organization_members", answer)
+
+        assert result.raised is None
+        assert [
+            (r.path.rsplit("/", 1)[-1], r.param("connected_organization_id"), r.param("offset"))
+            for r in result.requests
+        ] == [
+            ("connected_organizations", None, "0"),
+            ("connected_organization_members", "ORG_A", "0"),
+            ("connected_organization_members", "ORG_A", str(page_size)),
+            ("connected_organization_members", "ORG_B", "0"),
+        ]
+        assert [row["id"] for row in result.rows] == [f"MEMBER_A{i}" for i in range(page_size + 1)]
+        assert result.response is not None
+        # Rows arrive parent by parent, so they are not one ordered series.
+        assert result.response.sort_mode is None
+
+
 class TestHelpers:
     @parameterized.expand(
         [
@@ -199,6 +236,28 @@ class TestBalanceTransactionRowId:
         assert (left_id == right_id) is same
 
 
+class TestFraudReviewRewardId:
+    @parameterized.expand(
+        [
+            ("reward_present", {"reward": {"id": "REWARD1", "order_id": "ORDER1"}}, "REWARD1"),
+            ("reward_null", {"reward": None}, None),
+            ("reward_missing", {}, None),
+            ("reward_not_an_object", {"reward": "REWARD1"}, None),
+        ]
+    )
+    def test_lifts_reward_id(self, _name: str, row: dict[str, Any], expected: str | None) -> None:
+        assert _fraud_review_reward_id({"status": "flagged", **row})["reward_id"] == expected
+
+    def test_sync_lifts_reward_id_onto_rows(self) -> None:
+        result = _run(
+            "fraud_reviews",
+            [_response([{"status": "blocked", "reward": {"id": "REWARD1"}}], data_key="fraud_reviews")],
+        )
+
+        assert [row["reward_id"] for row in result.rows] == ["REWARD1"]
+        assert result.params("limit") == ["100"]
+
+
 class TestValidateCredentials:
     def test_pins_redirects_off(self) -> None:
         with scripted_network([ScriptedResponse(json={})]) as network:
@@ -210,13 +269,15 @@ class TestValidateCredentials:
 class TestTremendousSourceResponse:
     @parameterized.expand([(e,) for e in ENDPOINTS])
     def test_source_response_shape(self, endpoint: str) -> None:
+        config = TREMENDOUS_ENDPOINTS[endpoint]
         response = _run(endpoint, []).response
         assert response is not None
         assert response.name == endpoint
-        assert response.primary_keys == ["id"]
-        # Tremendous lists are creation-date DESC; declaring asc would corrupt the incremental watermark.
-        assert response.sort_mode == "desc"
-        if TREMENDOUS_ENDPOINTS[endpoint].partition_key:
+        assert response.primary_keys == config.primary_keys
+        if config.fanout_parent is None:
+            # Tremendous lists are creation-date DESC; declaring asc would corrupt the incremental watermark.
+            assert response.sort_mode == "desc"
+        if config.partition_key:
             assert response.partition_mode == "datetime"
             assert response.partition_keys == ["created_at"]
         else:

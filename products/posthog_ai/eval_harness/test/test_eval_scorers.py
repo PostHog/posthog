@@ -402,6 +402,20 @@ def test_tool_order_needs_a_strictly_earlier_call(calls: list[tuple], expected_s
             0.0,
         ),
         ([("execute-sql", {"query": "SELECT * FROM crm_deals"}, "boom", "failed")], {"tables": ["crm_deals"]}, 0.0),
+        # A name inside a comment never runs, and a `--` inside a literal or a quoted name does not start a comment.
+        ([("execute-sql", {"query": "SELECT 1 -- crm_deals"}, "1")], {"tables": ["crm_deals"]}, 0.0),
+        ([("execute-sql", {"query": "SELECT 1 /* FROM crm_deals */"}, "1")], {"tables": ["crm_deals"]}, 0.0),
+        ([("execute-sql", {"query": "SELECT '--' AS dash FROM crm_deals"}, "1")], {"tables": ["crm_deals"]}, 1.0),
+        (
+            [("execute-sql", {"query": "SELECT count() AS `deals--total` FROM crm_deals"}, "1")],
+            {"tables": ["crm_deals"]},
+            1.0,
+        ),
+        (
+            [("execute-sql", {"query": 'SELECT count() AS "deals--total" FROM crm_deals'}, "1")],
+            {"tables": ["crm_deals"]},
+            1.0,
+        ),
         (
             [("execute-sql", {"query": "SELECT * FROM postgres.crm_deals"}, "1")],
             {"tables": [["postgres_crm_deals", "postgres.crm_deals"]]},

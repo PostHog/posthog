@@ -10,6 +10,8 @@ ENDPOINTS = (
     "Deployments",
     "LocalizationGroups",
     "UnpublishedPageChanges",
+    "DeploymentIssues",
+    "Branches",
 )
 
 # The Server API returns each dataset in full per RPC call, with no server-side time
@@ -28,6 +30,9 @@ PRIMARY_KEYS: dict[str, list[str]] = {
     "LocalizationGroups": ["id"],
     # A path can repeat when one page is removed and another takes its path, so key on the page node.
     "UnpublishedPageChanges": ["nodeId"],
+    # Issues carry no id of their own, so key on their position in the deployment's issue list.
+    "DeploymentIssues": ["deploymentId", "issueIndex"],
+    "Branches": ["id"],
 }
 
 # listDeployments serves at most 30 per page.

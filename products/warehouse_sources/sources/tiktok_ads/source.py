@@ -220,7 +220,7 @@ class TikTokAdsSource(ResumableSource[TikTokAdsSourceConfig, TikTokAdsResumeConf
 
         return [
             IntegrationAccount(
-                value=advertiser["advertiser_id"],
+                value=str(advertiser["advertiser_id"]),
                 display_name=advertiser.get("advertiser_name") or "Unnamed account",
             )
             for advertiser in advertisers

@@ -13,6 +13,7 @@ import type {
     CodeReviewApprovalAvailableRepositoriesApi,
     CodeReviewApprovalInstallInfoApi,
     CodeReviewApprovalOwnersFileApi,
+    CodeReviewApprovalProjectSettingsApi,
     CodeReviewApprovalPullRequestApi,
     CodeReviewApprovalRepositoryApi,
     CodeReviewApprovalRepositoryWriteApi,
@@ -33,6 +34,7 @@ import type {
     PaginatedCodeReviewApprovalRoutingRunListApi,
     PaginatedDigestRunListApi,
     PaginatedReviewRunListApi,
+    PatchedCodeReviewApprovalProjectSettingsWriteApi,
     PatchedCodeReviewApprovalRepositoryWriteApi,
     ReviewRequestApi,
     ReviewRequestResponseApi,
@@ -88,6 +90,49 @@ export const codeReviewApprovalsDigestsRetrieve = async (
         ...options,
         method: 'GET',
     })
+}
+
+export const getCodeReviewApprovalsProjectSettingsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/code_review/approvals/project_settings/`
+}
+
+/**
+ * The auto-approval settings that apply to every repository of the project.
+ */
+export const codeReviewApprovalsProjectSettingsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<CodeReviewApprovalProjectSettingsApi> => {
+    return apiMutator<CodeReviewApprovalProjectSettingsApi>(
+        getCodeReviewApprovalsProjectSettingsRetrieveUrl(projectId),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
+export const getCodeReviewApprovalsProjectSettingsPartialUpdateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/code_review/approvals/project_settings/`
+}
+
+/**
+ * Change the project's auto-approval settings. Only the fields sent change. Needs the manager level, because Broadcast decides who gets asked to review.
+ */
+export const codeReviewApprovalsProjectSettingsPartialUpdate = async (
+    projectId: string,
+    patchedCodeReviewApprovalProjectSettingsWriteApi?: PatchedCodeReviewApprovalProjectSettingsWriteApi,
+    options?: RequestInit
+): Promise<CodeReviewApprovalProjectSettingsApi> => {
+    return apiMutator<CodeReviewApprovalProjectSettingsApi>(
+        getCodeReviewApprovalsProjectSettingsPartialUpdateUrl(projectId),
+        {
+            ...options,
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(patchedCodeReviewApprovalProjectSettingsWriteApi),
+        }
+    )
 }
 
 export const getCodeReviewApprovalsPullRequestsListUrl = (

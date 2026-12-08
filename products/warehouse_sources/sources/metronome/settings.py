@@ -23,8 +23,14 @@ CURSOR_PARAM = "next_page"
 # `GET /v1/auditLogs` is the only endpoint with a server-side lower bound on record time.
 AUDIT_LOG_START_PARAM = "starting_on"
 
-# `POST /v1/contracts/customerBalances/list` caps `limit` at 25.
+# `POST /v1/contracts/customerBalances/list` and `POST /v1/contracts/historicalBalances/list` cap
+# `limit` at 25.
 BALANCES_PAGE_SIZE = 25
+
+# `POST /v1/contracts/getSubscriptionSeatsHistory` caps `limit` at 10, and reads its cursor from a
+# body field named `cursor` rather than `next_page`.
+SEATS_HISTORY_PAGE_SIZE = 10
+SEATS_HISTORY_CURSOR_PARAM = "cursor"
 
 # Lower bound for a request that asks for a whole schedule — earlier than any Metronome account.
 EPOCH_RFC_3339 = "1970-01-01T00:00:00Z"
@@ -87,6 +93,23 @@ USAGE_HOURLY_LOOKBACK_SECONDS = 24 * 60 * 60
 
 
 @dataclass(frozen=True)
+class ParentItemsConfig:
+    """Fan out over a list held on each parent row, one child walk per item of the list.
+
+    A subscription has no list endpoint of its own. It is only returned inside its contract, so a
+    per-subscription child reads the contract's `subscriptions` list.
+    """
+
+    field: str
+    # Child body param -> the item field it is read from. Copied onto child rows like `body_params`.
+    body_params: dict[str, str]
+    # Item fields copied as they are onto the child rows that lack them.
+    copy_fields: tuple[str, ...] = ()
+    # Only items whose field holds one of these values get a walk.
+    only_if: tuple[str, frozenset[str]] | None = None
+
+
+@dataclass(frozen=True)
 class BodyFanoutConfig:
     """Fan-out whose parent ids belong in the child's JSON body.
 
@@ -101,6 +124,7 @@ class BodyFanoutConfig:
     body_params: dict[str, str]
     # Parent rows that have this field set are skipped.
     skip_parents_with: str | None = None
+    parent_items: ParentItemsConfig | None = None
 
 
 # frozen=False: MetronomeEndpointConfig is passed as `endpoint_configs: Mapping[str, FanoutEndpointLike]`,
@@ -118,6 +142,13 @@ class MetronomeEndpointConfig:
     extra_params: dict[str, Any] = field(default_factory=dict)
     # Endpoints whose response carries a `next_page` cursor; the rest return the whole collection.
     paginated: bool = True
+    # Where the rows sit in the response. `getSubscriptionQuantityHistory` returns one object under
+    # `data` with the periods in its `history` list.
+    data_selector: str = DATA_SELECTOR
+    # Whether a response without the selected key is a changed shape that must fail the sync.
+    data_selector_required: bool = True
+    # The request field the next page's cursor goes back out under.
+    cursor_param: str = CURSOR_PARAM
     # Where `limit` and `next_page` go. `POST /v1/contracts/customerBalances/list` reads both from
     # the body and ignores them in the query string.
     page_param_location: Literal["query", "json"] = "query"
@@ -154,6 +185,10 @@ class MetronomeEndpointConfig:
     # Derives `pricing_group_key` on rate schedule rows, whose identity includes an object column.
     keys_pricing_group: bool = False
 
+
+# Contract-scoped children take the contract and its customer in the body. Archived contracts stay
+# in, because their history still explains what was billed.
+_CONTRACT_BODY_PARAMS = {"customer_id": "customer_id", "contract_id": "id"}
 
 # Customer-scoped children bind the parent's `id` into their path as `customer_id`. Every child
 # row already carries its own `customer_id`, so nothing needs copying down from the parent.
@@ -249,6 +284,74 @@ METRONOME_ENDPOINTS: dict[str, MetronomeEndpointConfig] = {
             skip_parents_with="archived_at",
         ),
         keys_pricing_group=True,
+        should_sync_default=False,
+    ),
+    # Commits and credits that left the live balance list, with their ledgers. No filter selects the
+    # rows that changed since the last run, so every run reads the whole list.
+    "historical_balances": MetronomeEndpointConfig(
+        name="historical_balances",
+        path="/v1/contracts/historicalBalances/list",
+        method="post",
+        primary_key=["customer_id", "id"],
+        page_size=BALANCES_PAGE_SIZE,
+        page_param_location="json",
+        json_body={"include_ledgers": True},
+        body_fanout=BodyFanoutConfig(parent_name="customers", body_params={"customer_id": "id"}),
+    ),
+    # Every edit made to each contract. The endpoint returns the whole history in one response. It
+    # takes one request per contract, so it starts off.
+    "contract_edits": MetronomeEndpointConfig(
+        name="contract_edits",
+        path="/v2/contracts/getEditHistory",
+        method="post",
+        primary_key=["contract_id", "id"],
+        paginated=False,
+        body_fanout=BodyFanoutConfig(parent_name="contracts", body_params=_CONTRACT_BODY_PARAMS),
+        should_sync_default=False,
+    ),
+    # One row per subscription and period, with the quantities and prices in effect from that period
+    # on. Future changes are not included. It takes one request per subscription, so it starts off.
+    "subscription_quantity_history": MetronomeEndpointConfig(
+        name="subscription_quantity_history",
+        path="/v1/contracts/getSubscriptionQuantityHistory",
+        method="post",
+        primary_key=["contract_id", "subscription_id", "starting_at"],
+        partition_key="starting_at",
+        paginated=False,
+        data_selector="data.history",
+        # A subscription that has no past period yet can come back without a `history` list.
+        data_selector_required=False,
+        body_fanout=BodyFanoutConfig(
+            parent_name="contracts",
+            body_params=_CONTRACT_BODY_PARAMS,
+            parent_items=ParentItemsConfig(
+                field="subscriptions",
+                body_params={"subscription_id": "id"},
+                copy_fields=("fiat_credit_type_id", "custom_credit_type_id"),
+            ),
+        ),
+        should_sync_default=False,
+    ),
+    # One row per seat-based subscription and seat schedule period. Only seat-based subscriptions
+    # have seats, so the others are never asked for.
+    "subscription_seats_history": MetronomeEndpointConfig(
+        name="subscription_seats_history",
+        path="/v1/contracts/getSubscriptionSeatsHistory",
+        method="post",
+        primary_key=["contract_id", "subscription_id", "starting_at"],
+        partition_key="starting_at",
+        page_size=SEATS_HISTORY_PAGE_SIZE,
+        page_param_location="json",
+        cursor_param=SEATS_HISTORY_CURSOR_PARAM,
+        body_fanout=BodyFanoutConfig(
+            parent_name="contracts",
+            body_params=_CONTRACT_BODY_PARAMS,
+            parent_items=ParentItemsConfig(
+                field="subscriptions",
+                body_params={"subscription_id": "id"},
+                only_if=("quantity_management_mode", frozenset({"SEAT_BASED", "seat_based"})),
+            ),
+        ),
         should_sync_default=False,
     ),
     "products": MetronomeEndpointConfig(

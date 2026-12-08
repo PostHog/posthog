@@ -62,8 +62,8 @@ def _declared_name(entry_point: Path) -> str | None:
     """Return the `name` field of the entry point's YAML frontmatter, or None when it has none.
 
     `SkillBuilder.build_skill` ships a skill under its frontmatter name rather than its path name,
-    and the two differ for a loose entry point: products/customer_analytics/skills/SKILL.md ships
-    as `adding-warehouse-person-properties`.
+    and the two differ for a loose entry point: a `SKILL.md` directly in a product's `skills/`
+    folder ships under the name in its frontmatter.
 
     The block is parsed as YAML, the way the build parses it, so a quoted name or a trailing
     comment resolves to the string the build ships under. Reading the raw text after `name:`

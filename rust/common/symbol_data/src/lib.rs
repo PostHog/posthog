@@ -23,6 +23,11 @@ pub use data_types::hermesmap::HermesMap;
 // Proguard
 pub use data_types::proguard::ProguardMapping;
 
+// JVM
+pub use data_types::jvm::{
+    IndexedJvmBundle, JvmBundle, MAX_JVM_BUNDLE_SOURCES, MAX_JVM_SOURCE_FILE_BYTES,
+};
+
 // Apple dSYM
 pub use data_types::dsym::AppleDsym;
 

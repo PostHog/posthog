@@ -2,8 +2,8 @@
 
 Notes are generic comments keyed by observation id, so no foreign key cascades them. The receiver sits on
 the scanner, not the observation, because a per-observation receiver would add one query for each
-observation in a scanner delete. A retry deletes only failed or ineligible rows, which cannot have notes,
-and a team delete cascades comments through the team.
+observation in a scanner delete. A retry keeps the observation id, so its notes stay with it, and a team
+delete cascades comments through the team.
 """
 
 from django.db.models import CharField

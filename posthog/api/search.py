@@ -2,10 +2,23 @@ import re
 import operator
 from collections import defaultdict
 from collections.abc import Mapping
-from functools import reduce
+from functools import partial, reduce
 from typing import Any, Literal, Protocol, TypedDict, cast
 
-from django.db.models import BigIntegerField, CharField, F, Model, OuterRef, Q, QuerySet, Subquery, Value
+from django.db.models import (
+    BigIntegerField,
+    Case,
+    CharField,
+    F,
+    IntegerField,
+    Model,
+    OuterRef,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.functions import Cast, JSONObject, Lower
 from django.db.models.lookups import Contains
 from django.http import HttpResponse
@@ -17,11 +30,15 @@ from rest_framework.response import Response
 
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.helpers.full_text_search import build_rank, process_query
+from posthog.helpers.full_text_search import build_rank, integer_id_query, process_query
 from posthog.models.team import Team
+from posthog.models.user import User
+from posthog.oauth_provenance import is_sandbox_oauth_request
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, model_to_resource
 from products.actions.backend.facade.api import search_actions
+from products.canvas.backend.facade.contracts import CanvasViewer
+from products.canvas.backend.facade.search import search_canvases
 from products.cohorts.backend.models.cohort import Cohort
 from products.dashboards.backend.facade.api import search_dashboards
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery, Node
@@ -46,6 +63,7 @@ class EntityConfig(TypedDict, total=False):
     annotations: dict[str, Any]
     filters: dict[str, Any]
     excludes: list[dict[str, Any]]
+    match_id: bool
 
 
 FEATURE_FLAG_SEARCH_CONFIG: EntityConfig = {
@@ -94,8 +112,11 @@ ENTITY_MAP: dict[str, EntityConfig] = {
         "klass": Experiment,
         "search_fields": {"name": "A", "description": "C"},
         "extra_fields": ["name", "description"],
+        "match_id": True,
+        "filters": {"deleted": False},
     },
-    "feature_flag": FEATURE_FLAG_SEARCH_CONFIG,
+    # PostHog AI's entity search shares FEATURE_FLAG_SEARCH_CONFIG, so ID matching is set here for this search only.
+    "feature_flag": {**FEATURE_FLAG_SEARCH_CONFIG, "match_id": True},
     "notebook": {
         "klass": Notebook,
         "search_fields": {"title": "A", "text_content": "C"},
@@ -105,6 +126,8 @@ ENTITY_MAP: dict[str, EntityConfig] = {
         "klass": Cohort,
         "search_fields": {"name": "A", "description": "C"},
         "extra_fields": ["name", "description"],
+        "match_id": True,
+        "filters": {"deleted": False},
     },
     "event_definition": {
         "klass": EventDefinition,
@@ -160,16 +183,48 @@ def _search_workflows(**kwargs: Any) -> tuple[list[dict[str, Any]], int]:
     return results, count
 
 
+def _search_canvases(
+    *,
+    project_id: int,
+    query: str | None,
+    access_control: UserAccessControl,
+    limit: int,
+    with_access_levels: bool,
+    include_count: bool,
+    viewer: CanvasViewer,
+) -> tuple[list[dict[str, Any]], int]:
+    found = search_canvases(project_id=project_id, viewer=viewer, query=query, limit=limit, include_count=include_count)
+    results: list[dict[str, Any]] = []
+    for hit in found.hits:
+        result: dict[str, Any] = {"type": CANVAS_ENTITY, "result_id": str(hit.id), "extra_fields": {"name": hit.name}}
+        if query:
+            result["rank"] = hit.rank
+        # Canvas search leaves out every canvas the user may not view, and core has no SDK call that names a level.
+        if with_access_levels:
+            result["user_access_level"] = None
+        results.append(result)
+    return results, found.total_count
+
+
 # Actions, dashboards and workflows are searched through their products' facades rather than unioned by model
 # class, so they are not in ENTITY_MAP. `search_entities` merges them in when one is requested.
 ACTION_ENTITY = "action"
 DASHBOARD_ENTITY = "dashboard"
 WORKFLOW_ENTITY = "hog_flow"
+CANVAS_ENTITY = "canvas"
 FACADE_SEARCHES: dict[str, FacadeSearch] = {
     DASHBOARD_ENTITY: search_dashboards,
     ACTION_ENTITY: _search_actions,
     WORKFLOW_ENTITY: _search_workflows,
 }
+
+
+def canvas_facade_search(viewer: CanvasViewer) -> FacadeSearch:
+    """The canvas search for one caller. Canvas visibility depends on who asks and from which sandbox, so
+    canvases are searched only where the caller names its viewer, never through the default `FACADE_SEARCHES`."""
+    return partial(_search_canvases, viewer=viewer)
+
+
 # Actions keep their place between notebooks and cohorts in the entity choices and the counts.
 _UNION_ENTITY_NAMES = [*ENTITY_MAP]
 _DASHBOARD_SLOT = _UNION_ENTITY_NAMES.index("insight") + 1
@@ -181,7 +236,7 @@ _COUNTED_ENTITIES = [
     ACTION_ENTITY,
     *_UNION_ENTITY_NAMES[_ACTION_SLOT:],
 ]
-SEARCHABLE_ENTITIES = [*_COUNTED_ENTITIES, WORKFLOW_ENTITY]
+SEARCHABLE_ENTITIES = [*_COUNTED_ENTITIES, WORKFLOW_ENTITY, CANVAS_ENTITY]
 """
 Map of entity names to their class, search_fields and extra_fields.
 
@@ -226,12 +281,22 @@ class SearchViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         query = params["q"]
         include_counts = params["include_counts"]
 
+        user = request.user
+        # A sandbox token with no task binding reaches no canvas, so agents never search the user's spaces.
+        canvas_viewer = CanvasViewer(
+            team_id=self.team_id,
+            user_id=user.id if isinstance(user, User) else None,
+            sandboxed=is_sandbox_oauth_request(request),
+            sandbox_task_id=None,
+        )
+
         results, counts, _ = search_entities(
             entities,
             query,
             self.project_id,
             self,
             ENTITY_MAP,
+            facade_searches={**FACADE_SEARCHES, CANVAS_ENTITY: canvas_facade_search(canvas_viewer)},
             include_counts=include_counts,
             annotate_access_levels=self.user_access_control,
             counted_entities=_COUNTED_ENTITIES,
@@ -240,6 +305,7 @@ class SearchViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         response_data: dict[str, Any] = {"results": results}
         if counts is not None:
             counts.setdefault(WORKFLOW_ENTITY, None)
+            counts.setdefault(CANVAS_ENTITY, None)
             response_data["counts"] = counts
         return Response(response_data)
 
@@ -264,7 +330,8 @@ def search_entities(
     defaults to the `entity_map` keys.
     """
     requested_facades = [name for name in facade_searches if name in entities]
-    entities = entities - set(facade_searches)
+    # An entity with no search here, such as canvases without a viewer, contributes no results.
+    entities = (entities - set(facade_searches)) & set(entity_map)
 
     # empty queryset to union things onto it
     counts: dict[str, int | None] = (
@@ -287,16 +354,17 @@ def search_entities(
             annotations=entity_meta.get("annotations"),
             filters=entity_meta.get("filters"),
             excludes=entity_meta.get("excludes"),
+            match_id=entity_meta.get("match_id", False),
         )
         qs = qs.union(klass_qs)
         if include_counts:
             counts[entity_name] = klass_qs.count()
 
-    # order by rank. Ordering an empty union by a column no member added raises, which only
-    # happens here when facade-searched entities were the only ones requested.
-    if entities or not requested_facades:
+    # order by rank. Ordering an empty union by a column no member added raises.
+    if entities:
         if query:
-            qs = qs.order_by(F("rank").desc())
+            # `ts_rank` sums every prefix match, so it has no ceiling an ID match could sit above.
+            qs = qs.order_by(F("_id_match").desc(), F("rank").desc())
         else:
             qs = qs.order_by("type", F("_sort_name").asc(nulls_first=True))
 
@@ -332,13 +400,14 @@ def search_entities(
         # Every input arrives in the database order, so a stable sort on the leading key keeps it.
         merged = [*union_results, *facade_results]
         if query:
-            merged.sort(key=lambda result: result["rank"], reverse=True)
+            merged.sort(key=lambda result: (result.get("_id_match", 0), result["rank"]), reverse=True)
         else:
             merged.sort(key=lambda result: result["type"])
         results = merged[offset : offset + limit]
 
     for result in results:
         result.pop("_sort_name", None)
+        result.pop("_id_match", None)
         result.pop("_pk", None)
         result.pop("_created_by_id", None)
     return results, counts or None, total_count
@@ -384,8 +453,13 @@ def class_queryset(
     annotations: dict[str, Any] | None = None,
     filters: dict[str, Any] | None = None,
     excludes: list[dict[str, Any]] | None = None,
+    match_id: bool = False,
 ):
-    """Builds a queryset for the class."""
+    """Builds a queryset for the class.
+
+    With `match_id`, a query that is a bare integer also matches the row with that primary key, flagged
+    by `_id_match` so it sorts above every text match, so a user can paste an ID from a URL or an API response.
+    """
     entity_type = entity_type or class_to_entity_name(klass)
     values = ["type", "result_id", "extra_fields", "_sort_name", "_pk", "_created_by_id"]
 
@@ -459,9 +533,15 @@ def class_queryset(
             words = re.findall(r"[^\W_]+", query)
             if words:
                 qs = qs.filter(reduce(operator.or_, (Q(Contains(Lower("name"), Lower(Value(word)))) for word in words)))
-        qs = qs.annotate(rank=build_rank(search_fields, query, config="simple"))
-        qs = qs.filter(rank__gt=0.05)
-        values.append("rank")
+        exact_id = integer_id_query(query) if match_id else None
+        id_match = (
+            Case(When(pk=exact_id, then=Value(1)), default=Value(0), output_field=IntegerField())
+            if exact_id is not None
+            else Value(0, output_field=IntegerField())
+        )
+        qs = qs.annotate(rank=build_rank(search_fields, query, config="simple"), _id_match=id_match)
+        qs = qs.filter(Q(rank__gt=0.05) | Q(_id_match=1))
+        values.extend(["rank", "_id_match"])
         qs.annotate(rank=F("rank"))
 
     # specify fields to fetch

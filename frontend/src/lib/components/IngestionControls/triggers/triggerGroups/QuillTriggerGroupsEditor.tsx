@@ -28,7 +28,13 @@ import { QuillTriggerGroupForm } from './QuillTriggerGroupForm'
 import { replayTriggersV2Logic } from './replayTriggersV2Logic'
 import { confirmDeleteTriggerGroup, triggerGroupDisplayName } from './triggerGroupHelpers'
 
-export function QuillTriggerGroupsEditor({ titleBadge }: { titleBadge?: ReactNode }): JSX.Element {
+export function QuillTriggerGroupsEditor({
+    titleBadge,
+    showLegacyMigration = true,
+}: {
+    titleBadge?: ReactNode
+    showLegacyMigration?: boolean
+}): JSX.Element {
     const {
         triggerGroups,
         isAddingGroup,
@@ -70,7 +76,7 @@ export function QuillTriggerGroupsEditor({ titleBadge }: { titleBadge?: ReactNod
                     </Heading>
                     {!isAddingGroup && !editingGroupId && (
                         <div className="flex flex-wrap gap-2">
-                            {hasLegacyTriggers && (
+                            {showLegacyMigration && hasLegacyTriggers && (
                                 <Button
                                     variant="outline"
                                     onClick={showCreateFromLegacyModal}
@@ -94,11 +100,11 @@ export function QuillTriggerGroupsEditor({ titleBadge }: { titleBadge?: ReactNod
                 </div>
                 <Text size="xs" render={<p className="m-0" />}>
                     Configure custom recording triggers with individual sampling rates per group. Recording will start
-                    if any of the recording trigger groups match.
+                    if any of the recording trigger groups match. Groups apply to web and mobile.
                 </Text>
             </div>
 
-            {shouldShowMigrationBanner && (
+            {showLegacyMigration && shouldShowMigrationBanner && (
                 <Item tone="info" size="sm">
                     <ItemContent>
                         <ItemTitle>You're using legacy recording triggers</ItemTitle>

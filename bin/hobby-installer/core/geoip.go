@@ -1,9 +1,11 @@
 package core
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 )
 
@@ -12,6 +14,11 @@ const (
 	shareDir = "./share"
 	mmdbFile = "./share/GeoLite2-City.mmdb"
 	jsonFile = "./share/GeoLite2-City.json"
+
+	// A MaxMind DB file ends with a metadata section that starts with this marker, and the format
+	// limits that section to 128 KiB. A file cut short loses the marker.
+	mmdbMetadataMarker  = "\xab\xcd\xefMaxMind.com"
+	mmdbMetadataMaxSize = 128 * 1024
 )
 
 func DownloadGeoIP() error {
@@ -23,7 +30,7 @@ func DownloadGeoIP() error {
 		return fmt.Errorf("failed to create share directory: %w", err)
 	}
 
-	if FileExists(mmdbFile) {
+	if GeoIPExists() {
 		logger.Debug("GeoIP database already exists at %s", mmdbFile)
 		logger.WriteString("GeoIP database already exists\n")
 		return nil
@@ -36,11 +43,29 @@ func DownloadGeoIP() error {
 
 	logger.WriteString("Downloading GeoIP database...\n")
 	logger.Debug("Downloading from %s", geoIPURL)
+	// The download goes into a new private directory and moves to mmdbFile by rename, so mmdbFile
+	// never holds a partial file. The directory is in shareDir because a rename cannot cross
+	// filesystems, and being new it holds nothing for brotli to overwrite or follow.
+	tmpDir, err := os.MkdirTemp(shareDir, ".geoip-download-")
+	if err != nil {
+		return fmt.Errorf("failed to create a temporary directory for the GeoIP database: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	mmdbTmpFile := filepath.Join(tmpDir, "GeoLite2-City.mmdb")
 	cmd := exec.Command("sh", "-c",
-		fmt.Sprintf("curl -L '%s' --http1.1 | brotli --decompress --output=%s", geoIPURL, mmdbFile))
+		fmt.Sprintf("curl -L --fail '%s' --http1.1 | brotli --decompress --output=%s", geoIPURL, mmdbTmpFile))
 	if err := cmd.Run(); err != nil {
 		logger.Debug("GeoIP download failed: %v", err)
 		return fmt.Errorf("failed to download GeoIP database: %w", err)
+	}
+	if !isCompleteMMDB(mmdbTmpFile) {
+		return fmt.Errorf("failed to download GeoIP database: the downloaded file is incomplete")
+	}
+	if err := os.Chmod(mmdbTmpFile, 0644); err != nil {
+		return fmt.Errorf("failed to set permissions on GeoIP database: %w", err)
+	}
+	if err := os.Rename(mmdbTmpFile, mmdbFile); err != nil {
+		return fmt.Errorf("failed to move GeoIP database into place: %w", err)
 	}
 	logger.WriteString("GeoIP database downloaded\n")
 
@@ -50,9 +75,6 @@ func DownloadGeoIP() error {
 		return fmt.Errorf("failed to write GeoIP metadata: %w", err)
 	}
 
-	if err := os.Chmod(mmdbFile, 0644); err != nil {
-		return fmt.Errorf("failed to set permissions on GeoIP database: %w", err)
-	}
 	if err := os.Chmod(jsonFile, 0644); err != nil {
 		return fmt.Errorf("failed to set permissions on GeoIP metadata: %w", err)
 	}
@@ -80,6 +102,26 @@ func installGeoIPDeps() error {
 	return nil
 }
 
+// GeoIPExists reports whether the GeoIP database is complete. feature-flags exits when it cannot
+// open the database, and an earlier failed download can leave an empty or cut-off file.
 func GeoIPExists() bool {
-	return FileExists(mmdbFile)
+	return isCompleteMMDB(mmdbFile)
+}
+
+func isCompleteMMDB(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	start := max(info.Size()-mmdbMetadataMaxSize, 0)
+	tail := make([]byte, info.Size()-start)
+	if _, err := f.ReadAt(tail, start); err != nil {
+		return false
+	}
+	return bytes.Contains(tail, []byte(mmdbMetadataMarker))
 }

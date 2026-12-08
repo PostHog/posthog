@@ -8,3 +8,4 @@ from products.warehouse_sources.sources.sdk import config
 class FintocSourceConfig(config.Config):
     api_key: str
     link_tokens: str | None = None
+    fiscal_link_tokens: str | None = None

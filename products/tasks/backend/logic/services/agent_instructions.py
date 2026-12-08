@@ -3,6 +3,8 @@
 Stored apart from PostHog AI memory.
 """
 
+from typing import Any
+
 import structlog
 
 from posthog.models.scoping import get_current_team_id
@@ -152,17 +154,52 @@ class AgentInstructionsResolver:
         return "\n\n".join(sections) or None
 
 
+def github_access_instruction(task: Task, run_state: dict[str, Any] | None) -> str:
+    """The paragraph that names the repositories the run's GitHub token covers beyond the ones it clones.
+
+    Read from run state, not the task description, because a client can send its own first message
+    in place of the description.
+    """
+    from products.signals.backend.facade.report_tasks import (  # noqa: PLC0415 -- Signals imports Tasks
+        implementation_access_instruction,
+    )
+
+    state = run_state or {}
+    access = state.get("github_access_repositories")
+    if not isinstance(access, list) or not all(isinstance(name, str) for name in access):
+        return ""
+    cloned = state.get("repositories")
+    if not isinstance(cloned, list) or not all(isinstance(name, str) for name in cloned):
+        cloned = task.repositories or ([task.repository] if task.repository else [])
+    if not cloned:
+        return ""
+    cloned_names = {name.lower() for name in cloned}
+    extra = [name for name in access if name.lower() not in cloned_names]
+    return implementation_access_instruction(repository=cloned[0], access_repositories=extra).strip()
+
+
 def agent_instructions_state_update(
-    task: Task, actor_user: User | None, *, ai_stage: str | None = None
+    task: Task,
+    actor_user: User | None,
+    *,
+    ai_stage: str | None = None,
+    run_state: dict[str, Any] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """The run-state `(updates, remove_keys)` that stamp the resolved instructions on a run.
 
     An empty result removes the key, so a resumed run never keeps text the user has since cleared.
     """
-    instructions = AgentInstructionsResolver().resolve(task, actor_user, ai_stage=ai_stage)
-    if instructions is None:
+    sections = [
+        section
+        for section in (
+            github_access_instruction(task, run_state),
+            AgentInstructionsResolver().resolve(task, actor_user, ai_stage=ai_stage),
+        )
+        if section
+    ]
+    if not sections:
         return {}, [AGENT_INSTRUCTIONS_STATE_KEY]
-    return {AGENT_INSTRUCTIONS_STATE_KEY: instructions}, []
+    return {AGENT_INSTRUCTIONS_STATE_KEY: "\n\n".join(sections)}, []
 
 
 def refresh_agent_instructions_state(task_run: TaskRun, user: User, *, reason: str) -> None:
@@ -174,7 +211,7 @@ def refresh_agent_instructions_state(task_run: TaskRun, user: User, *, reason: s
     run_id = str(task_run.id)
     try:
         updates, remove_keys = agent_instructions_state_update(
-            task_run.task, user, ai_stage=(task_run.state or {}).get("ai_stage")
+            task_run.task, user, ai_stage=(task_run.state or {}).get("ai_stage"), run_state=task_run.state
         )
         TaskRun.update_state_atomic(task_run.id, updates=updates, remove_keys=remove_keys)
     except Exception:

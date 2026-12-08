@@ -32,7 +32,7 @@ with workflow.unsafe.imports_passed_through():
         SourceEvaluationInputs,
         SourceOutcomeInputs,
     )
-    from products.alerts_platform.backend.facade.temporal import start_deliveries
+    from products.alerts_platform.backend.facade.temporal import start_deliveries, wait_for_start_offset
     from products.logs.backend.alert_signal_emitter import (
         AlertSignalAction,
         PlatformAlertSignal,
@@ -224,7 +224,7 @@ def release_logs_batch_slot_activity(held: LogsBatchSlot) -> None:
 async def emit_platform_alert_signals_activity(inputs: PlatformSignalInputs) -> int:
     """Emits the Self-driving signals for alerts the platform owns. Never raises."""
     # In the body, like the import above, because the workflow's sandbox refuses Django models.
-    from products.logs.backend.temporal.activities import emit_notified_alert_signals  # noqa: PLC0415
+    from products.logs.backend.alert_signal_emitter import emit_notified_alert_signals  # noqa: PLC0415
 
     notified = await database_sync_to_async_pool(notified_alerts_for_platform)(inputs.team_id, inputs.signals)
     return await emit_notified_alert_signals(notified)
@@ -258,6 +258,7 @@ class LogsAlertEvaluateWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: SourceEvaluationInputs) -> int:
+        await wait_for_start_offset(inputs)
         # The evaluation writes nothing, so a lost attempt costs its queries and the retry reads
         # the same still-due batch. Its result reaches history before the write below runs.
         if workflow.patched(WAIT_FOR_SLOT_PATCH):

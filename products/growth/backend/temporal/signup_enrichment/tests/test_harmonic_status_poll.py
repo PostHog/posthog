@@ -8,6 +8,8 @@ from django.test import SimpleTestCase, override_settings
 from asgiref.sync import async_to_sync
 from parameterized import parameterized
 
+from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
+from posthog.egress.limiter.policies import Priority
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.organization import Organization
 
@@ -310,25 +312,37 @@ class TestPollStatusBatchActivity(BaseTest):
         assert result == {"polled": 0, "unobserved": 1, "changed": 0, "stalled": 0}
         assert not OrganizationEnrichment.objects.filter(organization=organization).exists()
 
-    def test_a_batch_failure_captures_the_exception_writes_nothing_and_reraises(self):
+    @parameterized.expand(
+        [
+            # A shed is our own limiter making room on the BATCH lane, not a Harmonic failure.
+            ("shed_by_the_egress_limiter", HarmonicEgressBudgetExhausted("degrading"), 0),
+            ("harmonic_failure", RuntimeError("harmonic is down"), 1),
+        ]
+    )
+    def test_a_batch_failure_writes_nothing_and_reraises_for_the_activity_retry(
+        self, _name: str, error: Exception, expected_captures: int
+    ):
         organization = Organization.objects.create(name="boom.example")
         candidate = self._candidate(organization, urn="urn:harmonic:enrichment:boom")
         pha_client = MagicMock()
         provider = MagicMock()
 
         async def _raise(urns):
-            raise RuntimeError("harmonic is down")
+            raise error
 
         provider.enrichment_statuses_for = _raise
         with (
             patch(f"{_MODULE}.get_regional_ph_client", return_value=pha_client),
-            patch("products.growth.backend.enrichment.providers.HarmonicEnrichmentProvider", return_value=provider),
+            patch(
+                "products.growth.backend.enrichment.providers.HarmonicEnrichmentProvider", return_value=provider
+            ) as provider_cls,
             patch(f"{_MODULE}.capture_exception") as mock_capture,
         ):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(type(error)):
                 async_to_sync(poll_status_batch_activity)([candidate])
 
-        mock_capture.assert_called_once()
+        provider_cls.assert_called_once_with(priority=Priority.BATCH)
+        assert mock_capture.call_count == expected_captures
         assert not OrganizationEnrichment.objects.filter(organization=organization).exists()
         pha_client.shutdown.assert_called_once()
 

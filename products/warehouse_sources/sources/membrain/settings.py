@@ -12,7 +12,7 @@ class MembrainEndpointConfig:
     # the rest return a bare JSON array in one response.
     paged: bool = False
     # Whether the endpoint's reference documents `SortBy` ('CreatedDate ASC' etc). Only
-    # companies, contacts, activities, orders and quotes do; the other paged endpoints don't
+    # companies, contacts, activities, orders, quotes and documents do; the other paged endpoints don't
     # document it, so we don't send it there and their page order follows the API's default.
     # Also gates cross-run offset resume in membrain.py: without an explicit stable sort,
     # `From=N` resume is not provably safe against reordering between runs.
@@ -104,6 +104,15 @@ MEMBRAIN_ENDPOINTS: dict[str, MembrainEndpointConfig] = {
         paged=True,
         partition_key="CreatedDate",
     ),
+    # Document metadata (files, links, quotes and orders) attached to companies and projects. The
+    # list never returns the binary file contents.
+    "documents": MembrainEndpointConfig(
+        name="documents",
+        path="/documents/",
+        paged=True,
+        supports_sort_by=True,
+        partition_key="CreatedDate",
+    ),
     "account_growth_items": MembrainEndpointConfig(
         name="account_growth_items",
         path="/accountGrowthItems/",
@@ -147,6 +156,13 @@ MEMBRAIN_ENDPOINTS: dict[str, MembrainEndpointConfig] = {
     "currencies": MembrainEndpointConfig(name="currencies", path="/currencies/"),
     "activity_types": MembrainEndpointConfig(name="activity_types", path="/activityTypes/"),
     "labels": MembrainEndpointConfig(name="labels", path="/labels/"),
+    "document_types": MembrainEndpointConfig(name="document_types", path="/documentTypes/"),
+    # Attitude and influence scales that process_container_contacts rows reference.
+    "attitudes": MembrainEndpointConfig(name="attitudes", path="/attitudes/"),
+    "influences": MembrainEndpointConfig(name="influences", path="/influences/"),
+    "custom_metrics": MembrainEndpointConfig(name="custom_metrics", path="/customMetrics/"),
+    # One row per custom metric and user, with the dated values in a nested `Data` array.
+    "custom_metric_datas": MembrainEndpointConfig(name="custom_metric_datas", path="/customMetricDatas/"),
     # Process definitions return one row per active process with its Stages (each holding Steps)
     # and CustomFields as nested arrays.
     "sales_processes": MembrainEndpointConfig(name="sales_processes", path="/salesProcesses/"),

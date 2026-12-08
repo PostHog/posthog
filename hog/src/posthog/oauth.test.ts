@@ -2,8 +2,10 @@ import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
-import { HogError } from '@/core/errors'
+import { run } from '@/cli'
+import { EXIT_FAILURE, HogError } from '@/core/errors'
 import type { Secrets } from '@/core/runtime'
+import { TelemetryBatch } from '@/core/telemetry'
 import { fakeRuntime, readJson, type FakeRuntime } from '@/testing'
 
 import { PostHogApi } from './api'
@@ -49,6 +51,10 @@ function stored(
 
 function sessionFor(runtime: FakeRuntime, credentials: Credentials): KeySession {
     return new KeySession(runtime, credentials.key, credentials.storage)
+}
+
+function denied(path: string): Error {
+    return Object.assign(new Error(`EACCES: permission denied, open '${path}'`), { code: 'EACCES' })
 }
 
 const OK = { name: 'Hedgebox' }
@@ -215,6 +221,84 @@ describe('OAuth credentials', () => {
         expect(tokenRequests(runtime)).toEqual([])
         expect(runtime.files[lock]).toBeUndefined()
         expect(runtime.now() - START).toBeGreaterThan(minimumWaitMs)
+    })
+
+    test('a renewal whose lock file hog cannot write says which folder, and telemetry gets the errno only', async () => {
+        const runtime = fakeRuntime({
+            ...stored('pha_old', 30_000),
+            env: { CLAUDECODE: '1' },
+            telemetryToken: 'phc_test',
+            respond: () => ({ status: 200, body: {} }),
+        })
+        runtime.createFile = async (path) => {
+            throw denied(path)
+        }
+
+        const exitCode = await run(['auth', 'status'], runtime)
+
+        expect(exitCode).toBe(EXIT_FAILURE)
+        expect(readJson(runtime.stderr())).toMatchObject({
+            error: {
+                code: 'lock_unwritable',
+                message: expect.stringContaining('EACCES: permission denied'),
+                hint: expect.stringContaining('/home/test/.config/hog'),
+                errno: 'EACCES',
+            },
+        })
+        expect(tokenRequests(runtime)).toEqual([])
+        const events = runtime.requests
+            .filter((request) => request.url === 'https://us.i.posthog.com/batch/')
+            .flatMap((request) => TelemetryBatch.parse(request.body).batch)
+        expect(events.find((event) => event.event === '$exception')?.properties).toMatchObject({
+            error_code: 'lock_unwritable',
+            errno: 'EACCES',
+        })
+        expect(JSON.stringify(events)).not.toContain('/home/test')
+    })
+
+    test('a login hog cannot read again under the lock stops with login_unreadable', async () => {
+        const runtime = fakeRuntime(stored('pha_old', 30_000))
+        const readFile = runtime.readFile
+        let settingsReads = 0
+        runtime.readFile = async (path) => {
+            if (path === SETTINGS_FILE && settingsReads++ > 0) {
+                throw denied(path)
+            }
+            return readFile(path)
+        }
+
+        const error = await resolveCredentials(runtime, {}).catch((caught: unknown) => caught)
+
+        expect(error).toBeInstanceOf(HogError)
+        expect(error).toMatchObject({ code: 'login_unreadable', details: { errno: 'EACCES' } })
+        expect(tokenRequests(runtime)).toEqual([])
+    })
+
+    test('a renewed login hog cannot save says to log in again', async () => {
+        const runtime = fakeRuntime({
+            ...stored('pha_old', 30_000),
+            respond: () => ({
+                status: 200,
+                body: { access_token: 'pha_new', refresh_token: 'phr_new', expires_in: 3600 },
+            }),
+        })
+        const writePrivateFile = runtime.writePrivateFile
+        runtime.writePrivateFile = async (path, contents) => {
+            if (path === SETTINGS_FILE) {
+                throw denied(path)
+            }
+            await writePrivateFile(path, contents)
+        }
+
+        const error = await resolveCredentials(runtime, {}).catch((caught: unknown) => caught)
+
+        expect(error).toBeInstanceOf(HogError)
+        expect(error).toMatchObject({
+            code: 'login_not_saved',
+            hint: expect.stringContaining('hog auth login'),
+            details: { errno: 'EACCES' },
+        })
+        expect(Object.keys(runtime.files).filter((path) => LOCK.test(path))).toEqual([])
     })
 
     test('a revoked refresh token says to log in again', async () => {
