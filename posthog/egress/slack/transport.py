@@ -124,7 +124,11 @@ def _prepared_slack_file_url(url: str) -> str | None:
     if not any(hostname == suffix or hostname.endswith(f".{suffix}") for suffix in _FILE_HOST_SUFFIXES):
         return None
     is_slack_com = hostname == "slack.com" or hostname.endswith(".slack.com")
-    if is_slack_com and _is_slack_web_api_path(urlsplit(prepared_url).path):
+    # Both paths are checked, because requests resolves dot segments in the prepared URL, and a
+    # caller that sends ``url`` as given, such as one using urllib, sends the unresolved path.
+    if is_slack_com and (
+        _is_slack_web_api_path(urlsplit(prepared_url).path) or _is_slack_web_api_path(urlsplit(url).path)
+    ):
         return None
     return prepared_url
 
