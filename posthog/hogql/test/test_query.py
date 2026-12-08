@@ -82,30 +82,6 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
     maxDiff = None
     allow_dual_schema_snapshots = True
 
-    @parameterized.expand([("remaining", 90, 30), ("expired", 121, None)])
-    def test_execution_deadline_caps_database_dispatch(
-        self, _name: str, clock: int, expected_timeout: int | None
-    ) -> None:
-        with (
-            patch("posthog.hogql.query.monotonic", return_value=clock),
-            patch("posthog.hogql.query.sync_execute", wraps=sync_execute) as execute,
-        ):
-            if expected_timeout is None:
-                with self.assertRaises(TimeoutError):
-                    execute_hogql_query("SELECT 1", team=self.team, execution_deadline=120)
-            else:
-                response = execute_hogql_query(
-                    "SELECT 1",
-                    team=self.team,
-                    settings=HogQLGlobalSettings(max_execution_time=120),
-                    send_receive_timeout=120,
-                    execution_deadline=120,
-                )
-                assert response.results == [(1,)]
-                assert execute.call_args.kwargs["send_receive_timeout"] == expected_timeout
-                assert execute.call_args.kwargs["settings"]["max_execution_time"] == expected_timeout
-                assert "max_execution_time" not in execute.call_args.args[0]
-
     def test_default_numeric_conversions_preserve_decimal_values(self) -> None:
         result = execute_hogql_query(
             "SELECT toIntOrDefault(toDecimal('3.50', 2), 7), toFloatOrDefault(toDecimal('3.50', 2), 7), "

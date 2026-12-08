@@ -3,7 +3,7 @@ import dataclasses
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from datetime import datetime
-from time import monotonic, sleep
+from time import sleep
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, Union, cast
 
 from django.utils import timezone
@@ -251,8 +251,6 @@ class HogQLQueryExecutor:
     resolver_factory: Optional[ResolverFactory] = None
     refresh_stale_view_columns: bool = True
     returned_row_limit: int | None = None
-    send_receive_timeout: int | None = None
-    execution_deadline: float | None = None
 
     __uninitialized_context: ClassVar[HogQLContext] = HogQLContext()
 
@@ -849,31 +847,7 @@ class HogQLQueryExecutor:
             self.print_columns = result.print_columns
 
     @tracer.start_as_current_span("HogQLQueryExecutor._generate_clickhouse_sql")
-    def _defer_execution_limit(self, settings: HogQLGlobalSettings, context: HogQLContext) -> None:
-        if self.execution_deadline is None:
-            return
-        # Dispatch caps this limit after compilation, so SQL must not override it.
-        context.execution_only_settings["max_execution_time"] = str(settings.max_execution_time or 0)
-        settings.max_execution_time = None
-
-    def _remaining_execution_seconds(self) -> int | None:
-        if self.execution_deadline is None:
-            return None
-        remaining = int(self.execution_deadline - monotonic())
-        if remaining <= 0:
-            raise TimeoutError("HogQL query execution deadline exceeded")
-        return remaining
-
-    def _apply_execution_deadline(self, settings: dict[str, Any], execution_budget: dict[str, Any]) -> None:
-        remaining = self._remaining_execution_seconds()
-        if remaining is None:
-            return
-        settings["max_execution_time"] = min(int(settings.get("max_execution_time", remaining)) or remaining, remaining)
-        execution_budget["send_receive_timeout"] = min(
-            execution_budget.get("send_receive_timeout") or remaining, remaining
-        )
-
-    def _generate_clickhouse_sql(self, *, include_settings: bool = True) -> None:
+    def _generate_clickhouse_sql(self, *, include_settings: bool = True):
         settings = get_default_hogql_global_settings(self.team.pk, self.settings)
         self.clickhouse_settings = settings
         if self.limit_context in (
@@ -931,8 +905,6 @@ class HogQLQueryExecutor:
                 # so an early team_id check can avoid expensive property evaluation on other teams' rows.
                 # OFF allows the optimizer to check team_id earlier; it does not force it first.
                 settings.move_primary_key_columns_to_end_of_prewhere = False
-
-            self._defer_execution_limit(settings, self.clickhouse_context)
 
             with self.timings.measure("print_prepared_ast"):
                 if self.clickhouse_prepared_ast is None:
@@ -1112,7 +1084,7 @@ class HogQLQueryExecutor:
         self._execute_direct_sql_query(adapter)
 
     @tracer.start_as_current_span("HogQLQueryExecutor._execute_clickhouse_query")
-    def _execute_clickhouse_query(self) -> None:
+    def _execute_clickhouse_query(self):
         # A None prepared AST compiles to empty SQL: nothing to run, so return empty results.
         # execute() guards this, but direct callers (e.g. web-analytics events prefilter) don't.
         # A None (vs "") clickhouse_sql means _prepare_execution() never ran — surface that.
@@ -1164,7 +1136,6 @@ class HogQLQueryExecutor:
                 **execution_budget: Any,
             ) -> Any:
                 merged_settings = {**clickhouse_context.execution_only_settings, **(settings or {})}
-                self._apply_execution_deadline(merged_settings, execution_budget)
                 if merged_settings:
                     execution_budget["settings"] = merged_settings
                 with events_route_scope(printed_events_route):
@@ -1181,9 +1152,7 @@ class HogQLQueryExecutor:
                     )
 
             def run_clickhouse_query() -> Any:
-                return run_on_clickhouse(
-                    clickhouse_sql, with_column_types=True, send_receive_timeout=self.send_receive_timeout
-                )
+                return run_on_clickhouse(clickhouse_sql, with_column_types=True)
 
             def describe_column_types() -> list[str]:
                 ast_limits = (

@@ -227,7 +227,6 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
             result = get_top_issues_for_team(self.team)
 
         assert execute.call_count == 1
-        assert 0 < execute.call_args.kwargs["send_receive_timeout"] <= 120
 
         assert len(result) == 2
         assert result[0]["name"] == "FrequentError"
@@ -399,10 +398,7 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
             "postgres": [0, 0, 1, 121],
             "details": [0, 0, 1, 2, 3, 121],
         }
-        with (
-            patch("products.error_tracking.backend.weekly_digest.time") as clock,
-            patch("posthog.hogql.query.monotonic", return_value=0),
-        ):
+        with patch("products.error_tracking.backend.weekly_digest.time") as clock:
             clock.monotonic.side_effect = clocks[boundary] + [121] * 5
             section = build_team_digest_data(self.team, daily_rows=[(timezone.now().date() - timedelta(days=1), 1, 0)])
         assert section is not None

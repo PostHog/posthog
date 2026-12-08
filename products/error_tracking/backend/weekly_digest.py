@@ -370,8 +370,6 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True, *, new_only
             workload=Workload.OFFLINE,
             ch_user=ClickHouseUser.ERROR_TRACKING,
             settings=HogQLGlobalSettings(max_execution_time=remaining),
-            send_receive_timeout=remaining,
-            execution_deadline=deadline,
         )
         rows = response.results or []
         with bounded_statement_timeout(_remaining_issue_query_seconds(deadline) * 1000, aliases=[DEFAULT_DB_ALIAS]):
