@@ -418,18 +418,26 @@ class PostHogClient:
     def _fetch_person_by_distinct_id(self, distinct_id: str) -> Person | None:
         """Fetch a person by distinct_id via direct ClickHouse query.
 
-        Uses FINAL on both ReplacingMergeTree tables to ensure correct deduplication
-        after merges/aliases without waiting for background merges.
+        Deduplicates both ReplacingMergeTree tables with argMax over version, so merges and
+        aliases are visible without waiting for background merges. Each table is filtered on
+        its own sort key prefix, (team_id, distinct_id) then (team_id, id), so the cost stays
+        a point lookup however many persons the team has. Joining the two tables under FINAL
+        instead reads every person in the team.
         """
         query = """
-            SELECT p.id, p.properties, p.created_at
-            FROM person AS p FINAL
-            JOIN person_distinct_id2 AS pdi FINAL ON p.id = pdi.person_id AND pdi.team_id = %(team_id)s
-            WHERE p.team_id = %(team_id)s
-              AND pdi.distinct_id = %(distinct_id)s
-              AND pdi.is_deleted = 0
-              AND p.is_deleted = 0
-            ORDER BY p.version DESC
+            SELECT id, argMax(properties, version), argMax(created_at, version)
+            FROM person
+            WHERE team_id = %(team_id)s
+              AND id IN (
+                SELECT argMax(person_id, version)
+                FROM person_distinct_id2
+                WHERE team_id = %(team_id)s
+                  AND distinct_id = %(distinct_id)s
+                GROUP BY distinct_id
+                HAVING argMax(is_deleted, version) = 0
+              )
+            GROUP BY id
+            HAVING argMax(is_deleted, version) = 0
             LIMIT 1
         """
 
