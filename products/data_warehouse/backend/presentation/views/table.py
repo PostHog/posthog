@@ -619,8 +619,7 @@ INCLUDE_TABLE_COLUMNS = OpenApiParameter(
 
 
 def _sources_off_response() -> response.Response:
-    # A table made from an upload is imported by its file upload source, and no worker runs an
-    # import while warehouse sources are off.
+    # No worker runs the file upload source that imports the table while warehouse sources are off.
     return response.Response(
         status=status.HTTP_400_BAD_REQUEST,
         data={"message": "Uploading files needs warehouse sources, which are turned off on this instance."},

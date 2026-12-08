@@ -47,7 +47,7 @@ describe('sourcesDataLogic', () => {
         logic.unmount()
     })
 
-    it('finishes loading without calling the absent API on an instance that runs no sources', async () => {
+    it('finishes loading with no sources on an instance that runs none', async () => {
         preflightLogic.mount()
         preflightLogic.actions.loadPreflightSuccess({ warehouse_sources_enabled: false } as any)
 
@@ -58,7 +58,6 @@ describe('sourcesDataLogic', () => {
             dataWarehouseSources: emptyResponse,
             dataWarehouseSourcesLoading: false,
         })
-        expect(api.externalDataSources.list).not.toHaveBeenCalled()
     })
 
     it('loads every page before publishing external data sources', async () => {

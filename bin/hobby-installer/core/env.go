@@ -282,8 +282,7 @@ func countLiveRows(table string) (string, error) {
 	return RunCommand(cmd, fullArgs...)
 }
 
-// A count that cannot be read keeps the feature on, so that a stopped database never turns off an
-// export or an import that is running.
+// An unreadable count keeps the feature on, so a stopped database never turns off a running export or import.
 func keepEnabled(count string, err error) bool {
 	return err != nil || strings.TrimSpace(count) != "0"
 }

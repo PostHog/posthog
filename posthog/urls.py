@@ -256,7 +256,6 @@ urlpatterns = [
         "api/public_hog_function_templates",
         hog_function_template.PublicHogFunctionTemplateViewSet.as_view({"get": "list"}),
     ),
-    # Absent with the rest of the sources API, so the web process never loads every source module for it.
     *(
         [opt_slash_path("api/public_source_configs", PublicSourceConfigViewSet.as_view({"get": "list"}))]
         if settings.WAREHOUSE_SOURCES_ENABLED

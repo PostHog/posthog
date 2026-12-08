@@ -135,7 +135,6 @@ export const sourcesDataLogic = kea<sourcesDataLogicType>([
             {
                 loadSources: async (_, breakpoint) => {
                     if (preflightLogic.findMounted()?.values.warehouseSourcesEnabled === false) {
-                        // The loading reducer reads this, and undefined would keep it loading.
                         cache.abortController = null
                         return { results: [], count: 0, next: null, previous: null }
                     }
