@@ -579,6 +579,24 @@ export async function saveRefreshedTokens({
     return serializeStorage(async () => {
         const slot = await readSlot(key)
         const held = heldPairs.get(key)
+        // Two refreshes of `used` can both be in flight, such as one from before a failed switch and one from the
+        // session it resumed, and the server answers a reuse within its grace period with the same pair. The second
+        // answer must not count as a grant nothing stores, because the caller would revoke the pair the slot holds.
+        const stored = slot.kind === 'ok' ? slot.session.tokens : slot.kind === 'unreadable' ? held?.tokens : undefined
+        if (
+            tokens.refreshToken !== null &&
+            stored?.refreshToken === tokens.refreshToken &&
+            sameIdentity(slot.kind === 'ok' ? slot.session.identity : (held?.owner ?? owner), owner)
+        ) {
+            if (activeKey === key && current?.refreshToken === used) {
+                current = tokens
+                publishTokens('refresh')
+            }
+            if (activeKey === key && current?.refreshToken === tokens.refreshToken) {
+                return 'session'
+            }
+            return slot.kind === 'ok' ? 'stored' : 'held'
+        }
         if (slot.kind === 'absent' || slot.kind === 'foreign') {
             return 'gone'
         }

@@ -531,6 +531,35 @@ describe('several accounts on one device', () => {
         expect(server.replayed).toEqual([])
     })
 
+    test('a refresh from before a failed switch and one from the resumed session keep the pair they both get', async () => {
+        const ada = await signIn(US, 'ada')
+        const bob = await signIn(EU, 'bob')
+        const bobRefresh = getSessionTokens()?.refreshToken as string
+        const held = holdNextRefresh()
+        const before = refreshAccessToken()
+        await held.reached
+        const write = jest.spyOn(SecureStore, 'setItemAsync').mockImplementationOnce(async () => {
+            throw new Error('Storage unavailable')
+        })
+        try {
+            await expect(useAuthStore.getState().switchAccount(ada, { from: 'settings' })).rejects.toThrow(
+                'Storage unavailable'
+            )
+        } finally {
+            write.mockRestore()
+        }
+        const rotated = server.rotations.get(bobRefresh) as { access: string; refresh: string }
+
+        await expect(refreshAccessToken()).resolves.toBe(rotated.access)
+        held.release()
+        await before
+
+        expect(revoked()).not.toContain(rotated.refresh)
+        expect(slot(bob)?.tokens.refreshToken).toBe(rotated.refresh)
+        expect(getSessionTokens()?.refreshToken).toBe(rotated.refresh)
+        await expect(apiJson('/api/users/@me/')).resolves.toMatchObject({ uuid: 'bob' })
+    })
+
     test('a switch back to an account waits for its refresh, so the switch never replays a consumed token', async () => {
         jest.useFakeTimers({ advanceTimers: true })
         const bob = await signIn(EU, 'bob')
