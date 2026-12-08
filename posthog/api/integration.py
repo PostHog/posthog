@@ -161,7 +161,7 @@ from posthog.models.integration import (
     resolve_aliased_oauth_kind,
 )
 from posthog.models.integration.auth_types import default_auth_type
-from posthog.models.integration.email import EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET, EmailDomainCheckThrottled
+from posthog.models.integration.email import EmailDomainCheckThrottled
 from posthog.models.integration.github_audit import GitHubAudit
 from posthog.models.integration.stripe import stripe_signing_secret
 from posthog.models.integration.twitter_ads import TwitterAdsIntegration
@@ -216,6 +216,8 @@ class EmailProviderUnavailable(APIException):
 # browser, so these budgets cap it there too. The per-domain one keeps one sender from using up the project's budget.
 EMAIL_DOMAIN_VERIFY_BUDGET = Budget(burst=30, per_hour=300)
 EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET = Budget(burst=10, per_hour=60)
+# Each worker's own limit while Redis is down, no faster than the per-domain budget.
+EMAIL_DOMAIN_VERIFY_FALLBACK_BUDGET = Budget(burst=3, per_hour=60)
 
 
 class SlackIntegrationInactiveError(APIException):
@@ -3255,7 +3257,7 @@ class IntegrationViewSet(
             (f"email_domain_verify_domain_rate:{self.team_id}:{domain}", EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET),
             (f"email_domain_verify_rate:{self.team_id}", EMAIL_DOMAIN_VERIFY_BUDGET),
         ):
-            decision = consume_or_local(key, budget, fallback=EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET)
+            decision = consume_or_local(key, budget, fallback=EMAIL_DOMAIN_VERIFY_FALLBACK_BUDGET)
             if not decision.allowed:
                 raise EmailDomainCheckThrottled(decision.retry_after)
 

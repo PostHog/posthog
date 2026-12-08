@@ -197,7 +197,7 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
         ]
         assert verifies[1].headers["Retry-After"]
 
-    @patch("posthog.api.integration.EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET", Budget(burst=2, per_hour=1))
+    @patch("posthog.api.integration.EMAIL_DOMAIN_VERIFY_FALLBACK_BUDGET", Budget(burst=2, per_hour=1))
     def test_with_redis_down_verifies_still_work_but_are_bounded(self) -> None:
         sender = self.create_sender(f"hello@{DOMAIN}")
         broken = MagicMock()
