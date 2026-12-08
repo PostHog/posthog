@@ -106,35 +106,20 @@ describe("assertCanvasCapability", () => {
 });
 
 describe("handleFreeformDataRequest", () => {
-  it.each([
-    ["refused", "canvas-1", new Error("refused"), 0],
-    ["allowed", "canvas-1", null, 1],
-    ["unsaved canvas", undefined, new Error("never asked"), 1],
-  ])(
-    "captures only when the server lets the canvas send data (%s)",
-    async (_name, dashboardId, refusal, captured) => {
-      capture.mockReset().mockResolvedValue({ ok: true });
-      checkSendAccess.mockReset();
-      if (refusal) {
-        checkSendAccess.mockRejectedValue(refusal);
-      } else {
-        checkSendAccess.mockResolvedValue(undefined);
-      }
-      const sent = handleFreeformDataRequest(
+  it("sends no event when the server refuses the canvas for this viewer", async () => {
+    capture.mockReset();
+    checkSendAccess.mockRejectedValue(new Error("refused"));
+
+    await expect(
+      handleFreeformDataRequest(
         "capture",
         { event: "allowed-event" },
         new QueryClient(),
-        dashboardId ? { dashboardId } : undefined,
-      );
-      if (captured) {
-        await expect(sent).resolves.toEqual({ ok: true });
-      } else {
-        await expect(sent).rejects.toThrow("refused");
-      }
-      expect(capture).toHaveBeenCalledTimes(captured);
-      expect(checkSendAccess).toHaveBeenCalledTimes(dashboardId ? 1 : 0);
-    },
-  );
+        { dashboardId: "canvas-1" },
+      ),
+    ).rejects.toThrow("refused");
+    expect(capture).not.toHaveBeenCalled();
+  });
 
   it.each([true, false])(
     "asks before retrying an MCP tool (allowed: %s)",

@@ -322,8 +322,7 @@ export class CanvasDataBridge {
         return { ok: true }
     }
 
-    // Events go straight to ingestion, where no canvas endpoint sees them, so the server is asked first
-    // whether this canvas may pass data on for this viewer. A refusal is asked again on the next capture.
+    // Events go straight to ingestion, which no canvas endpoint sees, so ask the server first.
     private assertSendAccess(): Promise<void> {
         const { projectId, canvasId } = this.context()
         const known = this.sendAccess

@@ -1919,7 +1919,6 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         )
 
     def _isolated(self, canvas: CanvasRecord, viewer: User) -> bool:
-        """Whether the canvas runs isolated for this viewer, which closes every way it passes data on."""
         return canvas_api.canvas_is_isolated(self.team, canvas.id, viewer)
 
     def _state_actor(self, request: Request) -> User | None:

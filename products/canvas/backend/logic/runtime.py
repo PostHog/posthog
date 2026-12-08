@@ -179,8 +179,7 @@ def tool_required_scopes(tool: str) -> list[str] | None:
 
 
 def validate_tool(capabilities: dict[str, Any] | None, tool: str, *, isolated: bool) -> None:
-    """Raise CanvasRequestRejected unless canvases may run `tool`, this canvas declares it, and an
-    isolated viewer is only reading with it."""
+    """Raise CanvasRequestRejected unless canvases may run `tool`, this canvas declares it, and it only reads when `isolated`."""
     definition = canvas_mcp_tool(tool)
     if definition is None:
         raise CanvasRequestRejected(
@@ -264,8 +263,7 @@ def _readable_state(
     declared = declared_state_scopes(capabilities)
     # Shared state is one value for every viewer, so a canvas that also calls
     # connectors with each viewer's own connection could pass one viewer's data to another.
-    # An isolated viewer is kept out for the same reason: what they read must not reach other viewers,
-    # and what other viewers wrote was not written for them.
+    # An isolated viewer is kept out for the same reason.
     if declared_connectors(capabilities) or isolated:
         declared = declared - {CanvasState.SCOPE_SHARED}
     readable = Q(scope=CanvasState.SCOPE_SHARED, user__isnull=True) | Q(scope=CanvasState.SCOPE_USER, user_id=user_id)

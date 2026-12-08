@@ -1,11 +1,3 @@
-"""Whether a canvas runs isolated for one viewer.
-
-Canvas code reads data with each viewer's own access. That is only safe to combine with the ways a
-canvas passes data on (shared state, captured events, actions, tools, agent requests) when the people
-who wrote the code could read the same data themselves. For any other viewer the canvas still renders
-and reads, but those ways out are closed.
-"""
-
 from uuid import UUID
 
 from django.db.models import Q
@@ -22,11 +14,7 @@ ISOLATED_DETAIL = (
 
 
 def canvas_is_isolated(team: Team, canvas_id: UUID, viewer: User) -> bool:
-    """Whether `viewer` runs the canvas isolated: someone who wrote its code may not read what the viewer reads.
-
-    The code a viewer runs is the head version, the version behind the live build, or a staged draft,
-    so the authors of all of them count.
-    """
+    """Every author of code the viewer may run counts: the head version, the live build's version and staged drafts."""
     canvas = (
         Canvas.objects.unscoped()
         .filter(team_id=team.pk, id=canvas_id)

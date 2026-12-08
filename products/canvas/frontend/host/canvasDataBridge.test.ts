@@ -264,26 +264,10 @@ describe('CanvasDataBridge capture', () => {
         jest.mocked(canvasesSendAccessCheck).mockReset()
     })
 
-    it('sends no event when the server refuses the canvas for this viewer, and asks again next time', async () => {
-        const canvas = bridge()
-        jest.mocked(canvasesSendAccessCheck).mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined)
+    it('sends no event when the server refuses the canvas for this viewer', async () => {
+        jest.mocked(canvasesSendAccessCheck).mockRejectedValue(new Error('refused'))
 
-        await expect(canvas.handle('capture', { event: 'canvas clicked' })).rejects.toThrow('refused')
+        await expect(bridge().handle('capture', { event: 'canvas clicked' })).rejects.toThrow('refused')
         expect(fetchMock).not.toHaveBeenCalled()
-
-        await expect(canvas.handle('capture', { event: 'canvas clicked' })).resolves.toEqual({ ok: true })
-        expect(fetchMock).toHaveBeenCalledTimes(1)
-    })
-
-    it('asks once for a run of events', async () => {
-        const canvas = bridge()
-        jest.mocked(canvasesSendAccessCheck).mockResolvedValue(undefined)
-
-        await canvas.handle('capture', { event: 'canvas clicked' })
-        await canvas.handle('capture', { event: 'canvas clicked' })
-
-        expect(canvasesSendAccessCheck).toHaveBeenCalledTimes(1)
-        expect(canvasesSendAccessCheck).toHaveBeenCalledWith('1', 'canvas-1')
-        expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 })

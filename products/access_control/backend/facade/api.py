@@ -384,11 +384,8 @@ def user_organizations_use_access_controls(*, user_id: int) -> bool:
     return AccessControl.objects.filter(team__organization_id__in=entitled).exists()
 
 
-def team_has_access_rules(*, team_id: int) -> bool:
-    """Whether any access rule exists for the team, of any kind and whether or not it is enforced today.
-
-    With none, every member who can open the project reads the same data in it.
-    """
+def _team_has_access_rules(*, team_id: int) -> bool:
+    # Rules count even when the organization's plan doesn't enforce them, because enforcement can turn on later.
     return (
         AccessControl.objects.filter(team_id=team_id).exists()
         or PropertyAccessControl.objects.filter(team_id=team_id).exists()
@@ -396,16 +393,10 @@ def team_has_access_rules(*, team_id: int) -> bool:
 
 
 def reads_the_same_data(*, user: User, other: User | None, team: Team) -> bool:
-    """Whether it is certain that `user` and `other` can read exactly the same data in `team`.
-
-    For callers that pass something one of them could read to the other. It answers True only when it
-    is certain: for the same person, for a team with no access rules, and for two organization admins,
-    whom object and resource rules do not apply to, with the same property restrictions. Any other pair
-    gets False even when their roles and rules match, because the creator of an object keeps access to it.
-    """
+    """True only when certain. Two non-admins with matching roles and rules can still differ, because an object's creator keeps access to it."""
     if other is not None and other.pk == user.pk:
         return True
-    if not team_has_access_rules(team_id=team.pk):
+    if not _team_has_access_rules(team_id=team.pk):
         return True
     if other is None:
         return False
