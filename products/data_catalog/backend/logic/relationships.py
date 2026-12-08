@@ -14,7 +14,7 @@ from django.db import (
     connection as db_connection,
     transaction,
 )
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from rest_framework.exceptions import ValidationError
@@ -77,16 +77,10 @@ def _validate_tables_exist(
     team: Team, user: Optional[User], user_access_control: UserAccessControl | None, *table_names: str
 ) -> None:
     database = Database.create_for(team_id=team.id, user=user, trigger=DatabaseBuildTrigger.RELATIONSHIP_TABLES)
-    unreadable = unreadable_warehouse_names(team, user_access_control).names if user_access_control else frozenset()
+    unreadable = unreadable_warehouse_names(team, user_access_control) if user_access_control else set()
     for name in table_names:
         if name in unreadable or not database.has_table(name):
             raise ValidationError({"table": f"Table '{name}' not found. Check system.information_schema.tables."})
-
-
-def _readable_proposal(
-    team: Team, user_access_control: UserAccessControl | None, fingerprint: str
-) -> RelationshipProposal | None:
-    return relationships_for_team(team, user_access_control).filter(undirected_fingerprint=fingerprint).first()
 
 
 def propose_relationship(
@@ -108,10 +102,8 @@ def propose_relationship(
     _validate_tables_exist(team, user, user_access_control, source_table_name, joining_table_name)
 
     fingerprint = _fingerprint(source_table_name, source_table_key, joining_table_name, joining_table_key)
-    if RelationshipProposal.objects.for_team(team.id).filter(undirected_fingerprint=fingerprint).exists():
-        existing = _readable_proposal(team, user_access_control, fingerprint)
-        if existing is None:
-            raise CatalogConflict(detail="A proposal for this join pair already exists.")
+    existing = RelationshipProposal.objects.for_team(team.id).filter(undirected_fingerprint=fingerprint).first()
+    if existing is not None:
         raise CatalogConflict(
             detail=f"A proposal for this join pair already exists (status: {existing.status}).",
             extra={"proposal_id": str(existing.id)},
@@ -134,7 +126,7 @@ def propose_relationship(
     except IntegrityError:
         # A concurrent reverse-orientation proposal won the fingerprint (the DB constraint kills the
         # race the logic check alone cannot).
-        existing = _readable_proposal(team, user_access_control, fingerprint)
+        existing = RelationshipProposal.objects.for_team(team.id).filter(undirected_fingerprint=fingerprint).first()
         raise CatalogConflict(
             detail="A proposal for this join pair already exists.",
             extra={"proposal_id": str(existing.id) if existing else None},
@@ -320,4 +312,5 @@ def relationships_for_team(
     proposals = RelationshipProposal.objects.for_team(team.id).order_by("-created_at")
     if user_access_control is None:
         return proposals
-    return proposals.exclude(unreadable_warehouse_names(team, user_access_control).hidden_records())
+    unreadable = unreadable_warehouse_names(team, user_access_control)
+    return proposals.exclude(Q(source_table_name__in=unreadable) | Q(joining_table_name__in=unreadable))

@@ -847,7 +847,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             raise exceptions.PermissionDenied(RENAME_NEEDS_EDIT_ACCESS_DETAIL)
         if not plan.joins:
             return
-        unreadable = unreadable_warehouse_names(self.team, self.user_access_control).names
+        unreadable = unreadable_warehouse_names(self.team, self.user_access_control)
         joined_names = {
             name for join in plan.joins for name in (join.source_table_name_before, join.joining_table_name_before)
         }

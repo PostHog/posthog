@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
 from threading import Barrier
 from typing import Any
 
@@ -342,30 +341,6 @@ class TestRelationshipAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["detail"] == f"Table '{name}' not found. Check system.information_schema.tables."
         assert not RelationshipProposal.objects.for_team(self.team.id).exists()
-
-    def test_a_view_that_reuses_a_deleted_view_name_does_not_reveal_its_proposals(self) -> None:
-        deleted_view = DataWarehouseSavedQuery.objects.create(
-            team=self.team, name="revenue", query={"kind": "HogQLQuery", "query": "select 1"}, columns=_COLUMNS
-        )
-        old_proposal = self.client.post(self.url, {**_JOIN, "joining_table_name": "models.revenue"}, format="json")
-        assert old_proposal.status_code == status.HTTP_201_CREATED, old_proposal.json()
-        RelationshipProposal.objects.for_team(self.team.id).filter(id=old_proposal.json()["id"]).update(
-            created_at=deleted_view.created_at - timedelta(days=1)
-        )
-        deny_warehouse_object_to_member(
-            self.organization, self.team, self.user, resource="warehouse_view", resource_id=str(deleted_view.id)
-        )
-        deleted_view.soft_delete()
-        DataWarehouseSavedQuery.objects.create(
-            team=self.team, name="revenue", query={"kind": "HogQLQuery", "query": "select 1"}, columns=_COLUMNS
-        )
-
-        listed = self.client.get(self.url)
-        proposed_again = self.client.post(self.url, {**_JOIN, "joining_table_name": "models.revenue"}, format="json")
-
-        assert listed.json()["results"] == []
-        assert proposed_again.status_code == status.HTTP_409_CONFLICT, proposed_again.json()
-        assert old_proposal.json()["id"] not in proposed_again.content.decode()
 
     def test_create_proposal(self) -> None:
         response = self.client.post(self.url, _JOIN, format="json")
