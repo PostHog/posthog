@@ -219,6 +219,7 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             message.validated_data["text"],
             message.validated_data.get("model"),
             message_id=message.validated_data.get("id"),
+            person_message=True,
         )
         return HttpResponse("null", content_type="application/json")
 

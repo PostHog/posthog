@@ -33,6 +33,9 @@ export const RULE_ACTIONS: { kind: string; label: string; name: string }[] = [
 ]
 
 export function actionName(kind: string): string {
+    if (kind.startsWith('posthog-access:')) {
+        return `changes to ${kind.slice('posthog-access:'.length).replace(/_/g, ' ')}`
+    }
     return RULE_ACTIONS.find((action) => action.kind === kind)?.name ?? kind.replace(/[-_]+/g, ' ').trim()
 }
 

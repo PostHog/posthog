@@ -394,6 +394,9 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
         assert signal.call_args.kwargs["content"].endswith("Only paid plans")
         assert signal.call_args.kwargs["steer"] is True
         run = self.run_details(turn.run_id)
+        scopes = run.state["pending_dispatch"]["posthog_mcp_scopes"]
+        assert "feature_flag:write" not in scopes
+        assert {"insight:write", "hog_flow:write", "hogs_task:write", "hogs_scout:write"} <= set(scopes)
         assert run.created_at is not None
         events = [
             {"notification": {"method": "session/update", "params": {"update": update}}}

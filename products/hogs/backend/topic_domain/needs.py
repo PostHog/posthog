@@ -8,6 +8,7 @@ from .commands import timestamp
 from .common import split_question
 from .context import build_repository_keys, github_repository_keys
 from .research import PROPOSAL_QUESTION, first_person_message_after, has_report_basis
+from .rules import POSTHOG_WRITE_AREAS
 from .threads import all_threads, conversation_event, has_threads, threads_by_id
 
 CLOSED = "This no longer needs a reply."
@@ -111,11 +112,26 @@ def _spec(
     }
 
 
+def _posthog_access_need(resource: str, source: str, request: dict) -> dict:
+    label = POSTHOG_WRITE_AREAS[request["area"]][0].lower()
+    return _spec(
+        resource,
+        source,
+        request["id"],
+        "approval",
+        f"Can I make changes to {label}?",
+        option("allow", "Always allow"),
+        option("deny", "Deny"),
+    )
+
+
 def _task_need(task: dict) -> dict | None:
     if task["column"] != "NeedsYou" or task.get("budget_blocked"):
         return None
     item, version = task["id"], task["updated_at"]
     title = task["title"]
+    if request := task.get("posthog_access_request"):
+        return _posthog_access_need("posthog_task", item, request)
     if task.get("review_before_start"):
         return _spec(
             "task",
@@ -368,6 +384,8 @@ def _need_specs(state: dict, now: datetime) -> Iterator[dict]:
                 failure["reason"],
                 *_retry_options(failure["model"], failure.get("retry_allowed", True)),
             )
+        if request := thread.get("posthog_access_request"):
+            yield _posthog_access_need("posthog_chat", thread["id"], request)
         if connector := thread.get("connector_request"):
             question, choices = _connector_choice(connector)
             yield _spec(

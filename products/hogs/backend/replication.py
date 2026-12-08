@@ -8,7 +8,7 @@ from uuid import UUID, uuid5
 from django.db import transaction
 from django.utils import timezone
 
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.request import Request
 
 from posthog.event_usage import report_user_action
@@ -33,6 +33,7 @@ from products.hogs.backend.topic_domain.common import error_text
 from products.hogs.backend.topic_domain.inbox import conversation_notice
 from products.hogs.backend.topic_domain.needs import hold_for_budget
 from products.hogs.backend.topic_domain.research import MULTIPLE_PROPOSALS, open_proposals
+from products.hogs.backend.topic_domain.rules import POSTHOG_ACCESS_PREFIX
 from products.hogs.backend.topic_domain.threads import expect_thread
 from products.tasks.backend.facade.api import personal_repository_available
 
@@ -124,6 +125,20 @@ def apply_command(
         return {"status": "applied", "id": command_id, "topic": topic_id, "revision": receipt.revision}
 
     kind = command["kind"]
+    if agent_task_id is not None:
+        rule = (
+            command["rule"]
+            if kind == "AddRule"
+            else (
+                (topic.state.get("removed_rules", {}).get(command["rule"]) or [None, None, {}])[2]
+                if kind == "RestoreRule" and topic is not None
+                else {}
+            )
+        )
+        if kind == "SetPostHogChanges" or any(
+            action.startswith(POSTHOG_ACCESS_PREFIX) for action in rule.get("effect", {}).values()
+        ):
+            raise PermissionDenied("The person decides which PostHog changes to allow.")
     if kind in {"ResolveNeed", "StopWork"} or (kind == "Chat" and command.get("need_id")):
         if topic is None or topic.deleted or topic.archived:
             raise ValidationError("This Hog is unavailable.")

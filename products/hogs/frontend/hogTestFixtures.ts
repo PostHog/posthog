@@ -78,6 +78,8 @@ export function hogState(
             routines: [],
             context_sources: [],
             budget: { weekly_usd: null },
+            posthog_changes: 'ask_first',
+
             ...topic,
         },
         archived: false,

@@ -57,6 +57,7 @@ def _new_topic(topic_id: str, name: str, now: str, weekly_usd: float | None = No
             "routines": [],
             "context_sources": [],
             "budget": {"weekly_usd": weekly_usd},
+            "posthog_changes": "ask_first",
         },
         "archived": False,
         "deleted": False,

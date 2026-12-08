@@ -64596,6 +64596,18 @@ export namespace Schemas {
       label: string;
     }
 
+    /**
+     * * `ask_first` - ask_first
+     * * `allow_all` - allow_all
+     */
+    export type PosthogChangesEnum = typeof PosthogChangesEnum[keyof typeof PosthogChangesEnum];
+
+
+    export const PosthogChangesEnum = {
+      AskFirst: 'ask_first',
+      AllowAll: 'allow_all',
+    } as const;
+
     export interface HogTopic {
       /** Hog ID. */
       id: string;
@@ -64619,6 +64631,11 @@ export namespace Schemas {
       context_sources: HogContextSource[];
       /** The Hog’s weekly budget. */
       budget: HogBudgetLimit;
+      /** Whether this Hog asks before making other PostHog changes.
+       *
+       * * `ask_first` - ask_first
+       * * `allow_all` - allow_all */
+      posthog_changes: PosthogChangesEnum;
     }
 
     export interface HogGoalEvidence {
@@ -66493,6 +66510,29 @@ export namespace Schemas {
     /**
      * Command kind.
      */
+    export type HogSetPostHogChangesCommandKind = typeof HogSetPostHogChangesCommandKind[keyof typeof HogSetPostHogChangesCommandKind];
+
+
+    export const HogSetPostHogChangesCommandKind = {
+      SetPostHogChanges: 'SetPostHogChanges',
+    } as const;
+
+    /**
+     * Choose when the Hog must ask about PostHog changes.
+     */
+    export interface HogSetPostHogChangesCommand {
+      /** The PostHog changes setting.
+       *
+       * * `ask_first` - ask_first
+       * * `allow_all` - allow_all */
+      posthog_changes: PosthogChangesEnum;
+      /** Command kind. */
+      kind: HogSetPostHogChangesCommandKind;
+    }
+
+    /**
+     * Command kind.
+     */
     export type HogRemoveRuleCommandKind = typeof HogRemoveRuleCommandKind[keyof typeof HogRemoveRuleCommandKind];
 
 
@@ -66648,7 +66688,7 @@ export namespace Schemas {
       kind: HogSetRoutineCommandKind;
     }
 
-    export type HogCommand = HogCreateTopicCommand | HogCreateTopicWithoutSortCommand | HogRenameTopicCommand | HogSetTopicIconCommand | HogArchiveTopicCommand | HogUnarchiveTopicCommand | HogDeleteTopicCommand | HogDeleteTaskCommand | HogArchiveThreadCommand | HogMarkVisitedCommand | HogDeleteFileCommand | HogRestoreFactCommand | HogRestoreRuleCommand | HogSetReportVerdictCommand | HogAddConfiguredTaskCommand | HogAnswerCommand | HogApproveCommand | HogDeclineFollowUpCommand | HogSendBackCommand | HogCancelRunCommand | HogMoveTaskCommand | HogStartTaskCommand | HogStartTaskWithInputCommand | HogSetMissionCommand | HogAddGoalCommand | HogSetGoalInsightCommand | HogEditGoalCommand | HogDismissGoalRhythmCommand | HogSetGoalDirectionCommand | HogSetGoalRoleCommand | HogSetGoalRhythmCommand | HogApproveProposalCommand | HogDeclineProposalCommand | HogAcceptGoalBaselineCommand | HogRemoveGoalCommand | HogSetBudgetCommand | HogAddRuleCommand | HogRemoveRuleCommand | HogAddContextSourceCommand | HogRemoveContextSourceCommand | HogReceiveReportCommand | HogMarkSeenCommand | HogAddFactCommand | HogRemoveFactCommand | HogChatCommand | HogResolveNeedCommand | HogStopWorkCommand | HogSetRoutineCommand;
+    export type HogCommand = HogCreateTopicCommand | HogCreateTopicWithoutSortCommand | HogRenameTopicCommand | HogSetTopicIconCommand | HogArchiveTopicCommand | HogUnarchiveTopicCommand | HogDeleteTopicCommand | HogDeleteTaskCommand | HogArchiveThreadCommand | HogMarkVisitedCommand | HogDeleteFileCommand | HogRestoreFactCommand | HogRestoreRuleCommand | HogSetReportVerdictCommand | HogAddConfiguredTaskCommand | HogAnswerCommand | HogApproveCommand | HogDeclineFollowUpCommand | HogSendBackCommand | HogCancelRunCommand | HogMoveTaskCommand | HogStartTaskCommand | HogStartTaskWithInputCommand | HogSetMissionCommand | HogAddGoalCommand | HogSetGoalInsightCommand | HogEditGoalCommand | HogDismissGoalRhythmCommand | HogSetGoalDirectionCommand | HogSetGoalRoleCommand | HogSetGoalRhythmCommand | HogApproveProposalCommand | HogDeclineProposalCommand | HogAcceptGoalBaselineCommand | HogRemoveGoalCommand | HogSetPostHogChangesCommand | HogSetBudgetCommand | HogAddRuleCommand | HogRemoveRuleCommand | HogAddContextSourceCommand | HogRemoveContextSourceCommand | HogReceiveReportCommand | HogMarkSeenCommand | HogAddFactCommand | HogRemoveFactCommand | HogChatCommand | HogResolveNeedCommand | HogStopWorkCommand | HogSetRoutineCommand;
 
     export interface HogCommandEnvelope {
       /** Command ID. Reuse it when you retry the same command. */
@@ -72528,6 +72568,7 @@ export namespace Schemas {
      * * `rule` - rule
      * * `connector` - connector
      * * `repository_access` - repository access
+     * * `posthog_access` - PostHog access
      */
     export type HogsContextKindEnum = typeof HogsContextKindEnum[keyof typeof HogsContextKindEnum];
 
@@ -72539,6 +72580,7 @@ export namespace Schemas {
       Rule: 'rule',
       Connector: 'connector',
       RepositoryAccess: 'repository_access',
+      PosthogAccess: 'posthog_access',
     } as const;
 
     /**
@@ -72556,14 +72598,15 @@ export namespace Schemas {
     } as const;
 
     export interface HogsContextAdd {
-      /** Save a mission, goal, fact or rule, or request connector or repository access from the person.
+      /** Save context or ask the person for connector, repository, or PostHog access.
        *
        * * `mission` - mission
        * * `goal` - goal
        * * `fact` - fact
        * * `rule` - rule
        * * `connector` - connector
-       * * `repository_access` - repository access */
+       * * `repository_access` - repository access
+       * * `posthog_access` - PostHog access */
       kind: HogsContextKindEnum;
       /** Required for a fact. Use owner_said for what the person just told you, or data for what you found.
        *
@@ -72582,7 +72625,7 @@ export namespace Schemas {
        * * `routines` - routines */
       connector_for?: ConnectorForEnum;
       /**
-         * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request.
+         * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.
          * @maxLength 500
          */
       text: string;

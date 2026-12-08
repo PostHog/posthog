@@ -337,6 +337,9 @@ class HogTopicSerializer(serializers.Serializer):
     routines = HogRoutineSerializer(many=True, help_text="Routines linked to the Hog.")
     context_sources = HogContextSourceSerializer(many=True, help_text="Sources linked to the Hog.")
     budget = HogBudgetLimitSerializer(help_text="The Hog’s weekly budget.")
+    posthog_changes = serializers.ChoiceField(
+        choices=["ask_first", "allow_all"], help_text="Whether this Hog asks before making other PostHog changes."
+    )
 
 
 class HogMessageOriginSerializer(serializers.Serializer):
@@ -841,6 +844,13 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
         "Remove a goal and promote a replacement if needed.",
         goal=_id("Goal ID."),
         promote=serializers.UUIDField(required=False, allow_null=True, help_text="Secondary goal to promote."),
+    ),
+    "SetPostHogChanges": _command(
+        "SetPostHogChanges",
+        "Choose when the Hog must ask about PostHog changes.",
+        posthog_changes=serializers.ChoiceField(
+            choices=["ask_first", "allow_all"], help_text="The PostHog changes setting."
+        ),
     ),
     "SetBudget": _command(
         "SetBudget",

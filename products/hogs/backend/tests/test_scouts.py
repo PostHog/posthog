@@ -7,6 +7,7 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.test import override_settings
 from django.utils import timezone
 
 from kombu.exceptions import OperationalError
@@ -669,6 +670,119 @@ class TestTopicScouts(APIBaseTest):
         threads = self.client.get(snapshot_url).json()["state"]["threads"]
         visible_events = {thread["id"] for thread in threads if thread["key"].startswith("chat-event:")}
         assert events < visible_events and len(visible_events) == len(events) + 101
+
+        command_url = f"/api/projects/{self.team.pk}/hogs/v1/commands/"
+
+        def send(command: dict) -> None:
+            response = self.client.post(
+                command_url,
+                {"commands": [{"id": str(uuid4()), "topic": str(self.topic.pk), "command": command}]},
+                format="json",
+            )
+            assert response.status_code == 200 and response.json()["results"][0]["status"] == "applied", (
+                response.content
+            )
+
+        def ask() -> None:
+            send({"kind": "Chat", "message_id": str(uuid4()), "task_id": str(uuid4()), "text": "Change the flag."})
+
+        def active_scopes() -> list[str]:
+            turn = self.topic.turns.get(finished_at=None)
+            token = OAuthAccessToken.objects.create(
+                user=self.user,
+                application_id=self.token.application_id,
+                sandbox_task_id=self.task_id,
+                token=f"pha_task_agent_{uuid4().hex}",
+                scope=self.token.scope,
+                scoped_teams=[self.team.pk],
+                expires=timezone.now() + timedelta(hours=1),
+            )
+            api.update_task_run_state(turn.run_id, updates={"sandbox_oauth_token_ids": [str(token.id)]})
+            self.agent.credentials(HTTP_AUTHORIZATION=f"Bearer {token.token}")
+            run = api.get_task_run(turn.run_id, self.team.pk)
+            assert run
+            return run.state["pending_dispatch"]["posthog_mcp_scopes"]
+
+        def finish() -> None:
+            turn = self.topic.turns.get(finished_at=None)
+            complete_task_run(team_id=self.team.pk, run_id=turn.run_id, output={"reply": "Here is the update."})
+            finish_turn(turn.run_id, self.team.pk)
+
+        def open_access_need() -> dict:
+            response = self.agent.post(
+                self.url + "context/", {"kind": "posthog_access", "text": "feature_flags"}, format="json"
+            )
+            assert response.status_code == 200, response.content
+            threads = self.client.get(snapshot_url).json()["state"]["threads"]
+            return next(
+                row["need"]
+                for row in threads
+                if row.get("need", {}).get("question") == "Can I make changes to feature flags?"
+                and row["need"]["status"] == "open"
+            )
+
+        with (
+            patch("products.hogs.backend.chat.check_access"),
+            override_settings(TASKS_WORKFLOW_DISPATCH_OUTBOX_ENABLED=True),
+        ):
+            finish()
+            ask()
+            assert "feature_flag:write" not in active_scopes()
+            assert (
+                self.agent.post(
+                    self.url + "context/", {"kind": "posthog_access", "text": "not_a_scope"}, format="json"
+                ).status_code
+                == 400
+            )
+            assert self.agent.post(
+                self.url + "context/edit/",
+                {"request_id": str(uuid4()), "command": {"kind": "SetPostHogChanges", "posthog_changes": "allow_all"}},
+                format="json",
+            ).status_code in {400, 403}
+            card = open_access_need()
+            assert [(option["label"], option["person_only"]) for option in card["options"]] == [
+                ("Always allow", True),
+                ("Deny", True),
+            ]
+            finish()
+            ask()
+            active_scopes()
+            response = self.agent.post(
+                self.url + "needs/respond/", {"need_id": card["id"], "option": "allow"}, format="json"
+            )
+            assert response.status_code == 403, response.content
+            finish()
+            send({"kind": "ResolveNeed", "need_id": card["id"], "option": "allow"})
+            assert "feature_flag:write" in active_scopes()
+            state = self.client.get(snapshot_url).json()["state"]
+            [rule] = [
+                rule for rule in state["topic"]["rules"] if rule["effect"] == {"Allow": "posthog-access:feature_flags"}
+            ]
+            send({"kind": "RemoveRule", "rule": rule["id"]})
+            finish()
+            ask()
+            assert "feature_flag:write" not in active_scopes()
+            card = open_access_need()
+            finish()
+            send({"kind": "ResolveNeed", "need_id": card["id"], "option": "deny"})
+            assert "feature_flag:write" not in active_scopes()
+            state = self.client.get(snapshot_url).json()["state"]
+            [denied] = [row["need"] for row in state["threads"] if row["id"] == card["id"]]
+            assert denied["resolution"]["option"] == "deny"
+            assert (
+                self.agent.post(
+                    self.url + "context/", {"kind": "posthog_access", "text": "feature_flags"}, format="json"
+                ).status_code
+                == 403
+            )
+            finish()
+            ask()
+            active_scopes()
+            open_access_need()
+            finish()
+            send({"kind": "SetPostHogChanges", "posthog_changes": "allow_all"})
+            ask()
+            assert active_scopes() == HOGS_MCP_SCOPES
 
     def test_topic_lists_and_reads_files_its_board_tasks_saved(self):
         item_id, run_id = uuid4(), uuid4()

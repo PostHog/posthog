@@ -4543,6 +4543,35 @@ class TestTaskAPI(BaseTaskAPITest):
 
         self.assertEqual(mock_workflow.call_args.kwargs["posthog_mcp_scopes"], expected_scope)
 
+        if expected_scope != "read_only":
+            return
+
+        previous = task.runs.get(team=self.team)
+        previous.status = TaskRun.Status.COMPLETED
+        previous.save(update_fields=["status"])
+        resume = {"resume_from_run_id": str(previous.id)}
+        unchanged = tasks_facade.run_task(task.id, self.team.pk, self.user.pk, validated_data=resume)
+        assert unchanged and unchanged.run_id
+        assert mock_workflow.call_args.kwargs["posthog_mcp_scopes"] == "read_only"
+        TaskRun.objects.filter(id=unchanged.run_id, team_id=self.team.pk).update(status=TaskRun.Status.COMPLETED)
+
+        narrowed = tasks_facade.run_task(
+            task.id, self.team.pk, self.user.pk, validated_data=resume, mcp_scopes=("query:read",)
+        )
+        assert narrowed and narrowed.run_id
+        assert mock_workflow.call_args.kwargs["posthog_mcp_scopes"] == ["query:read"]
+        latest = task.runs.get(team=self.team, id=narrowed.run_id)
+        assert latest.state["pending_dispatch"]["posthog_mcp_scopes"] == ["query:read"]
+        TaskRun.objects.filter(id=narrowed.run_id, team_id=self.team.pk).update(status=TaskRun.Status.COMPLETED)
+
+        mock_workflow.reset_mock()
+        rejected = tasks_facade.run_task(
+            task.id, self.team.pk, self.user.pk, validated_data=resume, mcp_scopes=("feature_flag:write",)
+        )
+        assert rejected and rejected.run_id is None and rejected.error
+        assert "scope" in rejected.error.detail
+        mock_workflow.assert_not_called()
+
     @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
     def test_run_endpoint_rejects_agent_source_outside_internal_team(self, mock_workflow):
         task = self.create_task()

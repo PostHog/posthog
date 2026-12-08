@@ -4,6 +4,7 @@ from uuid import UUID, uuid5
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils.dateparse import parse_datetime
 
 from pydantic import JsonValue
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -26,6 +27,8 @@ from products.hogs.backend.topic_domain.commands import weekly_budget
 from products.hogs.backend.topic_domain.context import owner_fact
 from products.hogs.backend.topic_domain.needs import repository_request_exists
 from products.hogs.backend.topic_domain.rules import (
+    POSTHOG_ACCESS_PREFIX,
+    POSTHOG_WRITE_AREAS,
     REPOSITORY_PREFIX,
     REPOSITORY_SCOPE,
     REPOSITORY_SUFFIX,
@@ -193,11 +196,12 @@ def add_topic_context(
     fact_only: bool = False,
     connector_server_id: str | None = None,
     connector_for: str = "chat",
+    requesting_run_id: UUID | None = None,
     scout_request: Request | None = None,
 ) -> dict[str, str]:
     topic = bound_topic(team, user, task_id, topic_id)
-    if kind in {"connector", "repository_access"}:
-        return _request_access(topic, task_id, kind, text, connector_server_id, connector_for)
+    if kind in {"connector", "repository_access", "posthog_access"}:
+        return _request_access(topic, task_id, kind, text, connector_server_id, connector_for, requesting_run_id)
     job = topic.board_runs.filter(task_id=task_id).order_by("-pk").first()
     item = next((row for row in topic.state["tasks"] if row["id"] == str(job.item_id)), None) if job else None
     if job is not None and item is None:
@@ -288,7 +292,7 @@ def add_topic_context(
 
 
 def _request_access(
-    topic: Topic, task_id: UUID, kind: str, name: str, server_id: str | None, use: str
+    topic: Topic, task_id: UUID, kind: str, name: str, server_id: str | None, use: str, requesting_run_id: UUID | None
 ) -> dict[str, str]:
     lock_owner(topic.owner_id)
     topic.refresh_from_db()
@@ -300,6 +304,7 @@ def _request_access(
             raise ValidationError("Use chat, watches or routines from this conversation.")
         anchor = expect_thread(topic.state, thread_id)
         run_id = turn.run_id
+        person_at = parse_datetime(anchor["created_at"]) if kind == "posthog_access" else None
     else:
         job = topic.board_runs.filter(task_id=task_id, finished=False, cancel_requested_at__isnull=True).last()
         anchor = next((row for row in topic.state["tasks"] if job and row["id"] == str(job.item_id)), None)
@@ -310,6 +315,31 @@ def _request_access(
         if anchor.get("proposal_id"):
             raise ValidationError("Use the linked repository for the approved change.")
         run_id = job.run_id
+        person_at = (
+            parse_datetime(anchor.get("posthog_person_requested_at") or anchor["created_at"])
+            if kind == "posthog_access"
+            else None
+        )
+    if kind == "posthog_access":
+        if requesting_run_id != run_id or (task_id != topic.conversation_id and not anchor.get("mcp_person_started")):
+            raise PermissionDenied("Ask for PostHog access from the active Hog chat or a task started by the person.")
+        if name not in POSTHOG_WRITE_AREAS:
+            raise ValidationError("Choose a supported PostHog write area.")
+        topic_data = topic.state["topic"]
+        if decide(topic_data["rules"], {"kind": f"{POSTHOG_ACCESS_PREFIX}{name}"})[0] == "Allow":
+            raise ValidationError("This area is already allowed for the Hog.")
+        denied = topic.state.get("posthog_denials", {}).get(name)
+        if denied and (person_at is None or person_at <= datetime.fromisoformat(denied)):
+            raise PermissionDenied("The person declined this area. Wait for a new request from them.")
+        if existing := anchor.get("posthog_access_request"):
+            if existing["area"] == name:
+                return {"kind": kind, "id": existing["id"], "text": "The person already has this request."}
+            raise ValidationError("Wait for the person to answer the current PostHog access request.")
+        key = uuid5(run_id, f"posthog-access:{name}")
+        anchor["posthog_access_request"] = {"id": str(key), "area": name}
+        anchor["access_request_run"] = str(run_id)
+        topic.save_and_publish(command_id=key)
+        return {"kind": kind, "id": str(key), "text": "Asked the person to allow this PostHog area."}
     key = uuid5(run_id, f"access:{kind}:{server_id or name.strip().casefold()}:{use}")
     response = {"kind": kind, "id": str(key), "text": "Access request saved for this turn."}
     if CommandReceipt.objects.for_team(topic.team_id).filter(topic=topic, command_id=key).exists():

@@ -1,6 +1,17 @@
 import re
 from typing import Any
 
+POSTHOG_ACCESS_PREFIX = "posthog-access:"
+POSTHOG_WRITE_AREAS = {
+    "feature_flags": ("Feature flags", ("feature_flag:write",)),
+    "experiments": ("Experiments", ("experiment:write", "experiment_holdout:write", "experiment_saved_metric:write")),
+    "dashboards": ("Dashboards", ("dashboard:write",)),
+    "cohorts": ("Cohorts", ("cohort:write",)),
+    "surveys": ("Surveys", ("survey:write",)),
+    "actions": ("Actions", ("action:write",)),
+    "annotations": ("Annotations", ("annotation:write",)),
+}
+
 REPOSITORY_SCOPE = "github-other-repositories"
 REPOSITORY_NAME = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
 REPOSITORY_PREFIX = "Use only "
@@ -24,7 +35,12 @@ UNSUPPORTED_RULE = "Choose an action that Hogs can enforce."
 
 
 def enforced_action(kind: object) -> bool:
-    return isinstance(kind, str) and (kind in ENFORCED_ACTIONS or re.fullmatch(REPLY_ACTION_PATTERN, kind) is not None)
+    return isinstance(kind, str) and (
+        kind in ENFORCED_ACTIONS
+        or re.fullmatch(REPLY_ACTION_PATTERN, kind) is not None
+        or kind.startswith(POSTHOG_ACCESS_PREFIX)
+        and kind.removeprefix(POSTHOG_ACCESS_PREFIX) in POSTHOG_WRITE_AREAS
+    )
 
 
 def enforced_rule(rule: dict[str, Any]) -> bool:

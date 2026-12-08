@@ -64,8 +64,8 @@
             "type": "string"
         },
         "kind": {
-            "description": "Save a mission, goal, fact or rule, or request connector or repository access from the person.\n\n* `mission` - mission\n* `goal` - goal\n* `fact` - fact\n* `rule` - rule\n* `connector` - connector\n* `repository_access` - repository access",
-            "enum": ["mission", "goal", "fact", "rule", "connector", "repository_access"],
+            "description": "Save context or ask the person for connector, repository, or PostHog access.\n\n* `mission` - mission\n* `goal` - goal\n* `fact` - fact\n* `rule` - rule\n* `connector` - connector\n* `repository_access` - repository access\n* `posthog_access` - PostHog access",
+            "enum": ["mission", "goal", "fact", "rule", "connector", "repository_access", "posthog_access"],
             "type": "string"
         },
         "origin": {
@@ -96,7 +96,7 @@
             "type": "string"
         },
         "text": {
-            "description": "For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request.",
+            "description": "For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.",
             "maxLength": 500,
             "type": "string"
         }

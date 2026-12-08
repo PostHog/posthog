@@ -275,6 +275,7 @@ COMMANDS = {
     ),
     "RemoveGoal": fields(goal=identifier, promote=nullable(identifier, omit=True)),
     "SetBudget": fields(weekly_usd=weekly_budget),
+    "SetPostHogChanges": fields(posthog_changes=variants("ask_first", "allow_all")),
     "AddRule": fields(rule=rule),
     "RemoveRule": fields(rule=identifier),
     "AddContextSource": fields(source=watch, by_agent=default(flag, False)),

@@ -34,6 +34,7 @@ from products.hogs.backend.task_profiles import (
     agent_instructions,
     routine_model_instructions,
     rule_instructions,
+    run_scopes,
 )
 from products.hogs.backend.task_results import research_result
 from products.hogs.backend.tasks import schedule_topic_reconciliation
@@ -312,7 +313,7 @@ def start_turn(
                 adapter=adapter,
                 model=model,
                 reasoning_effort=effort,
-                mcp_scopes=HOGS_CONNECTED_CHAT.mcp_scopes,
+                mcp_scopes=run_scopes(settings_state, HOGS_CONNECTED_CHAT),
                 github_access=HOGS_CONNECTED_CHAT.github_access,
                 output_schema=output_schema,
             ),
@@ -355,8 +356,16 @@ def start_turn(
             ),
             "mode": "background",
         }
+        scopes = tuple(
+            run_scopes(settings_state, HOGS_CONNECTED_CHAT if chat_profile == HOGS_CONNECTED_CHAT.key else HOGS_CHAT)
+        )
         result = api.run_task(
-            topic.conversation_id, topic.team_id, owner.pk, validated_data=options, mcp_installation_ids=connections
+            topic.conversation_id,
+            topic.team_id,
+            owner.pk,
+            validated_data=options,
+            mcp_installation_ids=connections,
+            mcp_scopes=scopes,
         )
         if (
             not fresh
@@ -374,6 +383,7 @@ def start_turn(
                     owner.pk,
                     validated_data={**options, "resume_from_run_id": str(resume_id)},
                     mcp_installation_ids=connections,
+                    mcp_scopes=scopes,
                 )
         if result is None or result.run_id is None:
             if result is not None and result.error and result.error.detail == BUDGET_USED:
@@ -841,12 +851,20 @@ def _close_turns(
                 target["outcomes"].append(
                     {"Reply": {"to": "User", "text": "I'll keep an eye on it.", "at": timestamp(now), "system": True}}
                 )
-            if had_access_request and isinstance(target.get("state"), dict) and not target.get("connector_request"):
+            if (
+                had_access_request
+                and isinstance(target.get("state"), dict)
+                and not (target.get("connector_request") or target.get("posthog_access_request"))
+            ):
                 target["mission_repository_link"] = True
                 requested = True
         elif status == "completed" and target.get("watch_created_run") == str(turn.run_id):
             reply, has_reply = target.get("watch_confirmation", "I'll keep an eye on it."), True
-            if had_access_request and isinstance(target.get("state"), dict) and not target.get("connector_request"):
+            if (
+                had_access_request
+                and isinstance(target.get("state"), dict)
+                and not (target.get("connector_request") or target.get("posthog_access_request"))
+            ):
                 target["mission_repository_link"] = True
                 requested = True
         elif status == "completed" and (goal := saved_goal(topic, target)):
@@ -860,7 +878,7 @@ def _close_turns(
                 logger.info("hogs_chat_change_refused", run_id=str(turn.run_id), reason=str(error))
                 reply = "I couldn’t prepare that change for approval."
             else:
-                if requested and not target.get("connector_request"):
+                if requested and not (target.get("connector_request") or target.get("posthog_access_request")):
                     requested = False
             has_reply = True
         elif status == "completed" and target.get("held_followup_run") == str(turn.run_id):
@@ -929,6 +947,7 @@ def _close_turns(
                 thread.pop("product_change_trigger", None)
                 if not requested:
                     thread.pop("connector_request", None)
+                    thread.pop("posthog_access_request", None)
                 if not requested and (
                     had_access_request or not turn.target_message_id or not thread.get("review_version")
                 ):

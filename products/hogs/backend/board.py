@@ -41,11 +41,11 @@ from products.hogs.backend.task_profiles import (
     HOGS,
     HOGS_BUILD,
     HOGS_CHAT,
-    HOGS_MCP_SCOPES,
     HOGS_PERSON_BOARD,
     HOGS_READ_SCOPES,
     agent_instructions,
     rule_instructions,
+    run_scopes,
 )
 from products.hogs.backend.task_results import (
     implementation_result,
@@ -64,7 +64,7 @@ from products.hogs.backend.topic_domain.needs import hold_for_budget
 from products.hogs.backend.topic_domain.research import continue_research, followup_finding, record_implementation
 from products.hogs.backend.topic_domain.threads import conversation_event, find_thread
 from products.tasks.backend.facade import api
-from products.tasks.backend.facade.profiles import TaskRunOptions
+from products.tasks.backend.facade.profiles import TaskProfile, TaskRunOptions
 
 QUESTION_MARKER = "\n\nYou asked: "
 ANSWER_MARKER = "\n\nThe person answered: "
@@ -303,6 +303,7 @@ def resume_run(
             "reasoning_effort": effort,
         },
         mcp_installation_ids=installation_ids(topic, bool(item.get("mcp_person_started"))),
+        mcp_scopes=tuple(_board_profile_and_scopes(topic.state, item)[1]),
     )
     if result is None or result.run_id is None:
         return None
@@ -356,6 +357,7 @@ def send_task_message(
     model: str | None,
     *,
     message_id: UUID | None = None,
+    person_message: bool = False,
 ) -> None:
     lock_owner(owner_id)
     owner = User.objects.get(pk=owner_id)
@@ -391,6 +393,8 @@ def send_task_message(
             raise ValidationError("The task is still stopping. Send your message again in a moment.")
         if model and model != run.state.get("model"):
             raise ValidationError("Wait for the current run to finish before changing its model.")
+        if person_message:
+            item["posthog_person_requested_at"] = timestamp(timezone.now())
         topic.state.setdefault("board_followup_receipts", {})[key] = fingerprint
         topic.state.setdefault("pending_board_followups", {})[key] = {
             "run_id": str(job.run_id),
@@ -424,6 +428,9 @@ def send_task_message(
         )
     if job.parent_turn_id:
         check_child_capacity(topic)
+    if person_message:
+        item["posthog_person_requested_at"] = timestamp(timezone.now())
+        topic.save_internal_state()
     if resume_board_run(topic, owner, job, text, model=model, by_person=not (question and job.parent_turn_id)) is None:
         raise ValidationError("Couldn’t resume the task.")
     topic.state.setdefault("board_followup_receipts", {})[key] = fingerprint
@@ -532,6 +539,16 @@ def start_run(
     return state
 
 
+def _board_profile_and_scopes(state: dict, item: dict) -> tuple[TaskProfile, list[str]]:
+    if item.get("report_check"):
+        return HOGS_CHAT, HOGS_READ_SCOPES
+    profile = HOGS_BUILD if item.get("proposal_id") else HOGS_PERSON_BOARD if item.get("mcp_person_started") else HOGS
+    excluded = {"hogs_task:write"}
+    if item.get("proposal_id") or item.get("research_trigger"):
+        excluded.add("hogs_scout:write")
+    return profile, run_scopes(state, profile, excluded=excluded)
+
+
 def create_board_run(
     topic: Topic,
     state: dict,
@@ -552,10 +569,9 @@ def create_board_run(
     publishing = bool(item.get("proposal_id") and repositories)
     report_check = item.get("report_check")
     person_started = bool(item.get("mcp_person_started"))
-    profile = HOGS_BUILD if publishing else HOGS_CHAT if report_check else HOGS_PERSON_BOARD if person_started else HOGS
-    excluded_scopes = {"hogs_task:write"}
-    if item.get("proposal_id") or item.get("research_trigger"):
-        excluded_scopes.add("hogs_scout:write")
+    profile, scopes = _board_profile_and_scopes(state, item)
+    if person_started:
+        item["posthog_person_requested_at"] = timestamp(timezone.now())
     created = api.create_and_run_task(
         team=topic.team,
         user_id=topic.owner_id,
@@ -587,9 +603,7 @@ def create_board_run(
             ),
         },
         options=TaskRunOptions(
-            mcp_scopes=HOGS_READ_SCOPES
-            if report_check
-            else [scope for scope in HOGS_MCP_SCOPES if scope not in excluded_scopes],
+            mcp_scopes=scopes,
             adapter=adapter,
             model=model,
             reasoning_effort=effort,
@@ -772,6 +786,7 @@ def finish_board(run_id: UUID, team_id: int) -> None:
     if not (requested and asks_person):
         updated_item.pop("repository_request", None)
         updated_item.pop("connector_request", None)
+        updated_item.pop("posthog_access_request", None)
     if failure := start_failure(run):
         updated_item.update(start_failure=failure, start_retry_exhausted=item.get("start_failure") == failure)
     else:

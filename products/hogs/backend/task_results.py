@@ -88,7 +88,7 @@ def output_instructions(item: dict) -> str:
             "Stage the change and use git_signed_commit, then open a new pull request from this run's branch with gh pr create --draft. "
             "Never return a pull request this run did not create. Never merge it. "
             "If the commit tool flags out-of-scope files, unstage them and commit again. "
-            "If you cannot publish, return blocked and give the reason. Do not ask for write access or suggest an existing pull request. "
+            "If you cannot publish or lack access to make a PostHog change, return blocked and give the reason in plain words. Do not ask for write access or suggest an existing pull request. "
             "If you cannot install dependencies needed for verification, return blocked and name the reason. "
             "Return outcome change_ready only after you open this run's pull request, and give its pr_url. "
             "Use no_change when nothing needs changing or incomplete when work remains, with one sentence in reason. "

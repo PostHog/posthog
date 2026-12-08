@@ -6,7 +6,8 @@ from posthog.temporal.oauth import resolve_scopes
 
 from products.hogs.backend.budget import task_budget_refusal
 from products.hogs.backend.github import linked_repositories, proposal_repository
-from products.hogs.backend.topic_domain.rules import enforced_rule
+from products.hogs.backend.topic_domain.rules import POSTHOG_ACCESS_PREFIX, POSTHOG_WRITE_AREAS, enforced_rule
+from products.hogs.backend.topic_domain.tasks import decide
 from products.tasks.backend.facade.profiles import (
     DrivePolicy,
     GithubAccess,
@@ -76,6 +77,32 @@ HOGS_MCP_SCOPES = list(
     )
 )
 
+OWN_WORK_SCOPES = frozenset({"insight:write", "hog_flow:write", "hogs_scout:write", "hogs_task:write"})
+
+
+def run_scopes(
+    state: dict,
+    profile: TaskProfile,
+    *,
+    excluded: frozenset[str] | set[str] = frozenset(),
+) -> list[str]:
+    topic = state.get("topic", {})
+    if topic.get("posthog_changes") == "allow_all":
+        legacy = CONNECTED_CHAT_SCOPES if profile.key == HOGS_CONNECTED_CHAT.key else HOGS_MCP_SCOPES
+        return [scope for scope in legacy if scope not in excluded]
+    grants = {
+        scope
+        for area, (_, scopes) in POSTHOG_WRITE_AREAS.items()
+        if decide(topic.get("rules", []), {"kind": f"{POSTHOG_ACCESS_PREFIX}{area}"})[0] == "Allow"
+        for scope in scopes
+    }
+    return [
+        scope
+        for scope in HOGS_MCP_SCOPES
+        if scope not in excluded and (scope.endswith(":read") or scope in OWN_WORK_SCOPES or scope in grants)
+    ]
+
+
 GITHUB_DOMAINS = ("github.com", "api.github.com")
 
 HOGS = TaskProfile(
@@ -128,22 +155,21 @@ HOGS_CHAT = replace(
     github_access=GithubAccess.NONE,
 )
 
+CONNECTED_CHAT_SCOPES = [
+    *(scope for scope in HOGS_MCP_SCOPES if scope.endswith(":read")),
+    "insight:write",
+    "hog_flow:write",
+    "hogs_scout:write",
+    "hogs_task:write",
+]
+
 HOGS_CONNECTED_CHAT = replace(
     HOGS_CHAT,
     key="hogs.connected-chat",
     personal_mcp=True,
     mcp_store_servers=True,
-    mcp_scopes=list(
-        dict.fromkeys(
-            [
-                *(scope for scope in HOGS_MCP_SCOPES if scope.endswith(":read")),
-                "insight:write",
-                "hog_flow:write",
-                "hogs_scout:write",
-                "hogs_task:write",
-            ]
-        )
-    ),
+    mcp_scopes=[*CONNECTED_CHAT_SCOPES, *(scope for _, scopes in POSTHOG_WRITE_AREAS.values() for scope in scopes)],
+    default_mcp_scopes=CONNECTED_CHAT_SCOPES,
 )
 HOGS_PERSON_BOARD = replace(HOGS, key="hogs.person-board", personal_mcp=True, mcp_store_servers=True)
 

@@ -258,6 +258,7 @@ class TaskProfile:
     enforced_checks: frozenset[ContractCheck] = frozenset()
     resume_snapshot_ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
     require_mcp_installation_selection: bool = False
+    default_mcp_scopes: PosthogMcpScopes | None = None
 
 
 @frozen

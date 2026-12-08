@@ -682,6 +682,7 @@ export const HogsContextAddApiAction = { ...HogsContextAddActionEnumApi, ...Blan
  * * `rule` - rule
  * * `connector` - connector
  * * `repository_access` - repository access
+ * * `posthog_access` - PostHog access
  */
 export type HogsContextKindEnumApi = (typeof HogsContextKindEnumApi)[keyof typeof HogsContextKindEnumApi]
 
@@ -692,6 +693,7 @@ export const HogsContextKindEnumApi = {
     Rule: 'rule',
     Connector: 'connector',
     RepositoryAccess: 'repository_access',
+    PosthogAccess: 'posthog_access',
 } as const
 
 /**
@@ -723,14 +725,15 @@ export const HogsRuleEffectEnumApi = {
 } as const
 
 export interface HogsContextAddApi {
-    /** Save a mission, goal, fact or rule, or request connector or repository access from the person.
+    /** Save context or ask the person for connector, repository, or PostHog access.
      *
      * * `mission` - mission
      * * `goal` - goal
      * * `fact` - fact
      * * `rule` - rule
      * * `connector` - connector
-     * * `repository_access` - repository access */
+     * * `repository_access` - repository access
+     * * `posthog_access` - PostHog access */
     kind: HogsContextKindEnumApi
     /** Required for a fact. Use owner_said for what the person just told you, or data for what you found.
      *
@@ -749,7 +752,7 @@ export interface HogsContextAddApi {
      * * `routines` - routines */
     connector_for?: ConnectorForEnumApi
     /**
-     * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request.
+     * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.
      * @maxLength 500
      */
     text: string
@@ -1493,6 +1496,17 @@ export interface HogBudgetLimitApi {
     weekly_usd: number | null
 }
 
+/**
+ * * `ask_first` - ask_first
+ * * `allow_all` - allow_all
+ */
+export type PosthogChangesEnumApi = (typeof PosthogChangesEnumApi)[keyof typeof PosthogChangesEnumApi]
+
+export const PosthogChangesEnumApi = {
+    AskFirst: 'ask_first',
+    AllowAll: 'allow_all',
+} as const
+
 export interface HogTopicApi {
     /** Hog ID. */
     id: string
@@ -1516,6 +1530,11 @@ export interface HogTopicApi {
     context_sources: HogContextSourceApi[]
     /** The Hog’s weekly budget. */
     budget: HogBudgetLimitApi
+    /** Whether this Hog asks before making other PostHog changes.
+     *
+     * * `ask_first` - ask_first
+     * * `allow_all` - allow_all */
+    posthog_changes: PosthogChangesEnumApi
 }
 
 export interface HogGoalEvidenceApi {
@@ -3344,6 +3363,29 @@ export interface HogDeclineProposalCommandApi {
 /**
  * Command kind.
  */
+export type HogSetPostHogChangesCommandApiKind =
+    (typeof HogSetPostHogChangesCommandApiKind)[keyof typeof HogSetPostHogChangesCommandApiKind]
+
+export const HogSetPostHogChangesCommandApiKind = {
+    SetPostHogChanges: 'SetPostHogChanges',
+} as const
+
+/**
+ * Choose when the Hog must ask about PostHog changes.
+ */
+export interface HogSetPostHogChangesCommandApi {
+    /** The PostHog changes setting.
+     *
+     * * `ask_first` - ask_first
+     * * `allow_all` - allow_all */
+    posthog_changes: PosthogChangesEnumApi
+    /** Command kind. */
+    kind: HogSetPostHogChangesCommandApiKind
+}
+
+/**
+ * Command kind.
+ */
 export type HogAddRuleCommandApiKind = (typeof HogAddRuleCommandApiKind)[keyof typeof HogAddRuleCommandApiKind]
 
 export const HogAddRuleCommandApiKind = {
@@ -3631,6 +3673,7 @@ export type HogCommandApi =
     | HogDeclineProposalCommandApi
     | HogAcceptGoalBaselineCommandApi
     | HogRemoveGoalCommandApi
+    | HogSetPostHogChangesCommandApi
     | HogSetBudgetCommandApi
     | HogAddRuleCommandApi
     | HogRemoveRuleCommandApi

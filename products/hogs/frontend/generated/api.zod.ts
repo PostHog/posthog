@@ -34,12 +34,12 @@ export const hogsTopicsAddContextBodyActionDefault = ``
 
 export const HogsTopicsAddContextBody = /* @__PURE__ */ zod.object({
     kind: zod
-        .enum(['mission', 'goal', 'fact', 'rule', 'connector', 'repository_access'])
+        .enum(['mission', 'goal', 'fact', 'rule', 'connector', 'repository_access', 'posthog_access'])
         .describe(
-            '\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access'
+            '\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
         )
         .describe(
-            'Save a mission, goal, fact or rule, or request connector or repository access from the person.\n\n\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access'
+            'Save context or ask the person for connector, repository, or PostHog access.\n\n\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
         ),
     origin: zod
         .enum(['owner_said', 'data'])
@@ -67,7 +67,7 @@ export const HogsTopicsAddContextBody = /* @__PURE__ */ zod.object({
         .string()
         .max(hogsTopicsAddContextBodyTextMax)
         .describe(
-            'For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner\/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner\/repository. Leave it empty for a connection request.'
+            'For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner\/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner\/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.'
         ),
     source_url: zod
         .string()
@@ -530,20 +530,20 @@ export const hogsV1CommandsBodyCommandsItemCommandOneTwosevenTextMax = 90
 
 export const hogsV1CommandsBodyCommandsItemCommandOneTwosevenInsightShortIdMax = 12
 
-export const hogsV1CommandsBodyCommandsItemCommandOneThreesevenRuleOneEffectAllowTwoRegExp = new RegExp(
+export const hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectAllowTwoRegExp = new RegExp(
     '^[a-z0-9][a-z0-9_-]{0,69}-reply$'
 )
-export const hogsV1CommandsBodyCommandsItemCommandOneThreesevenRuleOneEffectAskTwoRegExp = new RegExp(
+export const hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectAskTwoRegExp = new RegExp(
     '^[a-z0-9][a-z0-9_-]{0,69}-reply$'
 )
-export const hogsV1CommandsBodyCommandsItemCommandOneThreesevenRuleOneEffectDenyTwoRegExp = new RegExp(
+export const hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectDenyTwoRegExp = new RegExp(
     '^[a-z0-9][a-z0-9_-]{0,69}-reply$'
 )
-export const hogsV1CommandsBodyCommandsItemCommandOneThreenineByAgentDefault = false
-export const hogsV1CommandsBodyCommandsItemCommandOneFourfiveQueueDefault = false
-export const hogsV1CommandsBodyCommandsItemCommandOneFoursixTextMax = 32000
+export const hogsV1CommandsBodyCommandsItemCommandOneFourzeroByAgentDefault = false
+export const hogsV1CommandsBodyCommandsItemCommandOneFoursixQueueDefault = false
+export const hogsV1CommandsBodyCommandsItemCommandOneFoursevenTextMax = 32000
 
-export const hogsV1CommandsBodyCommandsItemCommandOneFoureightRoutineOneEnabledDefault = true
+export const hogsV1CommandsBodyCommandsItemCommandOneFournineRoutineOneEnabledDefault = true
 export const hogsV1CommandsBodyCommandsItemSteerDefault = false
 
 export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
@@ -994,6 +994,17 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                             .describe('Remove a goal and promote a replacement if needed.'),
                         zod
                             .object({
+                                posthog_changes: zod
+                                    .enum(['ask_first', 'allow_all'])
+                                    .describe('\* `ask_first` - ask_first\n\* `allow_all` - allow_all')
+                                    .describe(
+                                        'The PostHog changes setting.\n\n\* `ask_first` - ask_first\n\* `allow_all` - allow_all'
+                                    ),
+                                kind: zod.enum(['SetPostHogChanges']).describe('Command kind.'),
+                            })
+                            .describe('Choose when the Hog must ask about PostHog changes.'),
+                        zod
+                            .object({
                                 weekly_usd: zod
                                     .number()
                                     .min(1)
@@ -1028,7 +1039,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                                         zod
                                                             .string()
                                                             .regex(
-                                                                hogsV1CommandsBodyCommandsItemCommandOneThreesevenRuleOneEffectAllowTwoRegExp
+                                                                hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectAllowTwoRegExp
                                                             ),
                                                     ])
                                                     .optional(),
@@ -1050,7 +1061,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                                         zod
                                                             .string()
                                                             .regex(
-                                                                hogsV1CommandsBodyCommandsItemCommandOneThreesevenRuleOneEffectAskTwoRegExp
+                                                                hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectAskTwoRegExp
                                                             ),
                                                     ])
                                                     .optional(),
@@ -1072,7 +1083,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                                         zod
                                                             .string()
                                                             .regex(
-                                                                hogsV1CommandsBodyCommandsItemCommandOneThreesevenRuleOneEffectDenyTwoRegExp
+                                                                hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectDenyTwoRegExp
                                                             ),
                                                     ])
                                                     .optional(),
@@ -1115,7 +1126,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                     .describe('The source.'),
                                 by_agent: zod
                                     .boolean()
-                                    .default(hogsV1CommandsBodyCommandsItemCommandOneThreenineByAgentDefault)
+                                    .default(hogsV1CommandsBodyCommandsItemCommandOneFourzeroByAgentDefault)
                                     .describe('Whether the agent linked the source.'),
                                 kind: zod.enum(['AddContextSource']).describe('Command kind.'),
                             })
@@ -1225,7 +1236,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                 task_id: zod.uuid().describe('ID for the chat answer task. Generate a new one.'),
                                 queue: zod
                                     .boolean()
-                                    .default(hogsV1CommandsBodyCommandsItemCommandOneFourfiveQueueDefault)
+                                    .default(hogsV1CommandsBodyCommandsItemCommandOneFoursixQueueDefault)
                                     .describe('Queue the message behind the running reply.'),
                                 need_id: zod
                                     .uuid()
@@ -1240,7 +1251,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                 option: zod.string().describe('ID of the selected option.'),
                                 text: zod
                                     .string()
-                                    .max(hogsV1CommandsBodyCommandsItemCommandOneFoursixTextMax)
+                                    .max(hogsV1CommandsBodyCommandsItemCommandOneFoursevenTextMax)
                                     .optional()
                                     .describe('Answer, note, edited draft, or repository name.'),
                                 model: zod.string().optional().describe('Available model selected for a retry.'),
@@ -1274,7 +1285,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                         enabled: zod
                                             .boolean()
                                             .default(
-                                                hogsV1CommandsBodyCommandsItemCommandOneFoureightRoutineOneEnabledDefault
+                                                hogsV1CommandsBodyCommandsItemCommandOneFournineRoutineOneEnabledDefault
                                             )
                                             .describe('Whether the routine runs on its trigger.'),
                                     })

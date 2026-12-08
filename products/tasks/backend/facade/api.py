@@ -10774,10 +10774,12 @@ def run_task(
     free_trial_enabled: bool | None = None,
     only_if_no_runs: bool = False,
     mcp_installation_ids: tuple[str, ...] | None = None,
+    mcp_scopes: tuple[str, ...] | None = None,
 ) -> contracts.TaskRunResult | None:
     """Return None for an inaccessible task, otherwise return its refreshed detail or a structured error.
 
     The caller applies the usage gate. Only server-requested Signals research may set pipeline_rerun.
+    Trusted callers may select MCP scopes within the profile and run source ceilings.
     With only_if_no_runs, the task lock prevents another first run, after any report admission lock.
     """
     from products.signals.backend.facade.report_tasks import (  # noqa: PLC0415 — cross-product read kept off the api import path
@@ -10935,17 +10937,21 @@ def run_task(
         )
     profile = task.stored_profile
     source_scopes = mcp_scopes_for_run_source(run_source)
-    default_scopes = profile.mcp_scopes if profile is not None else source_scopes
+    default_scopes = source_scopes
+    if profile is not None:
+        default_scopes = profile.default_mcp_scopes if profile.default_mcp_scopes is not None else profile.mcp_scopes
     if run_source == RunSource.AGENT and not scopes_not_covered(
         resolve_scopes(default_scopes), resolve_scopes(source_scopes)
     ):
         default_scopes = source_scopes
     posthog_mcp_scopes = dispatched_run_scopes(task, previous_run.state) if previous_run is not None else default_scopes
-    if (
-        profile is not None
-        and scopes_not_covered(resolve_scopes(profile.mcp_scopes), resolve_scopes(posthog_mcp_scopes))
-    ) or (
-        run_source == RunSource.AGENT
+    ceiling = profile.mcp_scopes if profile is not None else source_scopes
+    if mcp_scopes is not None:
+        posthog_mcp_scopes = list(mcp_scopes)
+    elif profile is not None and profile.default_mcp_scopes is not None:
+        ceiling = profile.default_mcp_scopes
+    if (profile is not None and scopes_not_covered(resolve_scopes(ceiling), resolve_scopes(posthog_mcp_scopes))) or (
+        (run_source == RunSource.AGENT or (mcp_scopes is not None and profile is None))
         and scopes_not_covered(resolve_scopes(source_scopes), resolve_scopes(posthog_mcp_scopes))
     ):
         return contracts.TaskRunResult(

@@ -353,9 +353,15 @@ def _plain_state(state: dict) -> dict:
         for thread in all_threads(state, allow_missing=True)
     ]
     project_needs(state, threads, timezone.now())
+    for thread in threads:
+        thread.pop("posthog_access_request", None)
     tasks = []
     for item in state.get("tasks", []):
-        task = dict(item)
+        task = {
+            key: value
+            for key, value in item.items()
+            if key not in {"posthog_person_requested_at", "posthog_access_request"}
+        }
         if isinstance(task.get("result"), str):
             task["result"] = normalize_reply_links(task["result"])
         tasks.append(task)
@@ -367,6 +373,7 @@ def _plain_state(state: dict) -> dict:
         not in {
             "pending_chat_stops",
             "task_purge_pending",
+            "posthog_denials",
             "pending_board_followups",
             "board_followup_receipts",
             "goal_scout_runs",
@@ -409,6 +416,7 @@ def _plain_state(state: dict) -> dict:
                 for goal in topic["goals"]
             ],
             "budget": topic.get("budget", {"weekly_usd": None}),
+            "posthog_changes": topic.get("posthog_changes", "ask_first"),
         },
         "threads": threads,
         "tasks": tasks,

@@ -310,6 +310,9 @@ def apply(state: JsonObject, command: JsonObject, now: str, *, change_id: str | 
             mission = command["mission"]
             _topic_changed(state, now, f"Set the mission to “{mission}”.")
             state["activity"][-1]["change"] = {"kind": "mission_set", "id": change_id, "mission": mission}
+        case "SetPostHogChanges":
+            state["topic"]["posthog_changes"] = command["posthog_changes"]
+            _topic_changed(state, now, "Changed PostHog permissions.")
         case "SetBudget":
             state["topic"]["budget"] = {"weekly_usd": command["weekly_usd"]}
             _topic_changed(state, now, "Changed the weekly budget.")

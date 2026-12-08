@@ -124,6 +124,7 @@ class HogsContextKind(models.TextChoices):
     RULE = "rule", "rule"
     CONNECTOR = "connector", "connector"
     REPOSITORY_ACCESS = "repository_access", "repository access"
+    POSTHOG_ACCESS = "posthog_access", "PostHog access"
 
 
 class HogsRuleEffect(models.TextChoices):
@@ -135,7 +136,7 @@ class HogsRuleEffect(models.TextChoices):
 class HogsContextAddSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(
         choices=HogsContextKind.choices,
-        help_text=("Save a mission, goal, fact or rule, or request connector or repository access from the person."),
+        help_text="Save context or ask the person for connector, repository, or PostHog access.",
     )
     origin = serializers.ChoiceField(
         choices=HogFactOrigin.choices,
@@ -163,7 +164,8 @@ class HogsContextAddSerializer(serializers.Serializer):
             "For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. "
             "For the github-other-repositories rule, give just owner/repository. "
             "For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the "
-            "context sentence or GitHub repository as owner/repository. Leave it empty for a connection request."
+            "context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. "
+            "For PostHog access, use the write area ID."
         ),
     )
     source_url = serializers.CharField(
@@ -834,6 +836,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             fact_only=data["fact_only"],
             connector_server_id=str(data["connector_server_id"]) if "connector_server_id" in data else None,
             connector_for=data["connector_for"],
+            requesting_run_id=self._delegating_run(request).parent_run_id if data["kind"] == "posthog_access" else None,
             scout_request=self._scout_request(request) if data["kind"] == "goal" else None,
         )
         return Response(HogsContextSerializer(result).data)

@@ -26,6 +26,7 @@ from products.hogs.backend.scout_registry import scout_team_id
 from products.hogs.backend.tasks.tasks import check_topic_goals, schedule_topic_reconciliation
 from products.hogs.backend.topic_domain import context, needs, research
 from products.hogs.backend.topic_domain.commands import timestamp, weekly_budget
+from products.hogs.backend.topic_domain.rules import POSTHOG_ACCESS_PREFIX, POSTHOG_WRITE_AREAS
 from products.hogs.backend.topic_domain.threads import conversation_event, find_thread
 from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade import (
@@ -431,6 +432,37 @@ def _perform(
             return _scout_action(topic, source, action)
         case "budget":
             return _budget_action(topic, key, action, payload)
+        case "posthog_chat" | "posthog_task":
+            chat = need["resource"] == "posthog_chat"
+            anchor = _thread(topic.state, source) if chat else _task(topic.state, source)
+            area = anchor.pop("posthog_access_request")["area"]
+            label = POSTHOG_WRITE_AREAS[area][0].lower()
+            at = timestamp(timezone.now())
+            if action == "allow":
+                context.add_rule(
+                    topic.state,
+                    {
+                        "id": str(key),
+                        "text": f"Allow changes to {label}.",
+                        "effect": {"Allow": f"{POSTHOG_ACCESS_PREFIX}{area}"},
+                        "from_task": None if chat else source,
+                        "created_at": at,
+                    },
+                    at,
+                )
+                line = f"Allowed changes to {label}."
+                prompt = f"The person allowed changes to {label}. Continue the original request."
+            else:
+                topic.state.setdefault("posthog_denials", {})[area] = at
+                line = f"Denied changes to {label}."
+                prompt = f"The person declined changes to {label}. Continue the original request without those changes."
+            topic.save_internal_state()
+            if chat:
+                _resume_chat(topic, source, prompt)
+            else:
+                send_task_message(topic.team_id, topic.owner_id, topic.pk, UUID(source), prompt, None, message_id=key)
+                topic.refresh_from_db()
+            return line
         case "connector":
             anchor = _thread(topic.state, source)
             connector = anchor["connector_request"]
@@ -456,7 +488,7 @@ def _resolution(state: dict, need: dict, action: str, message: str) -> dict:
     resolution = {"option": action, "message": message}
     source = need["source"]
     match need["resource"]:
-        case "task":
+        case "task" | "posthog_task":
             item_id = source
         case "proposal" | "implementation":
             item_id = state["goal_proposals"][source].get("task_id")
