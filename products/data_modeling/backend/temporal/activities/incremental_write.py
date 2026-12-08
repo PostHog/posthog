@@ -220,7 +220,9 @@ class UniqueKeyTracker:
     def _duplicate_key_error(self, occurrences: int) -> DuplicateUniqueKeyError:
         return DuplicateUniqueKeyError(
             f"The unique key ({', '.join(self._columns)}) does not identify a single row: one key "
-            f"appears {occurrences} times in this run's result. Add the columns that tell those rows apart."
+            f"appears {occurrences} times in this run's result. Add the columns that tell those rows apart. "
+            "If the rows are exact copies, such as repeated rows in events, change the query to return one row per key, "
+            "for example with GROUP BY on the key columns and any() on the other columns."
         )
 
     def _raise_if_over_disk_budget(self) -> None:
