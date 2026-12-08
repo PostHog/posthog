@@ -31,7 +31,7 @@ use common_worker_routing::discovery::reconcile_membership;
 use common_worker_routing::routing::RoutingStrategy;
 use common_worker_routing::worker_registry::{WorkerId, WorkerRegistry, WorkerState};
 use ingestion_consumer::batcher::packer::PackTargets;
-use ingestion_consumer::batcher::state_machine::RequestBudget;
+use ingestion_consumer::batcher::state_machine::{AdaptiveRunSize, RequestBudget};
 use ingestion_consumer::batcher::worker_pool::WorkerPoolSource;
 use ingestion_consumer::batcher::BatcherObserver;
 use ingestion_consumer::charge_limit::ChargeLimit;
@@ -756,6 +756,7 @@ impl Harness {
             },
             Some(RequestBudget {
                 soft_budget: Duration::from_millis(500),
+                adaptive_run_size: AdaptiveRunSize::Off,
             }),
             COMMIT_INTERVAL,
             BudgetLimits::unset(),
