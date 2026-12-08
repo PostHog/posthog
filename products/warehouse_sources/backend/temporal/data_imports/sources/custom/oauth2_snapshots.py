@@ -113,8 +113,9 @@ class CustomOAuth2Snapshots:
         Raises the refresh error that Django recorded, or `TokenRefreshRequired` when the token is due
         for a refresh that Django has not done.
         """
+        refreshed_at = snapshot.config.get("refreshed_at")
         if snapshot.access_token and not custom_oauth2_token_expired(
-            snapshot.token_expiry, snapshot.config.get("refreshed_at")
+            snapshot.token_expiry, refreshed_at if isinstance(refreshed_at, int) else None
         ):
             return snapshot.access_token
         if snapshot.refresh_error is not None:
