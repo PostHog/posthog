@@ -244,6 +244,8 @@ def test_re2_pattern(_name: str, regex: str, expected: str) -> None:
         ("filter", "^api", ["api-1", "web-1"], ["api-1"]),
         ("numbered_group", "/api-(.*)/", ["api-1", "web-1"], ["1"]),
         ("named_group", "api-(?<value>.*)", ["api-1"], ["1"]),
+        ("text_group", '/deployment="(?<text>[^"]+)"/', ['up{deployment="api", pod="api-1"}'], ["api"]),
+        ("value_group_before_text_group", "(?<text>[a-z]+)-(?<value>[0-9]+)", ["api-1"], ["1"]),
         ("non_capturing_group", "api-(?:1|2)", ["api-1", "api-3"], ["api-1"]),
         ("flags", "/API-(.*)/i", ["api-1"], ["1"]),
         ("dot_matches_a_newline", "^api.*$", ["api\nworker"], ["api\nworker"]),

@@ -120,11 +120,10 @@ def _runs_live(regex: str | None) -> bool:
     if regex.startswith("/") and regex.rfind("/") > 0 and set(regex[regex.rfind("/") + 1 :]) - set("ims"):
         return False
     try:
-        pattern = re2.compile(re2_pattern(regex))
+        re2.compile(re2_pattern(regex))
     except re2.error:
         return False
-    # Grafana reads the `text` and `value` groups by name. The options endpoint takes the first group.
-    return not pattern.groupindex
+    return True
 
 
 def _live_definition(

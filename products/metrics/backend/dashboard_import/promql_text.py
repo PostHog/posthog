@@ -7,6 +7,7 @@ find the metric names in an expression and to edit Grafana range variables witho
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Literal
 
 import re2
@@ -254,6 +255,37 @@ def combine_targets(targets: list[tuple[str, str]]) -> str:
         return targets[0][1]
     labelled = [f'label_replace({expr}, "{CLAUSE_LABEL}", "{clause}", "", "")' for clause, expr in targets]
     return " or ".join(labelled)
+
+
+def carry_variable_references(unchanged: str, templated: str, edited: str) -> str | None:
+    """Put the variable references of `templated` into `edited`, an edit of `unchanged`.
+
+    `templated` is `unchanged` with variable references in place of their values. None when the edit changes
+    a place where a value went in.
+    """
+    original, with_references, changed = (_significant(tokenize(expr)) for expr in (unchanged, templated, edited))
+    original_texts = [token.text for token in original]
+    sites = [
+        opcode
+        for opcode in SequenceMatcher(
+            None, original_texts, [token.text for token in with_references], autojunk=False
+        ).get_opcodes()
+        if opcode[0] != "equal"
+    ]
+    kept = SequenceMatcher(None, original_texts, [token.text for token in changed], autojunk=False)
+    blocks = kept.get_matching_blocks()
+    replacements: list[tuple[int, int, str]] = []
+    for _tag, i1, i2, j1, j2 in sites:
+        block = next((block for block in blocks if block.a <= i1 and i2 <= block.a + block.size), None)
+        if i1 == i2 or j1 == j2 or block is None:
+            return None
+        k1 = block.b + i1 - block.a
+        k2 = k1 + i2 - i1
+        text = templated[with_references[j1].start : with_references[j2 - 1].end]
+        replacements.append((changed[k1].start, changed[k2 - 1].end, text))
+    for start, end, text in reversed(replacements):
+        edited = edited[:start] + text + edited[end:]
+    return edited
 
 
 def looks_like_logql(expr: str) -> bool:

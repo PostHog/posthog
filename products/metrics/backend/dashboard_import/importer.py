@@ -73,7 +73,11 @@ from products.metrics.backend.dashboard_import.prompt import (
     build_layout_message,
     build_prompt,
 )
-from products.metrics.backend.dashboard_import.promql_text import combine_targets, metric_names
+from products.metrics.backend.dashboard_import.promql_text import (
+    carry_variable_references,
+    combine_targets,
+    metric_names,
+)
 from products.metrics.backend.dashboard_import.spec import (
     AgentImportOutput,
     AgentPanel,
@@ -806,8 +810,16 @@ class DashboardImporter:
         query = answer.query
         if spec_panel is not None and any(target.templated_expr for target in spec_panel.targets):
             unchanged = combine_targets([(target.clause, target.expr) for target in spec_panel.targets])
-            if query.language == "promql" and query.promql == unchanged:
-                query = PanelResolver._templated(spec_panel, query)
+            templated = combine_targets(
+                [(target.clause, target.templated_expr or target.expr) for target in spec_panel.targets]
+            )
+            promql = (
+                carry_variable_references(unchanged, templated, query.promql)
+                if query.language == "promql" and query.promql
+                else None
+            )
+            if promql is not None:
+                query = query.model_copy(update={"promql": promql})
             else:
                 reason = " ".join([reason, "The panel keeps the saved values of the dashboard variables."]).strip()
         if spec_panel is not None:

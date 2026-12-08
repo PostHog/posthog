@@ -182,7 +182,10 @@ def compile_regex(regex: str | None) -> Any:
 
 
 def apply_regex(options: list[str], regex: str | None) -> list[str]:
-    """Keep the options that match the variable's regex. With a capture group, the option is the first group."""
+    """Keep the options that match the variable's regex.
+
+    With a capture group, the option is the `value` group, else the `text` group, else the first group, as in Grafana.
+    """
     compiled = compile_regex(regex) if options else None
     if compiled is None:
         return options
@@ -192,7 +195,8 @@ def apply_regex(options: list[str], regex: str | None) -> list[str]:
         if match is None:
             continue
         # An option whose group does not take part in the match has no value, as in the dashboard selects.
-        value = (match.group(1) or "") if compiled.groups else option
+        named = [match.group(name) for name in ("value", "text") if name in compiled.groupindex]
+        value = next((group for group in named if group), match.group(1) or "") if compiled.groups else option
         if value or not compiled.groups:
             matched.append(value)
     return list(dict.fromkeys(matched))

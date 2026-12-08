@@ -12,6 +12,7 @@ from products.metrics.backend.dashboard_import.layout import RequestedBox, close
 from products.metrics.backend.dashboard_import.promql_text import (
     AGGREGATORS,
     KEYWORDS,
+    carry_variable_references,
     combine_targets,
     drop_match_all_matchers,
     metric_names,
@@ -588,12 +589,13 @@ def test_live_variable_queries_get_the_saved_values_of_other_variables() -> None
     assert queries["job"] == 'query_result(rate(up{env="$env"}[5m]))'
 
 
-def test_imported_variable_regex_keeps_its_flags() -> None:
+@pytest.mark.parametrize("regex", ["/api-(.*)/i", '/deployment="(?<text>[^"]+)"/'])
+def test_imported_variable_regex_stays_live(regex: str) -> None:
     variables = TemplateVariables.from_templating(
-        [{"name": "job", "type": "query", "query": "label_values(job)", "regex": "/api-(.*)/i", "current": {}}]
+        [{"name": "job", "type": "query", "query": "label_values(job)", "regex": regex, "current": {}}]
     )
 
-    assert [definition.regex for definition in variables.definitions()] == ["/api-(.*)/i"]
+    assert [definition.regex for definition in variables.definitions()] == [regex]
 
 
 @pytest.mark.parametrize(
@@ -660,10 +662,6 @@ def test_a_listed_all_matches_only_the_listed_values() -> None:
             id="other_datasource",
         ),
         pytest.param({"name": "job", "type": "textbox", "query": "api-.*"}, id="text_box_regex"),
-        pytest.param(
-            {"name": "job", "type": "query", "query": "label_values(job)", "regex": "/(?<text>[^:]+):(?<value>.+)/"},
-            id="named_value_capture",
-        ),
         pytest.param(
             {"name": "job", "type": "query", "query": "label_values(job)", "regex": "a" * 1025},
             id="regex_over_the_api_limit",
@@ -915,3 +913,20 @@ def test_dropped_panels_leave_no_gap(
     kept: list[RequestedBox], dropped: list[GridLayout], expected: dict[str, GridLayout]
 ) -> None:
     assert close_dropped_gaps(kept, dropped) == expected
+
+
+@pytest.mark.parametrize(
+    "edited, expected",
+    [
+        pytest.param('median(up{job="api"})', 'median(up{job="$job"})', id="unchanged"),
+        pytest.param(
+            'quantile(0.5,\n  up{job="api", env="prod"})',
+            'quantile(0.5,\n  up{job="$job", env="prod"})',
+            id="edited_around_the_value",
+        ),
+        pytest.param('median(up{job="web"})', None, id="edited_value"),
+        pytest.param("median(up)", None, id="removed_value"),
+    ],
+)
+def test_carry_variable_references(edited: str, expected: str | None) -> None:
+    assert carry_variable_references('median(up{job="api"})', 'median(up{job="$job"})', edited) == expected

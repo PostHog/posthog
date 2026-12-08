@@ -262,7 +262,15 @@ class TestDashboardImportAPI(APIBaseTest):
         assert tiles.get(insight__name="Panel 2").layouts["sm"] == {"x": 0, "y": 1, "w": 12, "h": 3}
         self.storage.delete.assert_called()
 
-    def test_an_agent_panel_without_variable_references_says_so(self) -> None:
+    @parameterized.expand(
+        [
+            ("keeps_the_value", 'sum(rate(orders_total{job="api"}))', 'sum(rate(orders_total{job="$job"}))', False),
+            ("changes_the_value", 'sum(rate(orders_total{job="web"}))', 'sum(rate(orders_total{job="web"}))', True),
+        ]
+    )
+    def test_an_agent_panel_keeps_the_variable_references_it_did_not_change(
+        self, _name: str, agent_promql: str, saved_promql: str, says_so: bool
+    ) -> None:
         templating = [{"name": "job", "type": "custom", "query": "api,web", "current": {"value": "api"}}]
         started = self._start(
             source="grafana", grafana_json=_grafana('rate(payments_total{job="$job"}[5m])', templating=templating)
@@ -275,7 +283,7 @@ class TestDashboardImportAPI(APIBaseTest):
                     "title": "Payments",
                     "outcome": "approximated",
                     "reason": "Uses orders_total.",
-                    "query": {"language": "promql", "promql": 'sum(rate(orders_total{job="api"}))'},
+                    "query": {"language": "promql", "promql": agent_promql},
                 }
             ],
         }
@@ -283,7 +291,9 @@ class TestDashboardImportAPI(APIBaseTest):
         self._finish_run(started["id"], run_status=TaskRun.Status.COMPLETED, output=answer)
         body = self.client.get(f"{self.url}{started['id']}/").json()
 
-        assert "keeps the saved values" in body["panels"][1]["reason"]
+        insight = DashboardTile.objects.get(dashboard_id=body["dashboard_id"], insight__isnull=False).insight
+        assert insight is not None and insight.query["promql"] == saved_promql
+        assert ("keeps the saved values" in body["panels"][1]["reason"]) == says_so
 
     @parameterized.expand(
         [
