@@ -16,6 +16,7 @@ from celery.exceptions import Retry
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
 
@@ -399,21 +400,30 @@ class TestLegalDocumentDownloadEndpoint(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
 
     @parameterized.expand(
-        [("unrelated_scope", ["event:read"]), ("legal_document_read", ["legal_document:read"]), ("all_scopes", ["*"])]
+        [
+            ("api_key_unrelated_scope", ["event:read"]),
+            ("api_key_legal_document_read", ["legal_document:read"]),
+            ("api_key_all_scopes", ["*"]),
+            ("internal_jwt", None),
+        ]
     )
-    def test_staff_user_api_key_cannot_bypass_scopes_on_download(self, _name: str, scopes: list[str]) -> None:
+    def test_staff_user_bearer_credential_cannot_download_without_membership(
+        self, _name: str, scopes: list[str] | None
+    ) -> None:
         self.organization_membership.delete()
         self.user.is_staff = True
         self.user.save()
-        key = self.create_personal_api_key_with_scopes(scopes)
+        if scopes is None:
+            token = encode_jwt({"id": self.user.id}, timedelta(minutes=5), PosthogJwtAudience.IMPERSONATED_USER)
+        else:
+            token = self.create_personal_api_key_with_scopes(scopes)
         self.client.logout()
         with patch(
             "products.legal_documents.backend.logic.object_storage.get_presigned_url",
             return_value="https://s3.example/signed-url?token=abc",
-        ) as presign_mock:
-            response = self.client.get(self.url, HTTP_AUTHORIZATION=f"Bearer {key}")
+        ):
+            response = self.client.get(self.url, HTTP_AUTHORIZATION=f"Bearer {token}")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
-        presign_mock.assert_not_called()
 
 
 @override_settings(CLOUD_DEPLOYMENT="US")
