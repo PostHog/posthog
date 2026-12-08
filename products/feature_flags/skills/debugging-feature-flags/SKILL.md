@@ -16,7 +16,8 @@ So check what changed in PostHog, and the person's distinct ID and properties, b
 
 1. Read the flag with `feature-flag-get-definition-by-key` when you have its key. It also finds archived flags, and an archived flag is off.
    Otherwise find it with a `search` in `feature-flag-get-all`, then read it with `feature-flag-get-definition`.
-   When neither finds it, the flag may have been deleted. Use `finding-deleted-feature-flags` to see who deleted it and when.
+   That list hides archived flags, so search again with `archived: "true"` when the first search misses.
+   When none of these finds it, the flag may have been deleted. Use `finding-deleted-feature-flags` to see who deleted it and when.
 2. Check three fields first:
    - `active`: a flag that's off serves nothing, and neither tool in Step 2 can evaluate it.
    - `evaluation_runtime`: `feature-flags-test-evaluation-create` can't see a `client` flag.
