@@ -2,7 +2,7 @@ import { ApiError } from 'lib/api-error'
 
 import { aeoBrandsCreate, aeoBrandsList, aeoBrandsPartialUpdate } from '../generated/api'
 import type { AEOBrandApi } from '../generated/api.schemas'
-import { saveBrand } from './brandCatalog'
+import { brandNameToSave, saveBrand } from './brandCatalog'
 
 jest.mock('../generated/api', () => ({
     aeoBrandsCreate: jest.fn(),
@@ -41,5 +41,19 @@ describe('saveBrand', () => {
 
         await expect(saveBrand('1', 'example.com', 'own')).rejects.toBeInstanceOf(ApiError)
         expect(aeoBrandsPartialUpdate).not.toHaveBeenCalled()
+    })
+})
+
+describe('brandNameToSave', () => {
+    it.each([
+        ['a new name, trimmed', '  Datadog ', 'Datadog'],
+        ['a name in another script', 'Яндекс', 'Яндекс'],
+        ['the current name', 'Datadoghq', null],
+        ['the current name with spaces around it', ' Datadoghq ', null],
+        ['an empty name', '   ', null],
+        ['one character', 'D', null],
+        ['no letter or digit', '--', null],
+    ])('%s', (_name, draft, expected) => {
+        expect(brandNameToSave('Datadoghq', draft)).toBe(expected)
     })
 })

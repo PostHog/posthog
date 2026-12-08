@@ -68,6 +68,13 @@ export interface aiVisibilityBrandsLogicActions {
             value: true
         }
     }
+    renameBrand: (
+        id: string,
+        name: string
+    ) => {
+        id: string
+        name: string
+    }
     setPage: (page: number) => {
         page: number
     }
@@ -108,6 +115,7 @@ export const aiVisibilityBrandsLogic = kea<aiVisibilityBrandsLogicType>([
         updateBrandSuccess: (brand: AEOBrandApi) => ({ brand }),
         updateBrandFailure: (id: string) => ({ id }),
         labelBrand: (id: string, kind: BrandKindEnumApi) => ({ id, kind }),
+        renameBrand: (id: string, name: string) => ({ id, name }),
     }),
     reducers({
         status: ['suggested' as BrandStatusEnumApi, { setStatus: (_, { status }) => status }],
@@ -164,6 +172,11 @@ export const aiVisibilityBrandsLogic = kea<aiVisibilityBrandsLogicType>([
             posthog.capture('web analytics ai visibility brand labeled', { kind })
             // Labeling a brand is the review, so it confirms it in the same call.
             actions.updateBrand(id, { kind, status: 'confirmed' })
+        },
+        renameBrand: ({ id, name }) => {
+            // pinned: analytics event name, renaming it breaks dashboards
+            posthog.capture('web analytics ai visibility brand renamed')
+            actions.updateBrand(id, { name })
         },
         updateBrand: async ({ id, change }) => {
             try {
