@@ -443,6 +443,7 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
             team_id=self.team.id, api_key="stored_key", created_by_id=self.user.id
         )
 
+    @patch.object(provider_key_budget, "PERSON_START_BUDGET", Budget(burst=10, per_hour=10))
     @patch.object(provider_key_budget, "PROJECT_BUDGET", Budget(burst=2, per_hour=2))
     @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
     def test_import_from_customerio_spends_the_project_key_check_budget(self, mock_service_class):
@@ -454,9 +455,13 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
             team=self.team, kind="customerio-app", sensitive_config={"app_api_key": "stored_key"}, created_by=self.user
         )
         with_the_stored_key = [self.client.post(url, {}, format="json").status_code for _ in range(3)]
+        Integration.objects.filter(team=self.team, kind="customerio-app").delete()
+        a_new_key = self.client.post(url, {"app_api_key": "new_key"}, format="json")
 
         assert without_a_key == [400, 400]
         assert with_the_stored_key == [200, 200, 429]
+        assert a_new_key.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert not Integration.objects.filter(team=self.team, kind="customerio-app").exists()
 
     @parameterized.expand(
         [

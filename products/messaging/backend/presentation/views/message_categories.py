@@ -13,6 +13,7 @@ from rest_framework_dataclasses.serializers import DataclassSerializer
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import SessionAuthentication
+from posthog.exceptions import Conflict
 
 from products.messaging.backend.facade.categories import (
     MESSAGE_CATEGORY_TYPE_CHOICES,
@@ -220,14 +221,20 @@ class MessageCategoryViewSet(
             "start",
         )
         try:
-            with one_legacy_customerio_import(self.team_id):
+            with (
+                one_legacy_customerio_import(self.team_id),
+                project_key_check(
+                    self.team_id,
+                    "start",
+                    provider_not_reached=lambda e: isinstance(
+                        e, CustomerIOConfigIncomplete | CustomerIOConfigConflict | Conflict
+                    ),
+                ),
+            ):
                 # A background import writes the same key, so it waits while the key is saved, not during the sync.
                 with one_import_start(self.team_id, "customerio"):
                     save_customerio_app_key(self.team_id, app_api_key, request.user.id)
-                with project_key_check(
-                    self.team_id, "start", provider_not_reached=lambda e: isinstance(e, CustomerIOConfigIncomplete)
-                ):
-                    result = import_from_customerio(self.team_id, request.user.id)
+                result = import_from_customerio(self.team_id, request.user.id)
         except CustomerIOConfigIncomplete as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except CustomerIOConfigConflict as e:
