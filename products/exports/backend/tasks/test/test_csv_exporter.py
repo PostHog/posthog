@@ -21,7 +21,9 @@ from parameterized import parameterized
 from requests.exceptions import HTTPError
 
 from posthog.hogql.constants import CSV_EXPORT_BREAKDOWN_LIMIT_INITIAL
+from posthog.hogql.errors import ExposedHogQLError
 
+from posthog.clickhouse.query_tagging import tags_context
 from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import UUIDT, generate_random_token_personal, hash_key_value
@@ -51,6 +53,8 @@ from products.exports.backend.tasks.csv_exporter import (
     sanitize_value_for_excel,
 )
 from products.exports.backend.tasks.failure_handler import ExcelColumnLimitExceeded
+from products.warehouse_sources.backend.facade.models import MANAGED_WAREHOUSE_SOURCE_PREFIX, ExternalDataSource
+from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
 TEST_PREFIX = "Test-Exports"
 
@@ -433,6 +437,69 @@ class TestCSVExporter(APIBaseTest):
         personal_api_key.delete()
         with pytest.raises(ValueError, match="could not verify its original authorization"):
             assert_export_authorization(exported_asset)
+
+    @parameterized.expand(
+        [
+            ("personal_api_key", ExportedAsset.SourceAuthentication.PERSONAL_API_KEY),
+            ("session", ExportedAsset.SourceAuthentication.SESSION),
+        ]
+    )
+    @patch("posthog.hogql_queries.hogql_query_runner.execute_hogql_query")
+    def test_query_export_refuses_raw_sql_on_the_organization_warehouse_grant(
+        self, _name: str, source_authentication: str, mock_execute_hogql_query: MagicMock
+    ) -> None:
+        source = ExternalDataSource.objects.create(
+            source_id="managed-source",
+            connection_id="managed-connection",
+            destination_id="managed-destination",
+            team=self.team,
+            status=ExternalDataSource.Status.COMPLETED,
+            source_type=ExternalDataSourceType.POSTGRES,
+            prefix=MANAGED_WAREHOUSE_SOURCE_PREFIX,
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            direct_query_enabled=True,
+            connection_metadata={
+                "engine": "duckdb",
+                "system_managed": True,
+                "credential_kind": "duckgres_service",
+                "reader_configured": True,
+                "lifecycle_generation": 1,
+            },
+            job_inputs={},
+        )
+        source_credential_id = None
+        if source_authentication == ExportedAsset.SourceAuthentication.PERSONAL_API_KEY:
+            source_credential_id = PersonalAPIKey.objects.create(
+                user=self.user,
+                label="query export key",
+                secure_value=hash_key_value(generate_random_token_personal()),
+                scopes=["export:write", "query:read"],
+                scoped_teams=[self.team.id],
+            ).id
+        exported_asset = ExportedAsset.objects.create(
+            team=self.team,
+            created_by=self.user,
+            export_format=ExportedAsset.ExportFormat.CSV,
+            export_context={
+                "source": {
+                    "kind": "HogQLQuery",
+                    "query": "select 1",
+                    "connectionId": str(source.id),
+                    "sendRawQuery": True,
+                }
+            },
+            source_authentication=source_authentication,
+            source_credential_id=source_credential_id,
+        )
+        assert_export_authorization(exported_asset)
+
+        with (
+            tags_context(access_method=None, browser_session=None),
+            pytest.raises(ExposedHogQLError, match="browser session"),
+        ):
+            list(csv_exporter.get_from_query(exported_asset, 10, exported_asset.export_context))
+
+        mock_execute_hogql_query.assert_not_called()
 
     @patch("products.exports.backend.tasks.csv_exporter.logger")
     def test_failing_export_api_is_reported_query_size_exceeded(self, _mock_logger: MagicMock) -> None:
