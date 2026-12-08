@@ -8,7 +8,6 @@ from typing import Any, cast
 
 from django.db import transaction
 from django.db.models import Expression, JSONField, Model, Value
-from django.db.models.fields.json import KeyTransform
 
 import structlog
 from asgiref.sync import async_to_sync
@@ -69,6 +68,7 @@ from products.data_modeling.backend.facade.models import (
     DataWarehouseSavedQuery,
     Node,
     NodeType,
+    view_engine_annotations,
 )
 from products.managed_warehouse.backend.facade.sql_editor import managed_trino_query_flag_enabled
 from products.warehouse_sources.backend.facade.api import team_has_had_direct_query_source
@@ -86,7 +86,7 @@ def _view_engine_annotations(*, read_query_keys: bool) -> dict[str, Expression]:
     Reading the keys still detoasts `query`. With `read_query_keys=False` every row reads as ClickHouse.
     """
     if read_query_keys:
-        return {name: KeyTransform(key, "query") for key, name in VIEW_ENGINE_ANNOTATIONS.items()}
+        return view_engine_annotations()
     return {name: Value(None, output_field=JSONField()) for name in VIEW_ENGINE_ANNOTATIONS.values()}
 
 

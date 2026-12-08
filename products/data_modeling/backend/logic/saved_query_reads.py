@@ -8,7 +8,6 @@ from uuid import UUID
 
 from django.conf import settings
 from django.db.models import Max
-from django.db.models.fields.json import KeyTransform
 
 from posthog.hogql.errors import BaseHogQLError
 from posthog.hogql.functions.prompt_jev import DECISION_FUNCTIONS, PromptJevFinder
@@ -21,14 +20,14 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 
-from ..facade.contracts import VIEW_ENGINE_ANNOTATIONS, SavedQueryDefinition, SavedQuerySummary, UpstreamTableRef
+from ..facade.contracts import SavedQueryDefinition, SavedQuerySummary, UpstreamTableRef
 from ..models.data_modeling_job import (
     DataModelingJob,
     DataModelingJobEngine,
     DataModelingJobRunMode,
     DataModelingJobStatus,
 )
-from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
+from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery, view_engine_annotations
 from ..models.edge import Edge
 from ..models.node import Node, NodeType
 from .incremental import get_incremental_config
@@ -143,7 +142,7 @@ def hogql_referenceable_saved_query_ids(team_id: int) -> frozenset[UUID]:
     saved_queries = (
         DataWarehouseSavedQuery.objects.filter(team_id=team_id, managed_viewset__isnull=True)
         .exclude(deleted=True)
-        .annotate(**{name: KeyTransform(key, "query") for key, name in VIEW_ENGINE_ANNOTATIONS.items()})
+        .annotate(**view_engine_annotations())
         .only("id")
     )
     return frozenset(
