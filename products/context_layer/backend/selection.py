@@ -4,7 +4,7 @@ import time
 import hashlib
 from collections.abc import Callable
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
-from contextvars import copy_context
+from contextvars import Context, copy_context
 from dataclasses import asdict, replace
 from functools import partial
 from threading import BoundedSemaphore
@@ -597,7 +597,7 @@ class ContextSelector:
         if len(batches) <= 1:
             return self.rerank(candidates, deadline)
         extra = {
-            _RERANK_WORKERS.submit(copy_context().run, self.rerank_in_worker, batch, deadline): index
+            _RERANK_WORKERS.submit(self.rerank_in_worker, copy_context(), batch, deadline): index
             for index, batch in enumerate(batches[1:], start=1)
         }
         scored: dict[int, list[tuple[Candidate, float]]] = {}
@@ -628,9 +628,11 @@ class ContextSelector:
             )
         return [pair for index in sorted(scored) for pair in scored[index]]
 
-    def rerank_in_worker(self, candidates: list[Candidate], deadline: float) -> list[tuple[Candidate, float]]:
+    def rerank_in_worker(
+        self, context: Context, candidates: list[Candidate], deadline: float
+    ) -> list[tuple[Candidate, float]]:
         try:
-            return self.rerank(candidates, deadline)
+            return context.run(self.rerank, candidates, deadline)
         finally:
             connections.close_all()
 
