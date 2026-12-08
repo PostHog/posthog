@@ -245,6 +245,7 @@ class TestTransactionalEmailWorkflows(APIBaseTest):
         flow = HogFlow.objects.get(id=flow_id)
         second_email = deepcopy(flow.actions[1])
         second_email["id"] = "action-send-email-2"
+        second_email["config"].pop("message_category_type", None)
         second_email["config"]["sensitive"] = False
         second_email["config"]["click_tracking_enabled"] = False
         actions = [flow.actions[0], flow.actions[1], second_email, flow.actions[2]]
@@ -325,9 +326,11 @@ class TestTransactionalEmailWorkflows(APIBaseTest):
         step_1 = deepcopy(flow.actions[1])
         step_2 = deepcopy(flow.actions[1])
         step_2["id"] = "action-send-email-2"
+        step_2["config"].pop("message_category_type", None)
         step_2["config"]["click_tracking_enabled"] = False
         step_3 = deepcopy(flow.actions[1])
         step_3["id"] = "action-send-email-3"
+        step_3["config"].pop("message_category_type", None)
         step_3["config"]["click_tracking_enabled"] = True
 
         # Revision 1 contains step_1, step_2, and an extra step_3 that is later removed from live.

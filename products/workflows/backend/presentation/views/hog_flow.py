@@ -382,6 +382,7 @@ from products.workflows.backend.facade.validation import (
     is_duration,
     is_email_step,
     is_signed_duration,
+    keeps_category_without_type,
     may_claim_transactional,
     realtime_audience_cohort,
     realtime_cohort_cant_finish_error,
@@ -2592,6 +2593,8 @@ class HogFlowActionSerializer(serializers.Serializer):
             # marketing after the step was saved. The workflow-level rule refuses an older step once the workflow
             # becomes a broadcast or gets a batch or schedule trigger.
             return
+        if claimed is None and stored_type == "transactional" and self._keeps_category_without_type(flow, step):
+            return
         category_type = stored_type or "marketing"
         if claimed in (None, category_type):
             if category_type == "transactional":
@@ -2620,21 +2623,34 @@ class HogFlowActionSerializer(serializers.Serializer):
             for stored in steps or []
         )
 
-    def _may_claim_transactional(self, flow: HogFlow | None, step: dict[str, Any]) -> bool:
+    def _submitted_graph(self, flow: HogFlow | None) -> tuple[str | None, list[Any]]:
         submitted = getattr(self.root, "initial_data", None)
         actions = submitted.get("actions") if isinstance(submitted, dict) else submitted
         if flow is not None:
             origin = flow.origin_product
         else:
             origin = submitted.get("origin_product") if isinstance(submitted, dict) else None
-        origin_product = origin if isinstance(origin, str) else None
+        return (origin if isinstance(origin, str) else None), (actions if isinstance(actions, list) else [])
+
+    def _keeps_category_without_type(self, flow: HogFlow | None, step: dict[str, Any]) -> bool:
+        origin_product, actions = self._submitted_graph(flow)
+        # Only the live steps count: a staged draft is what publish submits, so it would match itself.
+        return keeps_category_without_type(
+            origin_product=origin_product,
+            actions=actions,
+            step=step,
+            live=_stored_step_lists(self.context, flow)[0] if flow is not None else [],
+        )
+
+    def _may_claim_transactional(self, flow: HogFlow | None, step: dict[str, Any]) -> bool:
+        origin_product, actions = self._submitted_graph(flow)
         if "_grandfathered_step_ids" not in self.context:
             self.context["_grandfathered_step_ids"] = grandfathered_step_ids(
                 origin_product, _stored_step_lists(self.context, flow)
             )
         return may_claim_transactional(
             origin_product=origin_product,
-            actions=actions if isinstance(actions, list) else [],
+            actions=actions,
             step=step,
             grandfathered=self.context["_grandfathered_step_ids"],
         )

@@ -8,6 +8,7 @@ from products.workflows.backend.services.transactional_steps import (
     TRANSACTIONAL_ORIGINS,
     grandfathered_step_ids,
     is_email_step,
+    keeps_category_without_type,
     may_claim_transactional,
     require_transactional_steps_allowed,
 )
@@ -66,6 +67,7 @@ __all__ = [
     "is_duration",
     "is_email_step",
     "is_signed_duration",
+    "keeps_category_without_type",
     "may_claim_transactional",
     "realtime_audience_cohort",
     "realtime_cohort_cant_finish_error",

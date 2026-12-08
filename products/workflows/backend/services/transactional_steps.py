@@ -124,6 +124,32 @@ def may_claim_transactional(
     )
 
 
+def keeps_category_without_type(
+    *,
+    origin_product: str | None,
+    actions: list[dict[str, Any]],
+    step: dict[str, Any],
+    live: list[dict[str, Any]] | None,
+) -> bool:
+    """Whether an older email step with a transactional category but no type stays marketing on this save. These
+    steps send as marketing, and a save that keeps the category of the live step with the same id keeps them that
+    way. A new step, a changed category, or a broadcast or batch or schedule workflow gets no such pass."""
+    config = _config(step)
+    step_id = _step_id(step)
+    category_id = config.get("message_category_id")
+    if step_id is None or not category_id or config.get("message_category_type") is not None:
+        return False
+    claimed = {**step, "config": {**config, "message_category_type": "transactional"}}
+    if email_send_class(origin_product=origin_product, actions=actions, step=claimed) is not EmailSendClass.LEGACY:
+        return False
+    return any(
+        _step_id(stored) == step_id
+        and _config(stored).get("message_category_type") is None
+        and str(_config(stored).get("message_category_id")) == str(category_id)
+        for stored in _dicts(live)
+    )
+
+
 def grandfathered_step_ids(origin_product: str | None, stored: Iterable[list[dict[str, Any]] | None]) -> set[str]:
     """The ids of the legacy transactional email steps a workflow already stores, live or in its staged draft. These
     steps keep their transactional type, with or without a category, as long as the workflow keeps sending them as

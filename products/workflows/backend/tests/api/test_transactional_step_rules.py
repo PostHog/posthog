@@ -241,15 +241,52 @@ class TestTransactionalStepRules(APIBaseTest):
         assert name_only.status_code == 200, name_only.json()
         assert activation.status_code == 400, activation.json()
 
-    def test_activation_refuses_a_stored_step_that_its_category_makes_transactional(self) -> None:
+    @parameterized.expand(
+        [
+            ("unchanged", ON_PAGEVIEW, {}, {"message_category_type": None}, 200),
+            ("claimed_transactional", ON_PAGEVIEW, {}, {"message_category_type": "transactional"}, 400),
+            ("as_a_new_step", ON_PAGEVIEW, {}, {"step_id": "email_2", "message_category_type": None}, 400),
+            (
+                "with_another_transactional_category",
+                ON_PAGEVIEW,
+                {},
+                {"message_category_id": "another", "message_category_type": None},
+                400,
+            ),
+            ("in_a_broadcast", BATCH, {"origin_product": "broadcasts"}, {"message_category_type": None}, 400),
+            ("in_a_batch_workflow", BATCH, {}, {"message_category_type": None}, 400),
+        ]
+    )
+    def test_resave_of_a_stored_step_with_a_transactional_category_and_no_type(
+        self, _name: str, trigger: dict, fields: dict, submitted: dict, expected_status: int
+    ) -> None:
+        flow = self._stored(trigger, self._email(message_category_type=None), **fields)
+        if submitted.get("message_category_id") == "another":
+            submitted = {
+                **submitted,
+                "message_category_id": str(
+                    create_message_category_for_test(
+                        team_id=self.team.id, key="another", name="another", category_type="transactional"
+                    )
+                ),
+            }
+
+        response = self.client.patch(self._url(flow), {"actions": [trigger, self._email(**submitted)]}, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == 200:
+            flow.refresh_from_db()
+            assert flow.actions[1]["config"].get("message_category_type") is None
+
+    def test_activation_keeps_a_stored_step_with_a_transactional_category_and_no_type(self) -> None:
         flow = self._stored(ON_PAGEVIEW, self._email(message_category_type=None))
 
         response = self.client.patch(self._url(flow), {"status": "active"}, format="json")
 
-        assert response.status_code == 400, response.json()
-        assert "marketing email" in response.json()["detail"], response.json()
+        assert response.status_code == 200, response.json()
         flow.refresh_from_db()
-        assert flow.status == "draft"
+        assert flow.status == "active"
+        assert flow.actions[1]["config"].get("message_category_type") is None
 
     def test_a_staged_draft_cannot_add_a_transactional_step(self) -> None:
         flow = self._stored(ON_PAGEVIEW, self._email("email_1", "marketing"), status="active")
