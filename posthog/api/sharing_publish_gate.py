@@ -21,7 +21,9 @@ from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
 
+from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.alerts.backend.facade.api import enabled_insight_alert_creator_ids
 from products.notebooks.backend.facade.content import extract_inline_query_nodes, extract_referenced_insight_short_ids
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
@@ -63,18 +65,48 @@ def insight_shared_or_subscribed(insight: Insight) -> str | None:
     return None
 
 
+def query_runs_as_owner_access_error(
+    editor: User,
+    owner: User | None,
+    team: Team,
+    query: Any,
+) -> str | None:
+    """The validation message that stops `editor` from changing a query that runs as `owner`, such as
+    an alert's insight query, when the editor can't read everything the owner can. None when the change
+    may go ahead."""
+    if owner is None or owner.pk == editor.pk or not isinstance(query, dict):
+        return None
+    # Property restrictions hide values instead of failing the compile, so the table check below can't
+    # see them. A query that runs as the owner reads every property the owner can.
+    editor_restricted = get_restricted_properties_with_group_type_index_for_team(user=editor, team_id=team.pk)
+    if editor_restricted - get_restricted_properties_with_group_type_index_for_team(user=owner, team_id=team.pk):
+        return "Can't save this query: it runs as another member who can read properties you can't."
+    if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+        return None
+    denied_resources = denied_query_resources(editor, team, [query])
+    if not denied_resources:
+        return None
+    denied_names = ", ".join(f"`{name}`" for name in denied_resources)
+    return f"Can't save this query: you don't have access to {denied_names}, and it runs as another member."
+
+
 def insight_query_access_error(
     user: User,
     insight: Insight,
     query: Any,
     user_access_control: UserAccessControl | None = None,
 ) -> str | None:
-    """The validation message that stops saving this query on the insight, when the insight is
-    shared or subscribed and the editor can't run the query themselves. None when the save may
-    go ahead: nothing exposes the insight, the org lacks the access control entitlement, or the
-    editor is an org admin."""
+    """The validation message that stops saving this query on the insight, when the editor can't run
+    the query themselves and the insight is shared, subscribed, or watched by another member's alert.
+    None when the save may go ahead: no other member's alert runs the query as someone who reads more
+    than the editor, and nothing else exposes the insight, the org lacks the access control
+    entitlement, or the editor is an org admin."""
     if not isinstance(query, dict):
         return None
+    for creator_id in enabled_insight_alert_creator_ids(team_id=insight.team_id, insight_id=insight.id) - {user.pk}:
+        owner = User.objects.filter(pk=creator_id).first()
+        if error := query_runs_as_owner_access_error(user, owner, insight.team, query):
+            return error
     if not insight.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return None
     uac = user_access_control or UserAccessControl(user=user, team=insight.team)

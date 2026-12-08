@@ -47,6 +47,7 @@ from posthog.api.fields import OptionalBooleanField
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
+from posthog.api.sharing_publish_gate import query_runs_as_owner_access_error
 from posthog.dataclasses import frozen
 from posthog.email import is_email_available
 from posthog.event_usage import get_event_source, get_request_analytics_properties
@@ -1463,7 +1464,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         except ValueError:
             raise serializers.ValidationError("Invalid schedule restriction.")
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         team = self.context["get_team"]()
         actor = self.context["request"].user
         insight = attrs.get("insight") or (self.instance.insight if self.instance else None)
@@ -1473,7 +1474,12 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             raise ValidationError({"insight": ["This insight does not belong to your team."]})
         _require_metrics_scope_for_programmatic_auth(self.context, insight)
         owner = self.instance.created_by if self.instance else actor
-        if self.instance is not None and attrs.get("enabled") is True and not self.instance.enabled:
+        enabling = self.instance is not None and attrs.get("enabled") is True and not self.instance.enabled
+        # An insight edit checks only the owners of enabled alerts, so enabling is checked here too.
+        if self.instance is not None and (enabling or insight.pk != self.instance.insight_id):
+            if error := query_runs_as_owner_access_error(actor, owner, team, insight.query):
+                raise ValidationError({"insight": [error]})
+        if enabling:
             try:
                 assert_creator_can_run(owner, team, insight)
             except (CreatorLeftOrganizationError, UserAccessControlError) as error:

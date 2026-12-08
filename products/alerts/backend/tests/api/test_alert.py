@@ -26,13 +26,15 @@ from posthog.hogql.errors import QueryError
 from posthog.api.tagged_item import set_tags_on_object
 from posthog.constants import AvailableFeature
 from posthog.errors import CHQueryErrorNoCommonType
-from posthog.models import User
+from posthog.models import OrganizationMembership, User
 from posthog.models.integration import Integration
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.facade.api import PropertyAccessLevel
+from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.alerts.backend.facade.api import (
     ForecastDetectorUnavailableError,
     LLMDetectorPausedError,
@@ -70,6 +72,7 @@ from products.cdp.backend.templates.discord.template_discord import template as 
 from products.cdp.backend.templates.fixtures import template_pagerduty, template_slack
 from products.cdp.backend.templates.hog_function_template import HogFunctionTemplateDC, sync_template_to_db
 from products.cdp.backend.templates.microsoft_teams.template_microsoft_teams import template as template_microsoft_teams
+from products.event_definitions.backend.models import PropertyDefinition
 from products.product_analytics.backend.facade.models import Insight
 
 TEST_DESTINATION_DELIVERY = AlertDelivery(
@@ -4052,3 +4055,66 @@ class TestLLMDetectorValidation(TrendsInsightAPITest):
                 response = self.client.post(endpoint, payload, format=request_format)
                 assert response.status_code == expected, response.content
         cache.clear()
+
+
+class TestQueryRunsAsAlertOwner(TrendsInsightAPITest):
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.owner = User.objects.create_and_join(
+            self.organization, "alert-owner@example.com", None, level=OrganizationMembership.Level.ADMIN
+        )
+        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+            level=OrganizationMembership.Level.MEMBER
+        )
+        self.alert = create_insight_alert(self.team, created_by=self.owner, enabled=True)
+        self.members_insight = Insight.objects.create(
+            team=self.team, query=self.trends_insight_query(), created_by=self.user
+        )
+
+    def _hide_a_property_from_members(self) -> None:
+        definition = PropertyDefinition.objects.create(
+            team=self.team, name="salary", property_type="Numeric", type=PropertyDefinition.Type.EVENT
+        )
+        # A default rule binds members but not admins, so the owner reads the property and the member can't.
+        PropertyAccessControl.objects.create(
+            team=self.team, property_definition=definition, access_level=PropertyAccessLevel.NONE.value
+        )
+
+    @parameterized.expand(
+        [
+            ("alert_insight_member_restricted", "alert_insight", "member", True, status.HTTP_400_BAD_REQUEST),
+            ("alert_insight_member_unrestricted", "alert_insight", "member", False, status.HTTP_200_OK),
+            ("alert_insight_owner", "alert_insight", "owner", True, status.HTTP_200_OK),
+            ("alert_enable_member_restricted", "alert_enable", "member", True, status.HTTP_400_BAD_REQUEST),
+            ("insight_query_member_restricted", "insight_query", "member", True, status.HTTP_400_BAD_REQUEST),
+            ("insight_query_member_unrestricted", "insight_query", "member", False, status.HTTP_200_OK),
+            ("insight_query_owner", "insight_query", "owner", True, status.HTTP_200_OK),
+        ]
+    )
+    def test_changing_what_an_alert_queries_needs_the_owners_property_access(
+        self, _name: str, change: str, actor: str, restricted: bool, expected: int
+    ) -> None:
+        if restricted:
+            self._hide_a_property_from_members()
+        if actor == "owner":
+            self.client.force_login(self.owner)
+        if change == "alert_insight":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/alerts/{self.alert.id}", {"insight": self.members_insight.id}
+            )
+        elif change == "alert_enable":
+            AlertConfiguration.objects.filter(id=self.alert.id).update(enabled=False)
+            response = self.client.patch(f"/api/projects/{self.team.id}/alerts/{self.alert.id}", {"enabled": True})
+        else:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/insights/{self.alert.insight_id}/",
+                {"query": self.trends_insight_query(series=[{"kind": "EventsNode", "event": "$pageleave"}])},
+            )
+
+        assert response.status_code == expected, response.content
+        if expected == status.HTTP_400_BAD_REQUEST:
+            assert "runs as another member" in str(response.json())
