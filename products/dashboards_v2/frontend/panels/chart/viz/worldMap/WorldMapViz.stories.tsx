@@ -23,7 +23,12 @@ const PANELS = [createChartPanel({ runQuery })]
 const visitors: SavedPanel = {
     type: 'chart',
     title: 'Active users by country',
-    config: { query: { language: 'hogql', query: 'select 1' }, viz: { type: 'world-map' } },
+    config: {
+        query: { language: 'hogql', query: 'select 1' },
+        viz: { type: 'world-map' },
+        click: 'menu',
+        clickProperty: '$geoip_country_code',
+    },
 }
 
 const meta: Meta<typeof ContentTile> = {
