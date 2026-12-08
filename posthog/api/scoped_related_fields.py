@@ -1,6 +1,10 @@
-from django.db.models import Manager, QuerySet
+from typing import Any
+
+from django.core.exceptions import FieldDoesNotExist
+from django.db.models import Manager, Model, QuerySet
 
 from rest_framework import serializers
+from rest_framework.utils.model_meta import RelationInfo
 
 
 class TeamScopedPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
@@ -41,3 +45,27 @@ class OrgScopedPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
                 return qs.none()
             return qs.filter(**{self.scope_field: org})
         return qs.none()
+
+
+def is_team_owned(model: type[Model]) -> bool:
+    try:
+        model._meta.get_field("team_id")
+    except FieldDoesNotExist:
+        return False
+    return True
+
+
+class TeamScopedRelationsMixin:
+    """For a ModelSerializer: builds each implicit primary key relation to a team-owned model as a
+    `TeamScopedPrimaryKeyRelatedField`, so an id of another team fails the same way as an id that no team has.
+
+    Declared fields are not affected. Declare those with a scoped field directly.
+    """
+
+    def build_relational_field(
+        self, field_name: str, relation_info: RelationInfo
+    ) -> tuple[type[serializers.Field], dict[str, Any]]:
+        field_class, field_kwargs = super().build_relational_field(field_name, relation_info)  # type: ignore[misc]
+        if field_class is serializers.PrimaryKeyRelatedField and is_team_owned(relation_info.related_model):
+            field_class = TeamScopedPrimaryKeyRelatedField
+        return field_class, field_kwargs

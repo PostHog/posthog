@@ -20,6 +20,7 @@ from rest_framework.throttling import BaseThrottle
 from temporalio.common import WorkflowIDReusePolicy
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.scoped_related_fields import TeamScopedRelationsMixin
 from posthog.api.shared import ImageSizeSerializer
 from posthog.api.utils import action
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded, ConcurrencySlot, RateLimit
@@ -127,7 +128,7 @@ def _blocking_export_slot(team_id: int, asset_id: int) -> Iterator[bool]:
                 logger.warning("export_blocking_slot_release_failed", team_id=team_id, asset_id=asset_id, error=str(e))
 
 
-class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.ModelSerializer):
+class ExportedAssetSerializer(TeamScopedRelationsMixin, UserAccessControlSerializerMixin, serializers.ModelSerializer):
     """Standard ExportedAsset serializer that doesn't return content."""
 
     export_format = serializers.ChoiceField(
@@ -180,12 +181,6 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
 
         if not data.get("dashboard") and not data.get("insight") and not data.get("export_context"):
             raise ValidationError("Either dashboard, insight or export_context is required for an export.")
-
-        if data.get("dashboard") and data["dashboard"].team.id != self.context["team_id"]:
-            raise ValidationError({"dashboard": ["This dashboard does not belong to your team."]})
-
-        if data.get("insight") and data["insight"].team.id != self.context["team_id"]:
-            raise ValidationError({"insight": ["This insight does not belong to your team."]})
 
         export_context = data.get("export_context") or {}
         self._validate_image_size(export_context, data["export_format"])

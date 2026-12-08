@@ -21,7 +21,7 @@ from posthog.schema import ProductKey
 from posthog import cloud_utils
 from posthog.api import project_tags
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.api.scoped_related_fields import ProjectScopedPrimaryKeyRelatedField
+from posthog.api.scoped_related_fields import ProjectScopedPrimaryKeyRelatedField, TeamScopedRelationsMixin
 from posthog.api.shared import ProjectBackwardCompatBasicSerializer
 from posthog.api.tagged_item import TaggedItemSerializerMixin
 
@@ -578,6 +578,7 @@ class ProjectSerializer(TaggedItemSerializerMixin, serializers.ModelSerializer):
 
 
 class ProjectBackwardCompatSerializer(
+    TeamScopedRelationsMixin,
     TaggedItemSerializerMixin,
     UserAccessControlSerializerMixin,
     ProjectBackwardCompatBasicSerializer,

@@ -721,8 +721,8 @@ class TestExports(APIBaseTest):
             response.json(),
             {
                 "attr": "dashboard",
-                "code": "invalid_input",
-                "detail": "This dashboard does not belong to your team.",
+                "code": "does_not_exist",
+                "detail": f'Invalid pk "{other_dashboard.id}" - object does not exist.',
                 "type": "validation_error",
             },
         )
@@ -755,8 +755,8 @@ class TestExports(APIBaseTest):
             response.json(),
             {
                 "attr": "insight",
-                "code": "invalid_input",
-                "detail": "This insight does not belong to your team.",
+                "code": "does_not_exist",
+                "detail": f'Invalid pk "{other_insight.id}" - object does not exist.',
                 "type": "validation_error",
             },
         )

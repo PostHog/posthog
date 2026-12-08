@@ -791,10 +791,11 @@ class TestSubscriptionTemporal(APILicensedTest):
 
     @parameterized.expand(
         [
-            ("an insight that does not exist", "insight", "missing", 'Invalid pk "999999" - object does not exist.'),
+            ("an insight that does not exist", "insight", "missing", 'Invalid pk "{id}" - object does not exist.'),
             ("an insight given as a word", "insight", "word", "Incorrect type. Expected pk value, received str."),
-            ("another team's insight", "insight", "other_team", "This insight does not belong to your team."),
-            ("another team's dashboard", "dashboard", "other_team", "This dashboard does not belong to your team."),
+            ("another team's insight", "insight", "other_team", 'Invalid pk "{id}" - object does not exist.'),
+            ("a dashboard that does not exist", "dashboard", "missing", 'Invalid pk "{id}" - object does not exist.'),
+            ("another team's dashboard", "dashboard", "other_team", 'Invalid pk "{id}" - object does not exist.'),
         ]
     )
     def test_create_rejects_an_unusable_target(self, _name, field, target, detail):
@@ -812,7 +813,7 @@ class TestSubscriptionTemporal(APILicensedTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["attr"] == field
-        assert response.json()["detail"] == detail
+        assert response.json()["detail"] == detail.format(id=target_id)
 
     def test_can_create_slack_subscription_with_delivery_config(self):
         integration = Integration.objects.create(

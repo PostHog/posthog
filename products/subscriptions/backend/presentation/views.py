@@ -79,21 +79,23 @@ _AI_DISPLAY_FIELD_SCOPE_NOTE = (
 )
 
 
-def _insight_exists(insight_id: int) -> bool:
-    # The facade compares the insight's team with the request's team right after this check.
-    # nosemgrep: idor-lookup-without-team
-    return Insight.objects.filter(pk=insight_id).exists()
+def _insight_exists(team_id: int, insight_id: int) -> bool:
+    return Insight.objects.filter(team_id=team_id, pk=insight_id).exists()
+
+
+def _dashboard_exists(team_id: int, dashboard_id: int) -> bool:
+    return dashboards_api.dashboard_exists(team_id=team_id, dashboard_id=dashboard_id)
 
 
 @extend_schema_field(OpenApiTypes.INT)
 class _RelatedIdField(serializers.Field):
-    """The id of an existing insight or dashboard, accepted and rejected the way a primary key
-    related field accepts and rejects it."""
+    """The id of an insight or dashboard of the request's team, accepted and rejected the way a
+    `TeamScopedPrimaryKeyRelatedField` accepts and rejects it: another team's id does not exist."""
 
     default_error_messages = serializers.PrimaryKeyRelatedField.default_error_messages
 
     def __init__(
-        self, *, exists: Callable[[int], bool], source: str, allow_null: bool, required: bool, help_text: str
+        self, *, exists: Callable[[int, int], bool], source: str, allow_null: bool, required: bool, help_text: str
     ) -> None:
         self._exists = exists
         super().__init__(source=source, allow_null=allow_null, required=required, help_text=help_text)
@@ -111,7 +113,8 @@ class _RelatedIdField(serializers.Field):
             pk = int(cast(str, data))
         except (TypeError, ValueError):
             self.fail("incorrect_type", data_type=type(data).__name__)
-        if not self._exists(pk):
+        team_id = self.context.get("team_id")
+        if not team_id or not self._exists(int(team_id), pk):
             self.fail("does_not_exist", pk_value=data)
         return pk
 
@@ -362,7 +365,7 @@ class SubscriptionWriteSerializer(serializers.Serializer):
         ),
     )
     dashboard = _RelatedIdField(
-        exists=dashboards_api.dashboard_exists,
+        exists=_dashboard_exists,
         source="dashboard_id",
         allow_null=True,
         required=False,

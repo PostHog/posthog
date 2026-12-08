@@ -501,14 +501,12 @@ def insight_ids_on_dashboards_accessed_since(*, team_ids: Collection[int], since
     )
 
 
-def dashboard_exists(dashboard_id: int) -> bool:
-    """Whether a live dashboard has this id, in any team.
+def dashboard_exists(*, team_id: int, dashboard_id: int) -> bool:
+    """Whether this team has a live dashboard with this id.
 
-    A request field that names a dashboard checks this first, and the team check follows.
+    Does not check object-level access, so a dashboard the user may not view still counts.
     """
-    # The caller compares the dashboard's team with its own right after this lookup.
-    # nosemgrep: idor-lookup-without-team
-    return Dashboard.objects.filter(pk=dashboard_id).exists()
+    return _team_dashboards(team_id, include_deleted=False).filter(pk=dashboard_id).exists()
 
 
 def viewable_dashboard_id(*, team_id: int, dashboard_id: int, user_access_control: UserAccessControl) -> int:

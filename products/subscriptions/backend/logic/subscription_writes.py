@@ -143,6 +143,11 @@ def owner_unavailable_message(owner: User | None, error: Exception) -> str:
     return f"Can't re-enable this subscription. {describe_owner_unavailable(owner, error)}"
 
 
+def _does_not_exist(object_id: int) -> str:
+    # The same words as a primary key field, so another team's id reads like an id no team has.
+    return f'Invalid pk "{object_id}" - object does not exist.'
+
+
 class _SubscriptionWrite:
     """One create or update, checked against the rules that span fields, the team and the plan."""
 
@@ -194,7 +199,7 @@ class _SubscriptionWrite:
             return None
         dashboard = dashboards_api.get_dashboard(team_id=self.team_id, dashboard_id=dashboard_id, include_deleted=True)
         if dashboard is None:
-            raise SubscriptionRequestInvalidError({"dashboard": ["This dashboard does not belong to your team."]})
+            raise SubscriptionRequestInvalidError({"dashboard": [_does_not_exist(dashboard_id)]})
         return dashboard
 
     def _validate_insight_content(self, attrs: dict, existing: Optional[Subscription]) -> None:
@@ -299,11 +304,10 @@ class _SubscriptionWrite:
 
         existing = self.instance
 
-        # Looked up in any team, so a dashboard of another team gets this error rather than a missing-row error.
-        if attrs.get("dashboard_id") and (
-            dashboards_api.find_dashboard_team_id(dashboard_id=attrs["dashboard_id"]) != self.team_id
+        if attrs.get("dashboard_id") and not dashboards_api.dashboard_exists(
+            team_id=self.team_id, dashboard_id=attrs["dashboard_id"]
         ):
-            raise SubscriptionRequestInvalidError({"dashboard": ["This dashboard does not belong to your team."]})
+            raise SubscriptionRequestInvalidError({"dashboard": [_does_not_exist(attrs["dashboard_id"])]})
 
         if attrs.get("insight"):
             # An insight of another project is not returned, and one of a sibling environment fails the team check.
@@ -311,7 +315,7 @@ class _SubscriptionWrite:
                 team_id=self.team_id, insight_ids=[attrs["insight"]]
             )
             if not team_insights or team_insights[0].team.id != self.team_id:
-                raise SubscriptionRequestInvalidError({"insight": ["This insight does not belong to your team."]})
+                raise SubscriptionRequestInvalidError({"insight": [_does_not_exist(attrs["insight"])]})
             attrs["insight"] = team_insights[0]
 
         turning_off = attrs.get("deleted") is True or attrs.get("enabled") is False

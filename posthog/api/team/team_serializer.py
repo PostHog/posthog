@@ -15,6 +15,7 @@ from rest_framework.fields import empty
 from rest_framework.request import Request
 
 from posthog import cloud_utils
+from posthog.api.scoped_related_fields import TeamScopedRelationsMixin
 from posthog.api.utils import validate_authorized_url_wildcards
 from posthog.auth import WorkloadAccessTokenAuthentication
 from posthog.constants import AvailableFeature
@@ -196,7 +197,12 @@ class HomeTabDashboardField(serializers.Field):
         return value
 
 
-class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin, UserAccessControlSerializerMixin):
+class TeamSerializer(
+    TeamScopedRelationsMixin,
+    serializers.ModelSerializer,
+    UserPermissionsSerializerMixin,
+    UserAccessControlSerializerMixin,
+):
     instance: Team | None
     _group_types_cache: list[dict[str, Any]] | None = None
 
