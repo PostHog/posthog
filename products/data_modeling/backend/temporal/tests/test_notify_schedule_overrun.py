@@ -175,6 +175,30 @@ class TestRecordScheduleOverrun:
         assert allowed.id in recipients
         assert denied.id not in recipients
 
+    async def test_a_view_linked_from_another_project_is_never_named(
+        self,
+        activity_environment: ActivityEnvironment,
+        ateam: Team,
+        adag: DAG,
+        auser: User,
+        aorganization: Organization,
+    ) -> None:
+        other_team = await database_sync_to_async(Team.objects.create)(organization=aorganization)
+        foreign_query = await database_sync_to_async(DataWarehouseSavedQuery.objects.create)(
+            team=other_team, name="other_project_salaries", query={"query": "SELECT 1", "kind": "HogQLQuery"}
+        )
+        node = await _view_node(ateam, adag, auser, "orders")
+        node.saved_query = foreign_query
+        await database_sync_to_async(node.save)()
+
+        with unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification") as mock_create:
+            await activity_environment.run(
+                record_schedule_overrun_activity,
+                _inputs(ateam, adag, [node], node, run_started_at=datetime.now(UTC).isoformat()),
+            )
+
+        assert "other_project_salaries" not in mock_create.call_args.args[0].body
+
     async def test_a_failure_is_raised_so_temporal_retries_it(
         self, activity_environment: ActivityEnvironment, ateam: Team, adag: DAG, auser: User
     ) -> None:

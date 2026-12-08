@@ -73,7 +73,7 @@ def _record_on_nodes(inputs: RecordScheduleOverrunInputs, overrun: ScheduleOverr
 def _marked_views(inputs: RecordScheduleOverrunInputs, marked_node_ids: set[str]) -> list[Node]:
     return list(
         Node.objects.select_related("saved_query").filter(
-            team_id=inputs.team_id, id__in=marked_node_ids, saved_query__isnull=False
+            team_id=inputs.team_id, id__in=marked_node_ids, saved_query__team_id=inputs.team_id
         )
     )
 
