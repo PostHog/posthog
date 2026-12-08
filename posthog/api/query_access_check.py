@@ -9,7 +9,6 @@ from typing import Any, Optional
 from django.db import DatabaseError
 
 import structlog
-import pydantic_core
 import posthoganalytics
 
 from posthog.hogql.context import HogQLContext
@@ -31,8 +30,11 @@ QUERY_GATE_METRIC = "access_control.query_gate.queries"
 def _query_runner(query: dict[str, Any], team: Team, user: User) -> tuple[Optional[QueryRunner], str]:
     try:
         return query_runner_for_dict(team, query, user=user), "validated"
-    except pydantic_core.ValidationError:
-        # Execution does not run a query that fails validation. The raw lookup still checks what it can resolve.
+    except (UserAccessControlError, TableAccessDeniedError, DatabaseError):
+        raise
+    except Exception:
+        # Execution does not run a query that fails to copy, upgrade or validate. The raw lookup still checks
+        # what it can resolve, so the gate never refuses less than it did before the validated lookup.
         return get_query_runner_or_none(query, team, user=user), "raw_fallback"
 
 
@@ -64,7 +66,8 @@ def denied_query_resources(
     for query in queries:
         lookup, outcome = "unresolved", "allowed"
         try:
-            # Find the runner the way execution does, so the gate checks every query a share link can run.
+            # Find the runner the way execution does. Kinds that execution answers without a runner
+            # (DatabaseSchemaQuery, HogQLMetadata, HogQLAutocomplete) resolve to None and are not checked here.
             runner, lookup = _query_runner(query, team, user)
             if runner is None:
                 outcome = "no_runner"

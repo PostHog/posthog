@@ -2577,12 +2577,20 @@ class TestSharingPublishGate(APIBaseTest):
             assert denied_table in str(response.json())
             assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
-    @parameterized.expand([("source_kind_set", {"kind": "HogQLQuery"}), ("source_kind_omitted", {})])
-    def test_data_visualization_source_is_gated_as_execution_resolves_it(self, _name: str, source_kind: dict):
+    @parameterized.expand(
+        [
+            ("source_kind_set", {"kind": "HogQLQuery"}, "validated"),
+            ("source_kind_omitted", {}, "validated"),
+            ("upgrade_fails", {"kind": "HogQLQuery", "values": {"x": {"kind": []}}}, "raw_fallback"),
+        ]
+    )
+    def test_data_visualization_source_is_gated_as_execution_resolves_it(
+        self, _name: str, source_fields: dict, lookup: str
+    ):
         AccessControl.objects.create(team=self.team, resource="logs", access_level="none")
         self.insight.query = {
             "kind": "DataVisualizationNode",
-            "source": {**source_kind, "query": "SELECT body FROM logs"},
+            "source": {**source_fields, "query": "SELECT body FROM logs"},
         }
         self.insight.save()
         metrics_client = MagicMock()
@@ -2594,7 +2602,7 @@ class TestSharingPublishGate(APIBaseTest):
         assert "logs" in str(response.json())
         assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
         metrics_client.metrics.count.assert_any_call(
-            QUERY_GATE_METRIC, 1, attributes={"lookup": "validated", "outcome": "denied"}
+            QUERY_GATE_METRIC, 1, attributes={"lookup": lookup, "outcome": "denied"}
         )
 
     @parameterized.expand([("denied",), ("allowed",)])
