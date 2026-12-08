@@ -9,12 +9,24 @@ import {
     PlatformAlertConfigurationSourceKindEnumApi,
     WarehouseAlertGroupByEnumApi,
 } from 'products/alerts_platform/frontend/generated/api.schemas'
+import {
+    SourceKindAlertsLogicProps,
+    watchedIds,
+} from 'products/alerts_platform/frontend/sourceKindAlerts/sourceKindAlertsLogic'
 
 export type WarehouseAlertKind =
     | typeof PlatformAlertConfigurationSourceKindEnumApi.WarehouseSource
     | typeof PlatformAlertConfigurationSourceKindEnumApi.WarehouseDestination
 
 export type WarehouseAlertGroupBy = WarehouseAlertGroupByEnumApi
+
+export interface WarehouseAlertsProps {
+    kind: WarehouseAlertKind
+    /** Show only the alerts that watch this source or destination. Unset shows every alert of the kind. */
+    targetId?: string
+}
+
+export const warehouseAlertsKey = ({ kind, targetId }: WarehouseAlertsProps): string => `${kind}/${targetId ?? 'all'}`
 
 export interface WarehouseAlertFormValues {
     name: string
@@ -58,12 +70,24 @@ export function newWarehouseAlertForm(kind: WarehouseAlertKind, targetIds: strin
     }
 }
 
-export function watchedIds(alert: PlatformAlertConfigurationApi): string[] {
-    if (!isWarehouseAlertKind(alert.source_kind)) {
-        return []
+const WAREHOUSE_ALERT_ANALYTICS_NOUN = 'warehouse alert'
+
+export function warehouseAlertListProps(
+    kind: WarehouseAlertKind,
+    targetId?: string,
+    targetLabels?: Record<string, string>
+): SourceKindAlertsLogicProps {
+    return {
+        sourceKind: kind,
+        watchedIdsKey: KIND_CONFIG[kind].idsKey,
+        targetId,
+        targetLabels,
+        analyticsNoun: WAREHOUSE_ALERT_ANALYTICS_NOUN,
     }
-    const ids = alert.source_config[KIND_CONFIG[alert.source_kind].idsKey]
-    return Array.isArray(ids) ? ids.map(String) : []
+}
+
+function watchedTargetIds(alert: PlatformAlertConfigurationApi): string[] {
+    return isWarehouseAlertKind(alert.source_kind) ? watchedIds(alert, KIND_CONFIG[alert.source_kind].idsKey) : []
 }
 
 export function alertGroupBy(alert: PlatformAlertConfigurationApi): WarehouseAlertGroupBy {
@@ -76,25 +100,11 @@ export function emailsProjectMembers(alert: PlatformAlertConfigurationApi): bool
     return alert.source_config.email_project_members === true
 }
 
-/** Whether the alert covers the target. An alert with no ids watches every one. */
-export function alertWatches(alert: PlatformAlertConfigurationApi, targetId: string): boolean {
-    const ids = watchedIds(alert)
-    return ids.length === 0 || ids.includes(targetId)
-}
-
-export function alertsForScope(
-    alerts: PlatformAlertConfigurationApi[],
-    kind: WarehouseAlertKind,
-    targetId?: string
-): PlatformAlertConfigurationApi[] {
-    return alerts.filter((alert) => alert.source_kind === kind && (!targetId || alertWatches(alert, targetId)))
-}
-
 export function formValuesFromAlert(alert: PlatformAlertConfigurationApi): WarehouseAlertFormValues {
     return {
         name: alert.name,
         enabled: alert.enabled,
-        targetIds: watchedIds(alert),
+        targetIds: watchedTargetIds(alert),
         groupBy: alertGroupBy(alert),
         includeBillingLimits: alert.source_config.include_billing_limits === true,
         emailProjectMembers: emailsProjectMembers(alert),

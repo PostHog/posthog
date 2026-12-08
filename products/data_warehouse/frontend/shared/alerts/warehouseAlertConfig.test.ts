@@ -2,7 +2,6 @@ import { PlatformAlertConfigurationApi } from 'products/alerts_platform/frontend
 
 import {
     WarehouseAlertFormValues,
-    alertsForScope,
     buildCreateBody,
     buildEditBody,
     formValuesFromAlert,
@@ -123,21 +122,5 @@ describe('warehouseAlertConfig', () => {
 
     it('starts a new alert on the target it was opened from', () => {
         expect(newWarehouseAlertForm('warehouse_destination', ['destination-a']).targetIds).toEqual(['destination-a'])
-    })
-
-    test.each([
-        ['every alert of the kind with no target', undefined, ['all', 'scoped', 'other-source']],
-        ['alerts that watch every source or this one', 'source-a', ['all', 'scoped']],
-        ['only alerts that watch every source for an unwatched source', 'source-c', ['all']],
-    ])('lists %s', (_, targetId, expectedIds) => {
-        const alerts = [
-            makeAlert({ id: 'all' }),
-            makeAlert({ id: 'scoped', source_config: { source_ids: ['source-a', 'source-b'] } }),
-            makeAlert({ id: 'other-source', source_config: { source_ids: ['source-b'] } }),
-            makeAlert({ id: 'logs', source_kind: 'logs', source_config: {} }),
-            makeAlert({ id: 'destination', source_kind: 'warehouse_destination', source_config: {} }),
-        ]
-
-        expect(alertsForScope(alerts, 'warehouse_source', targetId).map((alert) => alert.id)).toEqual(expectedIds)
     })
 })
