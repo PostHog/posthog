@@ -21,7 +21,7 @@ from temporalio.exceptions import ApplicationError
 
 from posthog.schema import HogQLQueryResponse
 
-from posthog.exceptions import ClickHouseAtCapacity
+from posthog.exceptions import ClickHouseAtCapacity, ClickHouseClusterMemoryLimitExceeded
 from posthog.models.messaging import MessagingRecord
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_notification_lock import OrganizationMemberNotificationLock
@@ -745,6 +745,68 @@ WEBHOOK_SETTINGS = {
 
 
 @pytest.mark.django_db
+def test_issue_lookup_logs_do_not_include_driver_details(
+    team: Team,
+    redis_servers: FakeRedisServers,
+    common_input: CommonInput,
+    digest: Digest,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    create_issue(team_id=team.id, name="Unverified", created_at=digest.period_start + timedelta(hours=1))
+    endpoint = "http://warehouse.example.test"
+    with patch("posthog.hogql.query.execute_hogql_query", side_effect=RuntimeError(endpoint)):
+        run_sync(generate_error_issue_lookup, batch_input(team, digest, common_input))
+    output = capfd.readouterr().out
+    assert endpoint not in output
+    assert "issue_lookup_unavailable" in output
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("item_count", [0, 3])
+def test_failed_issue_lookup_preserves_partial_digest_delivery(
+    item_count: int,
+    organization: Organization,
+    team: Team,
+    redis_servers: FakeRedisServers,
+    common_input: CommonInput,
+    digest: Digest,
+) -> None:
+    create_issue(team_id=team.id, name="Unverified", created_at=digest.period_start + timedelta(hours=1))
+    endpoint = "http://warehouse.example.test"
+    with patch("posthog.hogql.query.execute_hogql_query", side_effect=RuntimeError(endpoint)):
+        run_sync(generate_error_issue_lookup, batch_input(team, digest, common_input))
+    assert redis_servers.digest.get(team_data_key(digest.key, TeamDataKey.ERROR_ISSUES, team.id)) is None
+    redis_servers.digest.set(
+        team_data_key(digest.key, TeamDataKey.EVENT_DEFINITIONS, team.id),
+        json.dumps([{"name": f"event {index}", "id": str(uuid4())} for index in range(item_count)]),
+    )
+    run_sync(
+        generate_organization_digest_batch,
+        GenerateOrganizationDigestInput(organization_id_range=ALL_ORGANIZATIONS, digest=digest, common=common_input),
+    )
+    subscribed = create_user(organization, "partial@example.com")
+    redis_servers.digest.sadd(user_data_key(digest.key, UserDataKey.NOTIFY_TEAMS, subscribed.id), team.id)
+    session = MagicMock()
+    session.post.return_value.status_code = 201
+    with (
+        override_settings(**WEBHOOK_SETTINGS),
+        patch("posthoganalytics.feature_enabled", return_value=False),
+        patch("posthog.temporal.weekly_digest.activities.requests.Session", return_value=session),
+    ):
+        run_sync(send_weekly_digest_batch, _send_input(organization, digest, common_input, dry_run=False))
+    if item_count:
+        body = json.loads(session.post.call_args.kwargs["data"])
+        report = body["properties"]["teams"][0]["report"]
+        assert len(report["new_event_definitions"]) == item_count
+        assert report["new_error_issues"] == []
+    else:
+        assert session.post.call_count == 0
+    with patch("posthog.hogql.query.execute_hogql_query", return_value=HogQLQueryResponse(results=[])):
+        run_sync(generate_error_issue_lookup, batch_input(team, digest, common_input))
+    assert redis_servers.digest.get(team_data_key(digest.key, TeamDataKey.ERROR_ISSUES_UNAVAILABLE, team.id)) is None
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     "dry_run,already_sent,has_distinct_id,expect_post",
     [
@@ -1096,14 +1158,15 @@ def test_generate_usage_trends_lookup_waits_out_a_busy_clickhouse(team, redis_se
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("error", [ClickHouseAtCapacity, ClickHouseClusterMemoryLimitExceeded])
 def test_generate_error_issue_lookup_waits_out_a_busy_clickhouse(
-    team: Team, redis_servers: FakeRedisServers, common_input: CommonInput, digest: Digest
+    team: Team, redis_servers: FakeRedisServers, common_input: CommonInput, digest: Digest, error: type[Exception]
 ) -> None:
     issue_id = create_issue(team_id=team.id, name="TypeError", created_at=digest.period_start + timedelta(hours=1))
     with (
         patch(
             "posthog.hogql.query.execute_hogql_query",
-            side_effect=[ClickHouseAtCapacity(), HogQLQueryResponse(results=[[str(issue_id), 3, [3], 1]])],
+            side_effect=[error(), HogQLQueryResponse(results=[[str(issue_id), 3, [3], 1]])],
         ),
         patch("posthog.temporal.common.utils.time.sleep"),
     ):

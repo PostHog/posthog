@@ -6,6 +6,7 @@ from uuid import uuid4
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, _create_person, flush_persons_and_events
 from unittest.mock import patch
 
+from django.db import DEFAULT_DB_ALIAS, OperationalError
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -13,7 +14,7 @@ from parameterized import parameterized
 from posthog.schema import HogQLQueryResponse
 
 from posthog.clickhouse.client import sync_execute
-from posthog.exceptions import ClickHouseAtCapacity
+from posthog.exceptions import ClickHouseAtCapacity, ClickHouseClusterMemoryLimitExceeded
 from posthog.models import Team, User
 from posthog.models.organization import Organization
 from posthog.models.utils import uuid7
@@ -216,7 +217,13 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
             self._create_exception_event(issue_id=issue_b.id)
         flush_persons_and_events()
 
-        with patch("posthog.hogql.query.sync_execute", wraps=sync_execute) as execute:
+        def route_read(model: type, **hints: object) -> str:
+            return "unavailable_replica" if model is ErrorTrackingIssueFingerprintV2 else DEFAULT_DB_ALIAS
+
+        with (
+            patch("posthog.hogql.query.sync_execute", wraps=sync_execute) as execute,
+            patch("django.db.router.db_for_read", side_effect=route_read),
+        ):
             result = get_top_issues_for_team(self.team)
 
         assert execute.call_count == 1
@@ -337,7 +344,7 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
     def test_completed_new_issues_survive_incomplete_older_ranking(self, caller: str) -> None:
         new_issue = self._create_issue(name="NewError")
         self._create_exception_event(issue_id=new_issue.id)
-        for _ in range(2):
+        for _ in range(3):
             old_issue = self._create_issue(name="OldError")
             ErrorTrackingIssueFingerprintV2.objects.filter(issue=old_issue).update(
                 first_seen=timezone.now() - timedelta(days=14)
@@ -348,7 +355,8 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
             with patch("products.error_tracking.backend.models.time") as mock_time:
                 mock_time.time.return_value = time.time() + 10
                 sync_issues_to_clickhouse(issue_ids=[old_issue.id], team_id=self.team.pk)
-            self._create_exception_event(issue_id=old_issue.id)
+            for _ in range(2):
+                self._create_exception_event(issue_id=old_issue.id)
         flush_persons_and_events()
 
         with patch("products.error_tracking.backend.weekly_digest.DIGEST_ISSUE_CANDIDATE_LIMIT", 2):
@@ -362,13 +370,20 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
                 issues = section["new_issues"]
         assert [str(issue["id"]) for issue in issues] == [str(new_issue.id)]
 
-    @parameterized.expand(["new_only", "digest"])
-    def test_capacity_errors_reach_digest_retry(self, caller: str) -> None:
+    @parameterized.expand(
+        [
+            ("new_only_capacity", "new_only", ClickHouseAtCapacity),
+            ("digest_capacity", "digest", ClickHouseAtCapacity),
+            ("new_only_memory", "new_only", ClickHouseClusterMemoryLimitExceeded),
+            ("digest_memory", "digest", ClickHouseClusterMemoryLimitExceeded),
+        ]
+    )
+    def test_capacity_errors_reach_digest_retry(self, _name: str, caller: str, error: type[Exception]) -> None:
         with patch(
             "posthog.hogql.query.execute_hogql_query",
-            side_effect=[ClickHouseAtCapacity(), HogQLQueryResponse(results=[[0, 0, 0, 0]])],
+            side_effect=[error(), HogQLQueryResponse(results=[[0, 0, 0, 0]])],
         ):
-            with self.assertRaises(ClickHouseAtCapacity):
+            with self.assertRaises(error):
                 if caller == "new_only":
                     get_new_issues_for_team(self.team)
                 else:
@@ -384,12 +399,57 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
             "postgres": [0, 0, 1, 121],
             "details": [0, 0, 1, 2, 3, 121],
         }
-        with patch("products.error_tracking.backend.weekly_digest.time") as clock:
-            clock.monotonic.side_effect = clocks[boundary]
+        with (
+            patch("products.error_tracking.backend.weekly_digest.time") as clock,
+            patch("posthog.hogql.query.monotonic", return_value=0),
+        ):
+            clock.monotonic.side_effect = clocks[boundary] + [121] * 5
             section = build_team_digest_data(self.team, daily_rows=[(timezone.now().date() - timedelta(days=1), 1, 0)])
         assert section is not None
         assert section["exception_count"] == 1
         assert section["top_issues"] == []
+        assert section["new_issues"] == []
+        assert section["issue_lists_unavailable"] is True
+
+    @parameterized.expand([5, 6])
+    def test_top_issues_survive_low_ranked_inactive_candidates(self, inactive_count: int) -> None:
+        active_ids = set()
+        for _ in range(5):
+            issue = self._create_issue()
+            active_ids.add(str(issue.id))
+            for _ in range(2):
+                self._create_exception_event(issue_id=issue.id)
+        for _ in range(inactive_count):
+            issue = self._create_issue()
+            ErrorTrackingIssueFingerprintV2.objects.filter(issue=issue).update(
+                first_seen=timezone.now() - timedelta(days=14)
+            )
+            ErrorTrackingIssue.objects.filter(id=issue.id).update(
+                status=ErrorTrackingIssue.Status.RESOLVED, created_at=timezone.now() - timedelta(days=14)
+            )
+            with patch("products.error_tracking.backend.models.time") as mock_time:
+                mock_time.time.return_value = time.time() + 10
+                sync_issues_to_clickhouse(issue_ids=[issue.id], team_id=self.team.pk)
+            self._create_exception_event(issue_id=issue.id)
+        flush_persons_and_events()
+
+        with patch("products.error_tracking.backend.weekly_digest.DIGEST_ISSUE_CANDIDATE_LIMIT", 5):
+            section = build_team_digest_data(self.team)
+        assert section is not None
+        assert {str(issue["id"]) for issue in section["top_issues"]} == active_ids
+        assert section["issue_lists_unavailable"] is False
+
+    def test_second_detail_failure_keeps_completed_top_issues(self) -> None:
+        issue = self._create_issue()
+        self._create_exception_event(issue_id=issue.id)
+        flush_persons_and_events()
+        primary = ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS)
+        with patch.object(
+            ErrorTrackingIssue.objects, "using", side_effect=[primary, primary, OperationalError("read failed")]
+        ):
+            section = build_team_digest_data(self.team)
+        assert section is not None
+        assert [str(row["id"]) for row in section["top_issues"]] == [str(issue.id)]
         assert section["new_issues"] == []
         assert section["issue_lists_unavailable"] is True
 

@@ -57,10 +57,14 @@ The two ClickHouse-backed generators work per range too: expiring recordings are
 New error issues come from one range-wide Postgres query, which finds the teams with new issues.
 For each of those teams, one bounded Error Tracking query ranks and counts only new issues, then checks their current Postgres status.
 The Error Tracking email checks new and older candidates in one query and keeps each completed issue list when the other ranking reaches its candidate limit.
-Both paths use the offline workload and bound ClickHouse I/O and Postgres statements with the remaining query budget.
-Capacity errors reach the existing retry paths.
+Both paths use the offline workload and apply the remaining query budget at database dispatch.
+Issue details and fingerprints use bounded reads from the primary database.
+Capacity and cluster memory errors reach the retry paths.
 A team whose new issue query fails has no error issue list in the general email.
-Other sections remain available.
+The failure state follows the recipient's project subscriptions through aggregation.
+A partial digest can send its verified sections below the normal item threshold.
+An empty digest still does not send.
+Failure logs contain stable error fields.
 
 | `TeamDataKey` enum      | Key Pattern                                    | Contents                                       |
 | ----------------------- | ---------------------------------------------- | ---------------------------------------------- |

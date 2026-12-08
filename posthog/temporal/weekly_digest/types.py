@@ -307,6 +307,7 @@ class TeamDigest(BaseModel):
     # New signals. Defaults keep older callers/tests constructing TeamDigest working.
     usage_trends: UsageTrends = UsageTrends()
     error_issues: ErrorIssueList = ErrorIssueList(root=[])
+    error_issues_unavailable: bool = False
 
     def _fields(self) -> list[RootModel]:
         # NOTE: usage_trends is intentionally excluded — it is ambient context (present

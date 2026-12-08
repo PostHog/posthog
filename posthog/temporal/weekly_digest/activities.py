@@ -15,7 +15,7 @@ from django.utils import timezone
 
 import redis
 import requests
-from pydantic import ValidationError
+from pydantic import RootModel, ValidationError
 from structlog.contextvars import bind_contextvars
 from structlog.typing import FilteringBoundLogger
 from temporalio import activity
@@ -30,7 +30,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.constants import AvailableFeature
-from posthog.exceptions import ClickHouseAtCapacity
+from posthog.exceptions import ClickHouseAtCapacity, ClickHouseClusterMemoryLimitExceeded
 from posthog.models.messaging import MessagingRecord
 from posthog.models.organization_notification_lock import GovernedSetting, notification_locks_for_users
 from posthog.models.team import Team
@@ -80,6 +80,7 @@ from posthog.temporal.weekly_digest.types import (
     UsageTrendMetric,
     UsageTrends,
     UserDigestContext,
+    UserSpecificDigest,
 )
 from posthog.token_bucket import BucketDecision, Budget, consume
 
@@ -516,7 +517,9 @@ def generate_recording_lookup(input: GenerateDigestDataBatchInput) -> None:
 NEW_ERROR_ISSUES_PER_TEAM_LIMIT = 5
 
 
-_query_new_issues_for_team = _retry_while_clickhouse_busy(get_new_issues_for_team)
+_query_new_issues_for_team = make_sync_retryable_with_exponential_backoff(
+    get_new_issues_for_team, retryable_exceptions=(ClickHouseAtCapacity, ClickHouseClusterMemoryLimitExceeded)
+)
 
 
 def _generate_error_issue_lookup(input: GenerateDigestDataBatchInput) -> None:
@@ -537,16 +540,19 @@ def _generate_error_issue_lookup(input: GenerateDigestDataBatchInput) -> None:
     # the error tracking digest, so both emails rank and count new issues the same way. A team whose
     # query fails must not retain the shortlist, which has not passed the test-account filters.
     # execute_hogql_query reads several team columns, so load the teams in full.
+    unavailable_team_ids: set[int] = set()
     for team in Team.objects.filter(id__in=issues_by_team.keys()).order_by("id"):
         try:
             counted_issues = ErrorIssueList.model_validate(_query_new_issues_for_team(team))
         except Exception as e:
             logger.warning(
                 f"Failed to count error issue occurrences for team {team.id}, skipping error issues...",
-                error=repr(e.__cause__ or e),
+                error_type=type(e).__name__,
+                failure_code="issue_lookup_unavailable",
                 team_id=team.id,
             )
             del issues_by_team[team.id]
+            unavailable_team_ids.add(team.id)
             continue
         if counted_issues.root:
             issues_by_team[team.id] = counted_issues
@@ -554,6 +560,14 @@ def _generate_error_issue_lookup(input: GenerateDigestDataBatchInput) -> None:
             del issues_by_team[team.id]
 
     _store_resources(input, logger, TeamDataKey.ERROR_ISSUES, issues_by_team, eligible_team_ids)
+    with _digest_redis(input.common) as r:
+        _store_team_data(
+            r,
+            input,
+            TeamDataKey.ERROR_ISSUES_UNAVAILABLE,
+            dict.fromkeys(unavailable_team_ids, "true"),
+            eligible_team_ids,
+        )
 
 
 @activity.defn(name="generate-error-issue-lookup")
@@ -948,6 +962,7 @@ TEAM_DATA_DEFAULTS: list[tuple[TeamDataKey, Any]] = [
     (TeamDataKey.SURVEYS_LAUNCHED, SurveyList(root=[])),
     (TeamDataKey.USAGE_TRENDS, UsageTrends()),
     (TeamDataKey.ERROR_ISSUES, ErrorIssueList(root=[])),
+    (TeamDataKey.ERROR_ISSUES_UNAVAILABLE, RootModel[bool](root=False)),
 ]
 
 
@@ -981,6 +996,7 @@ def _team_digest(team: Team, raw_values: list[str | None]) -> TeamDigest:
         surveys_launched=digest_data[8],
         usage_trends=digest_data[9],
         error_issues=digest_data[10],
+        error_issues_unavailable=digest_data[11].root,
     )
 
 
@@ -1050,6 +1066,14 @@ WORKFLOWS_CAPTURE_BUDGET = Budget(burst=500, per_hour=180_000)
 # The webhook endpoint refuses a body above 512,000 bytes.
 WORKFLOWS_WEBHOOK_BODY_LIMIT = 500_000
 WORKFLOWS_WEBHOOK_TIMEOUT_SECONDS = 10
+
+
+def _has_digest_items_to_send(digest: OrganizationDigest | UserSpecificDigest) -> bool:
+    count = digest.count_items()
+    partial = any(team.error_issues_unavailable for team in digest.team_digests)
+    return count > 0 and (count >= DIGEST_ITEM_COUNT_THRESHOLD or partial)
+
+
 WORKFLOWS_WEBHOOK_ATTEMPTS = 3
 WORKFLOWS_WEBHOOK_SETTINGS = ("WEEKLY_DIGEST_WORKFLOW_WEBHOOK_URL", "WEEKLY_DIGEST_WORKFLOW_WEBHOOK_SECRET")
 
@@ -1176,7 +1200,7 @@ def _send_weekly_digest_batch(input: SendWeeklyDigestBatchInput) -> None:
 
                     org_digest: OrganizationDigest = OrganizationDigest.model_validate_json(raw_digest)
 
-                    if org_digest.is_empty() or org_digest.count_items() < DIGEST_ITEM_COUNT_THRESHOLD:
+                    if not _has_digest_items_to_send(org_digest):
                         logger.warning(
                             "Got empty digest for organization, skipping...", organization_id=organization.id
                         )
@@ -1220,7 +1244,7 @@ def _send_weekly_digest_batch(input: SendWeeklyDigestBatchInput) -> None:
                         user_context = UserDigestContext(product_suggestion=product_suggestion)
                         digest_for_user = org_digest.for_user(user_notify_teams, user_context)
 
-                        if digest_for_user.is_empty() or digest_for_user.count_items() < DIGEST_ITEM_COUNT_THRESHOLD:
+                        if not _has_digest_items_to_send(digest_for_user):
                             logger.warning(
                                 "Got empty digest for user, skipping...",
                                 organization_id=organization.id,

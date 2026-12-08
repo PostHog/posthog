@@ -125,10 +125,13 @@ def list_fingerprints(team_id: int, issue_id: UUID | None = None) -> QuerySet[Er
     return queryset
 
 
-def list_first_fingerprints(team_id: int, issue_ids: list[UUID]) -> list[ErrorTrackingIssueFingerprintV2]:
+def list_first_fingerprints(
+    team_id: int, issue_ids: list[UUID], *, using: str | None = None
+) -> list[ErrorTrackingIssueFingerprintV2]:
     """Earliest-created fingerprint per issue (one row per issue), via Postgres DISTINCT ON."""
     return list(
-        ErrorTrackingIssueFingerprintV2.objects.filter(team_id=team_id, issue_id__in=issue_ids)
+        ErrorTrackingIssueFingerprintV2.objects.using(using)
+        .filter(team_id=team_id, issue_id__in=issue_ids)
         .order_by("issue_id", "created_at")
         .distinct("issue_id")
     )

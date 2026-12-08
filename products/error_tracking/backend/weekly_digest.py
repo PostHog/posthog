@@ -12,7 +12,7 @@ from posthog.schema import HogQLFilters
 
 from posthog.clickhouse.query_tagging import tag_queries
 from posthog.dataclasses import frozen
-from posthog.exceptions import ClickHouseAtCapacity
+from posthog.exceptions import ClickHouseAtCapacity, ClickHouseClusterMemoryLimitExceeded
 from posthog.ingress.dispatch.database import bounded_statement_timeout
 from posthog.models import Team
 from posthog.schema_enums import ProductKey
@@ -304,9 +304,20 @@ def _remaining_issue_query_seconds(deadline: float) -> int:
 def _completed_issue_rows(rows: list, active_ids: set[str], group: int) -> list | None:
     group_rows = [row for row in rows if row[3] == group]
     active_rows = [row for row in group_rows if str(row[0]) in active_ids][:5]
-    if len(active_rows) == 5 or len(group_rows) < DIGEST_ISSUE_CANDIDATE_LIMIT:
+    if len(active_rows) == 5 or len(group_rows) <= DIGEST_ISSUE_CANDIDATE_LIMIT:
         return active_rows
     return None
+
+
+def _complete_top_issue_rows(rows: list, active_ids: set[str]) -> list | None:
+    ranked = sorted((row for row in rows if str(row[0]) in active_ids), key=lambda row: row[1], reverse=True)[:5]
+    for group in (0, 1):
+        if _completed_issue_rows(rows, active_ids, group) is not None:
+            continue
+        cutoff = min(row[1] for row in rows if row[3] == group)
+        if len(ranked) < 5 or ranked[-1][1] <= cutoff:
+            return None
+    return ranked
 
 
 def _query_issue_rows(team: Team, filter_test_accounts: bool = True, *, new_only: bool = False) -> _DigestIssueRanking:
@@ -351,8 +362,8 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True, *, new_only
                 """,
             team=team,
             placeholders={
-                "candidate_limit": ast.Constant(value=DIGEST_ISSUE_CANDIDATE_LIMIT),
-                "max_rows": ast.Constant(value=(1 if new_only else 2) * DIGEST_ISSUE_CANDIDATE_LIMIT),
+                "candidate_limit": ast.Constant(value=DIGEST_ISSUE_CANDIDATE_LIMIT + 1),
+                "max_rows": ast.Constant(value=(1 if new_only else 2) * (DIGEST_ISSUE_CANDIDATE_LIMIT + 1)),
                 "new_only": ast.Constant(value=new_only),
             },
             filters=HogQLFilters(filterTestAccounts=filter_test_accounts),
@@ -360,6 +371,7 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True, *, new_only
             ch_user=ClickHouseUser.ERROR_TRACKING,
             settings=HogQLGlobalSettings(max_execution_time=remaining),
             send_receive_timeout=remaining,
+            execution_deadline=deadline,
         )
         rows = response.results or []
         with bounded_statement_timeout(_remaining_issue_query_seconds(deadline) * 1000, aliases=[DEFAULT_DB_ALIAS]):
@@ -370,15 +382,15 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True, *, new_only
                 .values_list("id", flat=True)
             }
         _remaining_issue_query_seconds(deadline)
-    except ClickHouseAtCapacity:
+    except (ClickHouseAtCapacity, ClickHouseClusterMemoryLimitExceeded):
         raise
     except Exception as error:
         raise WeeklyDigestIssueStateError("Weekly digest issue query failed") from error
 
     new_rows = _completed_issue_rows(rows, active_ids, 1)
-    old_rows = _completed_issue_rows(rows, active_ids, 0)
+    top_rows = _complete_top_issue_rows(rows, active_ids)
     return _DigestIssueRanking(
-        top_rows=old_rows + new_rows if not new_only and old_rows is not None and new_rows is not None else None,
+        top_rows=top_rows if not new_only else None,
         new_rows=new_rows,
         deadline=deadline,
     )
@@ -430,7 +442,7 @@ def _build_issues_list(results: list, issues_by_id: dict, team: Team) -> list[di
     issue_ids = [issue_id for issue_id, _, _ in results if issue_id]
     first_fingerprint_by_issue_id = {
         str(fingerprint.issue_id): fingerprint.fingerprint
-        for fingerprint in list_first_fingerprints(team_id=team.pk, issue_ids=issue_ids)
+        for fingerprint in list_first_fingerprints(team_id=team.pk, issue_ids=issue_ids, using=DEFAULT_DB_ALIAS)
     }
 
     issues = []
@@ -500,6 +512,28 @@ def get_source_maps_recommendation_for_team(team: Team) -> dict | None:
     }
 
 
+def _available_issue_payload(team: Team, rows: list | None, deadline: float) -> list[dict] | None:
+    if rows is None:
+        return None
+    try:
+        return _issues_payload(rows, team, deadline)
+    except (ClickHouseAtCapacity, ClickHouseClusterMemoryLimitExceeded):
+        raise
+    except Exception as error:
+        logger.warning("et_weekly_digest.issue_details_unavailable", team_id=team.pk, error_type=type(error).__name__)
+        return None
+
+
+def _available_issue_ranking(team: Team, filter_test_accounts: bool) -> _DigestIssueRanking | None:
+    try:
+        return _query_issue_rows(team, filter_test_accounts)
+    except (ClickHouseAtCapacity, ClickHouseClusterMemoryLimitExceeded):
+        raise
+    except Exception as error:
+        logger.warning("et_weekly_digest.issue_query_unavailable", team_id=team.pk, error_type=type(error).__name__)
+        return None
+
+
 def build_team_digest_data(
     team: Team, daily_rows: list | None = None, filter_test_accounts: bool = True
 ) -> dict[str, Any] | None:
@@ -522,21 +556,10 @@ def build_team_digest_data(
     if counts is None or counts.exception_count == 0:
         return None
 
-    issue_lists_unavailable = False
-    try:
-        issue_rows = _query_issue_rows(team, filter_test_accounts)
-        top_issues = get_top_issues_for_team(team, issue_rows) if issue_rows.top_rows is not None else []
-        new_issues = get_new_issues_for_team(team, issue_rows) if issue_rows.new_rows is not None else []
-        issue_lists_unavailable = issue_rows.top_rows is None or issue_rows.new_rows is None
-        if issue_lists_unavailable:
-            logger.warning("et_weekly_digest.issue_candidate_limit", team_id=team.pk)
-    except ClickHouseAtCapacity:
-        raise
-    except Exception:
-        logger.exception("et_weekly_digest.issue_lists_unavailable", team_id=team.pk)
-        top_issues = []
-        new_issues = []
-        issue_lists_unavailable = True
+    issue_rows = _available_issue_ranking(team, filter_test_accounts)
+    top_issues = _available_issue_payload(team, issue_rows.top_rows, issue_rows.deadline) if issue_rows else None
+    new_issues = _available_issue_payload(team, issue_rows.new_rows, issue_rows.deadline) if issue_rows else None
+    issue_lists_unavailable = top_issues is None or new_issues is None
 
     return {
         "team": team,
@@ -546,8 +569,8 @@ def build_team_digest_data(
         ),
         "ingestion_failure_count": counts.ingestion_failure_count,
         "issue_lists_unavailable": issue_lists_unavailable,
-        "top_issues": top_issues,
-        "new_issues": new_issues,
+        "top_issues": top_issues or [],
+        "new_issues": new_issues or [],
         "daily_counts": get_daily_exception_counts(team, daily_rows),
         "crash_free": get_crash_free_sessions(team, filter_test_accounts),
         "source_maps_recommendation": get_source_maps_recommendation_for_team(team),
