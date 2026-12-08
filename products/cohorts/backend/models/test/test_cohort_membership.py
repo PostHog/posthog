@@ -62,6 +62,30 @@ class TestReAddDuringPendingStaticCohortDelete(ClickhouseTestMixin, BaseTest):
         )
         assert [str(row[0]) for row in rows] == [str(person.uuid)]
 
+    def test_background_delete_removes_the_rows_when_the_row_id_read_misses_them(self):
+        person = create_person(team=self.team, distinct_ids=["d1"])
+        cohort = Cohort.objects.create(team=self.team, groups=[], is_static=True, name="test cohort")
+        cohort.insert_users_list_by_uuid([str(person.uuid)], team_id=self.team.id)
+
+        with (
+            patch(
+                "products.cohorts.backend.models.util.remove_person_from_static_cohort",
+                side_effect=ServerException("Too many unfinished mutations", code=TOO_MANY_MUTATIONS),
+            ),
+            # A replica that has not received the member's rows returns none.
+            patch("products.cohorts.backend.models.util.get_static_cohort_row_ids", return_value=[]),
+            patch("products.cohorts.backend.tasks.remove_person_from_static_cohort_in_clickhouse.delay") as queued,
+        ):
+            cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
+
+        remove_person_from_static_cohort_in_clickhouse(**queued.call_args.kwargs)
+
+        rows = sync_execute(
+            "SELECT person_id FROM person_static_cohort WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
+            {"team_id": self.team.id, "cohort_id": cohort.id},
+        )
+        assert rows == []
+
     def test_re_adding_existing_members_writes_a_row_only_for_the_removed_one(self):
         removed = create_person(team=self.team, distinct_ids=["d1"])
         kept = create_person(team=self.team, distinct_ids=["d2"])

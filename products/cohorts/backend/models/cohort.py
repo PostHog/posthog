@@ -1348,14 +1348,15 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     # Without the mark, an addition cannot tell that this row has a delete pending, and the
                     # background delete cannot tell that the person was added back.
                     raise StaticCohortRemovalBusy() from err
+                row_ids = [str(row_id) for row_id in get_static_cohort_row_ids(person.uuid, self.pk, team_id=team_id)]
                 remove_person_from_static_cohort_in_clickhouse.delay(
                     team_id=team_id,
                     cohort_id=self.id,
                     person_id=person.id,
                     person_uuid=str(person.uuid),
-                    row_ids=[
-                        str(row_id) for row_id in get_static_cohort_row_ids(person.uuid, self.pk, team_id=team_id)
-                    ],
+                    # A replica that has not received the member's rows returns none. The task then deletes every
+                    # row of the person, because a delete limited to no rows would leave the member in ClickHouse.
+                    row_ids=row_ids or None,
                 )
 
             try:

@@ -867,7 +867,12 @@ def remove_person_from_static_cohort(
     elif row_ids:
         _delete_from_static_cohort(
             DELETE_STATIC_COHORT_ROWS,
-            {"row_ids": [str(row_id) for row_id in row_ids], "cohort_id": cohort_id, "team_id": team_id},
+            {
+                "row_ids": [str(row_id) for row_id in row_ids],
+                "person_id": str(person_uuid),
+                "cohort_id": cohort_id,
+                "team_id": team_id,
+            },
             cohort_id=cohort_id,
             team_id=team_id,
         )
