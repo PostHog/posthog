@@ -14,8 +14,8 @@ import { nodeDetailSceneLogic } from './nodeDetailSceneLogic'
 const MINUTES_SHOWN_AS_HOURS = 120
 
 function runLength(seconds: number): string {
-    const minutes = Math.round(seconds / 60)
-    return minutes < MINUTES_SHOWN_AS_HOURS ? `${minutes} minutes` : `${Math.round(minutes / 60)} hours`
+    const minutes = Math.ceil(seconds / 60)
+    return minutes < MINUTES_SHOWN_AS_HOURS ? `${minutes} minutes` : `${Math.ceil(minutes / 60)} hours`
 }
 
 export function QuillScheduleOverrunNotice({ id }: { id: string }): JSX.Element | null {
