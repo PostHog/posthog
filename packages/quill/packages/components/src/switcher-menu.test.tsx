@@ -15,7 +15,7 @@ describe('SwitcherMenu', () => {
                 groups={[{ label: 'Dashboards', items: [{ value: 'revenue', label: 'Revenue' }] }]}
                 actions={[{ value: 'new', label: 'New dashboard', onSelect: jest.fn() }]}
                 onSelect={jest.fn()}
-                emptyLabel="No dashboard matches"
+                emptyText="No dashboard matches"
             />
         )
 
@@ -23,7 +23,27 @@ describe('SwitcherMenu', () => {
             fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'zzz' } })
         })
 
-        expect(screen.getByText('No dashboard matches').closest('[role=status]')).toBeTruthy()
+        const status = screen.getByText('No dashboard matches').closest('[role=status]')
+        expect(status).toBeTruthy()
+        // A listbox may hold only options and groups, so a status row inside it is skipped or misread.
+        expect(status?.closest('[role=listbox]')).toBeNull()
         expect(screen.getByText('New dashboard')).toBeTruthy()
+    })
+
+    it('names the popup and list after the trigger, and the search after its placeholder', () => {
+        render(
+            <SwitcherMenu
+                defaultOpen
+                trigger={<Button aria-label="Switch dashboard" />}
+                groups={[{ label: 'Dashboards', items: [{ value: 'revenue', label: 'Revenue' }] }]}
+                onSelect={jest.fn()}
+                searchPlaceholder="Search dashboards"
+                emptyText="No dashboard matches"
+            />
+        )
+
+        expect(screen.getByRole('dialog', { name: 'Switch dashboard' })).toBeTruthy()
+        expect(screen.getByRole('listbox', { name: 'Switch dashboard' })).toBeTruthy()
+        expect(screen.getByLabelText('Search dashboards').tagName).toBe('INPUT')
     })
 })

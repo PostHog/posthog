@@ -41,7 +41,7 @@ export const Default: Story = {
         return (
             <SwitcherMenu
                 trigger={
-                    <Button variant="outline">
+                    <Button variant="outline" aria-label="Switch project">
                         {current?.label}
                         <ChevronsUpDownIcon />
                     </Button>
@@ -51,7 +51,7 @@ export const Default: Story = {
                 value={value}
                 onSelect={setValue}
                 searchPlaceholder="Search projects"
-                emptyLabel="No project matches"
+                emptyText="No project matches"
             />
         )
     },

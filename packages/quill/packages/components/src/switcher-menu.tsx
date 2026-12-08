@@ -44,7 +44,7 @@ export interface SwitcherMenuProps {
     value?: string | null
     onSelect: (value: string) => void
     searchPlaceholder?: string
-    emptyLabel: string
+    emptyText: string
     open?: boolean
     defaultOpen?: boolean
     onOpenChange?: (open: boolean) => void
@@ -64,7 +64,7 @@ export function SwitcherMenu({
     value = null,
     onSelect,
     searchPlaceholder = 'Search',
-    emptyLabel,
+    emptyText,
     open,
     defaultOpen,
     onOpenChange,
@@ -72,6 +72,7 @@ export function SwitcherMenu({
     contentClassName,
 }: SwitcherMenuProps): React.ReactElement {
     const triggerRef = React.useRef<HTMLButtonElement>(null)
+    const triggerId = React.useId()
     const searchRef = React.useRef<HTMLInputElement>(null)
     const [search, setSearch] = React.useState('')
 
@@ -128,32 +129,38 @@ export function SwitcherMenu({
                 }
             }}
         >
-            <ComboboxTrigger ref={triggerRef} render={trigger} />
+            <ComboboxTrigger ref={triggerRef} id={triggerId} render={trigger} />
+            {/* The trigger's label names the popup and the list, and the placeholder names the search. */}
             <ComboboxContent
                 anchor={triggerRef}
                 align="start"
                 initialFocus={(openType: string) => (openType === 'touch' ? false : searchRef.current)}
+                aria-labelledby={triggerId}
                 className={cn('w-72', contentClassName)}
             >
-                <ComboboxInput ref={searchRef} placeholder={searchPlaceholder} showTrigger={false}>
+                <ComboboxInput
+                    ref={searchRef}
+                    placeholder={searchPlaceholder}
+                    aria-label={searchPlaceholder}
+                    showTrigger={false}
+                >
                     <InputGroupAddon align="inline-start">
                         <SearchIcon />
                     </InputGroupAddon>
                 </ComboboxInput>
-                <ComboboxList>
+                {/* The actions never hide, so `ComboboxEmpty` never shows while there are any. This status row sits
+                    outside the list, where a live region may go, and stays mounted, so a screen reader hears it fill.
+                    Its margin matches the list's padding, so its text lines up with the rows below it. */}
+                {actions.length > 0 && (
+                    <MenuEmpty className="mx-1 w-auto empty:hidden">{shownGroups.length === 0 && emptyText}</MenuEmpty>
+                )}
+                <ComboboxList aria-labelledby={triggerId}>
                     {(group: ListGroup) => (
                         <ComboboxGroup key={group.label ?? 'actions'} items={group.values}>
                             {group.label !== null ? (
                                 <ComboboxLabel>{group.label}</ComboboxLabel>
                             ) : (
-                                <>
-                                    {/* The actions never hide, so `ComboboxEmpty` never shows while there are any. This
-                                        status row stays mounted, so a screen reader hears the message when it fills. */}
-                                    <MenuEmpty className="empty:hidden">
-                                        {shownGroups.length === 0 && emptyLabel}
-                                    </MenuEmpty>
-                                    {shownGroups.length > 0 && <ComboboxSeparator />}
-                                </>
+                                shownGroups.length > 0 && <ComboboxSeparator />
                             )}
                             <ComboboxCollection>
                                 {(itemValue: string) => {
@@ -180,7 +187,7 @@ export function SwitcherMenu({
                         </ComboboxGroup>
                     )}
                 </ComboboxList>
-                {actions.length === 0 && <ComboboxEmpty>{emptyLabel}</ComboboxEmpty>}
+                {actions.length === 0 && <ComboboxEmpty>{emptyText}</ComboboxEmpty>}
             </ComboboxContent>
         </Combobox>
     )

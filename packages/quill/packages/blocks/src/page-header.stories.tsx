@@ -109,7 +109,7 @@ function DashboardHeader({
                                     aria-label="Name"
                                     value={name}
                                     onSave={(next) => setNames({ ...names, [dashboard]: next })}
-                                    render={<h1 />}
+                                    render={<h1 aria-current="page" />}
                                 />
                             </BreadcrumbItem>
                         </BreadcrumbList>
@@ -126,7 +126,7 @@ function DashboardHeader({
                             value={dashboard}
                             onSelect={setDashboard}
                             searchPlaceholder="Search dashboards"
-                            emptyLabel="No dashboard matches"
+                            emptyText="No dashboard matches"
                         />
                     )}
                 </PageHeaderTitle>
