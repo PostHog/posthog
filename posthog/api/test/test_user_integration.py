@@ -1231,6 +1231,7 @@ class TestUserIntegrationEndpoints(APIBaseTest):
             ("missing_team",),
             ("new_member",),
             ("new_member_blocked",),
+            ("new_member_inaccessible_sibling",),
         ]
     )
     @override_settings(
@@ -1302,15 +1303,35 @@ class TestUserIntegrationEndpoints(APIBaseTest):
             )
         elif policy == "removed_member":
             self.organization_membership.delete()
-        if policy in ("demoted", "new_member", "new_member_blocked"):
+        if policy in ("demoted", "new_member", "new_member_blocked", "new_member_inaccessible_sibling"):
             self.organization_membership.level = OrganizationMembership.Level.MEMBER
             self.organization_membership.save()
+        if policy == "new_member_inaccessible_sibling":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            ]
+            self.organization.save()
+            private_team = Team.objects.create(organization=self.organization, name="Private Project")
+            AccessControl.objects.create(
+                team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
+            )
+            Integration.objects.create(
+                team=private_team, kind="github", integration_id="12345", config={"installation_id": "12345"}
+            )
 
         response = self.client.get(
             "/complete/github-link/",
             {"code": "test_code", "state": state},
             REMOTE_ADDR="203.0.113.7" if policy == "allowed" else "198.51.100.7",
         )
+
+        if policy == "new_member_inaccessible_sibling":
+            self.assertEqual(response.status_code, 302)
+            self.assertIn("installation_not_authorized", response["Location"])
+            mock_integration_from_install.assert_not_called()
+            self.assertFalse(UserIntegration.objects.filter(user=self.user).exists())
+            self.assertFalse(Integration.objects.filter(team=self.team, kind="github").exists())
+            return
 
         if policy in ("blocked", "removed_member", "demoted", "missing_team", "new_member_blocked"):
             self.assertEqual(response.status_code, 403 if policy in ("blocked", "new_member_blocked") else 302)

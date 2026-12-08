@@ -59,6 +59,10 @@ logger = structlog.get_logger(__name__)
 
 GITHUB_LINK_EXISTING_ERROR_ORPHAN_INSTALLATION = "github_link_existing_orphan_installation"
 GITHUB_LINK_EXISTING_ERROR_PERSONAL_GITHUB_REQUIRED = "github_link_existing_personal_github_required"
+GITHUB_INSTALLATION_NOT_AUTHORIZED = "installation_not_authorized"
+INACCESSIBLE_PROJECT_INSTALLATION_MESSAGE = (
+    "You can't link this GitHub installation to this project. Ask an organization admin to link it."
+)
 PERSONAL_GITHUB_REQUIRED_MESSAGE = (
     "You must connect your personal GitHub account (via Linked Accounts) before linking an existing "
     "installation, to confirm you have access to the GitHub App installation."
@@ -118,7 +122,8 @@ def create_team_github_integration_from_oauth_code(
 
     if not is_valid_github_installation_id(installation_id):
         raise ValidationError("Invalid installation_id")
-    organization_id = Team.objects.get(pk=team_id).organization_id
+    organization = Team.objects.select_related("organization").get(pk=team_id).organization
+    organization_id = organization.id
     audit = GitHubAudit(
         organization_id=organization_id,
         team_id=team_id,
@@ -145,6 +150,9 @@ def create_team_github_integration_from_oauth_code(
         )
         audit.record("link_rejected", path="oauth", rejection_reason="installation_access_denied")
         raise ValidationError("You do not have access to this GitHub installation", code="installation_access_denied")
+    if is_installation_held_only_by_inaccessible_projects(user, organization, str(installation_id)):
+        audit.record("link_rejected", path="oauth", rejection_reason=GITHUB_INSTALLATION_NOT_AUTHORIZED)
+        raise ValidationError(INACCESSIBLE_PROJECT_INSTALLATION_MESSAGE, code=GITHUB_INSTALLATION_NOT_AUTHORIZED)
 
     instance: IntegrationRecord = GitHubIntegration.integration_from_installation_id(installation_id, team_id, user)
     instance = IntegrationManager.github.oauth.update(
@@ -315,9 +323,11 @@ def execute_team_github_finish_setup(
 
     if is_already_installed:
         try:
-            organization = team.organization
+            # Same source-project boundary as `link_existing_team_github_integration`. An installation held
+            # only by projects the user can't access takes the orphan path to OAuth, which refuses it after
+            # GitHub proof, so this response can't reveal which ids private projects hold.
             existing_install = IntegrationManager.github.oauth.find(
-                team_ids=organization.teams.values_list("id", flat=True), external_id=installation_id_str
+                team_ids=_accessible_org_team_ids(user, team.organization), external_id=installation_id_str
             )
             if existing_install is None:
                 raise ValidationError(
@@ -486,6 +496,24 @@ def _org_linked_github_installation_ids(organization: Organization) -> set[str]:
         for integration in org_github
         if (installation_id := (integration.config or {}).get("installation_id"))
     }
+
+
+def is_installation_held_only_by_inaccessible_projects(
+    user: User, organization: Organization, installation_id: str
+) -> bool:
+    """Whether ``installation_id`` is linked in ``organization`` only to projects ``user`` can't access.
+
+    Personal GitHub access to such an installation must not let the user link it to another project:
+    the installation token covers every repository the App can reach, not only the user's own.
+    """
+    if IntegrationManager.github.oauth.exists(
+        team_ids=_accessible_org_team_ids(user, organization), external_id=installation_id
+    ):
+        return False
+    # `external_id` also matches older rows that keep the installation id only in `integration_id`.
+    return IntegrationManager.github.oauth.exists(
+        team_ids=organization.teams.values_list("id", flat=True), external_id=installation_id
+    ) or installation_id in _org_linked_github_installation_ids(organization)
 
 
 def link_existing_team_github_integration(

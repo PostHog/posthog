@@ -10,7 +10,7 @@ import requests
 import structlog
 from rest_framework.exceptions import PermissionDenied as DRFPermissionDenied
 
-from posthog.api.github_callback import state
+from posthog.api.github_callback import state, team_services
 from posthog.api.github_callback.install_requests import record_install_request
 from posthog.api.github_callback.types import (
     FinishResult,
@@ -63,6 +63,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
     if authorize_state is None:
         return _error("invalid_state")
 
+    target_team = None
     if authorize_state.flow.creates_team_integration:
         team_id = authorize_state.team_id
         if team_id is None:
@@ -80,6 +81,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
         )
         if not has_required_access:
             return _error("insufficient_permissions")
+        target_team = team
         try:
             enforce_ip_restrictions(request, user, organization_id=str(team.organization_id))
         except DRFPermissionDenied as error:
@@ -218,6 +220,11 @@ def finish_personal(request: HttpRequest) -> FinishResult:
                     user_id=user.id,
                 )
                 return _error("installation_not_authorized")
+            # Checked only after GitHub proof, so the refusal can't be used to probe which ids private projects hold.
+            if target_team is not None and team_services.is_installation_held_only_by_inaccessible_projects(
+                user, target_team.organization, installation_id
+            ):
+                return _error(team_services.GITHUB_INSTALLATION_NOT_AUTHORIZED)
 
         try:
             installation_access = GitHubIntegration.fetch_installation_access(installation_id)
