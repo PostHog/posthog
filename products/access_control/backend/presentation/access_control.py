@@ -203,7 +203,7 @@ class AccessControlSerializer(serializers.ModelSerializer):
 
         return access_level
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         context = self.context
 
         # Ensure that only one of organization_member or role is set
@@ -274,6 +274,17 @@ class AccessControlSerializer(serializers.ModelSerializer):
             # NOTE: Currently we only support org level in the UI so its simply an org level check
             if not access_control.check_can_modify_access_levels_for_object(team):
                 raise exceptions.PermissionDenied("Must be an Organization admin to modify project-wide permissions.")
+
+        member = data.get("organization_member")
+        if (
+            data.get("access_level") is not None
+            and member is not None
+            and member.effective_level >= OrganizationMembership.Level.ADMIN
+        ):
+            raise serializers.ValidationError(
+                "Organization admins and owners always have full access. "
+                "Their access rules cannot be set or changed. Use null to clear an existing rule."
+            )
 
         return data
 
