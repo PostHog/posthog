@@ -1,5 +1,7 @@
 """The read-access check a run or a cadence change makes on a saved query's sources."""
 
+from typing import Any
+
 from django.db import transaction
 
 from rest_framework import exceptions
@@ -87,12 +89,12 @@ def _assert_reads_nothing_hidden_from(
 ) -> None:
     modifiers = create_default_modifiers_for_team(team)
     user_context = _print_context(team.pk, user, database, modifiers, denied_properties)
-    user_sql = _clickhouse_sql(sql, user_context)
+    user_query = _compiled_query(sql, user_context)
     if user_context.access_control_restricted_resources:
         raise exceptions.PermissionDenied(ROWS_DENIED)
     if reads_catalog_rows(user_context) and not _is_organization_admin(user, team):
         raise exceptions.PermissionDenied(CATALOG_DENIED)
-    if denied_properties and user_sql != _clickhouse_sql(
+    if denied_properties and user_query != _compiled_query(
         sql, _print_context(team.pk, user, database, modifiers, set())
     ):
         raise exceptions.PermissionDenied(PROPERTY_DENIED)
@@ -134,14 +136,14 @@ def _print_context(
     )
 
 
-def _clickhouse_sql(sql: str, context: HogQLContext) -> str:
+def _compiled_query(sql: str, context: HogQLContext) -> tuple[str, dict[str, Any]]:
     try:
         clickhouse_sql, _ = prepare_and_print_ast(
             parse_select(sql), context=context, dialect="clickhouse", prepared_ast_transform=_decision_inputs_as_tuples
         )
     except (ExposedHogQLError, ResolutionError) as err:
         raise exceptions.ValidationError(str(err))
-    return clickhouse_sql
+    return clickhouse_sql, context.values
 
 
 def _decision_inputs_as_tuples(node: ast.SelectQuery | ast.SelectSetQuery) -> ast.SelectQuery | ast.SelectSetQuery:
