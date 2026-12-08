@@ -28,6 +28,7 @@ from posthog.credentials_service.settings_fallback import get_or_settings
 from posthog.event_usage import report_user_signed_up
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler, EmailNormalizer
+from posthog.helpers.normal_login import NormalLoginRequiredReason, normal_login_required_reason
 from posthog.models.activity_logging.personal_api_key_utils import OrganizationAdminKeyActionContext
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken, lock_oauth_connection
 from posthog.models.organization import Organization, OrganizationMembership
@@ -309,6 +310,16 @@ def handle_existing_user(
     if not user.is_active:
         capture_provisioning_event(
             "account_request", "user_inactive", region=region, kyc_email_verified=kyc_email_verified
+        )
+        raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
+    # The code becomes a long-lived token without a login, so it must not skip the second factor or SSO the
+    # account would face there. An organization that enforces 2FA counts even before the user enrolls a device.
+    normal_login_reason = normal_login_required_reason(user)
+    if normal_login_reason is None and user.organizations.filter(enforce_2fa=True).exists():
+        normal_login_reason = NormalLoginRequiredReason.TWO_FACTOR_REQUIRED
+    if normal_login_reason is not None:
+        capture_provisioning_event(
+            "account_request", normal_login_reason.value, region=region, kyc_email_verified=kyc_email_verified
         )
         raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
 
