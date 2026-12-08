@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal
 from typing import Any, Optional
 
 import time_machine
@@ -13,6 +14,7 @@ from posthog.test.base import (
 from posthog.schema import (
     ActorsQuery,
     BaseMathType,
+    ChartDisplayType,
     DateRange,
     EventsNode,
     FunnelsQuery,
@@ -21,6 +23,9 @@ from posthog.schema import (
     MathGroupTypeIndex,
     PersonPropertyFilter,
     PersonsArgMaxVersion,
+    RevenueAnalyticsEventItem,
+    RevenueCurrencyPropertyConfig,
+    TrendsFilter,
     TrendsQuery,
 )
 
@@ -119,6 +124,62 @@ class TestInsightActorsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         actor_query_response = ActorsQueryRunner(query=actors_query, team=self.team).calculate()
 
         self.assertTrue("event_distinct_ids" in actor_query_response.columns)
+
+    @time_machine.travel("2020-02-01T12:00:00Z", tick=False)
+    def test_power_users_can_omit_event_distinct_ids(self) -> None:
+        self._create_test_events()
+        for day in ("2019-12-29", "2019-12-30", "2019-12-31"):
+            _create_event(team=self.team, event="$pageview", distinct_id="p4", timestamp=f"{day}T12:00:00Z")
+        _create_event(
+            team=self.team,
+            event="purchase",
+            distinct_id="p2",
+            timestamp="2020-01-20T12:00:00Z",
+            properties={"amount": 1000},
+        )
+        self.team.test_account_filters = [
+            {"type": "person", "key": "email", "value": "test@posthog.com", "operator": "is_not"}
+        ]
+        self.team.save()
+        self.team.revenue_analytics_config.events = [
+            RevenueAnalyticsEventItem(
+                eventName="purchase",
+                revenueProperty="amount",
+                revenueCurrencyProperty=RevenueCurrencyPropertyConfig(static="USD"),
+                currencyAwareDecimal=True,
+            )
+        ]
+        self.team.revenue_analytics_config.save()
+
+        columns = ["person_display_name -- Person", "event_count", "$virt_mrr", "$virt_revenue", "last_seen_at"]
+        query = ActorsQuery(
+            select=columns,
+            source=InsightActorsQuery(
+                source=TrendsQuery(
+                    series=[EventsNode(event="$pageview", math=BaseMathType.DAU)],
+                    dateRange=DateRange(date_from="-30d"),
+                    interval="day",
+                    trendsFilter=TrendsFilter(display=ChartDisplayType.ACTIONS_TABLE),
+                    filterTestAccounts=True,
+                ),
+                series=0,
+            ),
+            limit=1,
+            orderBy=["event_count DESC"],
+        )
+        original = ActorsQueryRunner(query=query, team=self.team).calculate()
+        projected = ActorsQueryRunner(
+            query=query.model_copy(update={"includeEventDistinctIds": False}), team=self.team
+        ).calculate()
+
+        self.assertEqual(original.columns, [*columns, "event_distinct_ids"])
+        self.assertEqual(projected.columns, columns)
+        self.assertEqual(projected.results, [original.results[0][:-1]])
+        self.assertEqual(projected.results[0][0]["display_name"], "p2")
+        self.assertEqual(projected.results[0][1], 2)
+        self.assertEqual(projected.results[0][3], Decimal("10.00"))
+        self.assertIsNotNone(projected.results[0][4])
+        self.assertTrue(projected.hasMore)
 
     def test_insight_persons_trends_query_with_argmaxV1_no_event_distinct(self):
         self._create_test_events()

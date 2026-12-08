@@ -3145,6 +3145,8 @@ export interface ActorsQuery extends DataNode<ActorsQueryResponse> {
         | AccountUsersQuery
         | HogQLQuery
     select?: HogQLExpression[]
+    /** Automatically include event distinct IDs for actors from a trends query. Defaults to true. */
+    includeEventDistinctIds?: boolean
     search?: string
     /**
      * Exclude persons matching the team's "internal and test account" filters.

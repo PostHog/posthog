@@ -1644,6 +1644,10 @@
                     },
                     "type": "array"
                 },
+                "includeEventDistinctIds": {
+                    "description": "Automatically include event distinct IDs for actors from a trends query. Defaults to true.",
+                    "type": "boolean"
+                },
                 "kind": {
                     "const": "ActorsQuery",
                     "type": "string"

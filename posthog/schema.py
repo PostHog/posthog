@@ -39412,6 +39412,10 @@ class ActorsQuery(BaseModel):
             " See `filter_conditions()` in actor_strategies.py."
         ),
     )
+    includeEventDistinctIds: bool | None = Field(
+        default=None,
+        description=("Automatically include event distinct IDs for actors from a trends query. Defaults to true."),
+    )
     kind: Literal["ActorsQuery"] = "ActorsQuery"
     limit: int | None = None
     modifiers: HogQLQueryModifiers | None = Field(default=None, description="Modifiers used when performing the query")
