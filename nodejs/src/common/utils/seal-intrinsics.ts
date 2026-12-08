@@ -25,7 +25,7 @@ export const LOCKED_PROTOTYPE_METHODS: readonly (readonly [object, readonly Prop
             '__lookupSetter__',
         ],
     ],
-    [Function.prototype, ['call', 'apply', 'bind']],
+    [Function.prototype, ['call', 'apply']],
     [
         Array.prototype,
         [

@@ -58,7 +58,7 @@ describe('seal-intrinsics', () => {
             }
             const requiredLocks = [
                 ['Object', Object.prototype, ['isPrototypeOf', 'propertyIsEnumerable', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']],
-                ['Function', Function.prototype, ['call', 'apply', 'bind']],
+                ['Function', Function.prototype, ['call', 'apply']],
                 ['Array', Array.prototype, ['concat', 'filter', 'forEach', 'includes', 'join', 'map', 'pop', 'push', 'reduce', 'slice', 'splice']],
                 ['String', String.prototype, ['includes', 'indexOf', 'match', 'replace', 'replaceAll', 'slice', 'split', 'startsWith', 'toLowerCase', 'trim']],
                 ['RegExp', RegExp.prototype, ['test']],
@@ -92,12 +92,14 @@ describe('seal-intrinsics', () => {
             SubRegExp.prototype.exec = function customExec(input) {
                 return RegExp.prototype.exec.call(this, input);
             };
+            function requestFn() {}
+            requestFn.bind = () => 'custom-bind';
             const subMatch = new SubRegExp('(?<word>hi)').exec('hi')?.groups?.word;
             process.stdout.write(JSON.stringify({
                 unsealed,
                 allowedAdditions,
                 unlocked,
-                compat: [String(plain), String(err), String(list), subMatch],
+                compat: [String(plain), String(err), String(list), subMatch, requestFn.bind()],
             }));
         `
         const result = runInFreshProcess({ NODE_ENV: 'production' }, script)
@@ -107,7 +109,7 @@ describe('seal-intrinsics', () => {
             unsealed: [],
             allowedAdditions: [],
             unlocked: [],
-            compat: ['custom-object', 'custom-error', 'custom-array', 'hi'],
+            compat: ['custom-object', 'custom-error', 'custom-array', 'hi', 'custom-bind'],
         })
     })
 
