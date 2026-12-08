@@ -1,6 +1,7 @@
 import json
 import base64
 import contextlib
+from datetime import timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -42,7 +43,9 @@ from posthog.models.group_type_mapping import (
     get_group_types_for_project,
     update_group_type_mapping_fields,
 )
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.team.team import Team
 from posthog.personhog_client.fake_client import fake_personhog_client
@@ -53,6 +56,7 @@ from products.access_control.backend.facade import api as access_control_api
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
+from products.dashboards.backend.facade.testing import dashboard_ids
 from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType
 from products.event_definitions.backend.facade.testing import create_property_definition, find_property_definitions
 from products.event_definitions.backend.models import PropertyDefinition
@@ -64,6 +68,7 @@ from products.groups.backend.presentation.views import (
 )
 from products.notebooks.backend.facade.content import convert_notebook_content_to_markdown, is_markdown_notebook_content
 from products.notebooks.backend.models import Notebook, ResourceNotebook
+from products.product_analytics.backend.facade.models import Insight
 
 PATH = "products.groups.backend.presentation.views"
 
@@ -1817,13 +1822,23 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_member_cannot_delete_group_type(self):
+    @parameterized.expand([("project", False), ("child_environment", True)])
+    def test_member_cannot_delete_group_type(self, _name: str, child_environment: bool) -> None:
         group_type = create_group_type_mapping(
             team=self.team, project=self.project, group_type="organization", group_type_index=0
         )
         self._set_member_project_access()
+        data = {}
+        if child_environment:
+            child_team = Team.objects.create(
+                organization=self.organization, project=self.project, parent_team=self.team
+            )
+            AccessControl.objects.create(
+                team=child_team, resource="project", resource_id=str(child_team.id), access_level="admin"
+            )
+            data["token"] = child_team.api_token
 
-        response = self.client.delete(self.url + f"/{group_type.group_type_index}")
+        response = self.client.delete(self.url + f"/{group_type.group_type_index}", data=data, format="multipart")
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         remaining_indices = [
@@ -1831,12 +1846,82 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
         ]
         self.assertIn(group_type.group_type_index, remaining_indices)
 
-    def test_create_detail_dashboard(self):
+    @parameterized.expand(
+        [
+            ("personal_api_key", False, status.HTTP_403_FORBIDDEN),
+            ("personal_api_key", True, status.HTTP_204_NO_CONTENT),
+            ("oauth", False, status.HTTP_403_FORBIDDEN),
+            ("oauth", True, status.HTTP_204_NO_CONTENT),
+        ]
+    )
+    def test_group_type_write_credential_scope(
+        self, credential_type: str, includes_project: bool, expected_status: int
+    ) -> None:
         create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+        self._set_member_project_access()
+        AccessControl.objects.filter(team=self.team, resource="project").update(access_level="admin")
+        child_team = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        scoped_teams = [child_team.id, self.team.id] if includes_project else [child_team.id]
+        if credential_type == "personal_api_key":
+            token = self.create_personal_api_key_with_scopes(["group:write"])
+            PersonalAPIKey.objects.filter(user=self.user).update(scoped_teams=scoped_teams)
+        else:
+            application = OAuthApplication.objects.create(
+                name="Test App",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                redirect_uris="https://example.com/callback",
+                algorithm="RS256",
+                organization=self.organization,
+                user=self.user,
+            )
+            access_token = OAuthAccessToken.objects.create(
+                user=self.user,
+                application=application,
+                token=f"pha_group_type_scope_{uuid4().hex}",
+                expires=now() + timedelta(hours=1),
+                scope="group:write",
+                scoped_teams=scoped_teams,
+            )
+            token = access_token.token
+        self.client.logout()
+
+        response = self.client.delete(
+            self.url + "/0",
+            data={"token": child_team.api_token},
+            format="multipart",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json() if response.content else None)
+        remaining_indices = [mapping["group_type_index"] for mapping in get_group_types_for_project(self.project.id)]
+        self.assertEqual(0 in remaining_indices, expected_status == status.HTTP_403_FORBIDDEN)
+
+    @parameterized.expand(
+        [
+            ("editor", "editor", status.HTTP_200_OK),
+            ("viewer", "editor", status.HTTP_403_FORBIDDEN),
+            ("editor", "viewer", status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_create_detail_dashboard(self, dashboard_access: str, insight_access: str, expected_status: int) -> None:
+        self._set_member_project_access()
+        AccessControl.objects.filter(team=self.team, resource="project").update(access_level="admin")
+        for resource, access_level in [("dashboard", dashboard_access), ("insight", insight_access)]:
+            AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
+        create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+        existing_dashboard_ids = set(dashboard_ids(team_id=self.team.id))
+        insight_count = Insight.objects.filter(team=self.team).count()
 
         response = self.client.put(self.url + "/create_detail_dashboard", {"group_type_index": 0})
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, expected_status)
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            self.assertEqual(set(dashboard_ids(team_id=self.team.id)), existing_dashboard_ids)
+            self.assertEqual(Insight.objects.filter(team=self.team).count(), insight_count)
+            group_type = get_group_type_mapping_instance(project_id=self.project.id, group_type_index=0)
+            self.assertIsNone(group_type.detail_dashboard_id)
+            return
         data = response.json()
         self.assertEqual(data["group_type"], "organization")
         self.assertEqual(data["group_type_index"], 0)
