@@ -237,15 +237,21 @@ export interface ExecCommandMeta {
     exec_search_gateway_match_count?: number
     exec_learn_kind?: ExecLearnKind
     exec_learn_target?: string
+    /** The topics a guide load named, unknown ones included, so a miss shows what the agent expected. */
+    exec_learn_guides?: string[]
+    /** Requested guides held back to keep the result within one tool response. */
+    exec_learn_guides_deferred?: string[]
 }
 
 export type ExecCommandTracker = (meta: ExecCommandMeta) => void
+
+const MAX_TRACKED_LEARN_GUIDES = 20
 
 export type ExecLearnKind = 'search' | 'load' | 'list' | 'describe' | 'guide'
 
 export function classifyLearnCommand(
     rest: string
-): Pick<ExecCommandMeta, 'exec_learn_kind' | 'exec_search_query' | 'exec_learn_target'> {
+): Pick<ExecCommandMeta, 'exec_learn_kind' | 'exec_search_query' | 'exec_learn_target' | 'exec_learn_guides'> {
     let tokens: string[]
     try {
         tokens = tokenizeLearnInput(rest)
@@ -277,7 +283,12 @@ export function classifyLearnCommand(
                   }),
         }
     }
-    return { exec_learn_kind: 'guide' }
+    return {
+        exec_learn_kind: 'guide',
+        exec_learn_guides: [...new Set(tokens)]
+            .slice(0, MAX_TRACKED_LEARN_GUIDES)
+            .map((topic) => topic.slice(0, MAX_SEARCH_PATTERN_LENGTH)),
+    }
 }
 
 export interface ExecToolOptions {
@@ -2031,7 +2042,10 @@ export function createExecTool(
                     }
                     let learnResult: string
                     try {
-                        learnResult = await learnCatalog.execute(rest)
+                        learnResult = await learnCatalog.execute(rest, {
+                            onGuidesDeferred: (guideIds) =>
+                                options.trackCommand?.({ exec_verb: verb, exec_learn_guides_deferred: guideIds }),
+                        })
                     } catch (error) {
                         throw classifyLearnError(error)
                     }

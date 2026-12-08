@@ -210,7 +210,8 @@ describe('exec tool', () => {
             ],
             ['learn skills', { exec_learn_kind: 'list' }],
             ['learn -d posthog:building-a-dashboard', { exec_learn_kind: 'describe' }],
-            ['learn analytics', { exec_learn_kind: 'guide' }],
+            ['learn analytics', { exec_learn_kind: 'guide', exec_learn_guides: ['analytics'] }],
+            ['learn analytics sql analytics', { exec_learn_kind: 'guide', exec_learn_guides: ['analytics', 'sql'] }],
             ['learn', { exec_learn_kind: 'list' }],
         ])('reports the learn form for "%s" whether or not learn is available', async (command, expected) => {
             for (const catalogOption of [{ learnCatalog }, {}]) {
@@ -288,14 +289,22 @@ describe('exec tool', () => {
                 content: 'x'.repeat(Math.floor(maxResponseBytes(LEARN_GUIDE_TOKEN_BUDGET) * share)),
             })
             const [large, larger, small] = [guideOfShare('a', 0.5), guideOfShare('b', 0.6), guideOfShare('c', 0.1)]
+            const tracked: ExecCommandMeta[] = []
             const exec = createExec(undefined, undefined, {
                 learnCatalog: new ExecLearnCatalog([large, larger, small]),
+                trackCommand: (meta) => tracked.push(meta),
             })
 
             await expect(exec.handler(mockContext, { command: 'learn a b c' })).resolves.toBe(
                 `## A\n\n${large.content}\n\n## C\n\n${small.content}\n\n` +
                     '[Not loaded, so that this result fits in one tool response: b. Run `learn b` in a separate command.]'
             )
+            expect(Object.assign({}, ...tracked)).toEqual({
+                exec_verb: 'learn',
+                exec_learn_kind: 'guide',
+                exec_learn_guides: ['a', 'b', 'c'],
+                exec_learn_guides_deferred: ['b'],
+            })
         })
 
         it.each([true, false])(

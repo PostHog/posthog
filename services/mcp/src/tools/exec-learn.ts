@@ -11,6 +11,10 @@ import {
     type SkillCatalog,
 } from '@/skills/skill-catalog'
 
+export interface ExecLearnObserver {
+    onGuidesDeferred?: (guideIds: string[]) => void
+}
+
 // Syntax line for the `learn` verb, appended to the command reference on hosts
 // that receive a learn catalog. Shared with scripts/generate-exec-docs.ts so the
 // published docs can't drift from the runtime declaration.
@@ -129,7 +133,7 @@ export class ExecLearnCatalog {
         }
     }
 
-    async execute(input: string): Promise<string> {
+    async execute(input: string, observer: ExecLearnObserver = {}): Promise<string> {
         const rest = input.trim()
         if (!rest) {
             const result: Record<string, unknown> = {
@@ -170,7 +174,7 @@ export class ExecLearnCatalog {
         }
 
         if (!tokens[0]!.includes(':')) {
-            return this.readGuides(tokens)
+            return this.readGuides(tokens, observer)
         }
 
         // Every token a qualified identifier → read several skills in one command.
@@ -514,7 +518,7 @@ export class ExecLearnCatalog {
         return [...this.guidesById.values()].map(({ content: _content, ...summary }) => summary)
     }
 
-    private readGuides(guideIds: string[]): string {
+    private readGuides(guideIds: string[], observer: ExecLearnObserver): string {
         const uniqueGuideIds = [...new Set(guideIds)]
         const guides = uniqueGuideIds.map((guideId) => this.guidesById.get(guideId))
         const unknownGuideIds = uniqueGuideIds.filter((_, index) => guides[index] === undefined)
@@ -539,11 +543,18 @@ export class ExecLearnCatalog {
             return resolvedGuides[0]!.content
         }
 
-        return joinWithinLearnBudget(
+        const { text, included } = joinWithinLearnBudget(
             resolvedGuides.map((guide) => ({ ...guide, name: guide.id })),
             (guide) => `## ${guide.title}\n\n${guide.content}`,
             (names) => `learn ${names.join(' ')}`
-        ).text
+        )
+        const deferred = resolvedGuides
+            .map((guide) => guide.id)
+            .filter((guideId) => !included.some((guide) => guide.id === guideId))
+        if (deferred.length > 0) {
+            observer.onGuidesDeferred?.(deferred)
+        }
+        return text
     }
 
     private requirePostHogSkills(): SkillCatalog {
