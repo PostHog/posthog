@@ -1,5 +1,9 @@
+import { prettifyScoutSkillName } from '@posthog/agent-contracts/scout-names'
+
+import type { ABTestSplit } from '../../steps/abTestSplitsLogic'
 import { parseDelayExpression, parseDelayOffset } from '../../steps/stepDelayLogic'
 import type { HogFlowAction, HogFlowEdge } from '../../types'
+import { abTestArmLabel } from '../../workflowBranches'
 import {
     ActionOf,
     asRecord,
@@ -11,6 +15,7 @@ import {
     humanKey,
     inputValue,
     outputKeys,
+    propertyFilters,
     propertyValueText,
     templateIdOf,
 } from './stepValues'
@@ -49,7 +54,7 @@ export type StepPresentation =
     | { kind: 'ticket-message'; message?: string; isNote: boolean }
     | { kind: 'ticket-update'; status?: string; priority?: string; tags: string[] }
     | { kind: 'person'; properties: [key: string, value: string][] }
-    | { kind: 'branch'; split: 'condition' | 'random'; key?: string; paths: BranchPath[] }
+    | { kind: 'branch'; split: 'condition' | 'random' | 'ab'; key?: string; paths: BranchPath[] }
     | { kind: 'wait'; wait: WaitPresentation }
     | { kind: 'window'; window: TimeWindowPresentation }
     | { kind: 'fields' }
@@ -71,7 +76,7 @@ function branchCohorts(action: ActionOf<'random_cohort_branch'>): BranchCohort[]
 function splitKey(conditions: BranchCondition[]): string | undefined {
     const keys = new Set(
         conditions.flatMap((condition) =>
-            (condition.filters?.properties ?? []).flatMap((filter) => asText(asRecord(filter).key) ?? [])
+            propertyFilters(condition.filters?.properties).flatMap((filter) => asText(asRecord(filter).key) ?? [])
         )
     )
     return keys.size === 1 ? humanKey([...keys][0]) : undefined
@@ -93,6 +98,42 @@ function conditionalSplit(action: ActionOf<'conditional_branch'>): StepPresentat
             })),
             { name: 'No match', rule: 'Everyone else', edge: { type: 'continue' } },
         ],
+    }
+}
+
+const AB_TEST_VARIANTS = ['control', 'test']
+
+function publishedShareRule(share: number | undefined): string {
+    if (share === undefined) {
+        return 'Split set in the experiment'
+    }
+    return share === 100 ? 'Shipped to everyone' : share === 0 ? 'No new people' : `${share}% of people`
+}
+
+function abTestSplit(action: ActionOf<'ab_test'>, split?: ABTestSplit): StepPresentation {
+    if ('experiment_id' in action.config) {
+        return {
+            kind: 'branch',
+            split: 'ab',
+            paths: AB_TEST_VARIANTS.map((variant, index) => ({
+                name: abTestArmLabel(action, index),
+                rule: publishedShareRule(split?.[variant]),
+                edge: branchEdge(index),
+                share: split?.[variant],
+            })),
+        }
+    }
+    const { arms } = action.config
+    return {
+        kind: 'branch',
+        split: 'ab',
+        paths: arms.map((arm, index) => ({
+            name: abTestArmLabel(action, index),
+            rule:
+                index === 1 && arms[1].holdout ? `${arm.weight}% of people, sent nothing` : `${arm.weight}% of people`,
+            edge: branchEdge(index),
+            share: arm.weight,
+        })),
     }
 }
 
@@ -159,7 +200,7 @@ type TimeWindowConfig = ActionOf<'wait_until_time_window'>['config']
 
 const WEEKDAY_NAMES = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
 
-function isWindowDay(day: TimeWindowConfig['day'], weekday: number): boolean {
+export function isWindowDay(day: TimeWindowConfig['day'], weekday: number): boolean {
     return (
         day === 'any' ||
         (day === 'weekday' && weekday < 5) ||
@@ -171,6 +212,11 @@ function isWindowDay(day: TimeWindowConfig['day'], weekday: number): boolean {
 function hoursOf(time: string): number {
     const [hours, minutes] = time.split(':').map(Number)
     return hours + (minutes || 0) / 60
+}
+
+// The step holds only the skill name; the workflow editor does not load scout configs to look up a display name.
+function scoutName(skillName: string | undefined): string | undefined {
+    return skillName ? prettifyScoutSkillName(skillName) : undefined
 }
 
 /** The open hours of each weekday, Monday first. Matches the workflow runner: a window whose end is not after
@@ -248,7 +294,7 @@ function functionPresentation(action: HogFlowAction): StepPresentation {
         case 'template-posthog-run-scout':
             return {
                 kind: 'scout',
-                scout: textInput(action, 'skill_name')?.replace(/-/g, ' '),
+                scout: scoutName(textInput(action, 'skill_name')),
                 writes: outputKeys(action),
             }
         case 'template-posthog-send-ticket-message':
@@ -278,12 +324,14 @@ function functionPresentation(action: HogFlowAction): StepPresentation {
 }
 
 /** What a step does, read once from its config, so its caption, its facts and its preview tell the same story. */
-export function stepPresentation(action: HogFlowAction): StepPresentation {
+export function stepPresentation(action: HogFlowAction, split?: ABTestSplit): StepPresentation {
     switch (action.type) {
         case 'conditional_branch':
             return conditionalSplit(action)
         case 'random_cohort_branch':
             return randomSplit(action)
+        case 'ab_test':
+            return abTestSplit(action, split)
         case 'delay':
             return { kind: 'wait', wait: delayWait(action) }
         case 'wait_until_condition':

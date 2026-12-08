@@ -12,20 +12,28 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
 import { type } from '@/ui/tokens'
 
-import { LiveCard, LiveCardNote, NOT_LOADED_TEXT } from './LiveCard'
+import { LiveCard, LiveCardLoading, LiveCardNote } from './LiveCard'
 import { agoText } from './liveFormat'
 
 const HIGHLIGHT_MS = 1500
 const SLIDE_PX = 10
 
 interface LiveEventsCardProps {
+    selectedId?: string
+    audience?: 'web' | 'mobile' | 'mixed'
     events: LiveEventRow[] | null
     screenActive: boolean
     onOpen: (event: LiveEventRow) => void
 }
 
 /** The newest 50 events, newest first. Events that arrive after the first read slide in with a short highlight. */
-export function LiveEventsCard({ events, onOpen, screenActive }: LiveEventsCardProps): ReactElement {
+export function LiveEventsCard({
+    events,
+    onOpen,
+    screenActive,
+    selectedId,
+    audience = 'web',
+}: LiveEventsCardProps): ReactElement {
     const now = useNow(screenActive ? 10_000 : null).getTime()
     const seen = useRef<Set<string> | null>(null)
     const previous = seen.current
@@ -36,7 +44,7 @@ export function LiveEventsCard({ events, onOpen, screenActive }: LiveEventsCardP
     }, [events])
     let body: ReactElement
     if (!events) {
-        body = <LiveCardNote text={NOT_LOADED_TEXT} testID="live-events-not-loaded" />
+        body = <LiveCardLoading testID="live-events-loading" />
     } else if (events.length === 0) {
         body = <LiveCardNote text="Waiting for events…" testID="live-events-empty" />
     } else {
@@ -47,6 +55,8 @@ export function LiveEventsCard({ events, onOpen, screenActive }: LiveEventsCardP
                         key={event.id}
                         event={event}
                         now={now}
+                        compact={selectedId !== undefined}
+                        selected={selectedId === event.id}
                         fresh={previous !== null && !previous.has(event.id)}
                         onOpen={onOpen}
                         testID={`live-event-${index}`}
@@ -56,7 +66,12 @@ export function LiveEventsCard({ events, onOpen, screenActive }: LiveEventsCardP
         )
     }
     return (
-        <LiveCard title="Live events" meta="Newest first" flush testID="live-events">
+        <LiveCard
+            title={audience === 'mobile' ? 'Live mobile events' : 'Live events'}
+            meta={selectedId ? undefined : audience === 'mixed' ? 'Web + mobile · newest first' : 'Newest first'}
+            flush
+            testID="live-events"
+        >
             {body}
         </LiveCard>
     )
@@ -77,11 +92,15 @@ function EventRow({
     event,
     now,
     fresh,
+    selected,
+    compact,
     onOpen,
     testID,
 }: {
     event: LiveEventRow
     now: number
+    compact: boolean
+    selected: boolean
     fresh: boolean
     onOpen: (event: LiveEventRow) => void
     testID: string
@@ -108,7 +127,8 @@ function EventRow({
                 accessibilityLabel={`${event.label}${event.place ? `, ${event.place}` : ''}${when ? `, ${when}` : ''}`}
                 accessibilityHint="Opens the event details"
                 pressedBackground={colors.pressed}
-                style={styles.row}
+                accessibilityState={{ selected }}
+                style={[styles.row, selected && { backgroundColor: colors.blueHighlight }]}
                 testID={testID}
             >
                 <Animated.View
@@ -132,9 +152,11 @@ function EventRow({
                     <Text style={styles.when} numberOfLines={1}>
                         {when}
                     </Text>
-                    <MonoText size={11} color={colors.tertiary} numberOfLines={1} style={styles.person}>
-                        {event.distinctId}
-                    </MonoText>
+                    {!compact && (
+                        <MonoText size={12} color={colors.tertiary} numberOfLines={1} style={styles.person}>
+                            {event.distinctId}
+                        </MonoText>
+                    )}
                 </View>
             </Pressable44>
         </Animated.View>
@@ -162,7 +184,8 @@ const useStyles = createStyles(({ colors }) => ({
         gap: 2,
     },
     name: {
-        ...type.bodySmallStrong,
+        ...type.metaSmall,
+        fontWeight: '600',
         color: colors.ink,
     },
     place: {

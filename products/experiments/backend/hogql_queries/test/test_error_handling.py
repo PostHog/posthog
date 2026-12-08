@@ -10,6 +10,7 @@ from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from rest_framework.exceptions import ErrorDetail, ValidationError
 
+from posthog.hogql.direct_sql.adapter import DirectQueryTimeoutError, DirectQueryUnavailableError
 from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
@@ -22,6 +23,7 @@ from products.experiments.backend.hogql_queries.error_handling import (
     experiment_error_handler,
     get_user_friendly_message,
 )
+from products.experiments.backend.test.utils import query_failure_replay
 from products.experiments.stats.shared.statistics import StatisticError
 
 
@@ -205,6 +207,11 @@ class TestExperimentErrorHandling(BaseTest):
             ("wrapped_oom", ClickHouseQueryMemoryLimitExceeded(), "out_of_memory"),
             ("ch_memory_limit_code", ServerException("memory limit", code=241), "out_of_memory"),
             ("ch_too_many_bytes_code", ServerException("too many bytes", code=307), "byte_limit"),
+            ("breaker_replay_too_many_bytes", query_failure_replay("too_many_bytes"), "byte_limit"),
+            ("breaker_replay_memory_limit", query_failure_replay("memory_limit"), "out_of_memory"),
+            ("breaker_replay_timeout", query_failure_replay("timeout"), "timeout"),
+            ("breaker_replay_too_slow", query_failure_replay("too_slow"), "timeout"),
+            ("breaker_replay_query_size", query_failure_replay("query_size"), "server_error"),
             ("wrapped_at_capacity", ClickHouseAtCapacity(), "rate_limited"),
             ("app_concurrency_limit", ConcurrencyLimitExceeded("app:query:per-org"), "rate_limited"),
             ("ch_too_many_queries_code", ServerException("too many queries", code=202), "rate_limited"),
@@ -212,6 +219,8 @@ class TestExperimentErrorHandling(BaseTest):
             ("zero_division", ZeroDivisionError(), "insufficient_data"),
             ("validation_error", ValidationError("bad metric config"), "validation_error"),
             ("exposed_hogql_error", ExposedHogQLError("unknown property"), "validation_error"),
+            ("warehouse_timeout", DirectQueryTimeoutError("BigQuery query timed out."), "timeout"),
+            ("warehouse_unavailable", DirectQueryUnavailableError("backend error"), "server_error"),
             ("ch_not_an_aggregate_code", ServerException("not under aggregate", code=215), "validation_error"),
             (
                 "wrapped_not_an_aggregate",

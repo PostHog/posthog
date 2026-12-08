@@ -116,6 +116,14 @@ AVIATOR_ENDPOINTS: dict[str, AviatorEndpointConfig] = {
         # Audit logs are an Aviator Enterprise feature, so the endpoint is unavailable on other plans.
         should_sync_default=False,
     ),
+    "repository_configs": AviatorEndpointConfig(
+        name="repository_configs",
+        path="/config",
+        # GET /config returns the repo's current YAML config, so there is one row per repository.
+        primary_keys=["org", "repo"],
+        fan_out_over_repos=True,
+        sort_mode="desc",
+    ),
     "config_history": AviatorEndpointConfig(
         name="config_history",
         path="/config/history",

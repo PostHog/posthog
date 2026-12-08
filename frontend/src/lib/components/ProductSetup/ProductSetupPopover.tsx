@@ -217,8 +217,13 @@ export function ProductSetupPopover({
                 padded={false}
                 additionalRefs={[hintPopoverRef]}
                 overlay={
-                    <div className="relative w-80 max-h-[70vh]" role="dialog" aria-label="Quick start guide">
-                        <div className="flex flex-col h-full">
+                    <div
+                        className="relative w-80 max-h-[70vh] flex flex-col"
+                        role="dialog"
+                        aria-label="Quick start guide"
+                    >
+                        {/* Flex, not h-full, so the 70vh cap reaches the task list and only it scrolls */}
+                        <div className="flex flex-col flex-auto min-h-0">
                             {/* Screen reader announcements */}
                             <div className="sr-only" aria-live="polite" aria-atomic="true">
                                 {announcement}
@@ -236,7 +241,7 @@ export function ProductSetupPopover({
                                 totalTasks={totalTasks}
                             />
 
-                            <div className="flex-1 overflow-y-auto" onMouseLeave={() => handleTaskHover(null)}>
+                            <div className="flex-1 min-h-0 overflow-y-auto" onMouseLeave={() => handleTaskHover(null)}>
                                 {isSetupComplete ? (
                                     <ProductSuggestions
                                         products={otherProductsWithTasks}
@@ -323,7 +328,9 @@ export function ProductSetupPopover({
                                 visible
                                 referenceElement={hoveredTaskElement}
                                 placement="left-start"
-                                fallbackPlacements={['left-end', 'left']}
+                                // The quick start popover can open near the left edge of the window,
+                                // so the hint needs a right-side fallback to stay on screen
+                                fallbackPlacements={['left-end', 'left', 'right-start', 'right-end', 'right']}
                                 padded={false}
                                 floatingRef={hintPopoverRef}
                                 middleware={[offset(8)]}
@@ -417,6 +424,7 @@ function ProgressBar({ completedCount, totalTasks }: ProgressBarProps): JSX.Elem
     const percent = totalTasks > 0 ? (completedCount / totalTasks) * 100 : 0
     return (
         <div className="h-1 bg-border rounded-full mt-2 overflow-hidden">
+            {/* oxlint-disable-next-line react-doctor/no-transition-all */}
             <div
                 className="h-full bg-success dark:bg-success-light rounded-full transition-all duration-300"
                 // eslint-disable-next-line react/forbid-dom-props

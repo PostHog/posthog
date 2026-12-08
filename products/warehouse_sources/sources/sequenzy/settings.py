@@ -19,6 +19,15 @@ EVENTS_MAX_WINDOW = timedelta(days=89, hours=23)
 # Both event endpoints return delivery events only unless asked for every type.
 ALL_EMAIL_EVENT_TYPES = "send,delivery,bounce,complaint,open,click,unsubscribe,delivery_delay,transport_failure"
 
+# The accounts list pages by number and has no `pagination` envelope, only `hasMore`. Creation
+# order keeps rows from moving between pages when accounts are updated mid-sync.
+ACCOUNTS_PARAMS: dict[str, str | int] = {"sort": "createdAt", "order": "asc"}
+ACCOUNTS_PAGE_SIZE = 100
+
+# Account children are keyed by the customer-owned external ID, which can contain `/`. The
+# source percent-encodes it into this field before the child path is built.
+ACCOUNT_PATH_ID_FIELD = "externalIdPath"
+
 
 @frozen
 class SequenzyEndpointConfig:
@@ -39,6 +48,20 @@ class SequenzyEndpointConfig:
     sort_mode: Literal["asc", "desc"] | None = "desc"
 
 
+def _account_fanout() -> DependentEndpointConfig:
+    return DependentEndpointConfig(
+        parent_name="accounts",
+        resolve_param="externalId",
+        resolve_field=ACCOUNT_PATH_ID_FIELD,
+        include_from_parent=["externalId"],
+        parent_field_renames={"externalId": "accountExternalId"},
+        # The parent paginator sends only `page`, so the page size and sort ride along here.
+        parent_params={**ACCOUNTS_PARAMS, "limit": ACCOUNTS_PAGE_SIZE},
+        # An account deleted after the parent page was read must not fail the whole sync.
+        child_response_actions=[{"status_code": 404, "action": "ignore"}],
+    )
+
+
 def _datetime_field(name: str) -> IncrementalField:
     return IncrementalField(
         label=name,
@@ -50,8 +73,8 @@ def _datetime_field(name: str) -> IncrementalField:
 
 # Sequenzy paginates each collection differently: subscribers use an opaque cursor
 # (`pagination.nextCursor`), campaigns, sequences, and enrollments use limit/offset, per-email
-# metrics, email sends, and events use page numbers, and the small definition collections
-# (tags, lists, segments) return the whole collection in one response. Subscribers, campaigns,
+# metrics, email sends, events, accounts, and conversations use page numbers, and the small definition collections
+# (tags, lists, segments) and the account children return the whole collection in one response. Subscribers, campaigns,
 # and sequences are returned newest-first with no way to request ascending order, hence the
 # default sort_mode="desc".
 ENDPOINTS_CONFIG: dict[str, SequenzyEndpointConfig] = {
@@ -195,11 +218,58 @@ ENDPOINTS_CONFIG: dict[str, SequenzyEndpointConfig] = {
         ),
         sort_mode=None,
     ),
+    "accounts": SequenzyEndpointConfig(
+        name="accounts",
+        path="/accounts",
+        data_selector="accounts",
+        pagination="page",
+        page_size=ACCOUNTS_PAGE_SIZE,
+        params=ACCOUNTS_PARAMS,
+        partition_key="createdAt",
+        sort_mode=None,
+    ),
+    "account_members": SequenzyEndpointConfig(
+        name="account_members",
+        path="/accounts/{externalId}/members",
+        data_selector="members",
+        pagination="single_page",
+        # The documented maximum. The endpoint has no pagination, so larger accounts are cut here.
+        params={"limit": 5000},
+        primary_keys=["accountExternalId", "id"],
+        partition_key="createdAt",
+        fanout=_account_fanout(),
+        sort_mode=None,
+    ),
+    "account_events": SequenzyEndpointConfig(
+        name="account_events",
+        path="/accounts/{externalId}/events",
+        data_selector="events",
+        pagination="single_page",
+        # The API keeps only the newest 500 events per account and has no pagination or time filter.
+        params={"limit": 500},
+        primary_keys=["accountExternalId", "id"],
+        partition_key="eventTime",
+        incremental_fields=[_datetime_field("eventTime")],
+        default_incremental_field="eventTime",
+        fanout=_account_fanout(),
+        sort_mode=None,
+    ),
+    "conversations": SequenzyEndpointConfig(
+        name="conversations",
+        path="/conversations",
+        data_selector="conversations",
+        pagination="page",
+        page_size=100,
+        params={"status": "all"},
+        partition_key="createdAt",
+        sort_mode=None,
+    ),
 }
 
 ENDPOINTS = tuple(ENDPOINTS_CONFIG.keys())
 
-# The API expires email sends and events, so these tables merge to keep older rows. The other
+# The API expires email sends and events, and caps an account timeline at its newest 500 events,
+# so these tables merge to keep older rows. The other
 # list endpoints have no created/updated filter, so they are full-refresh only.
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in ENDPOINTS_CONFIG.items() if config.incremental_fields

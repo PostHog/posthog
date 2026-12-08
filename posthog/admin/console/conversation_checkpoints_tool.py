@@ -10,7 +10,6 @@ from django.http import HttpRequest, HttpResponse
 import structlog
 
 from posthog.admin.console.registry import console
-from posthog.admin.console.team_panels import DEV_EXPERIENCE
 from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Row, Table, ToolOperation
 from posthog.utils import pluralize
 
@@ -94,7 +93,7 @@ def preview_compaction(request: HttpRequest, form: forms.Form) -> Page:
                 )
             ),
             Table(
-                columns=("Conversation", "Team ID", "Status", "Checkpoints", "What happens"),
+                columns=("Conversation", "Project ID", "Status", "Checkpoints", "What happens"),
                 rows=tuple(_preview_row(conversation) for conversation in conversations),
             ),
         )
@@ -142,8 +141,8 @@ def compact(request: HttpRequest, form: forms.Form | None) -> HttpResponse | Non
 class ConversationCheckpointsTool(ConsoleTool):
     key = TOOL_KEY
     title = "AI conversation checkpoints"
-    owner = DEV_EXPERIENCE
-    group = "Data"
+    owner = None
+    group = "AI"
     description = "Compacts the stored checkpoints of PostHog AI conversations."
 
     def page(self, request: HttpRequest) -> Page:

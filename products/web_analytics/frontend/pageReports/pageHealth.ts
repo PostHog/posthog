@@ -46,6 +46,7 @@ export interface PageHealthInput {
     page: WebPageDirectoryRow | null
     site: WebPageDirectorySiteTotals | null
     searchConsole: GoogleSearchConsoleState
+    crawlsPending?: boolean
 }
 
 export const PAGE_HEALTH_STATUS_LABEL: Record<PageHealthStatus, string> = {
@@ -153,10 +154,12 @@ export function computeSearchHealth({ page, site, searchConsole }: PageHealthInp
 }
 
 export const areCrawlersMeasured = (site: WebPageDirectorySiteTotals): boolean =>
-    site.serverLogs > 0 || (site.aiCrawls?.current ?? 0) > 0
+    (site.serverLogs ?? 0) > 0 || (site.aiCrawls?.current ?? 0) > 0
+
+const AI_HEALTH_TITLE = 'AI visibility'
 
 export function computeAiHealth({ page, site }: PageHealthInput): PageHealthCard {
-    const title = 'AI visibility'
+    const title = AI_HEALTH_TITLE
     if (!page || !site) {
         return loadingCard('ai', title)
     }
@@ -296,10 +299,12 @@ export interface PageHealthSummary extends PageHealthCard {
     detail: string | null
 }
 
+const STATUSES_WITHOUT_VALUE: PageHealthStatus[] = ['loading', 'no_data', 'not_set_up']
+
 const formatDuration = (seconds: number): string => (seconds < 1 ? 'Under 1s' : humanFriendlyDuration(seconds))
 
 function summarizePageHealth(card: PageHealthCard, { page, site }: PageHealthInput): PageHealthSummary {
-    if (!page || !site || card.status === 'loading') {
+    if (!page || !site || STATUSES_WITHOUT_VALUE.includes(card.status)) {
         return { ...card, value: null, detail: null }
     }
     const visitors = page.visitors?.current ?? 0
@@ -307,7 +312,7 @@ function summarizePageHealth(card: PageHealthCard, { page, site }: PageHealthInp
     if (card.key === 'search') {
         return {
             ...card,
-            value: visitors > 0 ? formatPct(share(page.googleSearch?.current ?? 0, visitors)) : null,
+            value: formatPct(share(page.googleSearch?.current ?? 0, visitors)),
             detail: `from Google, site average ${formatPct(share(site.googleSearch?.current ?? 0, siteVisitors))}`,
         }
     }
@@ -323,15 +328,15 @@ function summarizePageHealth(card: PageHealthCard, { page, site }: PageHealthInp
     return {
         ...card,
         value: p90 !== null ? formatDuration(p90) : null,
-        detail:
-            [p90 !== null ? 'for 90% of visits' : null, bounce !== null ? `${formatPct(bounce)} bounce` : null]
-                .filter(Boolean)
-                .join(' · ') || null,
+        detail: [p90 !== null ? 'for 90% of visits' : null, bounce !== null ? `${formatPct(bounce)} bounce` : null]
+            .filter(Boolean)
+            .join(' · '),
     }
 }
 
 export function computePageHealth(input: PageHealthInput): PageHealthSummary[] {
-    return [computeSearchHealth(input), computeAiHealth(input), computeEngagementHealth(input)].map((card) =>
+    const aiHealth = input.crawlsPending ? loadingCard('ai', AI_HEALTH_TITLE) : computeAiHealth(input)
+    return [computeSearchHealth(input), aiHealth, computeEngagementHealth(input)].map((card) =>
         summarizePageHealth(card, input)
     )
 }

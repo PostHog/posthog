@@ -2,6 +2,8 @@ import { DateTime } from 'luxon'
 
 import { PluginsServerConfig } from '~/types'
 
+import { sendsOnSandboxSender } from '../services/hogflows/actions/email_sandbox'
+import { frequencyCapHoldLines } from '../services/hogflows/hogflow-invocation-runner.service'
 import { JobQueue } from '../services/job-queue/job-queue.interface'
 import { CyclotronJobInvocation, CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../types'
 import { createInvocationResult } from '../utils/invocation-utils'
@@ -19,9 +21,16 @@ export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
     public override async processInvocations(
         invocations: CyclotronJobInvocation[]
     ): Promise<CyclotronJobInvocationResult[]> {
+        const heldLines = frequencyCapHoldLines(invocations)
         const { loadedInvocations, canceledResults } = await this.loadHogFlows(invocations)
         const results = await Promise.all(loadedInvocations.map((invocation) => this.runSandboxEmailStep(invocation)))
-        return [...canceledResults, ...results]
+        const allResults = [...canceledResults, ...results]
+        await this.hogFlowInvocationRunner.releaseLeftFrequencyCapHolds(heldLines, allResults)
+        return allResults
+    }
+
+    protected override countsDispatch(invocation: CyclotronJobInvocationHogFlow): boolean {
+        return isStillOnSandboxEmailStep(invocation)
     }
 
     private async runSandboxEmailStep(
@@ -45,7 +54,9 @@ export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
 
 function isStillOnSandboxEmailStep(invocation: CyclotronJobInvocationHogFlow): boolean {
     const currentActionId = invocation.state?.currentAction?.id
-    return invocation.hogFlow.actions.some((action) => action.id === currentActionId && action.type === 'email_sandbox')
+    return invocation.hogFlow.actions.some(
+        (action) => action.id === currentActionId && sendsOnSandboxSender(invocation, action)
+    )
 }
 
 function routeBackToHogFlowQueue(

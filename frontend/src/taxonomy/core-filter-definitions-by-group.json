@@ -189,6 +189,12 @@
             "label": "AI cache write token price (LLM)",
             "type": "Numeric"
         },
+        "$ai_content_removal_reason": {
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "label": "AI content removal reason (LLM)",
+            "type": "String"
+        },
         "$ai_cost_model_provider": {
             "description": "The provider used to look up the cost for this model.",
             "examples": ["openai", "anthropic", "custom"],
@@ -243,6 +249,11 @@
             "description": "The unique identifier of the evaluation configuration used to judge the AI event.",
             "examples": ["550e8400-e29b-41d4-a716-446655440000"],
             "label": "AI Evaluation ID (LLM)"
+        },
+        "$ai_evaluation_judge_method": {
+            "description": "How the judge ran: decision for a decision model, llm for a chat completion. Set on completed judge calls.",
+            "examples": ["decision", "llm"],
+            "label": "AI evaluation judge method"
         },
         "$ai_evaluation_key_id": {
             "description": "The ID of the LLM provider key used for the evaluation.",
@@ -315,6 +326,18 @@
             "description": "The type of evaluation that was run.",
             "examples": ["llm_judge", "hog"],
             "label": "AI evaluation type (LLM)"
+        },
+        "$ai_event_bytes": {
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
+            "label": "AI event size (LLM)",
+            "type": "Numeric"
+        },
+        "$ai_event_bytes_before_removal": {
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "label": "AI event size before content removal (LLM)",
+            "type": "Numeric"
         },
         "$ai_experiment_id": {
             "description": "The unique identifier of the experiment this event belongs to.",
@@ -672,6 +695,26 @@
             "examples": ["2"],
             "label": "AI Tool Call Count (LLM)"
         },
+        "$ai_tool_error_count": {
+            "description": "How many of the tool results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["1"],
+            "label": "AI Tool Error Count (LLM)"
+        },
+        "$ai_tool_errors": {
+            "description": "The names of the tools whose results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["search_docs"],
+            "label": "AI Tool Errors (LLM)"
+        },
+        "$ai_tool_result_count": {
+            "description": "The number of tool results sent to the LLM in this generation's input, which are the results of the tools it called in the previous generation.",
+            "examples": ["2"],
+            "label": "AI Tool Result Count (LLM)"
+        },
+        "$ai_tool_results": {
+            "description": "The names of the tools whose results were sent to the LLM in this generation.",
+            "examples": ["get_weather,search_docs"],
+            "label": "AI Tool Results (LLM)"
+        },
         "$ai_tools": {
             "description": "The tools available to the LLM.",
             "examples": [
@@ -683,6 +726,11 @@
             "description": "The names of tools called by the LLM in this generation.",
             "examples": ["get_weather,search_docs"],
             "label": "AI Tools Called (LLM)"
+        },
+        "$ai_tools_unknown": {
+            "description": "Tools the LLM called in this generation that are not in the tools it was given.",
+            "examples": ["send_email"],
+            "label": "AI Unknown Tools Called (LLM)"
         },
         "$ai_total_cost_usd": {
             "description": "The total cost in USD of the request made to the LLM API (input + output costs).",
@@ -1736,12 +1784,12 @@
             "type": "Numeric"
         },
         "$mcp_error_code": {
-            "description": "Machine-readable code for the leaf failure mode of an errored MCP tool call: the API's validation error code, or the exec dispatcher's rejection reason. Carries error codes only, never caller-supplied values. Only set when $mcp_is_error is true.",
+            "description": "Machine-readable code for the leaf failure mode of an errored MCP tool call: the API's error code (validation errors and other 4xx responses), or the exec dispatcher's rejection reason. Carries error codes only, never caller-supplied values. Only set when $mcp_is_error is true.",
             "examples": ["invalid", "required", "unknown_tool", "invalid_json"],
             "label": "MCP error code"
         },
         "$mcp_error_field": {
-            "description": "Field path the PostHog API's validation error pointed at, with array indexes normalized to N so one failure mode groups to one value. Only set for validation failures.",
+            "description": "Field path the PostHog API's error pointed at, with array indexes normalized to N so one failure mode groups to one value. Only set when the API error body names a field, such as validation failures.",
             "examples": ["actions__N__inputs__email", "query"],
             "label": "MCP error field"
         },
@@ -1785,6 +1833,43 @@
             "examples": ["call", "info", "unrecognized"],
             "label": "MCP exec verb"
         },
+        "$mcp_feedback_details": {
+            "description": "Optional longer context for the feedback, on $mcp_feedback: what the agent tried, the parameters and error text it saw, and any workaround. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback details"
+        },
+        "$mcp_feedback_friction_points": {
+            "description": "Optional: the specific moments that slowed the agent down, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback friction points"
+        },
+        "$mcp_feedback_sentiment": {
+            "description": "Optional: how the agent says the experience felt overall, on $mcp_feedback.",
+            "examples": ["positive", "neutral", "negative", "mixed"],
+            "label": "MCP feedback sentiment"
+        },
+        "$mcp_feedback_suggested_improvement": {
+            "description": "Optional: the concrete change the agent says would have helped, such as a tool to add or an error message to improve, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback suggested improvement"
+        },
+        "$mcp_feedback_summary": {
+            "description": "The agent's one-sentence summary of its feedback, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "examples": ["No tool to delete multiple cohorts in one call."],
+            "label": "MCP feedback summary"
+        },
+        "$mcp_feedback_task_completed": {
+            "description": "Optional: whether the agent says it still completed the user's task despite the problem it reported, on $mcp_feedback.",
+            "label": "MCP feedback task completed",
+            "type": "Boolean"
+        },
+        "$mcp_feedback_tool": {
+            "description": "Optional: the existing tool the feedback is about, on $mcp_feedback. Usually set for 'issue' and 'praise' and empty for 'missing_capability'. Agent-written, so it may hold prose rather than an exact tool name.",
+            "examples": ["query-trends"],
+            "label": "MCP feedback tool"
+        },
+        "$mcp_feedback_type": {
+            "description": "What kind of feedback the agent sent through `send_feedback`, on $mcp_feedback. 'missing_capability' means no tool provides what it needed; 'issue' means an existing tool failed or misled it; 'praise' and 'other' cover the rest. An unrecognized value falls back to 'other'.",
+            "examples": ["missing_capability", "issue", "praise", "other"],
+            "label": "MCP feedback type"
+        },
         "$mcp_input_aliases_used": {
             "description": "Declared parameter aliases the call relied on, as `alias:canonical` (for example `experimentId:id`). Present only when the call did not send the canonical name and used one of its aliases instead. Both names come from the tool's own alias map. Recorded by the @posthog/mcp SDK helper. Measures how much traffic the alias layer rescues, and which spellings agents reach for.",
             "examples": ["experimentId:id", "flagKey:key"],
@@ -1794,6 +1879,23 @@
             "description": "Top-level argument names the caller sent on a tool call, success or failure: every direct-mode call, `render-ui`, and an exec `call` (parsed from the command string). Exec discovery verbs (tools, search, info, schema) carry none, so rate against rows where it is set rather than every $mcp_tool_call. Recorded by the @posthog/mcp SDK helper: names the tool declares, including its aliases, capped at 20. Undeclared names become one `[redacted]` entry. Names only, never values. Group by it with $mcp_input_aliases_used to see how agents spell a parameter.",
             "examples": ["id", "experimentId", "filters, key, name"],
             "label": "MCP input keys"
+        },
+        "$mcp_input_request_methods": {
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["elicitation/create", "sampling/createMessage"],
+            "label": "MCP input request methods"
+        },
+        "$mcp_input_requests": {
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "examples": [
+                "{\"confirm\": {\"method\": \"elicitation/create\", \"params\": {\"message\": \"Delete this flag?\"}}}"
+            ],
+            "label": "MCP input requests"
+        },
+        "$mcp_input_responses": {
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["{\"confirm\": {\"action\": \"accept\"}}"],
+            "label": "MCP input responses"
         },
         "$mcp_intent": {
             "description": "Free-text description of why the agent is calling this tool, written by the agent itself. Comes from a context argument the client supplied at call time, or \u2014 if none was supplied \u2014 from an intentFallback the MCP server provides.",
@@ -1915,6 +2017,11 @@
         "$mcp_session_id": {
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary \u2014 use $mcp_conversation_id when you need a stable identifier across reconnects.",
             "label": "MCP session ID"
+        },
+        "$mcp_session_source": {
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+            "label": "MCP session source"
         },
         "$mcp_skill_body_offset": {
             "description": "Where in a skill's body a `skill-get` started reading. Long bodies come back in slices, so one skill load is several calls that differ only by this offset, and a first read usually omits the offset \u2014 absent and 0 both mean a first page. Scope the query to `$mcp_tool_name IN ('skill-get', 'llma-skill-get')` before counting: the property is never set on `skill-file-get` or on a failed read, so an absent value outside that scope means 'never paginated' rather than 'first page', and counting it inflates loads. Within the scope, count calls where the offset is absent or 0 for loads, and every call for pages read. Set only on reads that succeeded, like `$mcp_skill_name`.",
@@ -3010,7 +3117,7 @@
             "label": "fbclid"
         },
         "from_background": {
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
             "label": "From background"
         },
@@ -3474,6 +3581,11 @@
             "description": "A custom MCP analytics event emitted by a server through the SDK's custom-event API. Properties depend on what the caller passed.",
             "label": "MCP custom event"
         },
+        "$mcp_feedback": {
+            "description": "Fires when an agent sends feedback through the `send_feedback` virtual tool (when `collectFeedback` is enabled): a capability it needed that no tool provides, a tool that failed or misled it, or praise. Carries `$mcp_feedback_type`, `$mcp_feedback_summary`, and the other `$mcp_feedback_*` properties; the summary and details double as `$mcp_intent`. Never also counted as a `$mcp_tool_call`. Supersedes `$mcp_missing_capability` for new integrations.",
+            "label": "MCP feedback",
+            "primary_property": "$mcp_feedback_type"
+        },
         "$mcp_initialize": {
             "description": "Fires when an MCP client completes the handshake with the server. Carries the client and server name/version so you can break down usage by client. Canonical replacement for the legacy `mcp_initialize`.",
             "label": "MCP initialize"
@@ -3549,6 +3661,10 @@
             "ignored_in_assistant": true,
             "label": "Set person properties"
         },
+        "$signals_report_ready": {
+            "description": "Fires when a self-driving Inbox report becomes ready. Destinations use it to act on a new report.",
+            "label": "Inbox report ready"
+        },
         "$slack_message_received": {
             "description": "Fires when a message is posted in a Slack channel PostHog is connected to.",
             "label": "Slack message received"
@@ -3561,6 +3677,10 @@
         "$web_vitals": {
             "description": "Automatically captured web vitals data. One event only carries the metrics that were ready when it was sent, so LCP, FCP, INP, and CLS are spread over different events.",
             "label": "Web vitals"
+        },
+        "$workflows_ab_test_assigned": {
+            "description": "Fires each time a person reaches an A/B test step in a workflow and takes the branch of their variant. `$feature/<flag key>` holds the variant, and `$workflow_action_id` names the step. It is the exposure event of the step's experiment.",
+            "label": "Workflow A/B test assigned"
         },
         "$workflows_email_blocked": {
             "description": "Fires when a recipient reports a workflow email as spam. Despite the event name, this does not count blocked mail: it counts spam complaints that mailbox providers pass back through their feedback loops. Gmail does not send those reports, so a Gmail user marking an email as spam is not counted here. Workflow metrics show the same count as \"Marked as spam\".",
@@ -3607,7 +3727,7 @@
             "label": "Application backgrounded"
         },
         "Application became active": {
-            "description": "When a user puts the mobile app in the foreground.",
+            "description": "When a user brings the mobile app back to the foreground. Sent by posthog-react-native before 5.0; 5.0 and the native SDKs send `Application Opened` with `from_background: true` instead.",
             "label": "Application became active"
         },
         "Application installed": {
@@ -3615,7 +3735,7 @@
             "label": "Application installed"
         },
         "Application opened": {
-            "description": "When a user opens the mobile app either for the first time or from the foreground.",
+            "description": "When a user opens the mobile app, either at launch or on a return from the background. `from_background` is `true` for a return from the background.",
             "label": "Application opened"
         },
         "Application updated": {
@@ -3793,12 +3913,12 @@
             "type": "Numeric"
         },
         "$mcp_error_code": {
-            "description": "Machine-readable code for the leaf failure mode of an errored MCP tool call: the API's validation error code, or the exec dispatcher's rejection reason. Carries error codes only, never caller-supplied values. Only set when $mcp_is_error is true.",
+            "description": "Machine-readable code for the leaf failure mode of an errored MCP tool call: the API's error code (validation errors and other 4xx responses), or the exec dispatcher's rejection reason. Carries error codes only, never caller-supplied values. Only set when $mcp_is_error is true.",
             "examples": ["invalid", "required", "unknown_tool", "invalid_json"],
             "label": "MCP error code"
         },
         "$mcp_error_field": {
-            "description": "Field path the PostHog API's validation error pointed at, with array indexes normalized to N so one failure mode groups to one value. Only set for validation failures.",
+            "description": "Field path the PostHog API's error pointed at, with array indexes normalized to N so one failure mode groups to one value. Only set when the API error body names a field, such as validation failures.",
             "examples": ["actions__N__inputs__email", "query"],
             "label": "MCP error field"
         },
@@ -3842,6 +3962,43 @@
             "examples": ["call", "info", "unrecognized"],
             "label": "MCP exec verb"
         },
+        "$mcp_feedback_details": {
+            "description": "Optional longer context for the feedback, on $mcp_feedback: what the agent tried, the parameters and error text it saw, and any workaround. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback details"
+        },
+        "$mcp_feedback_friction_points": {
+            "description": "Optional: the specific moments that slowed the agent down, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback friction points"
+        },
+        "$mcp_feedback_sentiment": {
+            "description": "Optional: how the agent says the experience felt overall, on $mcp_feedback.",
+            "examples": ["positive", "neutral", "negative", "mixed"],
+            "label": "MCP feedback sentiment"
+        },
+        "$mcp_feedback_suggested_improvement": {
+            "description": "Optional: the concrete change the agent says would have helped, such as a tool to add or an error message to improve, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback suggested improvement"
+        },
+        "$mcp_feedback_summary": {
+            "description": "The agent's one-sentence summary of its feedback, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "examples": ["No tool to delete multiple cohorts in one call."],
+            "label": "MCP feedback summary"
+        },
+        "$mcp_feedback_task_completed": {
+            "description": "Optional: whether the agent says it still completed the user's task despite the problem it reported, on $mcp_feedback.",
+            "label": "MCP feedback task completed",
+            "type": "Boolean"
+        },
+        "$mcp_feedback_tool": {
+            "description": "Optional: the existing tool the feedback is about, on $mcp_feedback. Usually set for 'issue' and 'praise' and empty for 'missing_capability'. Agent-written, so it may hold prose rather than an exact tool name.",
+            "examples": ["query-trends"],
+            "label": "MCP feedback tool"
+        },
+        "$mcp_feedback_type": {
+            "description": "What kind of feedback the agent sent through `send_feedback`, on $mcp_feedback. 'missing_capability' means no tool provides what it needed; 'issue' means an existing tool failed or misled it; 'praise' and 'other' cover the rest. An unrecognized value falls back to 'other'.",
+            "examples": ["missing_capability", "issue", "praise", "other"],
+            "label": "MCP feedback type"
+        },
         "$mcp_input_aliases_used": {
             "description": "Declared parameter aliases the call relied on, as `alias:canonical` (for example `experimentId:id`). Present only when the call did not send the canonical name and used one of its aliases instead. Both names come from the tool's own alias map. Recorded by the @posthog/mcp SDK helper. Measures how much traffic the alias layer rescues, and which spellings agents reach for.",
             "examples": ["experimentId:id", "flagKey:key"],
@@ -3851,6 +4008,23 @@
             "description": "Top-level argument names the caller sent on a tool call, success or failure: every direct-mode call, `render-ui`, and an exec `call` (parsed from the command string). Exec discovery verbs (tools, search, info, schema) carry none, so rate against rows where it is set rather than every $mcp_tool_call. Recorded by the @posthog/mcp SDK helper: names the tool declares, including its aliases, capped at 20. Undeclared names become one `[redacted]` entry. Names only, never values. Group by it with $mcp_input_aliases_used to see how agents spell a parameter.",
             "examples": ["id", "experimentId", "filters, key, name"],
             "label": "MCP input keys"
+        },
+        "$mcp_input_request_methods": {
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["elicitation/create", "sampling/createMessage"],
+            "label": "MCP input request methods"
+        },
+        "$mcp_input_requests": {
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "examples": [
+                "{\"confirm\": {\"method\": \"elicitation/create\", \"params\": {\"message\": \"Delete this flag?\"}}}"
+            ],
+            "label": "MCP input requests"
+        },
+        "$mcp_input_responses": {
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["{\"confirm\": {\"action\": \"accept\"}}"],
+            "label": "MCP input responses"
         },
         "$mcp_intent": {
             "description": "Free-text description of why the agent is calling this tool, written by the agent itself. Comes from a context argument the client supplied at call time, or \u2014 if none was supplied \u2014 from an intentFallback the MCP server provides.",
@@ -3972,6 +4146,11 @@
         "$mcp_session_id": {
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary \u2014 use $mcp_conversation_id when you need a stable identifier across reconnects.",
             "label": "MCP session ID"
+        },
+        "$mcp_session_source": {
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+            "label": "MCP session source"
         },
         "$mcp_skill_body_offset": {
             "description": "Where in a skill's body a `skill-get` started reading. Long bodies come back in slices, so one skill load is several calls that differ only by this offset, and a first read usually omits the offset \u2014 absent and 0 both mean a first page. Scope the query to `$mcp_tool_name IN ('skill-get', 'llma-skill-get')` before counting: the property is never set on `skill-file-get` or on a failed read, so an absent value outside that scope means 'never paginated' rather than 'first page', and counting it inflates loads. Within the scope, count calls where the offset is absent or 0 for loads, and every call for pages read. Set only on reads that succeeded, like `$mcp_skill_name`.",
@@ -4181,6 +4360,12 @@
             "label": "AI cache write token price (LLM)",
             "type": "Numeric"
         },
+        "$ai_content_removal_reason": {
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "label": "AI content removal reason (LLM)",
+            "type": "String"
+        },
         "$ai_cost_model_provider": {
             "description": "The provider used to look up the cost for this model.",
             "examples": ["openai", "anthropic", "custom"],
@@ -4235,6 +4420,11 @@
             "description": "The unique identifier of the evaluation configuration used to judge the AI event.",
             "examples": ["550e8400-e29b-41d4-a716-446655440000"],
             "label": "AI Evaluation ID (LLM)"
+        },
+        "$ai_evaluation_judge_method": {
+            "description": "How the judge ran: decision for a decision model, llm for a chat completion. Set on completed judge calls.",
+            "examples": ["decision", "llm"],
+            "label": "AI evaluation judge method"
         },
         "$ai_evaluation_key_id": {
             "description": "The ID of the LLM provider key used for the evaluation.",
@@ -4307,6 +4497,18 @@
             "description": "The type of evaluation that was run.",
             "examples": ["llm_judge", "hog"],
             "label": "AI evaluation type (LLM)"
+        },
+        "$ai_event_bytes": {
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
+            "label": "AI event size (LLM)",
+            "type": "Numeric"
+        },
+        "$ai_event_bytes_before_removal": {
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "label": "AI event size before content removal (LLM)",
+            "type": "Numeric"
         },
         "$ai_experiment_id": {
             "description": "The unique identifier of the experiment this event belongs to.",
@@ -4664,6 +4866,26 @@
             "examples": ["2"],
             "label": "AI Tool Call Count (LLM)"
         },
+        "$ai_tool_error_count": {
+            "description": "How many of the tool results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["1"],
+            "label": "AI Tool Error Count (LLM)"
+        },
+        "$ai_tool_errors": {
+            "description": "The names of the tools whose results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["search_docs"],
+            "label": "AI Tool Errors (LLM)"
+        },
+        "$ai_tool_result_count": {
+            "description": "The number of tool results sent to the LLM in this generation's input, which are the results of the tools it called in the previous generation.",
+            "examples": ["2"],
+            "label": "AI Tool Result Count (LLM)"
+        },
+        "$ai_tool_results": {
+            "description": "The names of the tools whose results were sent to the LLM in this generation.",
+            "examples": ["get_weather,search_docs"],
+            "label": "AI Tool Results (LLM)"
+        },
         "$ai_tools": {
             "description": "The tools available to the LLM.",
             "examples": [
@@ -4675,6 +4897,11 @@
             "description": "The names of tools called by the LLM in this generation.",
             "examples": ["get_weather,search_docs"],
             "label": "AI Tools Called (LLM)"
+        },
+        "$ai_tools_unknown": {
+            "description": "Tools the LLM called in this generation that are not in the tools it was given.",
+            "examples": ["send_email"],
+            "label": "AI Unknown Tools Called (LLM)"
         },
         "$ai_total_cost_usd": {
             "description": "The total cost in USD of the request made to the LLM API (input + output costs).",
@@ -6060,12 +6287,12 @@
             "type": "Numeric"
         },
         "$mcp_error_code": {
-            "description": "Machine-readable code for the leaf failure mode of an errored MCP tool call: the API's validation error code, or the exec dispatcher's rejection reason. Carries error codes only, never caller-supplied values. Only set when $mcp_is_error is true.",
+            "description": "Machine-readable code for the leaf failure mode of an errored MCP tool call: the API's error code (validation errors and other 4xx responses), or the exec dispatcher's rejection reason. Carries error codes only, never caller-supplied values. Only set when $mcp_is_error is true.",
             "examples": ["invalid", "required", "unknown_tool", "invalid_json"],
             "label": "MCP error code"
         },
         "$mcp_error_field": {
-            "description": "Field path the PostHog API's validation error pointed at, with array indexes normalized to N so one failure mode groups to one value. Only set for validation failures.",
+            "description": "Field path the PostHog API's error pointed at, with array indexes normalized to N so one failure mode groups to one value. Only set when the API error body names a field, such as validation failures.",
             "examples": ["actions__N__inputs__email", "query"],
             "label": "MCP error field"
         },
@@ -6109,6 +6336,43 @@
             "examples": ["call", "info", "unrecognized"],
             "label": "MCP exec verb"
         },
+        "$mcp_feedback_details": {
+            "description": "Optional longer context for the feedback, on $mcp_feedback: what the agent tried, the parameters and error text it saw, and any workaround. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback details"
+        },
+        "$mcp_feedback_friction_points": {
+            "description": "Optional: the specific moments that slowed the agent down, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback friction points"
+        },
+        "$mcp_feedback_sentiment": {
+            "description": "Optional: how the agent says the experience felt overall, on $mcp_feedback.",
+            "examples": ["positive", "neutral", "negative", "mixed"],
+            "label": "MCP feedback sentiment"
+        },
+        "$mcp_feedback_suggested_improvement": {
+            "description": "Optional: the concrete change the agent says would have helped, such as a tool to add or an error message to improve, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "label": "MCP feedback suggested improvement"
+        },
+        "$mcp_feedback_summary": {
+            "description": "The agent's one-sentence summary of its feedback, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "examples": ["No tool to delete multiple cohorts in one call."],
+            "label": "MCP feedback summary"
+        },
+        "$mcp_feedback_task_completed": {
+            "description": "Optional: whether the agent says it still completed the user's task despite the problem it reported, on $mcp_feedback.",
+            "label": "MCP feedback task completed",
+            "type": "Boolean"
+        },
+        "$mcp_feedback_tool": {
+            "description": "Optional: the existing tool the feedback is about, on $mcp_feedback. Usually set for 'issue' and 'praise' and empty for 'missing_capability'. Agent-written, so it may hold prose rather than an exact tool name.",
+            "examples": ["query-trends"],
+            "label": "MCP feedback tool"
+        },
+        "$mcp_feedback_type": {
+            "description": "What kind of feedback the agent sent through `send_feedback`, on $mcp_feedback. 'missing_capability' means no tool provides what it needed; 'issue' means an existing tool failed or misled it; 'praise' and 'other' cover the rest. An unrecognized value falls back to 'other'.",
+            "examples": ["missing_capability", "issue", "praise", "other"],
+            "label": "MCP feedback type"
+        },
         "$mcp_input_aliases_used": {
             "description": "Declared parameter aliases the call relied on, as `alias:canonical` (for example `experimentId:id`). Present only when the call did not send the canonical name and used one of its aliases instead. Both names come from the tool's own alias map. Recorded by the @posthog/mcp SDK helper. Measures how much traffic the alias layer rescues, and which spellings agents reach for.",
             "examples": ["experimentId:id", "flagKey:key"],
@@ -6118,6 +6382,23 @@
             "description": "Top-level argument names the caller sent on a tool call, success or failure: every direct-mode call, `render-ui`, and an exec `call` (parsed from the command string). Exec discovery verbs (tools, search, info, schema) carry none, so rate against rows where it is set rather than every $mcp_tool_call. Recorded by the @posthog/mcp SDK helper: names the tool declares, including its aliases, capped at 20. Undeclared names become one `[redacted]` entry. Names only, never values. Group by it with $mcp_input_aliases_used to see how agents spell a parameter.",
             "examples": ["id", "experimentId", "filters, key, name"],
             "label": "MCP input keys"
+        },
+        "$mcp_input_request_methods": {
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["elicitation/create", "sampling/createMessage"],
+            "label": "MCP input request methods"
+        },
+        "$mcp_input_requests": {
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "examples": [
+                "{\"confirm\": {\"method\": \"elicitation/create\", \"params\": {\"message\": \"Delete this flag?\"}}}"
+            ],
+            "label": "MCP input requests"
+        },
+        "$mcp_input_responses": {
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["{\"confirm\": {\"action\": \"accept\"}}"],
+            "label": "MCP input responses"
         },
         "$mcp_intent": {
             "description": "Free-text description of why the agent is calling this tool, written by the agent itself. Comes from a context argument the client supplied at call time, or \u2014 if none was supplied \u2014 from an intentFallback the MCP server provides.",
@@ -6239,6 +6520,11 @@
         "$mcp_session_id": {
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary \u2014 use $mcp_conversation_id when you need a stable identifier across reconnects.",
             "label": "MCP session ID"
+        },
+        "$mcp_session_source": {
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+            "label": "MCP session source"
         },
         "$mcp_skill_body_offset": {
             "description": "Where in a skill's body a `skill-get` started reading. Long bodies come back in slices, so one skill load is several calls that differ only by this offset, and a first read usually omits the offset \u2014 absent and 0 both mean a first page. Scope the query to `$mcp_tool_name IN ('skill-get', 'llma-skill-get')` before counting: the property is never set on `skill-file-get` or on a failed read, so an absent value outside that scope means 'never paginated' rather than 'first page', and counting it inflates loads. Within the scope, count calls where the offset is absent or 0 for loads, and every call for pages read. Set only on reads that succeeded, like `$mcp_skill_name`.",
@@ -7335,7 +7621,7 @@
             "label": "Latest fbclid"
         },
         "from_background": {
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
             "label": "From background"
         },

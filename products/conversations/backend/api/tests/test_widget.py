@@ -7,7 +7,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -19,6 +19,7 @@ from posthog.models.comment import Comment
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.rate_limit import WidgetTeamPollThrottle
 from posthog.test.authentication_checks import covers_authentication
+from posthog.test.persons import create_person
 
 from products.conversations.backend.api.serializers import WidgetMessageSerializer, WidgetTicketsQuerySerializer
 from products.conversations.backend.api.widget import WidgetTicketsTeamThrottle
@@ -32,20 +33,17 @@ from products.conversations.backend.services.identity import (
 )
 
 
-def _verification_counter(outcome: str, source: str) -> float:
+def _verification_counter(outcome: str, source: str, team_id: int) -> float:
     # Process-global, so callers compare deltas rather than absolute values.
     from prometheus_client import REGISTRY
 
     return (
-        REGISTRY.get_sample_value("conversations_identity_verification_total", {"outcome": outcome, "source": source})
+        REGISTRY.get_sample_value(
+            "conversations_identity_verification_total",
+            {"outcome": outcome, "source": source, "team_id": str(team_id)},
+        )
         or 0.0
     )
-
-
-def _stale_counter() -> float:
-    from prometheus_client import REGISTRY
-
-    return REGISTRY.get_sample_value("conversations_signing_secret_stale_total") or 0.0
 
 
 class TestWidgetAPI(BaseTest):
@@ -796,7 +794,7 @@ class TestWidgetAPI(BaseTest):
 
 
 class TestWidgetCacheInvalidation(BaseTest):
-    """Test that widget message creation invalidates unread count cache."""
+    """Test that widget caches reflect new messages and ticket changes."""
 
     def setUp(self):
         super().setUp()
@@ -849,6 +847,67 @@ class TestWidgetCacheInvalidation(BaseTest):
             self.assertEqual(response.status_code, status.HTTP_200_OK)
             mock_invalidate.assert_called_once_with(self.team.id)
 
+    def _create_widget_ticket(self) -> Ticket:
+        return Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id=self.widget_session_id,
+            distinct_id=self.distinct_id,
+            channel_source="widget",
+        )
+
+    def _create_message(self, ticket: Ticket, content: str, author_type: str) -> Comment:
+        with self.captureOnCommitCallbacks(execute=True):
+            comment = Comment.objects.create(
+                team=self.team,
+                scope="conversations_ticket",
+                item_id=str(ticket.id),
+                content=content,
+                created_by=self.user if author_type == "team" else None,
+                item_context={"author_type": author_type, "is_private": False},
+            )
+        return comment
+
+    @parameterized.expand(
+        [
+            ("first_load", False, ["Question", "Reply"]),
+            ("poll", True, ["Reply"]),
+        ]
+    )
+    def test_get_messages_returns_a_reply_that_arrives_after_the_response_is_cached(
+        self, _name: str, poll_after_first_message: bool, expected_contents: list[str]
+    ) -> None:
+        cache.clear()
+        ticket = self._create_widget_ticket()
+        url = f"/api/conversations/v1/widget/messages/{ticket.id}"
+
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            first = self._create_message(ticket, "Question", author_type="customer")
+            query: dict[str, str | int] = {"widget_session_id": self.widget_session_id, "limit": 50}
+            if poll_after_first_message:
+                query["after"] = first.created_at.isoformat()
+            self.client.get(url, query, **self._get_headers())
+
+            traveller.shift(timedelta(seconds=5))
+            self._create_message(ticket, "Reply", author_type="team")
+            response = self.client.get(url, query, **self._get_headers())
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([m["content"] for m in response.json()["messages"]], expected_contents)
+
+    def test_get_messages_returns_the_current_ticket_status_when_messages_are_cached(self) -> None:
+        cache.clear()
+        ticket = self._create_widget_ticket()
+        url = f"/api/conversations/v1/widget/messages/{ticket.id}"
+        query: dict[str, str | int] = {"widget_session_id": self.widget_session_id, "limit": 50}
+        self.client.get(url, query, **self._get_headers())
+
+        ticket.status = Status.RESOLVED
+        ticket.save()
+        response = self.client.get(url, query, **self._get_headers())
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["ticket_status"], Status.RESOLVED)
+
 
 class TestWidgetIdentityVerification(BaseTest):
     def setUp(self):
@@ -859,8 +918,10 @@ class TestWidgetIdentityVerification(BaseTest):
         self.team.conversations_settings = {
             "widget_public_token": self.widget_token,
         }
-        self.team.secret_api_token = self.secret
         self.team.save()
+        # rotated_independently stays False: a backfilled row must verify without ever
+        # being compared to the legacy token column.
+        self.signing_secret = SigningSecret.objects.for_team(self.team.id).create(team=self.team, secret=self.secret)
 
         self.distinct_id = "user_123"
         self.identity_hash = compute_identity_hash(self.distinct_id, self.secret)
@@ -872,12 +933,13 @@ class TestWidgetIdentityVerification(BaseTest):
     def _get_headers(self):
         return {"HTTP_X_CONVERSATIONS_TOKEN": self.widget_token}
 
-    def _create_ticket(self, distinct_id=None, widget_session_id=None):
+    def _create_ticket(self, distinct_id=None, widget_session_id=None, identity_verified=True):
         return Ticket.objects.create_with_number(
             team=self.team,
             widget_session_id=widget_session_id or self.widget_session_id,
             distinct_id=distinct_id or self.distinct_id,
             channel_source="widget",
+            identity_verified=identity_verified,
         )
 
     # --- List tickets ---
@@ -895,142 +957,10 @@ class TestWidgetIdentityVerification(BaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["count"], 1)
 
-    @parameterized.expand(
-        [
-            # Post-cutover state: with the legacy column gone, the signing secret alone has
-            # to verify. Not reachable in production yet, so this locks in the end state.
-            ("signing_secret_only", True, False),
-            # A stale row (rotation sync missed) must fall back to the legacy token rather
-            # than locking the team out.
-            ("stale_signing_secret_falls_back_to_legacy", False, True),
-        ]
-    )
-    def test_list_tickets_verifies_against_signing_secret(self, _name, row_matches_hash, has_legacy_token):
-        SigningSecret.objects.for_team(self.team.id).create(
-            team=self.team,
-            secret=self.secret if row_matches_hash else "a_stale_secret",
-        )
-        self.team.secret_api_token = self.secret if has_legacy_token else None
-        self.team.save()
-        self._create_ticket()
-
-        response = self.client.get(
-            "/api/conversations/v1/widget/tickets",
-            {
-                "identity_distinct_id": self.distinct_id,
-                "identity_hash": self.identity_hash,
-            },
-            **self._get_headers(),
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.json()["count"], 1)
-
-    @parameterized.expand(
-        [
-            # setUp signs the hash with the value held in team.secret_api_token; with the
-            # kill switch off (#66179) that column must stop verifying — only a current
-            # SigningSecret row may.
-            ("signing_secret_row_verifies", "matching", "current", status.HTTP_200_OK, 0.0),
-            ("legacy_fallback_is_gone", "none", "current", status.HTTP_403_FORBIDDEN, 0.0),
-            # A stale row holds a retired key; accepting it under the switch would
-            # silently un-revoke that key.
-            ("stale_row_stays_excluded", "stale", "retired", status.HTTP_403_FORBIDDEN, 1.0),
-        ]
-    )
-    @override_settings(ACCEPT_TEAM_SECRET_TOKENS=False)
-    def test_list_tickets_with_legacy_tokens_switched_off(
-        self, _name: str, row: str, sign_with: str, expected_status: int, expected_stale_delta: float
-    ) -> None:
-        retired_secret = "a_retired_secret_key"
-        if row != "none":
-            SigningSecret.objects.for_team(self.team.id).create(
-                team=self.team, secret=self.secret if row == "matching" else retired_secret
-            )
-        identity_hash = (
-            self.identity_hash if sign_with == "current" else compute_identity_hash(self.distinct_id, retired_secret)
-        )
-        self._create_ticket()
-        before_stale = _stale_counter()
-
-        response = self.client.get(
-            "/api/conversations/v1/widget/tickets",
-            {
-                "identity_distinct_id": self.distinct_id,
-                "identity_hash": identity_hash,
-            },
-            **self._get_headers(),
-        )
-
-        self.assertEqual(response.status_code, expected_status)
-        self.assertEqual(_stale_counter() - before_stale, expected_stale_delta)
-
-    @override_settings(ACCEPT_TEAM_SECRET_TOKENS=False)
-    def test_list_tickets_independently_rotated_secret_verifies(self):
-        # The staleness guard excluding an independently rotated secret locks the team out.
-        independent_secret = "an_independent_secret"
-        SigningSecret.objects.for_team(self.team.id).create(
-            team=self.team, secret=independent_secret, rotated_independently=True
-        )
-        self._create_ticket()
-        before_stale = _stale_counter()
-
-        response = self.client.get(
-            "/api/conversations/v1/widget/tickets",
-            {
-                "identity_distinct_id": self.distinct_id,
-                "identity_hash": compute_identity_hash(self.distinct_id, independent_secret),
-            },
-            **self._get_headers(),
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.json()["count"], 1)
-        self.assertEqual(_stale_counter() - before_stale, 0.0)
-
-    @parameterized.expand(
-        [
-            # A hash signed with the replaced secret keeps verifying inside the grace
-            # window and expires on its own after it, with no manual backup deletion.
-            ("inside_grace_window", timedelta(hours=47), status.HTTP_200_OK, "verified", "signing_secret_previous"),
-            ("after_grace_window", timedelta(hours=49), status.HTTP_403_FORBIDDEN, "invalid_hash", "none"),
-        ]
-    )
-    @override_settings(ACCEPT_TEAM_SECRET_TOKENS=False)
-    def test_list_tickets_previous_secret_grace_window(
-        self, _name: str, age: timedelta, expected_status: int, outcome: str, source: str
-    ) -> None:
-        replaced_secret = "a_replaced_secret"
-        SigningSecret.objects.for_team(self.team.id).create(
-            team=self.team,
-            secret="the_new_secret",
-            rotated_independently=True,
-            previous_secret=replaced_secret,
-            previous_secret_rotated_at=timezone.now() - age,
-        )
-        self._create_ticket()
-        before_stale = _stale_counter()
-        before_outcome = _verification_counter(outcome, source)
-
-        response = self.client.get(
-            "/api/conversations/v1/widget/tickets",
-            {
-                "identity_distinct_id": self.distinct_id,
-                "identity_hash": compute_identity_hash(self.distinct_id, replaced_secret),
-            },
-            **self._get_headers(),
-        )
-
-        self.assertEqual(response.status_code, expected_status)
-        self.assertEqual(_stale_counter() - before_stale, 0.0)
-        self.assertEqual(_verification_counter(outcome, source) - before_outcome, 1.0)
-
-    def test_list_tickets_legacy_hash_rejected_after_independent_rotation(self):
-        # Even with the kill switch on, an independent rotation must revoke the legacy
-        # token for verification, or old hashes stay valid forever.
-        SigningSecret.objects.for_team(self.team.id).create(
-            team=self.team, secret="an_independent_secret", rotated_independently=True
-        )
+    def test_list_tickets_without_signing_secret_is_indistinguishable_from_bad_hash(self):
+        # The widget API is AllowAny, so the "no key configured" response must not reveal
+        # config state to anonymous callers — it stays identical to a signature mismatch.
+        self.signing_secret.delete()
         self._create_ticket()
 
         response = self.client.get(
@@ -1043,16 +973,42 @@ class TestWidgetIdentityVerification(BaseTest):
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["error"], "Forbidden")
 
-    def test_list_tickets_post_backfill_reports_the_signing_secret_as_the_source(self):
-        # After the backfill both stores hold the same value, so the response is 200 either
-        # way and only the counter shows which one matched. Without this, reordering the
-        # candidates to put legacy first keeps the suite green while the drift metric —
-        # what gates dropping the plaintext column — silently reports legacy forever.
-        SigningSecret.objects.for_team(self.team.id).create(team=self.team, secret=self.secret)
+    @parameterized.expand(
+        [
+            # A hash signed with the replaced secret keeps verifying inside the grace
+            # window and expires on its own after it, with no manual backup deletion.
+            ("inside_grace_window", timedelta(hours=47), status.HTTP_200_OK, "verified", "signing_secret_previous"),
+            ("after_grace_window", timedelta(hours=49), status.HTTP_403_FORBIDDEN, "invalid_hash", "none"),
+        ]
+    )
+    def test_list_tickets_previous_secret_grace_window(
+        self, _name: str, age: timedelta, expected_status: int, outcome: str, source: str
+    ) -> None:
+        replaced_secret = "a_replaced_secret"
+        self.signing_secret.secret = "the_new_secret"
+        self.signing_secret.previous_secret = replaced_secret
+        self.signing_secret.previous_secret_rotated_at = timezone.now() - age
+        self.signing_secret.save()
         self._create_ticket()
-        before_signing = _verification_counter("verified", "signing_secret")
-        before_legacy = _verification_counter("verified", "legacy_token")
+        before_outcome = _verification_counter(outcome, source, self.team.id)
+
+        response = self.client.get(
+            "/api/conversations/v1/widget/tickets",
+            {
+                "identity_distinct_id": self.distinct_id,
+                "identity_hash": compute_identity_hash(self.distinct_id, replaced_secret),
+            },
+            **self._get_headers(),
+        )
+
+        self.assertEqual(response.status_code, expected_status)
+        self.assertEqual(_verification_counter(outcome, source, self.team.id) - before_outcome, 1.0)
+
+    def test_list_tickets_reports_the_signing_secret_as_the_source(self):
+        self._create_ticket()
+        before_signing = _verification_counter("verified", "signing_secret", self.team.id)
 
         response = self.client.get(
             "/api/conversations/v1/widget/tickets",
@@ -1064,8 +1020,7 @@ class TestWidgetIdentityVerification(BaseTest):
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(_verification_counter("verified", "signing_secret") - before_signing, 1.0)
-        self.assertEqual(_verification_counter("verified", "legacy_token") - before_legacy, 0.0)
+        self.assertEqual(_verification_counter("verified", "signing_secret", self.team.id) - before_signing, 1.0)
 
     def test_list_tickets_non_hex_identity_hash_is_rejected_not_a_server_error(self):
         # hmac.compare_digest raises TypeError on non-ASCII str, so a 64-character non-hex
@@ -1081,27 +1036,6 @@ class TestWidgetIdentityVerification(BaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_list_tickets_stale_signing_secret_cannot_resurrect_revoked_key(self):
-        # Rotating and then deleting the backup revokes the old key. If a rotation sync
-        # didn't land, the signing secret row still holds that key — accepting it would
-        # keep a revoked key signing identities indefinitely.
-        SigningSecret.objects.for_team(self.team.id).create(team=self.team, secret=self.secret)
-        self.team.secret_api_token = "rotated_new_secret"
-        self.team.secret_api_token_backup = None
-        self.team.save()
-        self._create_ticket()
-
-        response = self.client.get(
-            "/api/conversations/v1/widget/tickets",
-            {
-                "identity_distinct_id": self.distinct_id,
-                "identity_hash": self.identity_hash,
-            },
-            **self._get_headers(),
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-
     def test_list_tickets_invalid_hash_returns_forbidden(self):
         self._create_ticket()
         response = self.client.get(
@@ -1113,43 +1047,6 @@ class TestWidgetIdentityVerification(BaseTest):
             **self._get_headers(),
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-
-    def test_list_tickets_without_secret_api_token_is_indistinguishable_from_bad_hash(self):
-        # The widget API is AllowAny, so the "no key configured" response must not reveal
-        # config state to anonymous callers — it stays identical to a signature mismatch.
-        self.team.secret_api_token = None
-        self.team.save()
-
-        response = self.client.get(
-            "/api/conversations/v1/widget/tickets",
-            {
-                "identity_distinct_id": self.distinct_id,
-                "identity_hash": self.identity_hash,
-            },
-            **self._get_headers(),
-        )
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(response.json()["error"], "Forbidden")
-
-    def test_list_tickets_with_rotated_backup_token(self):
-        # A hash signed with the old secret keeps verifying after rotation moves it to backup.
-        old_secret = self.secret
-        old_hash = compute_identity_hash(self.distinct_id, old_secret)
-        self.team.secret_api_token = "rotated_new_secret"
-        self.team.secret_api_token_backup = old_secret
-        self.team.save()
-        self._create_ticket()
-
-        response = self.client.get(
-            "/api/conversations/v1/widget/tickets",
-            {
-                "identity_distinct_id": self.distinct_id,
-                "identity_hash": old_hash,
-            },
-            **self._get_headers(),
-        )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.json()["count"], 1)
 
     def test_list_tickets_missing_identity_fields_uses_session(self):
         self._create_ticket()
@@ -1234,6 +1131,23 @@ class TestWidgetIdentityVerification(BaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["count"], 0)
+
+    def test_email_bridge_ignores_verified_widget_ticket_of_another_distinct_id(self):
+        email = "person@example.com"
+        ticket = self._create_email_ticket(email, identity_verified=True, channel_source=Channel.WIDGET)
+        identity = {
+            "identity_distinct_id": self.distinct_id,
+            "identity_hash": self.identity_hash,
+            **self._email_claim(email),
+        }
+
+        list_response = self.client.get("/api/conversations/v1/widget/tickets", identity, **self._get_headers())
+        detail_response = self.client.get(
+            f"/api/conversations/v1/widget/messages/{ticket.id}", identity, **self._get_headers()
+        )
+
+        self.assertEqual(list_response.json()["count"], 0)
+        self.assertEqual(detail_response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_list_tickets_email_bridge_ignores_unverified_ticket(self):
         # identity_verified=False is attacker-controllable, so email must never bridge to it.
@@ -1463,18 +1377,16 @@ class TestWidgetIdentityVerification(BaseTest):
 
     @parameterized.expand(
         [
-            ("zendesk", None, Channel.EMAIL, 123, False),
-            ("slack", True, Channel.SLACK, None, False),
-            ("outbound_email_owned_by_distinct_id", None, Channel.EMAIL, None, True),
+            ("zendesk", None, Channel.EMAIL, 123),
+            ("slack", True, Channel.SLACK, None),
         ]
     )
     def test_send_message_to_bridged_ticket_preserves_channel_identity(
-        self, _name, identity_verified, channel_source, zendesk_ticket_id, owned_by_distinct_id
+        self, _name, identity_verified, channel_source, zendesk_ticket_id
     ):
         email = "person@example.com"
-        ticket_distinct_id = self.distinct_id if owned_by_distinct_id else email
         ticket = self._create_email_ticket(
-            ticket_distinct_id,
+            email,
             identity_verified=identity_verified,
             channel_source=channel_source,
             zendesk_ticket_id=zendesk_ticket_id,
@@ -1494,7 +1406,7 @@ class TestWidgetIdentityVerification(BaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         ticket.refresh_from_db()
-        self.assertEqual(ticket.distinct_id, ticket_distinct_id)
+        self.assertEqual(ticket.distinct_id, email)
         self.assertEqual(ticket.identity_verified, identity_verified)
         self.assertEqual(ticket.anonymous_traits, {})
 
@@ -1560,25 +1472,123 @@ class TestWidgetIdentityVerification(BaseTest):
         ticket = Ticket.objects.get(id=response.json()["ticket_id"])
         self.assertFalse(ticket.identity_verified)
 
-    def test_verified_message_promotes_anonymous_ticket(self):
-        # An existing anonymous ticket becomes verified once an HMAC-verified
-        # message with the matching distinct_id lands on it.
-        ticket = self._create_ticket()
-        self.assertFalse(ticket.identity_verified)
+    @parameterized.expand(
+        [
+            ("unverified_widget", False, Channel.WIDGET, False),
+            ("unverified_widget_on_identity_session", False, Channel.WIDGET, True),
+            ("unknown_legacy_widget", None, Channel.WIDGET, False),
+            ("unverified_email", False, Channel.EMAIL, False),
+            ("unknown_outbound_email", None, Channel.EMAIL, False),
+            ("verified_email_without_email_claim", True, Channel.EMAIL, False),
+        ]
+    )
+    def test_verified_viewer_does_not_own_unattested_ticket_with_their_distinct_id(
+        self, _name, identity_verified, channel_source, on_identity_session
+    ):
+        ticket = self._create_ticket(
+            identity_verified=identity_verified,
+            widget_session_id=str(uuid.UUID(self.identity_hash[:32])) if on_identity_session else None,
+        )
+        ticket.channel_source = channel_source
+        ticket.unread_customer_count = 2
+        ticket.save()
+        identity = {"identity_distinct_id": self.distinct_id, "identity_hash": self.identity_hash}
+
+        list_response = self.client.get("/api/conversations/v1/widget/tickets", identity, **self._get_headers())
+        messages_response = self.client.get(
+            f"/api/conversations/v1/widget/messages/{ticket.id}", identity, **self._get_headers()
+        )
+        send_response = self.client.post(
+            "/api/conversations/v1/widget/message",
+            {**identity, "message": "Reply", "ticket_id": str(ticket.id)},
+            **self._get_headers(),
+        )
+        read_response = self.client.post(
+            f"/api/conversations/v1/widget/messages/{ticket.id}/read", identity, **self._get_headers()
+        )
+
+        self.assertEqual(list_response.json()["count"], 0)
+        self.assertEqual(messages_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(send_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(read_response.status_code, status.HTTP_403_FORBIDDEN)
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.identity_verified, identity_verified)
+        self.assertEqual(ticket.unread_customer_count, 2)
+
+    def test_verified_viewer_does_not_own_ticket_of_another_distinct_id_on_their_person(self):
+        other_distinct_id = "user_456"
+        create_person(team=self.team, distinct_ids=[self.distinct_id, other_distinct_id])
+        ticket = self._create_ticket(distinct_id=other_distinct_id)
+        identity = {"identity_distinct_id": self.distinct_id, "identity_hash": self.identity_hash}
+
+        list_response = self.client.get("/api/conversations/v1/widget/tickets", identity, **self._get_headers())
+        messages_response = self.client.get(
+            f"/api/conversations/v1/widget/messages/{ticket.id}", identity, **self._get_headers()
+        )
+
+        self.assertEqual(list_response.json()["count"], 0)
+        self.assertEqual(messages_response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_verified_viewer_keeps_legacy_ticket_from_their_identity_session(self):
+        identity = {"identity_distinct_id": self.distinct_id, "identity_hash": self.identity_hash}
+        ticket = self._create_ticket(
+            widget_session_id=str(uuid.UUID(self.identity_hash[:32])),
+            identity_verified=None,
+        )
+
+        list_response = self.client.get("/api/conversations/v1/widget/tickets", identity, **self._get_headers())
+        send_response = self.client.post(
+            "/api/conversations/v1/widget/message",
+            {**identity, "message": "Still mine", "ticket_id": str(ticket.id)},
+            **self._get_headers(),
+        )
+
+        self.assertEqual(list_response.json()["count"], 1)
+        self.assertEqual(send_response.status_code, status.HTTP_200_OK)
+        ticket.refresh_from_db()
+        self.assertTrue(ticket.identity_verified)
+
+    @parameterized.expand([("with_the_ticket_session", True), ("without_the_ticket_session", False)])
+    def test_signed_id_takes_an_anonymous_ticket_only_with_its_session(self, _name, sends_session):
+        ticket = self._create_ticket(distinct_id="anonymous_456", identity_verified=False)
+        create_person(team=self.team, distinct_ids=[self.distinct_id, "anonymous_456"])
+        session = {"widget_session_id": self.widget_session_id} if sends_session else {}
 
         response = self.client.post(
             "/api/conversations/v1/widget/message",
             {
                 "identity_distinct_id": self.distinct_id,
                 "identity_hash": self.identity_hash,
-                "message": "Now verified",
+                "message": "Now signed in",
+                "ticket_id": str(ticket.id),
+                **session,
+            },
+            **self._get_headers(),
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK if sends_session else status.HTTP_403_FORBIDDEN)
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.distinct_id, self.distinct_id if sends_session else "anonymous_456")
+        self.assertIs(ticket.identity_verified is True, sends_session)
+
+    def test_signed_id_with_the_session_does_not_take_a_ticket_verified_for_another_id(self):
+        ticket = self._create_ticket(distinct_id="user_456")
+
+        response = self.client.post(
+            "/api/conversations/v1/widget/message",
+            {
+                "identity_distinct_id": self.distinct_id,
+                "identity_hash": self.identity_hash,
+                "widget_session_id": self.widget_session_id,
+                "message": "Not mine",
                 "ticket_id": str(ticket.id),
             },
             **self._get_headers(),
         )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         ticket.refresh_from_db()
-        self.assertTrue(ticket.identity_verified)
+        self.assertEqual(ticket.distinct_id, "user_456")
 
     def test_send_message_existing_ticket_ownership_by_distinct_id(self):
         ticket = self._create_ticket()

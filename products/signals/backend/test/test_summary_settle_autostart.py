@@ -18,6 +18,7 @@ from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models import Organization, Team
+from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.signals.backend.github_optional import RepositoryAccessTemporarilyUnavailable
 from products.signals.backend.models import SignalTeamConfig
@@ -59,12 +60,15 @@ async def test_autostart_preserves_repository_retry_delay(retry_after: int | Non
         patch(
             f"{SUMMARY_MODULE_PATH}.maybe_autostart_from_report_artefacts",
             new=AsyncMock(side_effect=RepositoryAccessTemporarilyUnavailable(wait=retry_after)),
-        ),
+        ) as autostart,
         pytest.raises(ApplicationError) as raised,
     ):
         await ActivityEnvironment().run(
-            maybe_autostart_implementation_activity, MaybeAutostartImplementationInput(team_id=1, report_id="report")
+            maybe_autostart_implementation_activity,
+            MaybeAutostartImplementationInput(team_id=1, report_id="report", can_run_repository_selector=True),
         )
+    assert autostart.await_args is not None
+    assert autostart.await_args.kwargs["can_run_repository_selector"]
     assert raised.value.next_retry_delay == (timedelta(seconds=retry_after) if retry_after else None)
 
 
@@ -74,7 +78,7 @@ async def aorganization():
         name=f"SettleAutostartOrg-{random.randint(1, 99999)}",
     )
     yield organization
-    await sync_to_async(organization.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(organization)
 
 
 @pytest_asyncio.fixture
@@ -84,7 +88,7 @@ async def ateam(aorganization):
         name=f"SettleAutostartTeam-{random.randint(1, 99999)}",
     )
     yield team
-    await sync_to_async(team.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(team)
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +223,10 @@ async def _run_summary_workflow(
     async def fake_research_access(team_id: int) -> bool:
         return False
 
+    @activity.defn(name="check_report_github_readiness_activity")
+    async def fake_github_ready(input: dict) -> bool:
+        return True
+
     @activity.defn(name="run_agentic_report_activity")
     async def fake_research(input: RunAgenticReportInput) -> RunAgenticReportOutput:
         recorder.work_owners.append(input.signal_id)
@@ -283,6 +291,7 @@ async def _run_summary_workflow(
                 fake_safety,
                 fake_select_repo,
                 fake_research_access,
+                fake_github_ready,
                 fake_research,
                 fake_mark_ready,
                 fake_publish,

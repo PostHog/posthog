@@ -19,6 +19,8 @@ class BraintrustEndpoint:
     page_size: int = PAGE_SIZE
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: str | None = None
+    # A fan-out child that answers with one object per parent rather than a page of events.
+    single_object: bool = False
 
 
 def _events_endpoint(name: str, path: str, parent_name: str, parent_key: str) -> BraintrustEndpoint:
@@ -45,6 +47,7 @@ ENDPOINTS: dict[str, BraintrustEndpoint] = {
     "prompts": BraintrustEndpoint(name="prompts", path="v1/prompt"),
     "functions": BraintrustEndpoint(name="functions", path="v1/function"),
     "users": BraintrustEndpoint(name="users", path="v1/user"),
+    "dataset_snapshots": BraintrustEndpoint(name="dataset_snapshots", path="v1/dataset_snapshot"),
     "project_logs": _events_endpoint(
         "project_logs", "v1/project_logs/{project_id}/fetch", parent_name="projects", parent_key="project_id"
     ),
@@ -56,6 +59,23 @@ ENDPOINTS: dict[str, BraintrustEndpoint] = {
     ),
     "dataset_events": _events_endpoint(
         "dataset_events", "v1/dataset/{dataset_id}/fetch", parent_name="datasets", parent_key="dataset_id"
+    ),
+    "experiment_summaries": BraintrustEndpoint(
+        name="experiment_summaries",
+        path="v1/experiment/{experiment_id}/summarize",
+        primary_keys=("experiment_id",),
+        single_object=True,
+        fanout=DependentEndpointConfig(
+            parent_name="experiments",
+            resolve_param="experiment_id",
+            resolve_field="id",
+            # The summary body does not carry the experiment id.
+            include_from_parent=["id"],
+            parent_field_renames={"id": "experiment_id"},
+            parent_params={"limit": PAGE_SIZE},
+            # Without this flag the API returns only names and URLs.
+            child_params={"summarize_scores": "true"},
+        ),
     ),
 }
 

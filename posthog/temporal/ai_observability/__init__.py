@@ -26,18 +26,6 @@ from posthog.temporal.ai_observability.evaluation_backfill import (
     measure_evaluation_backfill_remainder_activity,
     prepare_evaluation_backfill_tick_activity,
 )
-from posthog.temporal.ai_observability.evaluation_clustering import (
-    AIObservabilityEvaluationClusteringCoordinatorWorkflow,
-    AIObservabilityEvaluationClusteringWorkflow,
-    AIObservabilityEvaluationSamplerCoordinatorWorkflow,
-    AIObservabilityEvaluationSamplerWorkflow,
-    compute_evaluation_cluster_aggregates_activity,
-    emit_evaluation_cluster_events_activity,
-    fetch_evaluation_metadata_activity,
-    generate_evaluation_cluster_labels_activity,
-    perform_evaluation_clustering_compute_activity,
-    sample_and_embed_for_job_activity,
-)
 from posthog.temporal.ai_observability.evaluation_hog import execute_hog_eval_activity
 from posthog.temporal.ai_observability.evaluation_llm_judge import execute_llm_judge_activity
 from posthog.temporal.ai_observability.evaluation_sentiment import execute_sentiment_eval_activity
@@ -61,14 +49,6 @@ from posthog.temporal.ai_observability.run_evaluation import RunEvaluationWorkfl
 from posthog.temporal.ai_observability.run_session_evaluation import (
     execute_session_hog_eval_activity,
     execute_session_llm_judge_activity,
-)
-from posthog.temporal.ai_observability.run_tagger import (
-    RunTaggerWorkflow,
-    disable_tagger_activity,
-    emit_tagger_event_activity,
-    execute_hog_tagger_activity,
-    execute_tagger_activity,
-    fetch_tagger_activity,
 )
 from posthog.temporal.ai_observability.run_trace_evaluation import (
     RunTraceEvaluationWorkflow,
@@ -128,18 +108,6 @@ EVAL_ACTIVITIES = [
     emit_eval_signal_activity,
 ]
 
-TAGGER_WORKFLOWS = [
-    RunTaggerWorkflow,
-]
-
-TAGGER_ACTIVITIES = [
-    fetch_tagger_activity,
-    execute_tagger_activity,
-    execute_hog_tagger_activity,
-    emit_tagger_event_activity,
-    disable_tagger_activity,
-]
-
 WORKFLOWS = [
     BatchTraceSummarizationWorkflow,
     BatchTraceSummarizationCoordinatorWorkflow,
@@ -150,11 +118,6 @@ WORKFLOWS = [
     CheckCountTriggeredReportsWorkflow,
     GenerateAndDeliverEvalReportWorkflow,
     EmitEvalReportSignalWorkflow,
-    # Evaluation clustering (Stage A sampler + Stage B clustering)
-    AIObservabilityEvaluationSamplerCoordinatorWorkflow,
-    AIObservabilityEvaluationSamplerWorkflow,
-    AIObservabilityEvaluationClusteringCoordinatorWorkflow,
-    AIObservabilityEvaluationClusteringWorkflow,
     # Evaluation backfills
     EvaluationBackfillWorkflow,
     # Keep eval workflow registered here temporarily so orphaned workflows on general-purpose queue can complete
@@ -188,13 +151,6 @@ ACTIVITIES = [
     deliver_report_activity,
     update_next_delivery_date_activity,
     emit_eval_report_signal_activity,
-    # Evaluation clustering activities
-    sample_and_embed_for_job_activity,
-    perform_evaluation_clustering_compute_activity,
-    fetch_evaluation_metadata_activity,
-    generate_evaluation_cluster_labels_activity,
-    compute_evaluation_cluster_aggregates_activity,
-    emit_evaluation_cluster_events_activity,
     # Evaluation backfill activities
     prepare_evaluation_backfill_tick_activity,
     find_evaluation_backfill_candidates_activity,

@@ -1,4 +1,4 @@
-from products.today.backend.facade.contracts import HighlightSource
+from products.highlights.backend.facade.contracts import HighlightSource
 
 from ..today_highlights import find_evaluation_number, name_evaluation_numbers
 

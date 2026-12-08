@@ -117,13 +117,20 @@ def replace_interval_placeholders(
 
 def validate_hogql_batch_export_user(team: "Team", user: "User | None") -> None:
     from posthog.models import User  # noqa: PLC0415 - keeps Django models off the worker import path
-    from posthog.user_permissions import UserPermissions  # noqa: PLC0415 - requires initialized Django models
+
+    from products.authorization.backend.facade import (
+        api as authorization,  # noqa: PLC0415 - keeps Django off the worker import path
+    )
+    from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action  # noqa: PLC0415
 
     if not isinstance(user, User) or not user.is_active:
         raise UnsupportedHogQLQueryError(
             "This HogQL export needs an active user. Save the export again with a user who has access to this project."
         )
-    if UserPermissions(user=user, team=team).current_team.effective_membership_level is None:
+    if not authorization.check(
+        resource=Resource.project(team.id), action=Action.VIEW, subject=Subject(user_id=user.pk)
+    ):
         raise UnsupportedHogQLQueryError(
             "The user who saved this HogQL export no longer has access to this project. "
             "Save the export again with a user who has access."
@@ -138,6 +145,9 @@ def apply_hogql_batch_export_modifier_defaults(
     `convertToProjectTimezone` falls back to `False`, so timestamps come out in UTC unless the export
     or the project sets the modifier. Other models keep the project default, so their output does
     not change.
+
+    `useNewEventsSchema` has no batch exports default. A HogQL export reads the events table
+    that the same query reads in the rest of PostHog, and connects to the cluster that stores it.
     """
     resolved = modifiers.model_copy() if modifiers is not None else HogQLQueryModifiers()
     team_value = team.modifiers.get("convertToProjectTimezone") if isinstance(team.modifiers, dict) else None

@@ -6,7 +6,7 @@ import posthog from 'posthog-js'
 
 import { initKeaTests } from '~/test/init'
 
-import { wizardScansDetectedSourcesRetrieve } from '../../generated/api'
+import { wizardDiscoveryDetectedSourcesRetrieve } from '../../generated/api'
 import type { WizardRunApi } from '../../generated/api.schemas'
 import { wizardRunSyncLogic } from '../../logics/wizardRunSyncLogic'
 import { wizardRunSidebarLogic } from './wizardRunSidebarLogic'
@@ -14,7 +14,7 @@ import { wizardRunSidebarLogic } from './wizardRunSidebarLogic'
 jest.mock('../../generated/api', () => ({
     wizardRunsList: jest.fn().mockResolvedValue({ results: [], next: null }),
     getWizardRunsStreamRetrieveUrl: (_: string, id: string) => `/stream/${id}`,
-    wizardScansDetectedSourcesRetrieve: jest.fn().mockResolvedValue([
+    wizardDiscoveryDetectedSourcesRetrieve: jest.fn().mockResolvedValue([
         { kind: 'Stripe', warehouse_source_type: 'Stripe', first_seen_at: '', last_seen_at: '2026-05-19T10:05:00Z' },
         {
             kind: 'Postgres',
@@ -103,7 +103,7 @@ describe('wizardRunSidebarLogic', () => {
     it('refreshes detected sources while a run is active and until a load after it ends succeeds', async () => {
         await expectLogic(logic).toFinishAllListeners()
         const sync = wizardRunSyncLogic({ projectId: '1' })
-        const retrieve = jest.mocked(wizardScansDetectedSourcesRetrieve)
+        const retrieve = jest.mocked(wizardDiscoveryDetectedSourcesRetrieve)
         const tick = async (): Promise<number> => {
             const before = retrieve.mock.calls.length
             logic.actions.refreshDetectedSources()

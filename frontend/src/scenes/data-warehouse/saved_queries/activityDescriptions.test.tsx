@@ -10,7 +10,8 @@ import { dataWarehouseSavedQueryActivityDescriber } from './activityDescriptions
 function describeText(
     changes: ActivityChange[],
     activity: string = 'updated',
-    trigger: ActivityLogItem['detail']['trigger'] = null
+    trigger: ActivityLogItem['detail']['trigger'] = null,
+    context: ActivityLogItem['detail']['context'] = null
 ): string {
     const logItem: ActivityLogItem = {
         user: { first_name: 'Max', last_name: 'Hog', email: 'max@posthog.com' },
@@ -18,7 +19,7 @@ function describeText(
         created_at: '2026-03-01T00:00:00Z',
         scope: ActivityScope.DATA_WAREHOUSE_SAVED_QUERY,
         item_id: '7',
-        detail: { name: 'daily view', changes, merge: null, trigger },
+        detail: { name: 'daily view', changes, merge: null, trigger, context },
     }
     const { description } = dataWarehouseSavedQueryActivityDescriber(logItem)
     const { container } = render(<>{description}</>)
@@ -87,6 +88,25 @@ describe('dataWarehouseSavedQueryActivityDescriber', () => {
     ])('says when a warehouse suggestion turned materialization off', (trigger, viaSuggestion) => {
         expect(describeText([], 'materialization_disabled', trigger).includes('(via a warehouse suggestion)')).toBe(
             viaSuggestion
+        )
+    })
+
+    it('says a rename of another view rewrote the query', () => {
+        expect(
+            describeText(
+                [change('query', { query: 'select 1 from stg' }, { query: 'select 1 from staging' })],
+                'updated',
+                null,
+                { renamed_model_id: 'renamed-view-id', old_name: 'stg', new_name: 'staging' }
+            )
+        ).toBe('Max Hog updated the query on daily view because the view stg was renamed to staging')
+    })
+
+    it('attributes a plan floor rewrite to PostHog', () => {
+        expect(
+            describeText([change('sync_frequency_interval', '0:15:00', '6:00:00')], 'sync_frequency_plan_floor')
+        ).toBe(
+            "PostHog changed sync frequency from 15 minutes to 6 hours on daily view, the fastest your organization's plan allowed"
         )
     })
 

@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon'
-import { Pool } from 'pg'
+import { Pool, QueryResult } from 'pg'
 import { Counter, Gauge } from 'prom-client'
 
 import { logger } from '~/common/utils/logger'
@@ -7,7 +7,7 @@ import { captureException } from '~/common/utils/posthog'
 
 import { CYCLOTRON_INVOCATION_JOB_QUEUES, CyclotronJobInvocationHogFlow } from '../../types'
 import { HogInvocationResultsService } from '../monitoring/hog-invocation-results.service'
-import { QUEUE_DEPTHS_SQL } from './due-rows-sql'
+import { FUTURE_SCHEDULED_COUNT_CAP, QUEUE_DEPTHS_SQL, futureScheduledDepthsSql } from './due-rows-sql'
 import { v2JobToInvocation } from './job-codec'
 import { createCyclotronPool } from './pg-pool'
 import { CYCLOTRON_COUNTER_MAX, CyclotronV2CleanupResult, CyclotronV2JanitorConfig } from './types'
@@ -77,9 +77,15 @@ const idempotencyKeysSweptCounter = new Counter({
     help: 'Expired idempotency key rows deleted by the janitor.',
 })
 
+// An alert fires when this stops advancing, so the name must not change.
+const janitorLastSuccessGauge = new Gauge({
+    name: 'cdp_cyclotron_v2_janitor_last_success_timestamp_seconds',
+    help: 'Unix time of the last janitor cycle in which cleanup, poison handling or stalled-job recovery succeeded',
+})
+
 const queueDepthGauge = new Gauge({
     name: 'cdp_cyclotron_v2_queue_depth',
-    help: 'Number of available jobs per queue',
+    help: 'Number of available jobs per queue that are due now (scheduled <= now). Jobs scheduled for later are in cdp_cyclotron_v2_queue_future_scheduled.',
     labelNames: ['queue'],
 })
 
@@ -87,6 +93,12 @@ const queueOldestDueAgeGauge = new Gauge({
     name: 'cdp_cyclotron_v2_queue_oldest_due_age_ms',
     help: 'Milliseconds since the oldest available job per queue became due (its scheduled time). 0 when the queue has no due jobs.',
     labelNames: ['queue'],
+})
+
+const queueFutureScheduledGauge = new Gauge({
+    name: 'cdp_cyclotron_v2_queue_future_scheduled',
+    help: `Number of available jobs per queue and priority scheduled for later (scheduled > now), capped at ${FUTURE_SCHEDULED_COUNT_CAP} per pair. Due jobs are in cdp_cyclotron_v2_queue_depth.`,
+    labelNames: ['queue', 'priority'],
 })
 
 interface PoisonRow {
@@ -107,6 +119,8 @@ interface PoisonRow {
 export class CyclotronV2Janitor {
     private pool: Pool
     private intervalHandle: ReturnType<typeof setInterval> | null = null
+    private tickInFlight = false
+    private readonly seenFuturePriorities = new Map<string, Set<number>>()
     // Queue names this process has seen hold work, so a drained queue can report 0.
     private readonly seenQueues = new Set<string>()
 
@@ -118,6 +132,8 @@ export class CyclotronV2Janitor {
     private readonly poisonRecoveryEnabled: boolean
     private readonly stallBackoffBaseMs: number
     private readonly stallBackoffMaxMs: number
+    private readonly futureScheduledTimeoutMs: number
+    private readonly futureScheduledSql: string
 
     constructor(
         config: CyclotronV2JanitorConfig,
@@ -131,6 +147,8 @@ export class CyclotronV2Janitor {
             connectionString: config.pool.dbUrl,
             max: config.pool.maxConnections ?? 5,
             idleTimeoutMillis: config.pool.idleTimeoutMs ?? 30000,
+            // A timed-out count evicts its connection, and an unbounded reconnect would hold tickInFlight forever.
+            connectionTimeoutMillis: config.pool.connectionTimeoutMs ?? 10000,
         })
         this.cleanupBatchSize = config.cleanupBatchSize ?? 10000
         this.cleanupIntervalMs = config.cleanupIntervalMs ?? 10000
@@ -145,6 +163,11 @@ export class CyclotronV2Janitor {
         const backoffMaxMs = config.stallBackoffMaxMs ?? 600000
         this.stallBackoffBaseMs = backoffBaseMs > 0 ? backoffBaseMs : 0
         this.stallBackoffMaxMs = backoffMaxMs > 0 ? backoffMaxMs : 600000
+        this.futureScheduledTimeoutMs = config.futureScheduledTimeoutMs ?? 5000
+        this.futureScheduledSql = futureScheduledDepthsSql(
+            this.futureScheduledTimeoutMs,
+            config.futureScheduledCap ?? FUTURE_SCHEDULED_COUNT_CAP
+        )
 
         if (!this.poisonRecoveryEnabled) {
             logger.warn(
@@ -157,26 +180,45 @@ export class CyclotronV2Janitor {
         const client = await this.pool.connect()
         client.release()
 
-        this.intervalHandle = setInterval(() => {
-            this.runOnce().catch((err) => {
-                logger.error('CyclotronV2Janitor run error', { error: String(err) })
-            })
-        }, this.cleanupIntervalMs)
+        this.intervalHandle = setInterval(() => void this.tick(), this.cleanupIntervalMs)
+        await this.tick()
+    }
 
-        // Run immediately on start
-        await this.runOnce()
+    // A slow cycle must not overlap the next one: both would stack up on the same locked rows.
+    private async tick(): Promise<void> {
+        if (this.tickInFlight) {
+            return
+        }
+        this.tickInFlight = true
+        try {
+            await this.runOnce()
+        } catch (err) {
+            logger.error('CyclotronV2Janitor run error', { error: String(err) })
+        } finally {
+            this.tickInFlight = false
+        }
     }
 
     async runOnce(): Promise<CyclotronV2CleanupResult> {
-        // Sweep first, before the cyclotron-cleanup stages below. Each of those issues an unguarded
-        // pool.query, so a failure specific to cyclotron_jobs (a statement timeout or lock pressure on
-        // that hot table) rejects out of runOnce and would skip the sweep for as long as it lasts. The
-        // sweep touches a different table and swallows its own errors, so running it up front keeps
-        // expired watchers draining even while cyclotron cleanup is failing.
         await this.sweepExpiredConversionWatchers()
         await this.sweepExpiredIdempotencyKeys()
 
-        const deletedCounts = await this.cleanupTerminalJobs()
+        // Each stage is isolated, so a failure on one query (a statement timeout on cyclotron_jobs) never
+        // skips stalled recovery or freezes the depth gauges.
+        let succeeded = 0
+        const stage = async <T>(name: string, run: () => Promise<T>, fallback: T): Promise<T> => {
+            try {
+                const result = await run()
+                succeeded++
+                return result
+            } catch (err) {
+                logger.error('CyclotronV2Janitor stage failed', { stage: name, error: String(err) })
+                captureException(err)
+                return fallback
+            }
+        }
+
+        const deletedCounts = await stage('cleanup', () => this.cleanupTerminalJobs(), {})
         const deleted = Object.values(deletedCounts).reduce((a, b) => a + b, 0)
 
         // Give up on genuine poison pills. The kill-switch picks between two
@@ -184,16 +226,31 @@ export class CyclotronV2Janitor {
         // the new record-then-delete path, or master's legacy mark-failed path.
         // The legacy path (and the flag) can be deleted wholesale once we trust
         // recording in production.
-        const poisonedIds = this.poisonRecoveryEnabled
-            ? await this.recordAndDeletePoisonPills()
-            : await this.failPoisonPills()
+        const poisonedIds = await stage<string[] | null>(
+            'poison',
+            () => (this.poisonRecoveryEnabled ? this.recordAndDeletePoisonPills() : this.failPoisonPills()),
+            null
+        )
 
-        const stalled = await this.resetStalledJobs()
-        const depths = await this.measureQueueDepths()
+        // When the poison stage failed, leave its jobs running rather than hand known poison pills back to workers.
+        const stalled = await stage('stalled', () => this.resetStalledJobs(poisonedIds === null), 0)
+        // The gauges below only read, so they must not keep the success alert quiet while cleanup and recovery fail.
+        const workSucceeded = succeeded > 0
+        const depths = await stage('depths', () => this.measureQueueDepths(), new Map<string, number>())
+        await stage('future_scheduled', () => this.measureFutureScheduledDepths(), undefined)
 
+        if (workSucceeded) {
+            janitorLastSuccessGauge.setToCurrentTime()
+        }
         janitorRunCounter.inc()
 
-        return { deleted, stalled, poisoned: poisonedIds.length, poisonedIds, depths }
+        return {
+            deleted,
+            stalled,
+            poisoned: poisonedIds?.length ?? 0,
+            poisonedIds: poisonedIds ?? [],
+            depths,
+        }
     }
 
     private async cleanupTerminalJobs(): Promise<Record<string, number>> {
@@ -429,11 +486,12 @@ export class CyclotronV2Janitor {
             parentRunId: row.parent_run_id,
             state: row.state,
             cancelRequestedAt: null,
+            pendingWake: null,
         })
         return { ...invocation, hogFlow: { id: invocation.functionId } } as CyclotronJobInvocationHogFlow
     }
 
-    private async resetStalledJobs(): Promise<number> {
+    private async resetStalledJobs(skipPoisonPills: boolean): Promise<number> {
         const heartbeatCutoff = new Date(Date.now() - this.stallTimeoutMs)
 
         // Defer the reset job's next scheduled time so repeated stalls back off
@@ -457,6 +515,7 @@ export class CyclotronV2Janitor {
         const params: (Date | number)[] = backoffEnabled
             ? [heartbeatCutoff, this.stallBackoffBaseMs, this.stallBackoffMaxMs, STALL_BACKOFF_FIRST_RETRY_SPREAD_MS]
             : [heartbeatCutoff]
+        const poisonClause = skipPoisonPills ? `AND janitor_touch_count < $${params.push(this.maxTouchCount)}` : ''
 
         const result = await this.pool.query(
             `WITH stalled AS (
@@ -464,6 +523,7 @@ export class CyclotronV2Janitor {
                 FROM cyclotron_jobs
                 WHERE status = 'running'
                   AND COALESCE(last_heartbeat, $1) <= $1
+                  ${poisonClause}
                 FOR UPDATE SKIP LOCKED
             )
             UPDATE cyclotron_jobs
@@ -496,7 +556,9 @@ export class CyclotronV2Janitor {
      * catch hides the failure from the run otherwise — a persistent one grows the table unbounded.
      */
     sweepExpiredConversionWatchers(): Promise<number> {
-        return this.sweepExpiredRows('conversion_watchers', conversionWatchersSweptCounter)
+        // The matcher can hold an event for a moment before looking it up, and judges it by when it
+        // arrived, so a watcher has to outlive its expiry by longer than that hold.
+        return this.sweepExpiredRows('conversion_watchers', conversionWatchersSweptCounter, '', 300)
     }
 
     // Keeps a key while its job exists, so a repeat cannot insert a second job with the same id.
@@ -512,19 +574,20 @@ export class CyclotronV2Janitor {
     private async sweepExpiredRows(
         table: 'conversion_watchers' | 'cyclotron_idempotency_keys',
         sweptCounter: Counter,
-        keepCondition = ''
+        keepCondition = '',
+        graceSeconds = 0
     ): Promise<number> {
         try {
             const result = await this.pool.query(
                 `DELETE FROM ${table}
                  WHERE id IN (
                      SELECT id FROM ${table}
-                     WHERE expires_at <= NOW() ${keepCondition}
+                     WHERE expires_at <= NOW() - make_interval(secs => $2) ${keepCondition}
                      LIMIT $1
                      FOR UPDATE SKIP LOCKED
                  )
-                 AND expires_at <= NOW()`,
-                [this.cleanupBatchSize]
+                 AND expires_at <= NOW() - make_interval(secs => $2)`,
+                [this.cleanupBatchSize, graceSeconds]
             )
             const deleted = result.rowCount ?? 0
             if (deleted > 0) {
@@ -566,6 +629,31 @@ export class CyclotronV2Janitor {
         }
 
         return depths
+    }
+
+    async measureFutureScheduledDepths(): Promise<void> {
+        const query = { text: this.futureScheduledSql, query_timeout: this.futureScheduledTimeoutMs + 1000 }
+        let results: QueryResult<{ queue_name: string; priority: number; count: string }>[]
+        try {
+            results = (await this.pool.query(query)) as unknown as typeof results
+        } catch (err) {
+            // A value kept from an earlier count would keep a backlog alert firing on a number nobody refreshes.
+            queueFutureScheduledGauge.reset()
+            throw err
+        }
+
+        for (const [queue, priorities] of this.seenFuturePriorities) {
+            for (const priority of priorities) {
+                queueFutureScheduledGauge.labels({ queue, priority: String(priority) }).set(0)
+            }
+        }
+        for (const row of results[results.length - 1].rows) {
+            const seen = this.seenFuturePriorities.get(row.queue_name) ?? new Set<number>()
+            this.seenFuturePriorities.set(row.queue_name, seen.add(row.priority))
+            queueFutureScheduledGauge
+                .labels({ queue: row.queue_name, priority: String(row.priority) })
+                .set(parseInt(row.count, 10))
+        }
     }
 
     isRunning(): boolean {

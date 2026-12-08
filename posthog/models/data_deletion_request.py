@@ -1,7 +1,6 @@
-import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Self
 
 from django.conf import settings
@@ -9,7 +8,10 @@ from django.contrib.postgres.fields import ArrayField
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import F
+from django.db.models import F, Q, QuerySet, Sum, Value
+from django.db.models.functions import Coalesce
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
@@ -150,45 +152,6 @@ def compile_hogql_predicate(obj, use_new_events_schema: bool = False, hogql_tabl
     return sql, dict(context.values)
 
 
-def _property_group_columns_read(events_sql: str) -> list[str]:
-    """The property-group map columns that an events-compiled fragment reads."""
-    from posthog.clickhouse.property_groups import event_property_group_definitions
-
-    columns = [
-        definition.get_column_name(source_column, group_name)
-        for source_column, groups in event_property_group_definitions.items()
-        for group_name, definition in groups.items()
-    ]
-    return sorted(column for column in columns if re.search(rf"\b{re.escape(column)}\b", events_sql))
-
-
-# A team's READY dynamic slot makes events read a property from dmat_string_<n>. The slot columns carry no
-# column_materializer comment, so the registry lookup below does not list them.
-_DYNAMIC_MATERIALIZED_COLUMN = re.compile(r"(?<![\w$])dmat_string_\d+(?![\w$])")
-
-
-def _materialized_columns_read(events_sql: str) -> list[str]:
-    """The events materialized columns that an events-compiled fragment reads.
-
-    The registry holds the ``mat_`` columns and the built-in ``$session_id``, ``$window_id`` and
-    ``$group_0`` to ``$group_4`` columns. The dynamic ``dmat_string_`` slots are matched by name. A persons
-    subquery reads ``pmat_`` columns the same way on both tables, so those are left out.
-    """
-    from posthog.clickhouse.materialized_columns import get_enabled_materialized_columns_by_table
-
-    names = {column.name for column in get_enabled_materialized_columns_by_table().get("events", {}).values()}
-    registered = {name for name in names if re.search(rf"(?<![\w$]){re.escape(name)}(?![\w$])", events_sql)}
-    return sorted(registered | set(_DYNAMIC_MATERIALIZED_COLUMN.findall(events_sql)))
-
-
-_ELEMENTS_COLUMN = re.compile(r"(?<![\w$])elements_chain\w*")
-
-
-def _elements_columns_read(events_sql: str) -> list[str]:
-    """The element columns that an events-compiled fragment reads."""
-    return sorted(set(_ELEMENTS_COLUMN.findall(events_sql)))
-
-
 # Compiling a predicate builds the full HogQL schema graph, which is slow. The Django admin
 # recompiles it on every stats/preview render, so cache the result in the shared Django cache
 # (Redis). Keyed by request id and guarded by the predicate text it was compiled from, so a
@@ -270,78 +233,6 @@ def portable_event_removal_where(obj) -> tuple[str, dict]:
     return " ".join(p for p in parts if p), event_match_params(obj)
 
 
-def reaches_target_through_event_uuids(obj, target: "DeletionTarget") -> bool:
-    """Whether ``obj`` deletes ``target``'s rows through the uuids of their events copies.
-
-    A deferred request queues the uuids of the events its HogQL predicate matches, and the drain
-    deletes those uuids from every target. That is how the predicate reaches the rows of a target
-    that have an events copy.
-    """
-    return (
-        target.copied_from is not None
-        and bool(_hogql_predicate_text(obj))
-        and obj.execution_mode == ExecutionMode.DEFERRED
-    )
-
-
-# With ttl_only_drop_parts and monthly partitions, a part drops only once its newest row expires, so
-# a row can outlive the TTL by up to a month.
-_TTL_HORIZON_SLACK_DAYS = 33
-
-# The copy subquery holds the uuid of every events copy in its window in memory on each shard.
-_COPY_CHECK_WINDOW = timedelta(days=7)
-
-
-def _ttl_horizon(target: "DeletionTarget") -> datetime | None:
-    """The oldest timestamp at which ``target`` can still hold a row, or None when it has no TTL."""
-    if target.ttl_days is None:
-        return None
-    return timezone.now() - timedelta(days=target.ttl_days + _TTL_HORIZON_SLACK_DAYS)
-
-
-def rows_without_events_copy_criteria(obj, target: "DeletionTarget") -> list[tuple[str, dict]]:
-    """``portable_event_removal_where`` narrowed to the rows of ``target`` with no copy in ``target.copied_from``.
-
-    A deferred removal deletes every other row through the uuid of its events copy, so these are the
-    only rows of ``target`` that a HogQL predicate cannot reach.
-
-    Returns one ``(predicate, params)`` pair per window of ``obj``'s range. A row and its events copy
-    carry the same timestamp, so a window holds the copies of its own rows. The range before the TTL
-    horizon stays one window, because the copy subquery reads no events there. The range after now
-    stays one window too, because few events carry a future timestamp.
-    """
-    assert target.copied_from is not None
-    predicate, params = portable_event_removal_where(obj)
-    # A copy that a lightweight delete hid counts as missing, as in surviving_rows_sql.
-    copies = f"{_EVENT_REMOVAL_TIME_PREDICATE} AND _row_exists = 1"
-    horizon = _ttl_horizon(target)
-    if horizon is not None:
-        # The target holds no row older than its TTL horizon. A row older than the bound reads as
-        # having no copy, which refuses or holds the request.
-        copies += " AND timestamp >= %(ttl_horizon)s"
-        params["ttl_horizon"] = horizon
-    if target.stored_events is not None:
-        copies += " AND event IN %(copied_events)s"
-        params["copied_events"] = sorted(target.stored_events)
-    # The subquery names the storage table rather than its Distributed proxy, so each shard compares
-    # its rows against its own events. That finds every copy only because a copy shares its row's shard.
-    predicate += (
-        f" AND uuid NOT IN (SELECT uuid FROM {settings.CLICKHOUSE_DATABASE}.{target.copied_from} WHERE {copies})"
-    )
-
-    start, end = obj.start_time, obj.end_time
-    windows = []
-    if horizon is not None and start < horizon:
-        windows.append((start, min(horizon, end)))
-        start = horizon
-    while start < min(end, timezone.now()):
-        windows.append((start, min(start + _COPY_CHECK_WINDOW, end)))
-        start += _COPY_CHECK_WINDOW
-    if start < end:
-        windows.append((start, end))
-    return [(predicate, {**params, "start_time": s, "end_time": e}) for s, e in windows]
-
-
 def _and_fragment(criteria: tuple[str, dict], fragment: tuple[str, dict]) -> tuple[str, dict]:
     """``criteria`` with a compiled HogQL fragment ANDed on, or unchanged when the fragment is empty."""
     predicate, params = criteria
@@ -351,83 +242,29 @@ def _and_fragment(criteria: tuple[str, dict], fragment: tuple[str, dict]) -> tup
     return f"{predicate} AND ({sql})", {**params, **values}
 
 
-@frozen
-class UncopiedRowsPredicate:
-    """A request's HogQL predicate compiled for the rows of a target that have no events copy."""
-
-    # The compiled fragment and its params. None when the predicate cannot run on those rows.
-    compiled: tuple[str, dict] | None
-    # Why the predicate cannot run there. Empty when it can.
-    error: str = ""
-
-    def narrow(self, criteria: tuple[str, dict]) -> tuple[str, dict]:
-        """``criteria`` with the compiled fragment ANDed on, or unchanged when there is none."""
-        return criteria if self.compiled is None else _and_fragment(criteria, self.compiled)
-
-    def windows(self, obj, target: "DeletionTarget") -> list[tuple[str, dict]]:
-        """``rows_without_events_copy_criteria`` narrowed by the compiled fragment.
-
-        The gate, the queue fill and verification all read these criteria, so verification counts
-        the rows that the queue fill read.
-        """
-        return [self.narrow(window) for window in rows_without_events_copy_criteria(obj, target)]
-
-
-def uncopied_rows_predicate(obj, target: "DeletionTarget") -> UncopiedRowsPredicate:
-    """``obj``'s HogQL predicate compiled for the rows of ``target`` that have no copy in ``target.copied_from``.
-
-    The predicate cannot run there when events reads any part of it from a property-group map or a
-    materialized column, which only the events tables have. The map decodes JSON escapes, so a stored
-    ``"a\\"b"`` reads as ``a"b`` from the map and as ``a\\"b`` from raw JSON. With
-    ``propertyGroupsMode`` set to ``optimized``, events also compares a map value as a string for
-    ``=``, ``!=`` and ``IN``, where a raw JSON read casts a typed property to its defined type. A
-    materialized column reads an empty string and the string ``"null"`` as NULL, and a nullable one
-    decodes JSON escapes. So the two tables could match different rows.
-    """
-    if target.uncopied_rows_hogql_table is None:
-        return UncopiedRowsPredicate(compiled=None, error="This table has no HogQL table to compile it against.")
-    try:
-        events_sql, _ = compile_hogql_predicate(obj)
-        if element_columns := _elements_columns_read(events_sql):
-            return UncopiedRowsPredicate(
-                compiled=None,
-                error=f"Events reads it from {', '.join(element_columns)}. {target.uncopied_rows_hogql_table} stores "
-                "no elements and reads them as empty, so the two can match different rows.",
-            )
-        if map_columns := _property_group_columns_read(events_sql):
-            return UncopiedRowsPredicate(
-                compiled=None,
-                error=f"Events reads it from the property-group map {', '.join(map_columns)}, which decodes JSON "
-                f"escapes and compares typed values as strings. {target.uncopied_rows_hogql_table} reads the raw "
-                "JSON, so the two can match different rows.",
-            )
-        if materialized_columns := _materialized_columns_read(events_sql):
-            return UncopiedRowsPredicate(
-                compiled=None,
-                error=f"Events reads it from the materialized column {', '.join(materialized_columns)}, which "
-                f"reads an empty string and the string 'null' as NULL. {target.uncopied_rows_hogql_table} reads "
-                "the raw JSON, so the two can match different rows.",
-            )
-        return UncopiedRowsPredicate(
-            compiled=compile_hogql_predicate(obj, hogql_table=target.uncopied_rows_hogql_table)
-        )
-    except ValidationError as exc:
-        return UncopiedRowsPredicate(compiled=None, error=" ".join(exc.messages))
-
-
-def event_removal_where(obj, use_new_events_schema: bool = False) -> tuple[str, dict]:
-    """Full WHERE predicate + params for event-removal queries.
+def event_removal_where(obj, target: "DeletionTarget") -> tuple[str, dict]:
+    """Full WHERE predicate + params for an event-removal query on ``target``.
 
     Combines the mandatory team/timestamp bounds, the events filter (skipped
-    when ``delete_all_events`` is set), and any compiled HogQL predicate. The
-    compiled HogQL fragment uses unqualified column references, so the result
-    is safe to splice into queries against either the Distributed ``events``
-    proxy or the local ``sharded_events`` MergeTree. Pass ``use_new_events_schema``
-    when the query targets the native-JSON events tables.
+    when ``delete_all_events`` is set), and the request's HogQL predicate compiled
+    for ``target``. The compiled HogQL fragment uses unqualified column references,
+    so the result is safe to splice into queries against either the Distributed
+    proxy or the local storage table.
+
+    Each table compiles the predicate for its own columns. Two tables can read one
+    property differently on edge values, such as an empty string in a materialized
+    column, so they can match different rows of the same event. Raises
+    ValidationError when the predicate does not compile for ``target``.
     """
-    return _and_fragment(
-        portable_event_removal_where(obj), compile_hogql_predicate(obj, use_new_events_schema=use_new_events_schema)
+    criteria = portable_event_removal_where(obj)
+    if not _hogql_predicate_text(obj):
+        return criteria
+    if target.hogql_table is None:
+        raise ValidationError({"hogql_predicate": f"No HogQL table reads {target.read_table}."})
+    fragment = compile_hogql_predicate(
+        obj, use_new_events_schema=target.uses_new_events_schema, hogql_table=target.hogql_table
     )
+    return _and_fragment(criteria, fragment)
 
 
 class RequestType(models.TextChoices):
@@ -675,9 +512,10 @@ class DataDeletionRequest(UUIDModel):
     property_removal_marker = models.DateTimeField(
         null=True,
         blank=True,
-        help_text="inserted_at/_timestamp stamp applied to cleaned re-inserts of this property_removal "
-        "request. Set once on the first execution attempt and reused by every retry so re-runs recognize "
-        "already-cleaned rows and never insert a second copy. Cleared when deletion criteria change.",
+        help_text="Cutoff of this property_removal request: rows ingested at or after it are out of scope, and "
+        "cleaned re-inserts carry a _timestamp one second past it. Set once on the first execution attempt and "
+        "reused by every retry so re-runs recognize already-cleaned rows and never insert a second copy. Cleared "
+        "when deletion criteria change.",
     )
 
     # The team_id this request was loaded from the DB with (None until loaded). Set by from_db so
@@ -813,6 +651,13 @@ class DataDeletionRequest(UUIDModel):
             self.created_by = user
             self.created_by_staff = user.is_staff
         elif CRITERIA_FIELDS & set(changed_fields):
+            # The edit clears the marker, which lets another property removal on the team start. This run may
+            # still restore its staged copy over the rows that removal rewrites.
+            if unfinished_property_removals().filter(pk=self.pk).exists():
+                raise ValidationError(
+                    "This property removal's run started and did not complete. Retry it until it completes "
+                    "before you change its criteria."
+                )
             self.criteria_updated_by = user
             self.criteria_updated_at = timezone.now()
             invalidate_compiled_predicate_cache(self.pk)
@@ -823,8 +668,7 @@ class DataDeletionRequest(UUIDModel):
             self.min_timestamp = None
             self.max_timestamp = None
             self.stats_calculated_at = None
-            # Rows cleaned under the old criteria are ordinary candidates for the new ones. A stale marker would
-            # make the copy pass skip them as already cleaned.
+            # A stale marker would leave out every row ingested since the earlier run.
             self.property_removal_marker = None
             if self.status != RequestStatus.DRAFT:
                 self.status = RequestStatus.DRAFT
@@ -1079,10 +923,38 @@ def fetch_property_deletion_stats(obj: "DataDeletionRequest", *, user_id: int | 
     return _fetch_stats(obj.team_id, extra_filter, params, user_id=user_id)
 
 
+def fetch_query_backed_deletion_stats(obj: "DataDeletionRequest", *, user_id: int | None = None) -> dict:
+    """Count the events a query-backed request selects.
+
+    The stored query returns only event UUIDs, so there are no timestamps or parts to report.
+    """
+    from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+    from posthog.clickhouse.workload import Workload
+    from posthog.data_deletion import count_query_backed_deletion
+
+    with tags_context(
+        product=Product.INTERNAL,
+        feature=Feature.DATA_DELETION,
+        team_id=obj.team_id,
+        user_id=user_id,
+        workload=Workload.OFFLINE,
+        query_type="delete_event_count",
+    ):
+        count = count_query_backed_deletion(obj)
+    return {
+        "count": count,
+        "min_timestamp": None,
+        "max_timestamp": None,
+        "part_count": None,
+        "parts_size": None,
+        "parts_row_count": None,
+    }
+
+
 def fetch_deletion_stats(obj: "DataDeletionRequest", *, user_id: int | None = None) -> dict:
     """Dispatch to the appropriate stats function based on request type."""
     if obj.request_type == RequestType.HOGQL_EVENT_REMOVAL:
-        raise ValueError("Stats are not available for query-backed deletion requests yet.")
+        return fetch_query_backed_deletion_stats(obj, user_id=user_id)
     if obj.request_type == RequestType.PROPERTY_REMOVAL:
         return fetch_property_deletion_stats(obj, user_id=user_id)
     return fetch_event_deletion_stats(obj, user_id=user_id)
@@ -1168,6 +1040,11 @@ class AdhocEventDeletionBacklog:
     for_team: int
 
 
+# The approval preview waits on this count, and the preview shows a notice when the count fails, so a short
+# limit keeps staff from waiting on a FINAL scan of the whole queue.
+_BACKLOG_MAX_EXECUTION_TIME = 5
+
+
 def count_adhoc_event_deletion_backlog(team_id: int) -> AdhocEventDeletionBacklog:
     from posthog.clickhouse.adhoc_events_deletion import ADHOC_EVENTS_DELETION_TABLE
     from posthog.clickhouse.client import sync_execute
@@ -1190,6 +1067,7 @@ def count_adhoc_event_deletion_backlog(team_id: int) -> AdhocEventDeletionBacklo
             readonly=True,
             workload=Workload.OFFLINE,
             ch_user=ClickHouseUser.META,
+            settings={"max_execution_time": _BACKLOG_MAX_EXECUTION_TIME},
         )
     total, for_team = result[0] if result else (0, 0)
     return AdhocEventDeletionBacklog(total=int(total), for_team=int(for_team))
@@ -1201,14 +1079,8 @@ def count_remaining_matching_events(request: "DataDeletionRequest") -> int:
     Counts across every default deletion target that could hold the named events. A request is only
     complete once its rows are gone from every table that the scheduled deletion job sweeps.
 
-    On a deferred request with a HogQL predicate, a target that cannot take the compiled fragment but
-    holds copies of events gets two counts. The first is the request's queue rows that the drain has
-    not marked deleted, because the drain deletes the target's rows through those uuids. The second
-    is the target's rows with no events copy that the predicate compiled for the target matches. When
-    the predicate cannot run on the target, it is every such row, which the drain cannot reach. That
-    count uses the fragment the queue fill read with, so it cannot see the two tables compiling the
-    predicate differently. Any other target that
-    cannot take the fragment is counted with the portable predicate instead, which matches a
+    Each target is counted with the request's HogQL predicate compiled for it. A target that the
+    predicate does not compile for is counted with the portable predicate instead, which matches a
     superset. That can only hold a request in QUEUED, never promote one early. It also means a
     non-zero count is not proof that rows were missed: for a HogQL request the superset can match
     rows the predicate itself never would.
@@ -1225,7 +1097,8 @@ def count_remaining_matching_events(request: "DataDeletionRequest") -> int:
         return _count_via_sync_execute(request.team_id, surviving_rows_sql(read_table, predicate), params)
 
     events = [] if request.delete_all_events else request.events
-    total = 0
+    # A queued uuid holds the request until the drain deletes it, also when its row no longer matches.
+    total = count_pending_hogql_event_removals(request)
     with tags_context(
         product=Product.INTERNAL,
         feature=Feature.DATA_DELETION,
@@ -1234,28 +1107,13 @@ def count_remaining_matching_events(request: "DataDeletionRequest") -> int:
         query_type="data_deletion_request_verify_queued",
     ):
         for target in resolve_read_targets_via_sync_execute(DEFAULT_DELETION_TARGETS):
-            if not target.may_hold_any_of(events):
+            if target.derived_from_events or not target.may_hold_any_of(events):
                 continue
-            if target.accepts_hogql_predicate:
-                criteria = [event_removal_where(request, use_new_events_schema=target.uses_new_events_schema)]
-            elif reaches_target_through_event_uuids(request, target):
+            try:
+                predicate, params = event_removal_where(request, target)
+            except ValidationError:
                 predicate, params = portable_event_removal_where(request)
-                # The copy check reads the uuid of every matching event, so it runs only when the target holds
-                # rows in the request's window.
-                if not count_rows(target.read_table, predicate, params):
-                    continue
-                # docs/internal/clickhouse-deletion-coverage.md says which count holds the request at each stage.
-                total += count_pending_hogql_event_removals(request)
-                uncopied = uncopied_rows_predicate(request, target)
-                # Each window's copy check reads the uuid of every events copy in it, so it runs only when a
-                # row in the range can match the compiled fragment.
-                matchable = uncopied.compiled is None or count_rows(
-                    target.read_table, *uncopied.narrow((predicate, params))
-                )
-                criteria = uncopied.windows(request, target) if matchable else []
-            else:
-                criteria = [portable_event_removal_where(request)]
-            total += sum(count_rows(target.read_table, predicate, params) for predicate, params in criteria)
+            total += count_rows(target.read_table, predicate, params)
     return total
 
 
@@ -1446,46 +1304,117 @@ def verify_queued_request(request: "DataDeletionRequest") -> VerifyOutcome:
 
 
 def queued_requests_to_verify(lookback: timedelta) -> list["DataDeletionRequest"]:
-    """The QUEUED requests that the verify sweep checks.
-
-    The sweep checks a request for ``lookback`` after it is created. It also checks a request that
-    reaches a target through event uuids for ``lookback`` after the request's window falls behind
-    that target's TTL horizon. The target's rows with no events copy hold such a request until the
-    TTL drops them. docs/internal/clickhouse-deletion-coverage.md explains why a re-filed deferred
-    request does not delete them sooner.
-    """
-    from posthog.models.deletion_targets import DEFAULT_DELETION_TARGETS
-
+    """The QUEUED requests that the verify sweep checks: those created within ``lookback``."""
     created_after = timezone.now() - lookback
-    queued = DataDeletionRequest.objects.filter(status=RequestStatus.QUEUED)
-    selected = {request.pk: request for request in queued.filter(created_at__gte=created_after)}
-    for target in DEFAULT_DELETION_TARGETS:
-        horizon = _ttl_horizon(target) if target.copied_from is not None else None
-        if horizon is None:
-            continue
-        candidates = queued.filter(
-            created_at__lt=created_after, request_type=RequestType.EVENT_REMOVAL, end_time__gte=horizon - lookback
+    return list(DataDeletionRequest.objects.filter(status=RequestStatus.QUEUED, created_at__gte=created_after))
+
+
+def unfinished_property_removals() -> QuerySet[DataDeletionRequest]:
+    """Property removals whose run started and did not complete.
+
+    Such a run may hold rows only in its staged files, or may still restore a staged copy over rows that
+    another removal rewrote, so no other property removal on the team may start meanwhile.
+    """
+    return DataDeletionRequest.objects.filter(
+        request_type=RequestType.PROPERTY_REMOVAL, property_removal_marker__isnull=False
+    ).exclude(status=RequestStatus.COMPLETED)
+
+
+@receiver(pre_delete, sender=DataDeletionRequest)
+def refuse_to_delete_an_unfinished_property_removal(sender, instance: DataDeletionRequest, **kwargs) -> None:
+    # Deleting the row would let another property removal on the team start while this run may still
+    # restore its staged copy. Django sends this signal for each row of a queryset delete too.
+    if unfinished_property_removals().filter(pk=instance.pk).exists():
+        raise ValidationError(
+            "This property removal's run started and did not complete. Retry it until it completes before you "
+            "delete it."
         )
-        for request in candidates:
-            if reaches_target_through_event_uuids(request, target):
-                selected.setdefault(request.pk, request)
-    return list(selected.values())
 
 
-# An event removal below this many events is cheap enough that a dedicated ClickHouse Team review buys
-# nothing. The sweep job approves it instead, always deferred so the scheduled deletes_job drains it
-# alongside everything else rather than running a mutation of its own.
-AUTO_APPROVE_MAX_EVENTS = 100_000
+# The sweep job approves an event removal without a ClickHouse Team review while the event uuids waiting
+# for the scheduled deletes_job stay under both limits, counting this request. The drain's cost grows with
+# the whole queue, and one team's uuids land in the same parts, so a team is capped as well as the queue.
+# An approved request is always deferred, so it joins that drain rather than running a mutation of its own.
+AUTO_APPROVE_MAX_TEAM_UUIDS = 250_000
+AUTO_APPROVE_MAX_TOTAL_UUIDS = 10_000_000
 # How often the sweep job runs. Lives here rather than beside the schedule so the admin can tell an
 # operator how long their request will sit before it's looked at, without the two drifting apart.
 AUTO_APPROVE_INTERVAL_MINUTES = 30
 
 
-def auto_approve_blocker(request: "DataDeletionRequest") -> str | None:
+@frozen
+class PendingUuidDeletions:
+    """Event uuids that the scheduled deletes_job has yet to remove, per team."""
+
+    by_team: dict[int, int]
+
+    def for_team(self, team_id: int) -> int:
+        return self.by_team.get(team_id, 0)
+
+    def add(self, team_id: int, uuids: int) -> "PendingUuidDeletions":
+        return PendingUuidDeletions(by_team={**self.by_team, team_id: self.for_team(team_id) + uuids})
+
+    def total_with(self, team_id: int, uuids: int) -> int:
+        """The total once ``team_id`` adds ``uuids``, with each other team counted up to the limit per team.
+
+        The cap keeps one team's backlog, or one large approved request, from using up every other team's room.
+        """
+        others = sum(min(n, AUTO_APPROVE_MAX_TEAM_UUIDS) for team, n in self.by_team.items() if team != team_id)
+        return others + self.for_team(team_id) + uuids
+
+
+def _queued_uuids_by_team() -> dict[int, int]:
+    from posthog.clickhouse.adhoc_events_deletion import ADHOC_EVENTS_DELETION_TABLE
+    from posthog.clickhouse.client import sync_execute
+    from posthog.clickhouse.client.connection import ClickHouseUser
+    from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+    from posthog.clickhouse.workload import Workload
+
+    with tags_context(
+        product=Product.INTERNAL,
+        feature=Feature.DATA_DELETION,
+        workload=Workload.OFFLINE,
+        query_type="data_deletion_request_auto_approve_backlog",
+    ):
+        rows = sync_execute(
+            f"SELECT team_id, count() FROM {ADHOC_EVENTS_DELETION_TABLE} FINAL WHERE is_deleted = 0 GROUP BY team_id",
+            readonly=True,
+            workload=Workload.OFFLINE,
+            ch_user=ClickHouseUser.META,
+        )
+    return {int(team_id): int(uuids) for team_id, uuids in rows or []}
+
+
+def pending_uuid_deletions() -> PendingUuidDeletions:
+    """Uuids queued in ``adhoc_events_deletion``, plus the counts of approved requests that will queue more.
+
+    A request in progress may have queued part of its uuids already, so those are counted twice. That
+    only makes the limits stricter while the run lasts.
+    """
+    # Postgres is read first: a request that queues in between is then counted twice rather than not at all.
+    will_queue = list(
+        DataDeletionRequest.objects.filter(status__in=[RequestStatus.APPROVED, RequestStatus.IN_PROGRESS])
+        .filter(
+            Q(request_type=RequestType.EVENT_REMOVAL, execution_mode=ExecutionMode.DEFERRED)
+            | Q(request_type=RequestType.HOGQL_EVENT_REMOVAL)
+        )
+        .values("team_id")
+        # A request approved without stats can queue any number of uuids, so it takes the team's whole budget.
+        .annotate(uuids=Sum(Coalesce("count", Value(AUTO_APPROVE_MAX_TEAM_UUIDS))))
+    )
+    by_team = _queued_uuids_by_team()
+    pending = PendingUuidDeletions(by_team=by_team)
+    for row in will_queue:
+        pending = pending.add(row["team_id"], row["uuids"])
+    return pending
+
+
+def auto_approve_blocker(request: "DataDeletionRequest", pending: PendingUuidDeletions) -> str | None:
     """Why this pending request can't be auto-approved, or None when it can.
 
     Called by the sweep job immediately after it refreshes the request's stats, so ``count`` is
-    current by construction — there is no staleness to defend against here.
+    current by construction — there is no staleness to defend against here. ``pending`` excludes this
+    request, which is still PENDING.
 
     ``requires_approval`` and ``status`` are deliberately not checked: they narrow which requests the
     job considers at all (a queryset filter) and guard the write (a status-guarded update), rather
@@ -1502,8 +1431,18 @@ def auto_approve_blocker(request: "DataDeletionRequest") -> str | None:
         return "its time range has not closed yet, so matching events are still arriving"
     if request.count is None:
         return "the stats refresh produced no matching event count"
-    if request.count >= AUTO_APPROVE_MAX_EVENTS:
-        return f"{request.count:,} matching events is at or above the {AUTO_APPROVE_MAX_EVENTS:,} limit"
+    team_uuids = pending.for_team(request.team_id) + request.count
+    if team_uuids >= AUTO_APPROVE_MAX_TEAM_UUIDS:
+        return (
+            f"the team would have {team_uuids:,} event uuids waiting for deletion, "
+            f"at or above the {AUTO_APPROVE_MAX_TEAM_UUIDS:,} limit per team"
+        )
+    total_uuids = pending.total_with(request.team_id, request.count)
+    if total_uuids >= AUTO_APPROVE_MAX_TOTAL_UUIDS:
+        return (
+            f"{total_uuids:,} event uuids would be waiting for deletion across all teams, "
+            f"at or above the {AUTO_APPROVE_MAX_TOTAL_UUIDS:,} limit"
+        )
     return None
 
 
@@ -1512,6 +1451,29 @@ class AutoApproveOutcome:
     approved: int
     skipped: int
     errored: int
+
+
+def _auto_approve_candidates() -> QuerySet["DataDeletionRequest"]:
+    return DataDeletionRequest.objects.filter(
+        status=RequestStatus.PENDING,
+        request_type=RequestType.EVENT_REMOVAL,
+        requires_approval=False,
+    )
+
+
+def has_auto_approve_candidates_due() -> bool:
+    """Whether the next sweep has work: a candidate never measured, or one last measured a tick ago.
+
+    The sweep measures every candidate it looks at, so a request it leaves pending comes due again on
+    the following tick. Half an interval of slack keeps that request due even when the next tick fires
+    a little less than a full interval after the measurement.
+    """
+    measured_before = timezone.now() - timedelta(minutes=AUTO_APPROVE_INTERVAL_MINUTES / 2)
+    return (
+        _auto_approve_candidates()
+        .filter(Q(stats_calculated_at__isnull=True) | Q(stats_calculated_at__lte=measured_before))
+        .exists()
+    )
 
 
 def auto_approve_pending_requests(
@@ -1534,12 +1496,11 @@ def auto_approve_pending_requests(
     # over the limit, range still open, predicate that won't compile — stays pending and stays a
     # candidate forever, so ordering by age would park it at the front of every tick and starve the
     # requests behind it. Ordering by the measurement instead means taking a slot costs you your place.
-    candidates = DataDeletionRequest.objects.filter(
-        status=RequestStatus.PENDING,
-        request_type=RequestType.EVENT_REMOVAL,
-        requires_approval=False,
-    ).order_by(F("stats_calculated_at").asc(nulls_first=True), "created_at")[:max_requests]
+    candidates = _auto_approve_candidates().order_by(F("stats_calculated_at").asc(nulls_first=True), "created_at")[
+        :max_requests
+    ]
 
+    pending = pending_uuid_deletions()
     approved = skipped = errored = 0
     for request in candidates:
         try:
@@ -1549,7 +1510,7 @@ def auto_approve_pending_requests(
             log(f"Request {request.pk}: could not refresh stats, leaving pending: {exc}")
             continue
 
-        blocker = auto_approve_blocker(request)
+        blocker = auto_approve_blocker(request, pending)
         if blocker is not None:
             skipped += 1
             log(f"Request {request.pk}: left pending for review because {blocker}.")
@@ -1574,6 +1535,8 @@ def auto_approve_pending_requests(
             skipped += 1
             log(f"Request {request.pk}: changed while being evaluated, left alone.")
             continue
+        assert request.count is not None
+        pending = pending.add(request.team_id, request.count)
         approved += 1
         log(f"Request {request.pk}: auto-approved (deferred), {request.count:,} matching events.")
 

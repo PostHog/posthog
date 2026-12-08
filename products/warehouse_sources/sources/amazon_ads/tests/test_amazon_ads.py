@@ -1,8 +1,9 @@
+import io
 import gzip
 import json
 import datetime as dt
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 import time_machine
@@ -15,17 +16,23 @@ from products.warehouse_sources.sources.amazon_ads.amazon_ads import (
     LWA_REJECTED_MESSAGE,
     LWA_TOKEN_URL,
     PROFILES_DENIED_MESSAGE,
-    REPORT_POLL_MAX_ATTEMPTS,
+    REPORT_POLL_BUDGET_SECONDS,
+    REPORT_POLL_INTERVAL_SECONDS,
     UNAVAILABLE_MESSAGE,
     AmazonAdsReportError,
     AmazonAdsResumeConfig,
     AmazonAdsRetryableError,
     _base_url,
+    iter_json_array,
     validate_credentials,
 )
 from products.warehouse_sources.sources.amazon_ads.settings import (
     AMAZON_ADS_ENDPOINTS,
     ENDPOINTS,
+    HISTORY_EVENT_TYPES,
+    HISTORY_LOOKBACK_MS,
+    HISTORY_PAGE_SIZE,
+    HISTORY_RETENTION_DAYS,
     PAGE_SIZE,
     SP_CAMPAIGN_REPORT,
 )
@@ -36,12 +43,17 @@ from products.warehouse_sources.sources.sdk.testing import (
     Script,
     ScriptedResponse,
     SourceDriver,
+    activate_safe_point,
     always,
+    error_message_matches,
     scripted_network,
+    source_inputs,
 )
 
 _REPORT_URL = "https://offline-report-storage.s3.amazonaws.com/report.json.gz"
 _TODAY = "2026-06-30"
+_NOW_MS = int(dt.datetime(2026, 6, 30, tzinfo=dt.UTC).timestamp() * 1000)
+_HISTORY_EARLIEST_MS = _NOW_MS - HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000
 
 
 def _driver() -> SourceDriver:
@@ -90,6 +102,28 @@ def _report_script(
 
 def _report_requests(requests: list[RecordedRequest]) -> list[RecordedRequest]:
     return [request for request in requests if request.path == "/reporting/reports" and request.method == "POST"]
+
+
+class TestIterJsonArray:
+    _DOCUMENT = (
+        ' [ {"date": "2026-06-20", "cost": 12.5, "searchTerm": "a, [b] {c}"},\n'
+        '{"nested": {"list": [1, 2, {"x": null}]}, "clicks": 1234567}, 9876543,'
+        '{"quote": "say \\"hi\\"", "unicode": "caf\u00e9"} ]  '
+    )
+
+    @pytest.mark.parametrize("chunk_size", [1, 2, 7, 64, 1024 * 1024])
+    def test_streams_the_same_elements_as_a_whole_document_parse(self, chunk_size: int) -> None:
+        stream = io.BytesIO(self._DOCUMENT.encode())
+        assert list(iter_json_array(stream, chunk_size=chunk_size)) == json.loads(self._DOCUMENT)
+
+    @pytest.mark.parametrize("document, expected", [("[]", []), ("  [ ] ", []), ('{"error": "x"}', []), ("", [])])
+    def test_empty_or_non_array_documents_yield_nothing(self, document: str, expected: list[Any]) -> None:
+        assert list(iter_json_array(io.BytesIO(document.encode()), chunk_size=2)) == expected
+
+    @pytest.mark.parametrize("document", ['[{"a": 1}, {"b": 2}', '[{"a": 1}, {"b": '])
+    def test_truncated_array_raises(self, document: str) -> None:
+        with pytest.raises(ValueError):
+            list(iter_json_array(io.BytesIO(document.encode()), chunk_size=3))
 
 
 class TestBaseUrl:
@@ -207,6 +241,9 @@ class TestGetRows:
             ("sb_targets", {"maxResults": 5000, "adProductFilter": {"include": ["SPONSORED_BRANDS"]}}),
             ("sd_ads", {"maxResults": 100, "adProductFilter": {"include": ["SPONSORED_DISPLAY"]}}),
             ("sd_targets", {"maxResults": 5000, "adProductFilter": {"include": ["SPONSORED_DISPLAY"]}}),
+            # The Sponsored TV lists cap `maxResults` at 100.
+            ("st_campaigns", {"maxResults": 100}),
+            ("st_targets", {"maxResults": 100}),
         ],
     )
     def test_list_request_body_per_endpoint(self, endpoint: str, expected_body: dict[str, Any]) -> None:
@@ -239,6 +276,24 @@ class TestGetRows:
         assert result.raised is None
         assert result.requests[2].headers.get("amazon-ads-clientid") == expected_client_id
 
+    @pytest.mark.parametrize(
+        "endpoint, expected_query",
+        [
+            ("sp_campaigns", {}),
+            ("invoices", {"apiProgram": ("billing",), "accessLevel": ("view",)}),
+            ("change_history", {"apiProgram": ("campaign",), "accessLevel": ("view",)}),
+        ],
+    )
+    def test_profile_discovery_asks_for_plain_json_and_the_tables_permission(
+        self, endpoint: str, expected_query: dict[str, tuple[str, ...]]
+    ) -> None:
+        result = _driver().run(endpoint, [_token(), _profiles([])])
+        assert result.raised is None
+        profiles_request = result.requests[1]
+        assert profiles_request.path == "/v2/profiles"
+        assert profiles_request.query == expected_query
+        assert profiles_request.headers.get("accept", "*/*") in ("*/*", "application/json")
+
     def test_remints_token_on_401(self) -> None:
         result = _driver().run(
             "profiles",
@@ -259,6 +314,21 @@ class TestGetRows:
         assert len(result.requests) > 2
         assert set(result.paths) == {"/auth/o2/token", "/v2/profiles"}
 
+    @pytest.mark.parametrize("region", ["na", "eu", "fe"])
+    def test_targets_query_bad_request_is_non_retryable(self, region: Literal["na", "eu", "fe"]) -> None:
+        # The unified Ads API rejects `sb_targets`/`sd_targets` (which share this path) with a 400
+        # rather than an empty page when the profile has no campaigns of that ad product.
+        driver = SourceDriver(
+            AmazonAdsSource(),
+            AmazonAdsSourceConfig(region=region, client_id="cid", client_secret="sec", refresh_token="rt"),
+        )
+        result = driver.run(
+            "sb_targets",
+            [_token(), _profiles([{"profileId": 1}]), ScriptedResponse(status=400)],
+        )
+        assert isinstance(result.raised, requests.HTTPError)
+        assert error_message_matches(str(result.raised), AmazonAdsSource().get_non_retryable_errors())
+
 
 class TestReportRows:
     @pytest.fixture(autouse=True)
@@ -275,7 +345,7 @@ class TestReportRows:
     ) -> DriveResult:
         return _driver().run("sp_campaign_reports", script, resume_state=resume_state, **inputs)
 
-    def test_report_is_created_polled_and_downloaded_in_date_order(self) -> None:
+    def test_report_is_created_polled_and_downloaded(self) -> None:
         result = self._run(
             _report_script(
                 rows=[{"campaignId": 2, "date": "2026-06-29"}, {"campaignId": 1, "date": "2026-06-20"}],
@@ -285,7 +355,7 @@ class TestReportRows:
             db_incremental_field_last_value="2026-06-20",
         )
         assert result.raised is None
-        assert [row["date"] for row in result.rows] == ["2026-06-20", "2026-06-29"]
+        assert [row["date"] for row in result.rows] == ["2026-06-29", "2026-06-20"]
         assert all(row["_profile_id"] == "7" for row in result.rows)
         created = _report_requests(result.requests)
         assert len(created) == 1
@@ -352,7 +422,7 @@ class TestReportRows:
         )
         assert isinstance(result.raised, AmazonAdsRetryableError)
         polls = [path for path in result.paths if path.startswith("/reporting/reports/")]
-        assert len(polls) == REPORT_POLL_MAX_ATTEMPTS
+        assert len(polls) == REPORT_POLL_BUDGET_SECONDS // REPORT_POLL_INTERVAL_SECONDS + 1
 
     def test_download_url_outside_amazon_is_rejected(self) -> None:
         result = self._run(
@@ -365,11 +435,422 @@ class TestReportRows:
         assert not any(request.origin == "https://attacker.example.com" for request in result.requests)
 
 
+class TestBreakdownReportRows:
+    @pytest.fixture(autouse=True)
+    def _frozen_clock(self) -> Iterator[None]:
+        with time_machine.travel(_TODAY, tick=False):
+            yield
+
+    @pytest.mark.parametrize(
+        "endpoint, report_type_id, ad_product, group_by",
+        [
+            ("sp_search_term_reports", "spSearchTerm", "SPONSORED_PRODUCTS", ["searchTerm"]),
+            ("sp_advertised_product_reports", "spAdvertisedProduct", "SPONSORED_PRODUCTS", ["advertiser"]),
+            ("sp_targeting_reports", "spTargeting", "SPONSORED_PRODUCTS", ["targeting"]),
+            ("sp_purchased_product_reports", "spPurchasedProduct", "SPONSORED_PRODUCTS", ["asin"]),
+            ("sb_purchased_product_reports", "sbPurchasedProduct", "SPONSORED_BRANDS", ["purchasedAsin"]),
+        ],
+    )
+    def test_report_rows_get_a_stable_row_id_from_the_grouping_columns(
+        self, endpoint: str, report_type_id: str, ad_product: str, group_by: list[str]
+    ) -> None:
+        report = AMAZON_ADS_ENDPOINTS[endpoint].report
+        assert report is not None
+        base: dict[str, Any] = {column: f"{column}-1" for column in report.key_columns}
+        # The second row differs only in a metric, the third in one grouping column, and the
+        # fourth has a null grouping column.
+        first_key = report.key_columns[0]
+        rows: list[dict[str, Any]] = [
+            {**base, "date": "2026-06-25", "clicks": 1},
+            {**base, "date": "2026-06-26", "clicks": 2},
+            {**base, first_key: "other", "date": "2026-06-26", "clicks": 3},
+            {**base, report.key_columns[-1]: None, "date": "2026-06-26", "clicks": 4},
+        ]
+        script = _report_script(rows=rows)
+
+        first = _driver().run(
+            endpoint, script, should_use_incremental_field=True, db_incremental_field_last_value="2026-06-20"
+        )
+        second = _driver().run(
+            endpoint,
+            _report_script(rows=list(reversed(rows))),
+            should_use_incremental_field=True,
+            db_incremental_field_last_value="2026-06-20",
+        )
+
+        assert first.raised is None
+        body = _report_requests(first.requests)[0].json()["configuration"]
+        assert (body["reportTypeId"], body["adProduct"], body["groupBy"]) == (report_type_id, ad_product, group_by)
+        by_clicks = {row["clicks"]: row["_row_id"] for row in first.rows}
+        assert by_clicks[1] == by_clicks[2]
+        assert len({by_clicks[2], by_clicks[3], by_clicks[4]}) == 3
+        assert {row["clicks"]: row["_row_id"] for row in second.rows} == by_clicks
+        keys = {tuple(row[key] for key in AMAZON_ADS_ENDPOINTS[endpoint].primary_keys) for row in first.rows}
+        assert len(keys) == len(rows)
+
+
+class TestBudgetRuleRows:
+    def test_budget_rules_send_the_page_size_on_every_page(self) -> None:
+        result = _driver().run(
+            "sp_budget_rules",
+            [
+                _token(),
+                _profiles([{"profileId": 1}]),
+                ScriptedResponse(json={"budgetRulesForAdvertiserResponse": [{"ruleId": "r1"}], "nextToken": "tok"}),
+                ScriptedResponse(json={"budgetRulesForAdvertiserResponse": [{"ruleId": "r2"}]}),
+            ],
+        )
+        assert result.raised is None
+        assert result.rows == [{"ruleId": "r1", "_profile_id": "1"}, {"ruleId": "r2", "_profile_id": "1"}]
+        first, second = result.requests[2:]
+        assert (first.method, first.path, second.method, second.path) == (
+            "GET",
+            "/sp/budgetRules",
+            "GET",
+            "/sp/budgetRules",
+        )
+        assert first.query == {"pageSize": ("30",)}
+        assert second.query == {"pageSize": ("30",), "nextToken": ("tok",)}
+        assert first.headers["amazon-advertising-api-scope"] == "1"
+
+    def test_rule_campaigns_fan_out_per_profile_and_rule(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/v2/profiles":
+                return _profiles([{"profileId": 1}, {"profileId": 2}])
+            profile = request.headers["amazon-advertising-api-scope"]
+            if request.path == "/sp/budgetRules":
+                rules = [{"ruleId": "r/1"}, {"ruleId": "r2"}] if profile == "1" else [{"ruleId": "r3"}]
+                return ScriptedResponse(json={"budgetRulesForAdvertiserResponse": rules})
+            if request.path == "/sp/budgetRules/r%2F1/campaigns" and "nextToken" not in request.query:
+                return ScriptedResponse(json={"associatedCampaigns": [{"campaignId": "c1"}], "nextToken": "tok"})
+            if request.path == "/sp/budgetRules/r%2F1/campaigns":
+                return ScriptedResponse(json={"associatedCampaigns": [{"campaignId": "c2"}]})
+            if request.path == "/sp/budgetRules/r3/campaigns":
+                return ScriptedResponse(json={"associatedCampaigns": [{"campaignId": "c1"}]})
+            return ScriptedResponse(json={"associatedCampaigns": []})
+
+        result = _driver().run("sp_budget_rule_campaigns", respond)
+        assert result.raised is None
+        assert [(row["_profile_id"], row["ruleId"], row["campaignId"]) for row in result.rows] == [
+            ("1", "r/1", "c1"),
+            ("1", "r/1", "c2"),
+            ("2", "r3", "c1"),
+        ]
+        campaign_requests = [request for request in result.requests if request.path.endswith("/campaigns")]
+        assert [request.path for request in campaign_requests] == [
+            "/sp/budgetRules/r%2F1/campaigns",
+            "/sp/budgetRules/r%2F1/campaigns",
+            "/sp/budgetRules/r2/campaigns",
+            "/sp/budgetRules/r3/campaigns",
+        ]
+        assert all(request.query["pageSize"] == ("30",) for request in campaign_requests)
+
+
+class TestAccountAndBillingRows:
+    def test_ads_accounts_are_listed_once_without_a_profile_scope(self) -> None:
+        config = AMAZON_ADS_ENDPOINTS["ads_accounts"]
+        result = _driver().run(
+            "ads_accounts",
+            [
+                _token(),
+                ScriptedResponse(json={"adsAccounts": [{"adsAccountId": "a1"}], "nextToken": "tok"}),
+                ScriptedResponse(json={"adsAccounts": [{"adsAccountId": "a2"}]}),
+            ],
+        )
+        assert result.raised is None
+        assert result.rows == [{"adsAccountId": "a1"}, {"adsAccountId": "a2"}]
+        assert result.paths[1:] == ["/adsAccounts/list", "/adsAccounts/list"]
+        assert "amazon-advertising-api-scope" not in result.requests[1].headers
+        assert result.requests[1].headers["content-type"] == config.media_type
+        assert result.requests[1].headers["accept"] == config.media_type
+        assert result.requests[1].json() == {"maxResults": 100}
+        assert result.requests[2].json() == {"maxResults": 100, "nextToken": "tok"}
+
+    def test_account_users_fan_out_per_reachable_account_with_the_account_header(self) -> None:
+        accounts_type = AMAZON_ADS_ENDPOINTS["ads_accounts"].media_type
+        users_type = AMAZON_ADS_ENDPOINTS["account_users"].media_type
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/adsAccounts/list" and "nextToken" not in request.json():
+                return ScriptedResponse(
+                    json={
+                        "adsAccounts": [
+                            {"adsAccountId": "amzn1.ads-account.g.one", "status": "CREATED"},
+                            {"adsAccountId": "amzn1.ads-account.g.gone", "status": "DISABLED"},
+                            {"adsAccountId": "amzn1.ads-account.g.new", "status": "PENDING"},
+                            {"accountName": "no id"},
+                        ],
+                        "nextToken": "acc-tok",
+                    }
+                )
+            if request.path == "/adsAccounts/list":
+                return ScriptedResponse(
+                    json={"adsAccounts": [{"adsAccountId": "amzn1.ads-account.g.two", "status": "PARTIALLY_CREATED"}]}
+                )
+            account = request.headers["amazon-ads-accountid"]
+            if account == "amzn1.ads-account.g.one" and "nextToken" not in request.json():
+                return ScriptedResponse(json={"users": [{"userId": "u1"}], "nextToken": "user-tok"})
+            if account == "amzn1.ads-account.g.one":
+                return ScriptedResponse(json={"users": [{"userId": "u2"}]})
+            return ScriptedResponse(json={"users": [{"userId": "u1"}]})
+
+        result = _driver().run("account_users", respond)
+        assert result.raised is None
+        assert [(row["adsAccountId"], row["userId"]) for row in result.rows] == [
+            ("amzn1.ads-account.g.one", "u1"),
+            ("amzn1.ads-account.g.one", "u2"),
+            ("amzn1.ads-account.g.two", "u1"),
+        ]
+        account_requests = [request for request in result.requests if request.path == "/adsAccounts/list"]
+        assert [
+            (request.headers["content-type"], request.headers["accept"], request.json()) for request in account_requests
+        ] == [
+            (accounts_type, accounts_type, {"maxResults": 100}),
+            (accounts_type, accounts_type, {"maxResults": 100, "nextToken": "acc-tok"}),
+        ]
+        user_requests = [request for request in result.requests if request.path == "/users/list"]
+        assert [
+            (request.headers["amazon-ads-accountid"], request.headers["content-type"], request.json())
+            for request in user_requests
+        ] == [
+            ("amzn1.ads-account.g.one", users_type, {"maxResults": 100}),
+            ("amzn1.ads-account.g.one", users_type, {"maxResults": 100, "nextToken": "user-tok"}),
+            ("amzn1.ads-account.g.two", users_type, {"maxResults": 100}),
+        ]
+        assert all("amazon-advertising-api-scope" not in request.headers for request in result.requests)
+
+    @pytest.mark.parametrize(
+        "status, open_account_status, open_second_page_status, expected_rows, expected_error",
+        [
+            (403, 200, 200, [("acc-open", "u1"), ("acc-open", "u2")], None),
+            (404, 200, 200, [("acc-open", "u1"), ("acc-open", "u2")], None),
+            (400, 200, 200, [], "400 Client Error"),
+            # Every account refuses, so the credentials lack the access and the run fails.
+            (403, 403, 200, [], "Amazon Ads refused account_users for every adsAccountId"),
+            (404, 404, 200, [], "Amazon Ads refused account_users for every adsAccountId"),
+            # A refusal after the first page would cut the account's users short, also when
+            # another account answers.
+            (200, 200, 403, [("acc-open", "u1")], "403 Client Error"),
+        ],
+    )
+    def test_account_users_skip_only_an_account_that_denies_the_users_call(
+        self,
+        status: int,
+        open_account_status: int,
+        open_second_page_status: int,
+        expected_rows: list[tuple[str, str]],
+        expected_error: str | None,
+    ) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/adsAccounts/list":
+                return ScriptedResponse(
+                    json={"adsAccounts": [{"adsAccountId": "acc-denied"}, {"adsAccountId": "acc-open"}]}
+                )
+            if request.headers["amazon-ads-accountid"] == "acc-denied":
+                return ScriptedResponse(status=status) if status != 200 else ScriptedResponse(json={"users": []})
+            if open_account_status != 200:
+                return ScriptedResponse(status=open_account_status)
+            if "nextToken" not in request.json():
+                return ScriptedResponse(json={"users": [{"userId": "u1"}], "nextToken": "tok"})
+            if open_second_page_status != 200:
+                return ScriptedResponse(status=open_second_page_status)
+            return ScriptedResponse(json={"users": [{"userId": "u2"}]})
+
+        result = _driver().run("account_users", respond)
+        assert [(row["adsAccountId"], row["userId"]) for row in result.rows] == expected_rows
+        if expected_error is None:
+            assert result.raised is None
+        else:
+            assert result.raised is not None
+            assert expected_error in str(result.raised)
+
+    @pytest.mark.parametrize("status", [403, 404])
+    def test_account_users_refused_everywhere_names_the_missing_role(self, status: int) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/adsAccounts/list":
+                return ScriptedResponse(json={"adsAccounts": [{"adsAccountId": "acc-1"}, {"adsAccountId": "acc-2"}]})
+            return ScriptedResponse(status=status)
+
+        result = _driver().run("account_users", respond)
+        errors = AmazonAdsSource().get_non_retryable_errors()
+        matched = [message for pattern, message in errors.items() if pattern.lower() in str(result.raised).lower()]
+        assert len(matched) == 1
+        assert matched[0] is not None and "role that can view account users" in matched[0]
+
+    def test_account_users_reach_a_safe_point_for_each_account_that_yields_nothing(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/adsAccounts/list":
+                page = int(request.json().get("nextToken") or 0)
+                accounts: list[dict[str, Any]] = [
+                    {"adsAccountId": f"acc-{page}-disabled", "status": "DISABLED"},
+                    {"adsAccountId": f"acc-{page}-pending", "status": "PENDING"},
+                    {"accountName": "no id"},
+                ]
+                if page == 5:
+                    accounts += [
+                        {"adsAccountId": "acc-denied", "status": "CREATED"},
+                        {"adsAccountId": "acc-empty", "status": "CREATED"},
+                    ]
+                return ScriptedResponse(
+                    json={"adsAccounts": accounts, **({"nextToken": str(page + 1)} if page < 5 else {})}
+                )
+            if request.headers["amazon-ads-accountid"] == "acc-denied":
+                return ScriptedResponse(status=403)
+            return ScriptedResponse(json={"users": []})
+
+        source = AmazonAdsSource()
+        inputs = source_inputs("account_users")
+        manager = source.get_resumable_source_manager(inputs)
+        config = AmazonAdsSourceConfig(region="na", client_id="cid", client_secret="sec", refresh_token="rt")
+        with (
+            scripted_network(respond) as network,
+            activate_safe_point(network.note_progress, covers_framework_checkpoints=False),
+        ):
+            items = source.source_for_pipeline(config, manager, inputs).items()
+            assert isinstance(items, Iterator)
+            assert list(items) == []
+            assert [request.path for request in network.requests_log[1:]] == [
+                *["/adsAccounts/list"] * 6,
+                "/users/list",
+                "/users/list",
+            ]
+            assert network.longest_run_without_progress <= 3
+
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_invoices_page_with_a_query_cursor(self, wrapped: bool) -> None:
+        def page(body: dict[str, Any]) -> ScriptedResponse:
+            return ScriptedResponse(json={"status": "success", "payload": body} if wrapped else body)
+
+        result = _driver().run(
+            "invoices",
+            [
+                _token(),
+                _profiles([{"profileId": 1}]),
+                page({"invoiceSummaries": [{"id": "inv-1"}], "nextCursor": "cur"}),
+                page({"invoiceSummaries": [{"id": "inv-2"}], "nextCursor": None}),
+            ],
+        )
+        assert result.raised is None
+        assert result.rows == [{"id": "inv-1", "_profile_id": "1"}, {"id": "inv-2", "_profile_id": "1"}]
+        first, second = result.requests[2:]
+        assert (first.method, first.path, second.method, second.path) == ("GET", "/invoices", "GET", "/invoices")
+        assert first.query == {"count": ("100",)}
+        assert second.query == {"cursor": ("cur",)}
+        assert first.headers["amazon-advertising-api-scope"] == "1"
+        assert first.headers["accept"] == AMAZON_ADS_ENDPOINTS["invoices"].media_type
+
+
+class TestChangeHistoryRows:
+    @pytest.fixture(autouse=True)
+    def _frozen_clock(self) -> Iterator[None]:
+        with time_machine.travel(_TODAY, tick=False):
+            yield
+
+    @pytest.mark.parametrize(
+        "should_use_incremental_field, last_value, expected_from",
+        [
+            (False, None, _HISTORY_EARLIEST_MS),
+            (True, None, _HISTORY_EARLIEST_MS),
+            (True, _NOW_MS - 3_600_000, _NOW_MS - 3_600_000 - HISTORY_LOOKBACK_MS),
+            (True, str(_NOW_MS - 3_600_000), _NOW_MS - 3_600_000 - HISTORY_LOOKBACK_MS),
+            (True, _HISTORY_EARLIEST_MS - 86_400_000, _HISTORY_EARLIEST_MS),
+        ],
+    )
+    def test_history_query_window(
+        self, should_use_incremental_field: bool, last_value: Any, expected_from: int
+    ) -> None:
+        result = _driver().run(
+            "change_history",
+            [_token(), _profiles([{"profileId": 1}]), ScriptedResponse(json={"events": []})],
+            should_use_incremental_field=should_use_incremental_field,
+            db_incremental_field_last_value=last_value,
+        )
+        assert result.raised is None
+        request = result.requests[2]
+        assert (request.method, request.path) == ("POST", "/history")
+        assert request.headers["amazon-advertising-api-scope"] == "1"
+        assert request.json() == {
+            "count": HISTORY_PAGE_SIZE,
+            "eventTypes": {
+                event_type: {"parents": [{"useProfileIdAdvertiser": True}]} for event_type in HISTORY_EVENT_TYPES
+            },
+            "fromDate": expected_from,
+            "toDate": _NOW_MS,
+            "sort": {"key": "DATE", "direction": "ASC"},
+        }
+
+    def test_history_pages_and_keys_events_that_share_a_timestamp(self) -> None:
+        shared = {"entityType": "CAMPAIGN", "entityId": "c1", "changeType": "PLACEMENT_GROUP", "timestamp": 5}
+        events = [
+            {**shared, "newValue": "10", "metadata": {"placementGroupPosition": "TOP_OF_SEARCH"}},
+            {**shared, "newValue": "10", "metadata": {"placementGroupPosition": "DETAIL_PAGE"}},
+        ]
+        script = [
+            _token(),
+            _profiles([{"profileId": 1}]),
+            ScriptedResponse(json={"events": events, "nextToken": "tok"}),
+            ScriptedResponse(json={"events": [{**shared, "changeType": "STATUS", "newValue": "PAUSED"}]}),
+        ]
+
+        first = _driver().run("change_history", script)
+        second = _driver().run("change_history", script)
+
+        assert first.raised is None
+        assert len(first.rows) == 3
+        assert len({row["_event_id"] for row in first.rows}) == 3
+        assert [row["_event_id"] for row in first.rows] == [row["_event_id"] for row in second.rows]
+        assert all(row["_profile_id"] == "1" for row in first.rows)
+        assert first.requests[3].json() == {**first.requests[2].json(), "nextToken": "tok"}
+
+    def test_history_stages_its_position_and_resumes_from_it(self) -> None:
+        event = {"entityType": "AD", "entityId": "a1", "changeType": "STATUS", "timestamp": 5}
+        result = _driver().run(
+            "change_history",
+            [
+                _token(),
+                _profiles([{"profileId": 1}, {"profileId": 2}, {"profileId": 3}]),
+                ScriptedResponse(json={"events": [event], "nextToken": "tok-2"}),
+                ScriptedResponse(json={"events": []}),
+                ScriptedResponse(json={"events": [event]}),
+            ],
+            resume_state=AmazonAdsResumeConfig(
+                profile_id="2", window_start="1000", history_to_ms=2000, next_token="tok-1"
+            ),
+        )
+        assert result.raised is None
+        assert [request.headers["amazon-advertising-api-scope"] for request in result.requests[2:]] == ["2", "2", "3"]
+        bodies = [request.json() for request in result.requests[2:]]
+        assert [(body["fromDate"], body["toDate"]) for body in bodies] == [(1000, 2000)] * 3
+        assert [body.get("nextToken") for body in bodies] == ["tok-1", "tok-2", None]
+        assert [row["_profile_id"] for row in result.rows] == ["2", "3"]
+        assert result.saved_states == [
+            AmazonAdsResumeConfig(profile_id="2", window_start="1000", history_to_ms=2000, next_token="tok-2"),
+            AmazonAdsResumeConfig(profile_id="3", window_start="1000", history_to_ms=2000, next_token=None),
+        ]
+        assert result.final_state is None
+
+
 class TestAmazonAdsSourceResponse:
     @pytest.mark.parametrize("endpoint", list(ENDPOINTS))
     def test_response_metadata_per_endpoint(self, endpoint: str) -> None:
         config = AMAZON_ADS_ENDPOINTS[endpoint]
-        result = _driver().run(endpoint, [_token(), _profiles([])])
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            return _profiles([]) if request.path == "/v2/profiles" else ScriptedResponse(json={})
+
+        result = _driver().run(endpoint, respond)
         assert result.raised is None
         assert result.response is not None
         assert result.response.name == endpoint

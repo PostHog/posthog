@@ -184,7 +184,16 @@ export interface stepDelayLogicActions {
                       filters: {
                           actions?: any[] | undefined
                           events?: any[] | undefined
-                          properties?: any[] | undefined
+                          properties?:
+                              | {
+                                    type: 'AND' | 'OR'
+                                    values: {
+                                        type: 'AND' | 'OR'
+                                        values: any[]
+                                    }[]
+                                }
+                              | any[]
+                              | undefined
                       }
                       name?: string | undefined
                   }[]
@@ -227,6 +236,21 @@ export interface stepDelayLogicActions {
                   type: 'internal-event'
               }
             | {
+                  arms: [
+                      {
+                          key: 'control'
+                          weight: number
+                      },
+                      {
+                          holdout?: boolean | undefined
+                          key: string
+                          weight: number
+                      },
+                  ]
+                  goal?: any
+                  metric: 'clicks' | 'conversion'
+              }
+            | {
                   condition: {
                       filters?:
                           | {
@@ -267,6 +291,16 @@ export interface stepDelayLogicActions {
                         }
                       | undefined
                   max_delay_duration?: string | undefined
+              }
+            | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   inputs: {
@@ -368,6 +402,7 @@ export interface stepDelayLogicActions {
                                           | 'task_mcp_installations'
                                           | 'task_model'
                                           | 'task_repository'
+                                          | 'task_sandbox_environment'
                                           | 'task_skills'
                                   }[]
                                 | undefined
@@ -483,6 +518,7 @@ export interface stepDelayLogicActions {
                   template_uuid?: string | undefined
               }
             | {
+                  click_tracking_enabled?: boolean | undefined
                   inputs: Record<
                       string,
                       {
@@ -495,6 +531,8 @@ export interface stepDelayLogicActions {
                   >
                   message_category_id?: string | null | undefined
                   message_category_type?: 'marketing' | 'transactional' | undefined
+                  run_link_tag_enabled?: boolean | undefined
+                  sensitive?: boolean | undefined
                   skip_frequency_cap?: boolean | undefined
                   template_id: 'template-email'
                   template_uuid?: string | undefined
@@ -524,7 +562,16 @@ export interface stepDelayLogicActions {
                       filters: {
                           actions?: any[] | undefined
                           events?: any[] | undefined
-                          properties?: any[] | undefined
+                          properties?:
+                              | {
+                                    type: 'AND' | 'OR'
+                                    values: {
+                                        type: 'AND' | 'OR'
+                                        values: any[]
+                                    }[]
+                                }
+                              | any[]
+                              | undefined
                       }
                       name?: string | undefined
                   }[]
@@ -565,6 +612,31 @@ export interface stepDelayLogicActions {
                       tag_names?: string[] | undefined
                   }
                   type: 'batch'
+              }
+            | {
+                  arms: [
+                      {
+                          key: 'control'
+                          weight: number
+                      },
+                      {
+                          holdout?: boolean | undefined
+                          key: string
+                          weight: number
+                      },
+                  ]
+                  goal?: any
+                  metric: 'clicks' | 'conversion'
+              }
+            | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   cohort_id: number | null
@@ -724,6 +796,7 @@ export interface stepDelayLogicActions {
                                           | 'task_mcp_installations'
                                           | 'task_model'
                                           | 'task_repository'
+                                          | 'task_sandbox_environment'
                                           | 'task_skills'
                                   }[]
                                 | undefined
@@ -823,6 +896,7 @@ export interface stepDelayLogicActions {
                   template_uuid?: string | undefined
               }
             | {
+                  click_tracking_enabled?: boolean | undefined
                   inputs: Record<
                       string,
                       {
@@ -835,6 +909,8 @@ export interface stepDelayLogicActions {
                   >
                   message_category_id?: string | null | undefined
                   message_category_type?: 'marketing' | 'transactional' | undefined
+                  run_link_tag_enabled?: boolean | undefined
+                  sensitive?: boolean | undefined
                   skip_frequency_cap?: boolean | undefined
                   template_id: 'template-email'
                   template_uuid?: string | undefined

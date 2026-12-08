@@ -186,6 +186,7 @@ export function getToolDescription(toolName: string): string | undefined {
 }
 
 export interface ToolFilterOptions {
+    definitions?: ToolDefinitions | undefined
     features?: string[] | undefined
     tools?: string[] | undefined
     excludeTools?: string[] | undefined
@@ -195,8 +196,8 @@ export interface ToolFilterOptions {
     featureFlags?: EvaluatedFlags | undefined
     /**
      * Project IDs the token is restricted to (`scoped_teams` on the API key).
-     * When set, the backend 403s any org-level endpoint, so we drop tools that
-     * need `organization:*` scopes — they'd fail anyway.
+     * When set, the backend 403s every route that names no project, so we drop
+     * tools that need `organization:*` scopes or call such a route.
      */
     scopedTeams?: number[] | undefined
     /** Org's plan entitlements (`available_product_features` keys). Undefined when unresolved. */
@@ -209,8 +210,8 @@ export interface ToolFilterOptions {
  * Collect all distinct feature flag keys referenced by tool definitions.
  * Used at init time to batch-evaluate flags before filtering tools.
  */
-export function getRequiredFeatureFlags(): string[] {
-    const toolDefinitions = getToolDefinitions()
+export function getRequiredFeatureFlags(definitions?: ToolDefinitions): string[] {
+    const toolDefinitions = { ...getToolDefinitions(), ...definitions }
     const flags = new Set<string>()
     for (const definition of Object.values(toolDefinitions)) {
         if (definition.feature_flag) {
@@ -283,6 +284,17 @@ export function toolPassesEntitlementGate(
     return availableFeatures.includes(definition.feature_entitlement)
 }
 
+// The projects collection is exempt, because its routes take the project from the URL or the user's current project.
+function callsOrganizationRoute(definition: ToolDefinition): boolean {
+    return (definition.api_operations ?? []).some((operation) => {
+        const path = operation.split(' ')[1] ?? ''
+        return (
+            path.startsWith('/api/organizations/{organization_id}/') &&
+            !path.startsWith('/api/organizations/{organization_id}/projects/')
+        )
+    })
+}
+
 /**
  * Every catalog filter, with the flag gate optional: {@link getToolsForFeatures}
  * drops what the flags hide, {@link getFlagGatedTools} keeps exactly that set.
@@ -290,7 +302,9 @@ export function toolPassesEntitlementGate(
 function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate: boolean): [string, ToolDefinition][] {
     const { features, tools, readOnly, aiConsentGiven, featureFlags, scopedTeams, availableFeatures, isCloud } =
         options || {}
-    const toolDefinitions = getToolDefinitions()
+    const toolDefinitions = options?.definitions
+        ? { ...getToolDefinitions(), ...options.definitions }
+        : getToolDefinitions()
 
     let entries = Object.entries(toolDefinitions)
 
@@ -339,7 +353,9 @@ function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate
     // project-scoped - the backend would 403 them
     if (scopedTeams && scopedTeams.length > 0) {
         entries = entries.filter(
-            ([_, definition]) => !(definition.required_scopes ?? []).some((scope) => scope.startsWith('organization'))
+            ([_, definition]) =>
+                !(definition.required_scopes ?? []).some((scope) => scope.startsWith('organization')) &&
+                !callsOrganizationRoute(definition)
         )
     }
 

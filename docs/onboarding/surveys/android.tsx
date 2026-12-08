@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { getAndroidSteps } from '../product-analytics/android'
 import { StepDefinition } from '../steps'
@@ -29,7 +32,7 @@ function getSurveysAndroidSteps(ctx: OnboardingComponentsContext): StepDefinitio
                                 code: dedent`
                                     dependencies {
                                         // ... existing dependencies
-                                        implementation("com.posthog:posthog-android-surveys-compose:0.+")
+                                        implementation("com.posthog:posthog-android-surveys-compose:1.+")
                                     }
                                 `,
                             },
@@ -56,7 +59,7 @@ function getSurveysAndroidSteps(ctx: OnboardingComponentsContext): StepDefinitio
                                 file: 'SampleApp.kt',
                                 code: dedent`
                                     val config = PostHogAndroidConfig(
-                                        apiKey = POSTHOG_PROJECT_TOKEN,
+                                        projectToken = POSTHOG_PROJECT_TOKEN,
                                         host = POSTHOG_HOST
                                     ).apply {
                                         surveys = true

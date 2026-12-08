@@ -12,6 +12,8 @@ import type {
     AlertReceiverApi,
     AlertReceiverWriteApi,
     AlertRouteApi,
+    AlertRouteMatchApi,
+    AlertRouteMatchingRequestApi,
     AlertRouteWriteApi,
     PaginatedPlatformAlertConfigurationListApi,
     PatchedAlertReceiverWriteApi,
@@ -25,6 +27,7 @@ import type {
     PlatformAlertDeleteDestinationApi,
     PlatformAlertDestinationApi,
     PlatformAlertEventApi,
+    PlatformAlertFacetsApi,
     PlatformAlertGroupSnoozeApi,
     PlatformAlertSnoozeApi,
     PlatformAlertsEventsListParams,
@@ -177,6 +180,26 @@ export const platformAlertRoutesDestroy = async (
     return apiMutator<void>(getPlatformAlertRoutesDestroyUrl(projectId, id), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getPlatformAlertRoutesMatchingCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/platform_alert_routes/matching/`
+}
+
+/**
+ * List the routes, and their receivers, that an alert with these labels sends through, in the order delivery reads them. Changes nothing.
+ */
+export const platformAlertRoutesMatchingCreate = async (
+    projectId: string,
+    alertRouteMatchingRequestApi: AlertRouteMatchingRequestApi,
+    options?: RequestInit
+): Promise<AlertRouteMatchApi[]> => {
+    return apiMutator<AlertRouteMatchApi[]>(getPlatformAlertRoutesMatchingCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(alertRouteMatchingRequestApi),
     })
 }
 
@@ -464,5 +487,23 @@ export const platformAlertsSnoozeGroupCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(platformAlertGroupSnoozeApi),
+    })
+}
+
+export const getPlatformAlertsFacetsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/platform_alerts/facets/`
+}
+
+/**
+ * How many alerts are of each source kind, as `source_kind` filters on it. The counts cover every alert the caller can read, and no filter narrows them.
+ * @summary Count alerts for each filter value
+ */
+export const platformAlertsFacetsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<PlatformAlertFacetsApi> => {
+    return apiMutator<PlatformAlertFacetsApi>(getPlatformAlertsFacetsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
     })
 }

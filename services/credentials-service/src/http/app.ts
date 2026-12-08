@@ -2,17 +2,23 @@
 // `resolve` takes no body (see auth/jwt.ts). It is a POST so no intermediary treats a
 // secret response as cacheable. The integration routes are in ./integrations.ts.
 
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 
 import type { IntegrationVerifier } from '../auth/integrations'
 import { bearerToken, type JwtVerifier } from '../auth/jwt'
 import { AuthError } from '../auth/types'
+import type { MirrorService } from '../integrations/mirror'
 import type { IntegrationsService } from '../integrations/service'
 import { logger } from '../lib/logging'
 import { authFailuresTotal, httpRequestDurationSeconds, httpRequestsTotal } from '../metrics'
 import { resolveKeys } from '../resolve'
 import type { Lifecycle, MountedSecrets } from '../types'
-import { createIntegrationRoutes } from './integrations'
+import { createIntegrationRoutes, type IntegrationBindings } from './integrations'
+
+const INTEGRATIONS_PREFIX = '/v1/integrations'
+
+// The route that answered a mounted integration request. The mount alone labels every one `/v1/integrations/*`.
+const integrationRoutes = new WeakMap<Context, string>()
 
 export interface AppOptions {
     verifier: JwtVerifier
@@ -28,6 +34,7 @@ export interface AppOptions {
 export interface IntegrationDeps {
     verifier: IntegrationVerifier
     service: IntegrationsService
+    mirror: MirrorService
 }
 
 export function createApp(opts: AppOptions): Hono {
@@ -40,7 +47,8 @@ export function createApp(opts: AppOptions): Hono {
         } finally {
             // The registered route pattern, not the raw path: an unmatched request labels
             // as the router's catch-all, so nobody can grow the series set with URLs.
-            const labels = { method: c.req.method, route: c.req.routePath, status: String(c.res.status) }
+            const route = integrationRoutes.get(c) ?? c.req.routePath
+            const labels = { method: c.req.method, route, status: String(c.res.status) }
             httpRequestsTotal.labels(labels).inc()
             httpRequestDurationSeconds.labels(labels).observe((performance.now() - start) / 1000)
         }
@@ -61,6 +69,10 @@ export function createApp(opts: AppOptions): Hono {
     })
 
     app.post('/v1/secrets/resolve', async (c) => {
+        // Read before the verifier awaits, in the same tick as it reads the keys. A reload swaps
+        // the keys and the secrets in one tick, so a request verified with a key that a reload
+        // revoked never gets the values that reload brought.
+        const mounted = opts.secrets()
         let identity
         try {
             identity = await opts.verifier.verify(bearerToken(c.req.header('Authorization')))
@@ -77,7 +89,6 @@ export function createApp(opts: AppOptions): Hono {
         // terminal, so answering that way during a cold start would turn an unavailable
         // service into what looks like a deleted secret. A failed re-read keeps the
         // secrets already held and never lands here.
-        const mounted = opts.secrets()
         if (!mounted) {
             logger.error('resolve:no_secrets_held', { deployment: identity.deployment })
             return c.json({ error: 'Secret store unavailable' }, 503)
@@ -93,7 +104,7 @@ export function createApp(opts: AppOptions): Hono {
         // copy passes the Node server request as `RequestInit`, which Node 26 rejects.
         const stripPrefix = (request: Request): Request => {
             const url = new URL(request.url)
-            url.pathname = url.pathname.slice('/v1/integrations'.length) || '/'
+            url.pathname = url.pathname.slice(INTEGRATIONS_PREFIX.length) || '/'
             const hasBody = request.method !== 'GET' && request.method !== 'HEAD'
             return new Request(url, {
                 method: request.method,
@@ -103,16 +114,27 @@ export function createApp(opts: AppOptions): Hono {
             } as RequestInit)
         }
         app.mount(
-            '/v1/integrations',
-            async (request) => {
+            INTEGRATIONS_PREFIX,
+            async (request, bindings: IntegrationBindings) => {
                 const deps = typeof integrations === 'function' ? integrations() : integrations
                 if (!deps) {
                     return new Response('404 Not Found', { status: 404 })
                 }
                 const current = routes?.deps === deps ? routes : (routes = { deps, app: createIntegrationRoutes(deps) })
-                return current.app.fetch(request)
+                return current.app.fetch(request, bindings)
             },
-            { replaceRequest: stripPrefix }
+            {
+                replaceRequest: stripPrefix,
+                optionHandler: (c): [IntegrationBindings] => [
+                    {
+                        recordRoute: (routePath) =>
+                            integrationRoutes.set(
+                                c,
+                                `${INTEGRATIONS_PREFIX}${routePath.startsWith('/') ? '' : '/'}${routePath}`
+                            ),
+                    },
+                ],
+            }
         )
     }
 

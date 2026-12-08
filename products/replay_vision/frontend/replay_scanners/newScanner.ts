@@ -12,7 +12,6 @@ export function newScanner(teamName?: string | null): ScannerFormValues {
         tags: [] as string[],
         // Starts narrow: a wizard that opens on every recording at full rate quotes a scary first number.
         sampling_rate: 0.2,
-        sampling_mode: 'balanced' as const,
         query: { kind: NodeKind.RecordingsQuery },
         provider: DEFAULT_PROVIDER,
         model: DEFAULT_MODEL,
@@ -27,13 +26,15 @@ export function newScanner(teamName?: string | null): ScannerFormValues {
         prompt_question: '',
         estimated_monthly_credits: null,
         estimated_at: null,
+        // Server-derived from the scope, so an unsaved scanner has none yet.
+        scope_summary: null,
         // Seed price for the unsaved scanner; the server-computed value takes over after the first save.
         credits_per_observation: OBSERVATION_CREDITS_BY_MODEL[DEFAULT_MODEL],
         // An unsaved scanner has no object yet, so there's no effective access level for it —
         // create-time gating falls back to the resource-level default instead (see getReplayVisionEditDisabledReason).
         user_access_level: null,
-        credits_this_month: 0,
-        observations_this_month: 0,
+        credits_this_period: 0,
+        observations_this_period: 0,
         credit_limit: null,
         // Materialized here so toggling the limit on and off compares equal to this baseline again.
         credit_limit_enabled: false,
@@ -43,10 +44,13 @@ export function newScanner(teamName?: string | null): ScannerFormValues {
         limit_from_free_credits: false,
         limit_reached: false,
         sweep_throttle_factor: 1,
+        sweep_interval_minutes: 5,
         dashboard_id: null,
         dashboard_suggested: false,
         filter_error: null,
         disabled_reason: null,
+        status: 'starting',
+        status_reason: null,
     } as const
 
     return {

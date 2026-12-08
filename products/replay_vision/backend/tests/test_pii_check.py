@@ -5,10 +5,10 @@ from google.genai import errors as genai_errors
 from parameterized import parameterized
 
 from products.ml_inference.backend.facade.contracts import DecisionGatewayError, DecisionResult, NoulAnswer
+from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.error_kinds import FailureKind
 from products.replay_vision.backend.temporal import pii_check
 from products.replay_vision.backend.temporal.errors import ScannerFailureError
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput
 
 _SUBJECT = "jane@example.com"
 _PHONE = "+1 555 0100"

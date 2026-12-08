@@ -27,11 +27,13 @@ from posthog.integrations import SOURCE_MARKER_CONFIG_KEY
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.integration import Integration
 from posthog.models.product_intent.product_intent import ProductIntent
+from posthog.models.scoping import team_scope
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.actions.backend.facade.testing import create_action, update_action
 from products.alerts.backend.models.alert import AlertConfiguration
+from products.alerts_platform.backend.facade import testing as platform_testing
 from products.business_knowledge.backend.models.knowledge_chunk import KnowledgeChunk
 from products.business_knowledge.backend.models.knowledge_document import KnowledgeDocument
 from products.business_knowledge.backend.models.knowledge_source import KnowledgeSource
@@ -89,7 +91,7 @@ from products.signals.backend.scout_harness.tools.profile import (
     get_project_profile,
     refresh_project_profile_surfaces,
 )
-from products.signals.backend.tasks import build_signal_project_profile
+from products.signals.backend.tasks import build_signal_project_profile, warm_signal_project_profiles
 from products.skills.backend.models.skills import LLMSkill
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
@@ -689,9 +691,20 @@ class TestRecentAlerts(BaseTest):
     def test_total_and_enabled_counts(self) -> None:
         AlertConfiguration.objects.create(team=self.team, insight=self._insight("a"), name="on", enabled=True)
         AlertConfiguration.objects.create(team=self.team, insight=self._insight("b"), name="off", enabled=False)
+        with team_scope(self.team.id):
+            platform_testing.create_configuration(
+                team_id=self.team.id,
+                name="no insight row",
+                source_kind="insight",
+                source_config={"insight_id": self._insight("c").id},
+                check_interval_minutes=1440,
+                owner="platform",
+                legacy_configuration_id=None,
+            )
         result = _recent_alerts(self.team)
-        assert result["total_count"] == 2
-        assert result["enabled_count"] == 1
+        assert result["total_count"] == 3
+        assert result["enabled_count"] == 2
+        assert {row["name"] for row in result["recent"]} == {"on", "off", "no insight row"}
 
     def test_orders_by_created_at_desc(self) -> None:
         # AlertConfiguration has no `updated_at` (CreatedMetaFields only) — sort uses
@@ -1361,3 +1374,48 @@ class TestGetProjectProfile(BaseTest):
         assert result.stale is stale
         # No new row — the read-only path served the cache.
         assert SignalProjectProfile.objects.filter(team=self.team).count() == 1
+
+
+class TestWarmProjectProfiles(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        cache.clear()
+
+    def _team_with_profiles(self, name: str, *rows: tuple[str, timedelta]) -> Team:
+        team = self.organization.teams.create(name=name)
+        for version, age in rows:
+            row = SignalProjectProfile.objects.unscoped().create(
+                team=team, expires_at=timezone.now() - age + PROFILE_TTL, source_version=version, payload={}
+            )
+            SignalProjectProfile.objects.unscoped().filter(id=row.id).update(computed_at=timezone.now() - age)
+        return team
+
+    def test_builds_a_current_profile_only_for_active_teams_without_one(self) -> None:
+        bumped = self._team_with_profiles("bumped", ("v0_legacy", timedelta(hours=2)))
+        current = self._team_with_profiles(
+            "current", ("v0_legacy", timedelta(hours=3)), (INVENTORY_SOURCE_VERSION, timedelta(hours=2))
+        )
+        inactive = self._team_with_profiles("inactive", ("v0_legacy", timedelta(days=8)))
+        with patch(
+            "products.signals.backend.tasks.build_signal_project_profile.delay",
+            side_effect=build_signal_project_profile,
+        ):
+            warm_signal_project_profiles()
+        warmed = get_project_profile(team_id=bumped.id, lazy_build=False)
+        assert warmed is not None and warmed.source_version == INVENTORY_SOURCE_VERSION
+        assert SignalProjectProfile.objects.unscoped().filter(team=inactive).count() == 1
+        assert SignalProjectProfile.objects.unscoped().filter(team=current).count() == 2
+
+    def test_queues_at_most_one_batch_most_recently_active_first(self) -> None:
+        older = self._team_with_profiles("older", ("v0_legacy", timedelta(days=2)))
+        newer = self._team_with_profiles("newer", ("v0_legacy", timedelta(hours=1)))
+        with (
+            patch("products.signals.backend.tasks._PROFILE_WARM_BATCH_SIZE", 1),
+            patch(
+                "products.signals.backend.tasks.build_signal_project_profile.delay",
+                side_effect=build_signal_project_profile,
+            ),
+        ):
+            warm_signal_project_profiles()
+        assert get_project_profile(team_id=newer.id, lazy_build=False) is not None
+        assert get_project_profile(team_id=older.id, lazy_build=False) is None

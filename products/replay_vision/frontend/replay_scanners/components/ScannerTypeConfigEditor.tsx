@@ -13,6 +13,7 @@ import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { useAttachedContext } from 'products/posthog_ai/frontend/api/logics'
 
 import { replayScannerLogic } from '../replayScannerLogic'
+import { scannerWizardLogic } from '../scannerWizardLogic'
 import { ClassifierScannerConfig, SummarizerScannerConfig, scannerTypeLabel } from '../types'
 import { ExperimentScannerConfigFields } from './ExperimentScannerConfigFields'
 
@@ -22,7 +23,8 @@ import { ExperimentScannerConfigFields } from './ExperimentScannerConfigFields'
  * other rather than a half-AI middle. Only while creating: editing a saved scanner is not that
  * choice, and someone who did draft with AI keeps the entry points so they can rework the draft. */
 function useManualWithoutAi(scannerId: string): boolean {
-    const { isNew, goalDraft } = useValues(replayScannerLogic({ id: scannerId }))
+    const { isNew } = useValues(replayScannerLogic({ id: scannerId }))
+    const { goalDraft } = useValues(scannerWizardLogic({ id: scannerId }))
     return isNew && !goalDraft
 }
 
@@ -45,7 +47,8 @@ function ScannerPromptField({
     caption?: string
 }): JSX.Element {
     const logic = replayScannerLogic({ id: scannerId })
-    const { scanner, isNew, goalDraft } = useValues(logic)
+    const { scanner, isNew } = useValues(logic)
+    const { goalDraft } = useValues(scannerWizardLogic({ id: scannerId }))
     const { setScannerValue } = useActions(logic)
     // The AI already wrote this prompt one step ago, so offering to write it reads as a no-op.
     const promptWasDrafted = isNew && !!goalDraft

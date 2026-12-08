@@ -319,7 +319,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "Application opened": {
             "label": "Application opened",
-            "description": "When a user opens the mobile app either for the first time or from the foreground.",
+            "description": "When a user opens the mobile app, either at launch or on a return from the background. `from_background` is `true` for a return from the background.",
         },
         "Application backgrounded": {
             "label": "Application backgrounded",
@@ -335,7 +335,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "Application became active": {
             "label": "Application became active",
-            "description": "When a user puts the mobile app in the foreground.",
+            "description": "When a user brings the mobile app back to the foreground. Sent by posthog-react-native before 5.0; 5.0 and the native SDKs send `Application Opened` with `from_background: true` instead.",
         },
         "Deep link opened": {
             "label": "Deep link opened",
@@ -387,6 +387,11 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         "$mcp_missing_capability": {
             "label": "MCP missing capability",
             "description": "Fires when an agent reports functionality it couldn't find via the `get_more_tools` virtual tool (when `reportMissing` is enabled). Carries the agent's reasoning in `$mcp_intent` — a capability gap, not a tool invocation.",
+        },
+        "$mcp_feedback": {
+            "label": "MCP feedback",
+            "description": "Fires when an agent sends feedback through the `send_feedback` virtual tool (when `collectFeedback` is enabled): a capability it needed that no tool provides, a tool that failed or misled it, or praise. Carries `$mcp_feedback_type`, `$mcp_feedback_summary`, and the other `$mcp_feedback_*` properties; the summary and details double as `$mcp_intent`. Never also counted as a `$mcp_tool_call`. Supersedes `$mcp_missing_capability` for new integrations.",
+            "primary_property": "$mcp_feedback_type",
         },
         # LEGACY MCP event names (non-`$`) — DO NOT USE. Dual-emitted through the cutover, now
         # stopped; query only for pre-2026-06-16 history. `ignored_in_assistant` hides them from
@@ -522,6 +527,10 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "Error tracking issue split",
             "description": "Fires when fingerprints are split out of an error tracking issue into new issues.",
         },
+        "$signals_report_ready": {
+            "label": "Inbox report ready",
+            "description": "Fires when a self-driving Inbox report becomes ready. Destinations use it to act on a new report.",
+        },
         "$conversation_message_sent": {
             "label": "Conversation message sent",
             "description": "Fires when a message is sent in a support conversation.",
@@ -557,6 +566,10 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         "$slack_message_received": {
             "label": "Slack message received",
             "description": "Fires when a message is posted in a Slack channel PostHog is connected to.",
+        },
+        "$workflows_ab_test_assigned": {
+            "label": "Workflow A/B test assigned",
+            "description": "Fires each time a person reaches an A/B test step in a workflow and takes the branch of their variant. `$feature/<flag key>` holds the variant, and `$workflow_action_id` names the step. It is the exposure event of the step's experiment.",
         },
         # Descriptions here must stay in step with the matching workflow email metric definitions in
         # products/workflows/frontend/Workflows/workflowMetricsSummaryLogic.ts, since the two surfaces
@@ -2074,7 +2087,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "from_background": {
             "label": "From background",
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
         },
         "url": {
@@ -2438,6 +2451,24 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "examples": [245760],
             "type": "Numeric",
         },
+        "$ai_content_removal_reason": {
+            "label": "AI content removal reason (LLM)",
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "type": "String",
+        },
+        "$ai_event_bytes_before_removal": {
+            "label": "AI event size before content removal (LLM)",
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "type": "Numeric",
+        },
+        "$ai_event_bytes": {
+            "label": "AI event size (LLM)",
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
+            "type": "Numeric",
+        },
         "$ai_output_choices": {
             "label": "AI output (LLM)",
             "description": "The output message choices JSON that was received from the LLM API.",
@@ -2654,6 +2685,11 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "description": "The LLM provider used as the judge (e.g., openai, anthropic, gemini).",
             "examples": ["openai", "anthropic", "gemini"],
         },
+        "$ai_evaluation_judge_method": {
+            "label": "AI evaluation judge method",
+            "description": "How the judge ran: decision for a decision model, llm for a chat completion. Set on completed judge calls.",
+            "examples": ["decision", "llm"],
+        },
         "$ai_evaluation_allows_na": {
             "label": "AI Evaluation Allows N/A (LLM)",
             "description": "Whether the evaluation allows N/A responses when the criteria doesn't apply.",
@@ -2778,6 +2814,31 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "AI Tool Call Count (LLM)",
             "description": "The number of tool calls made by the LLM in this generation.",
             "examples": ["2"],
+        },
+        "$ai_tool_result_count": {
+            "label": "AI Tool Result Count (LLM)",
+            "description": "The number of tool results sent to the LLM in this generation's input, which are the results of the tools it called in the previous generation.",
+            "examples": ["2"],
+        },
+        "$ai_tool_error_count": {
+            "label": "AI Tool Error Count (LLM)",
+            "description": "How many of the tool results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["1"],
+        },
+        "$ai_tool_results": {
+            "label": "AI Tool Results (LLM)",
+            "description": "The names of the tools whose results were sent to the LLM in this generation.",
+            "examples": ["get_weather,search_docs"],
+        },
+        "$ai_tool_errors": {
+            "label": "AI Tool Errors (LLM)",
+            "description": "The names of the tools whose results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["search_docs"],
+        },
+        "$ai_tools_unknown": {
+            "label": "AI Unknown Tools Called (LLM)",
+            "description": "Tools the LLM called in this generation that are not in the tools it was given.",
+            "examples": ["send_email"],
         },
         "$ai_is_error": {
             "label": "AI Is Error (LLM)",
@@ -2974,12 +3035,12 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "$mcp_error_code": {
             "label": "MCP error code",
-            "description": "Machine-readable code for the leaf failure mode of an errored MCP tool call: the API's validation error code, or the exec dispatcher's rejection reason. Carries error codes only, never caller-supplied values. Only set when $mcp_is_error is true.",
+            "description": "Machine-readable code for the leaf failure mode of an errored MCP tool call: the API's error code (validation errors and other 4xx responses), or the exec dispatcher's rejection reason. Carries error codes only, never caller-supplied values. Only set when $mcp_is_error is true.",
             "examples": ["invalid", "required", "unknown_tool", "invalid_json"],
         },
         "$mcp_error_field": {
             "label": "MCP error field",
-            "description": "Field path the PostHog API's validation error pointed at, with array indexes normalized to N so one failure mode groups to one value. Only set for validation failures.",
+            "description": "Field path the PostHog API's error pointed at, with array indexes normalized to N so one failure mode groups to one value. Only set when the API error body names a field, such as validation failures.",
             "examples": ["actions__N__inputs__email", "query"],
         },
         "$mcp_validation_fields": {
@@ -2996,6 +3057,21 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "MCP input aliases used",
             "description": "Declared parameter aliases the call relied on, as `alias:canonical` (for example `experimentId:id`). Present only when the call did not send the canonical name and used one of its aliases instead. Both names come from the tool's own alias map. Recorded by the @posthog/mcp SDK helper. Measures how much traffic the alias layer rescues, and which spellings agents reach for.",
             "examples": ["experimentId:id", "flagKey:key"],
+        },
+        "$mcp_input_requests": {
+            "label": "MCP input requests",
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ['{"confirm": {"method": "elicitation/create", "params": {"message": "Delete this flag?"}}}'],
+        },
+        "$mcp_input_request_methods": {
+            "label": "MCP input request methods",
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["elicitation/create", "sampling/createMessage"],
+        },
+        "$mcp_input_responses": {
+            "label": "MCP input responses",
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ['{"confirm": {"action": "accept"}}'],
         },
         "$mcp_exec_verb": {
             "label": "MCP exec verb",
@@ -3093,6 +3169,43 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "description": "Where $mcp_intent came from. 'context_parameter' means the client supplied it directly on the call; 'inferred' means the MCP server derived it via its intentFallback.",
             "examples": ["context_parameter", "inferred"],
         },
+        "$mcp_feedback_type": {
+            "label": "MCP feedback type",
+            "description": "What kind of feedback the agent sent through `send_feedback`, on $mcp_feedback. 'missing_capability' means no tool provides what it needed; 'issue' means an existing tool failed or misled it; 'praise' and 'other' cover the rest. An unrecognized value falls back to 'other'.",
+            "examples": ["missing_capability", "issue", "praise", "other"],
+        },
+        "$mcp_feedback_summary": {
+            "label": "MCP feedback summary",
+            "description": "The agent's one-sentence summary of its feedback, on $mcp_feedback. PII-redacted like $mcp_intent.",
+            "examples": ["No tool to delete multiple cohorts in one call."],
+        },
+        "$mcp_feedback_details": {
+            "label": "MCP feedback details",
+            "description": "Optional longer context for the feedback, on $mcp_feedback: what the agent tried, the parameters and error text it saw, and any workaround. PII-redacted like $mcp_intent.",
+        },
+        "$mcp_feedback_friction_points": {
+            "label": "MCP feedback friction points",
+            "description": "Optional: the specific moments that slowed the agent down, on $mcp_feedback. PII-redacted like $mcp_intent.",
+        },
+        "$mcp_feedback_suggested_improvement": {
+            "label": "MCP feedback suggested improvement",
+            "description": "Optional: the concrete change the agent says would have helped, such as a tool to add or an error message to improve, on $mcp_feedback. PII-redacted like $mcp_intent.",
+        },
+        "$mcp_feedback_tool": {
+            "label": "MCP feedback tool",
+            "description": "Optional: the existing tool the feedback is about, on $mcp_feedback. Usually set for 'issue' and 'praise' and empty for 'missing_capability'. Agent-written, so it may hold prose rather than an exact tool name.",
+            "examples": ["query-trends"],
+        },
+        "$mcp_feedback_sentiment": {
+            "label": "MCP feedback sentiment",
+            "description": "Optional: how the agent says the experience felt overall, on $mcp_feedback.",
+            "examples": ["positive", "neutral", "negative", "mixed"],
+        },
+        "$mcp_feedback_task_completed": {
+            "label": "MCP feedback task completed",
+            "description": "Optional: whether the agent says it still completed the user's task despite the problem it reported, on $mcp_feedback.",
+            "type": "Boolean",
+        },
         "$mcp_parameters": {
             "label": "MCP parameters",
             "description": "The arguments the client passed when invoking the tool. Large strings and sensitive keys (tokens, API keys, etc.) are redacted before capture.",
@@ -3104,6 +3217,11 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         "$mcp_session_id": {
             "label": "MCP session ID",
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary — use $mcp_conversation_id when you need a stable identifier across reconnects.",
+        },
+        "$mcp_session_source": {
+            "label": "MCP session source",
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
         },
         "$mcp_conversation_id": {
             "label": "MCP conversation ID",

@@ -1,13 +1,24 @@
 import { useValues } from 'kea'
-import { useState } from 'react'
+import { Suspense, useState } from 'react'
 
-import { LemonButton, LemonCheckbox, LemonInput, LemonSelect } from '@posthog/lemon-ui'
+import { LemonButton, LemonCheckbox, LemonInput, LemonSelect, LemonSkeleton } from '@posthog/lemon-ui'
+
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { EVERY_SCOUT, reportNoteTargetOptions, reportNotesLogic } from '../../logics/reportNotesLogic'
 import { scoutNoteWriteDisabledReason } from '../../logics/scoutNotesLogic'
 import { SignalReport } from '../../types'
 import { reportNoteMaxChars } from '../../utils/reportNotes'
+import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { ScoutNoteComposer } from '../config/scouts/ScoutNoteComposer'
+import { QuillReportNoteAddButton } from './QuillReportNoteAddButton'
+import { QuillReportNoteComposer } from './QuillReportNoteComposer'
+
+// The mention editor is TipTap, a heavy chunk, so it loads only when someone opens the note box.
+const ReportNoteEditor = lazyWithRetry(() =>
+    import('./ReportNoteEditor').then((module) => ({ default: module.ReportNoteEditor }))
+)
 
 /**
  * The open composer. It mounts the notes logic, so a report that nobody writes a note on never loads
@@ -18,13 +29,26 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
     const logic = reportNotesLogic({ reportId: report.id })
     const { scoutNamesBySkill, scoutConfigsLoading, savingNote } = useValues(logic)
     const steerDisabledReason = scoutNoteWriteDisabledReason()
+    const mentionsEnabled = useFeatureFlag('SIGNALS_REPORT_NOTE_MENTIONS')
+    const maxLength = reportNoteMaxChars(report.id)
     const [text, setText] = useState('')
+    const submitDisabledReason = !text.trim()
+        ? 'Write a note first'
+        : text.length > maxLength
+          ? 'Shorten the note first'
+          : undefined
     // A note on a scout's report is most often steering for that scout, so start with it selected
     // when the person is allowed to send one.
     const [sendToScouts, setSendToScouts] = useState(!!reportScoutName && !steerDisabledReason)
     const [skillName, setSkillName] = useState(reportScoutName ?? EVERY_SCOUT)
+    const quillUi = useSelfDrivingQuillUi()
+    const placeholder = 'e.g. this checkout flow is being replaced next month'
+    const targetOptions = reportNoteTargetOptions(scoutNamesBySkill, reportScoutName)
 
     const submit = async (): Promise<void> => {
+        if (submitDisabledReason || savingNote) {
+            return
+        }
         await logic.asyncActions.addNote(text.trim(), sendToScouts ? skillName : null, reportScoutName)
         // A failed save keeps the composer open with the text, so a long note is never lost.
         if (!logic.values.lastSaveFailed) {
@@ -32,13 +56,42 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
         }
     }
 
+    const mentionEditor = mentionsEnabled ? (
+        <Suspense fallback={<LemonSkeleton className="h-16 w-full" />}>
+            <ReportNoteEditor
+                maxLength={maxLength}
+                placeholder="e.g. @someone can you check this before Friday?"
+                onChange={setText}
+                onPressCmdEnter={() => void submit()}
+            />
+        </Suspense>
+    ) : null
+
+    if (quillUi) {
+        return (
+            <QuillReportNoteComposer
+                text={text}
+                onTextChange={setText}
+                maxLength={maxLength}
+                placeholder={placeholder}
+                sendToScouts={sendToScouts}
+                onSendToScoutsChange={setSendToScouts}
+                sendToScoutsDisabledReason={steerDisabledReason}
+                skillName={skillName}
+                onSkillNameChange={setSkillName}
+                targetOptions={targetOptions}
+                targetOptionsLoading={scoutConfigsLoading}
+                saving={savingNote}
+                onCancel={onClose}
+                onSubmit={() => void submit()}
+                editor={mentionEditor}
+            />
+        )
+    }
+
     return (
         <div className="flex flex-col gap-2 rounded border border-primary bg-surface-primary p-2">
-            <ScoutNoteComposer
-                maxLength={reportNoteMaxChars(report.id)}
-                placeholder="e.g. this checkout flow is being replaced next month"
-                onChange={setText}
-            />
+            {mentionEditor ?? <ScoutNoteComposer maxLength={maxLength} placeholder={placeholder} onChange={setText} />}
             <div className="flex flex-wrap items-center gap-2">
                 <LemonCheckbox
                     size="small"
@@ -52,7 +105,7 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
                     <LemonSelect
                         size="small"
                         value={skillName}
-                        options={reportNoteTargetOptions(scoutNamesBySkill, reportScoutName)}
+                        options={targetOptions}
                         loading={scoutConfigsLoading}
                         onChange={setSkillName}
                         data-attr="inbox-report-note-target"
@@ -71,7 +124,7 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
                     size="small"
                     type="primary"
                     loading={savingNote}
-                    disabledReason={text.trim() ? undefined : 'Write a note first'}
+                    disabledReason={submitDisabledReason}
                     onClick={() => void submit()}
                     data-attr="inbox-report-note-submit"
                 >
@@ -89,8 +142,12 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
 
 export function ReportNoteComposer({ report }: { report: SignalReport }): JSX.Element {
     const [open, setOpen] = useState(false)
+    const quillUi = useSelfDrivingQuillUi()
     if (open) {
         return <OpenComposer report={report} onClose={() => setOpen(false)} />
+    }
+    if (quillUi) {
+        return <QuillReportNoteAddButton onClick={() => setOpen(true)} />
     }
     return (
         <LemonInput

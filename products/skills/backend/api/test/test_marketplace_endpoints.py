@@ -11,20 +11,24 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.signing import TimestampSigner
 from django.db import connection
 from django.http import HttpResponse
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from loginas import settings as loginas_settings
 from parameterized import parameterized
 from rest_framework import serializers, status
 
 from posthog.constants import AvailableFeature
 from posthog.models import PersonalAPIKey, User
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.utils import hash_key_value
 from posthog.test.authentication_checks import covers_authentication
+from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.skills.backend.marketplace.auth import MarketplaceGitBasicAuthentication
@@ -855,6 +859,49 @@ class TestMarketplaceInstallCommand(APIBaseTest):
         assert key.scoped_teams == [self.team.id]  # locked to this team
         assert key.label == self._label()
         assert PersonalAPIKey.objects.filter(user=self.user).count() == 1
+
+    def test_post_refuses_id_jag_tokens(self):
+        token = id_jag_access_token(self.user, self.organization, "llm_skill:write")
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self.client.post(self._url(), {"rotate": True}, format="json")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        assert self._credential() is None
+
+    @parameterized.expand([("loginas_session",), ("oauth_token_minted_while_impersonating",)])
+    def test_post_refuses_impersonated_callers(self, kind: str):
+        staff = User.objects.create(email="staff@example.com", is_staff=True)
+        if kind == "loginas_session":
+            session = self.client.session
+            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+            session.save()
+        else:
+            application = OAuthApplication.objects.create(
+                name="Test app",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                redirect_uris="https://example.com/callback",
+                algorithm="RS256",
+                organization=self.organization,
+                user=self.user,
+            )
+            OAuthAccessToken.objects.create(
+                user=self.user,
+                application=application,
+                token="pha_marketplace_impersonation_test",
+                expires=timezone.now() + timedelta(hours=1),
+                scope="llm_skill:write",
+                impersonated_by=staff,
+            )
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION="Bearer pha_marketplace_impersonation_test")
+
+        response = self.client.post(self._url(), {"rotate": True}, format="json")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        assert self._credential() is None
 
     def test_post_again_without_rotate_reuses_and_returns_no_token(self):
         self.client.post(self._url())

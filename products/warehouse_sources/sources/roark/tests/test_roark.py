@@ -103,6 +103,7 @@ class TestFanout:
     @parameterized.expand(
         [
             ("call_metric", "/v1/call", "callId", "/v1/call/{}/metrics", {"limit": "100", "sortBy": "createdAt"}),
+            ("chat_metric", "/v1/chat", "chatId", "/v1/chat/{}/metrics", {"limit": "100", "sortBy": "createdAt"}),
             (
                 "metric_collection_job_metric_value",
                 "/v1/metric/collection-jobs",
@@ -149,49 +150,61 @@ class TestFanout:
             completed=[child_path.format(p).removeprefix("/v1") for p in ("p1", "p2", "p3")]
         )
 
-    def test_transcript_yields_one_row_per_entry(self) -> None:
+    @parameterized.expand(
+        [
+            ("call_transcript", "/v1/call", "callId", {"transcriptionSource": "ROARK_POST_CALL"}),
+            # Chat transcripts name no transcription source, so their rows carry no such column.
+            ("chat_transcript", "/v1/chat", "chatId", {}),
+        ]
+    )
+    def test_transcript_yields_one_row_per_entry(
+        self, endpoint: str, parent_path: str, parent_column: str, source: dict[str, Any]
+    ) -> None:
         entries: list[dict[str, Any]] = [
             {"participantId": "pa", "role": "AGENT", "text": "Hello", "startOffsetMs": 0, "endOffsetMs": 900},
             {"participantId": None, "role": None, "text": "(noise)", "startOffsetMs": 900, "endOffsetMs": 1200},
         ]
         agent = {"id": "pa", "type": "AGENT", "agentId": "agent-1"}
+        empty_source = dict.fromkeys(source)
         result = _driver().run(
-            "call_transcript",
+            endpoint,
             [
                 _cursor_page([{"id": "c1"}, {"id": "c2"}, {"id": "c3"}], has_more=False),
-                _resp(
-                    {"data": {"transcriptionSource": "ROARK_POST_CALL", "participants": [agent], "entries": entries}}
-                ),
-                # A call with no transcript answers with a null source and no entries.
-                _resp({"data": {"transcriptionSource": None, "participants": [], "entries": []}}),
-                _resp({"data": {"transcriptionSource": "ROARK_POST_CALL", "participants": [], "entries": entries[:1]}}),
+                _resp({"data": {**source, "participants": [agent], "entries": entries}}),
+                # A conversation with no transcript answers with no entries.
+                _resp({"data": {**empty_source, "participants": [], "entries": []}}),
+                _resp({"data": {**source, "participants": [], "entries": entries[:1]}}),
             ],
         )
 
         assert result.raised is None
+        assert result.paths[0] == parent_path
         assert result.rows == [
-            {
-                **entries[0],
-                "callId": "c1",
-                "entryIndex": 0,
-                "transcriptionSource": "ROARK_POST_CALL",
-                "participant": agent,
-            },
-            {
-                **entries[1],
-                "callId": "c1",
-                "entryIndex": 1,
-                "transcriptionSource": "ROARK_POST_CALL",
-                "participant": None,
-            },
-            {
-                **entries[0],
-                "callId": "c3",
-                "entryIndex": 0,
-                "transcriptionSource": "ROARK_POST_CALL",
-                "participant": None,
-            },
+            {**entries[0], parent_column: "c1", "entryIndex": 0, **source, "participant": agent},
+            {**entries[1], parent_column: "c1", "entryIndex": 1, **source, "participant": None},
+            {**entries[0], parent_column: "c3", "entryIndex": 0, **source, "participant": None},
         ]
+
+    def test_sentiment_run_yields_one_row_per_call(self) -> None:
+        # The endpoint answers with a single object, not a list, and a call with no run answers 404.
+        sentiment = {
+            "status": "COMPLETED",
+            "averageSentiment": 0.72,
+            "averageCategoricalSentiment": "POSITIVE",
+            "commonEmotion": "calm",
+        }
+        result = _driver().run(
+            "call_sentiment_run",
+            [
+                _cursor_page([{"id": "c1"}, {"id": "c2"}], has_more=False),
+                _resp({"data": sentiment}),
+                _resp({"message": "Not found"}, status=404),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{**sentiment, "callId": "c1"}]
+        assert result.paths == ["/v1/call", "/v1/call/c1/sentiment-run", "/v1/call/c2/sentiment-run"]
 
     def test_transcript_skips_malformed_entries(self) -> None:
         rows = _explode_transcript(

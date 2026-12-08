@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from functools import partial
 from typing import Any
+from urllib.parse import parse_qs
 
 import pytest
 from posthog.test.base import APIBaseTest
@@ -479,6 +480,17 @@ class TestMetricsVariableOptionsApi(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN
         request.assert_not_called()
 
+    def test_a_promql_query_past_the_deadline_returns_504_also_from_the_cache(self) -> None:
+        upstream = MagicMock(spec=requests.Response, status_code=422, headers={})
+        upstream.json.return_value = {"status": "error", "error": "read: context deadline exceeded"}
+        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream) as request:
+            responses = [self._post({"source": "promql", "query": "query_result(slow_series)"}) for _ in range(2)]
+
+        assert [(r.status_code, r.json()["code"]) for r in responses] == [
+            (status.HTTP_504_GATEWAY_TIMEOUT, "query_timeout")
+        ] * 2
+        assert request.call_count == 1
+
     @parameterized.expand(
         [
             ("parent_without_value", {"source": "promql", "query": 'label_values(up{job="$job"}, instance)'}, "$job"),
@@ -513,11 +525,23 @@ class TestMetricQueryBodyValidation(SimpleTestCase):
         serializer = _MetricQueryBodySerializer(data={"promql": "sum(rate(http_requests_total[5m]))"})
         assert serializer.is_valid(), serializer.errors
 
-    def test_capital_m_offset_is_minutes(self) -> None:
-        serializer = _MetricQueryBodySerializer(data={"metricName": "up", "dateFrom": "-30M"})
+    @parameterized.expand(
+        [
+            ("capital_m_date_to_omitted", {"dateFrom": "-30M"}, timedelta(minutes=30)),
+            ("capital_m_date_to_now", {"dateFrom": "-30M", "dateTo": "now"}, timedelta(minutes=30)),
+            ("capital_h_is_hours", {"dateFrom": "-2H"}, timedelta(hours=2)),
+        ]
+    )
+    def test_relative_offset_span(self, _name: str, dates: dict[str, str], expected: timedelta) -> None:
+        serializer = _MetricQueryBodySerializer(data={"metricName": "up", **dates})
         assert serializer.is_valid(), serializer.errors
         span = serializer.validated_data["dateTo"] - serializer.validated_data["dateFrom"]
-        assert span == timedelta(minutes=30)
+        assert span == expected
+
+    def test_time_now_makes_an_instant_query(self) -> None:
+        serializer = _MetricQueryBodySerializer(data={"metricName": "up", "time": "now"})
+        assert serializer.is_valid(), serializer.errors
+        assert serializer.validated_data["instant"] is True
 
     def test_builder_query_aggregation_defaults_to_sum(self) -> None:
         serializer = _MetricQueryBodySerializer(data={"metricName": "http_requests_total"})
@@ -530,7 +554,10 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
     def _post(self, query: dict[str, Any]) -> Any:
         return self.client.post(f"/api/projects/{self.team.id}/metrics/query/", {"query": query}, format="json")
 
-    def test_promql_query_runs_as_a_snuffle_range_query(self) -> None:
+    @parameterized.expand([("auto_step", {}, False), ("step_wider_than_the_range", {"interval": "minute_15"}, True)])
+    def test_promql_query_runs_as_a_snuffle_range_query(
+        self, _name: str, options: dict[str, str], hinted: bool
+    ) -> None:
         upstream = MagicMock(spec=requests.Response, status_code=200, headers={})
         upstream.json.return_value = {
             "status": "success",
@@ -547,10 +574,11 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
         expr = 'sum by (job) (rate(http_requests_total{job="api"}[5m]))'
         with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream) as request:
             response = self._post(
-                {"promql": expr, "dateFrom": "2026-10-28T10:00:00Z", "dateTo": "2026-10-28T11:00:00Z"}
+                {"promql": expr, "dateFrom": "2026-10-28T10:00:00Z", "dateTo": "2026-10-28T11:00:00Z", **options}
             )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
+        assert ("[5m] range" in response.json().get("hint", "")) == hinted
         assert request.call_args.args == ("POST", "http://snuffle.test:9091/api/v1/query_range")
         assert request.call_args.kwargs["data"]["query"] == expr
         [series] = response.json()["results"]
@@ -558,6 +586,122 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
         values = [point["value"] for point in series["points"]]
         assert 1.5 in values
         assert 9.0 not in values
+
+    def _snuffle(self, data: dict[str, Any]) -> MagicMock:
+        upstream = MagicMock(spec=requests.Response, status_code=200, headers={})
+        upstream.json.return_value = {"status": "success", "data": data}
+        return upstream
+
+    def test_instant_promql_query_returns_one_value_per_series(self) -> None:
+        upstream = self._snuffle(
+            {
+                "resultType": "vector",
+                "result": [
+                    {"metric": {"group_id": "ingestion"}, "value": [1793185200, "1200"]},
+                    {"metric": {"group_id": "replay"}, "value": [1793185200, "7"]},
+                ],
+            }
+        )
+        expr = "topk(5, sum by (group_id) (kafka_consumer_group_lag))"
+        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream) as request:
+            response = self._post({"promql": expr, "instant": True, "time": "2026-10-28T11:00:00Z"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert request.call_args.args == ("POST", "http://snuffle.test:9091/api/v1/query")
+        assert request.call_args.kwargs["data"] == {"query": expr, "time": "1793185200.0"}
+        results = response.json()["results"]
+        assert [(s["labels"], s["value"]) for s in results] == [
+            ({"group_id": "ingestion"}, 1200.0),
+            ({"group_id": "replay"}, 7.0),
+        ]
+        assert results[0]["time"] == "2026-10-28T11:00:00+00:00"
+        assert "points" not in results[0]
+
+    def test_time_alone_makes_an_instant_query(self) -> None:
+        upstream = self._snuffle({"resultType": "scalar", "result": [1793185200, "3"]})
+        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream) as request:
+            response = self._post({"promql": "vector(1) * 3", "time": "-1h"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert request.call_args.args[1] == "http://snuffle.test:9091/api/v1/query"
+        assert [s["value"] for s in response.json()["results"]] == [3.0]
+
+    def test_instant_promql_query_rejects_a_range_vector(self) -> None:
+        upstream = self._snuffle({"resultType": "matrix", "result": []})
+        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
+            response = self._post({"promql": "up[5m]", "instant": True})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "range vector" in response.json()["detail"]
+
+    @parameterized.expand(
+        [
+            ("with_date_from", {"instant": True, "dateFrom": "-1h"}, "dateFrom"),
+            ("with_date_to", {"time": "-1h", "dateTo": "-5m"}, "dateTo"),
+            ("with_summary", {"instant": True, "output": "summary"}, "summary"),
+            ("promql_with_interval", {"instant": True, "interval": "minute"}, "interval"),
+            ("time_too_early", {"time": "0001-01-01T00:00:00Z"}, "Too early"),
+            ("time_too_late", {"time": "9999-12-31T23:30:00Z"}, "Too late"),
+        ]
+    )
+    def test_instant_query_rejects_range_options(self, _name: str, options: dict[str, Any], message: str) -> None:
+        with patch("posthog.api.snuffle_proxy.internal_requests.request") as request:
+            response = self._post({"promql": "up", **options})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert message in str(response.json())
+        request.assert_not_called()
+
+    def test_summary_output_returns_last_min_max_and_avg_per_series(self) -> None:
+        upstream = self._snuffle(
+            {
+                "resultType": "matrix",
+                "result": [
+                    {
+                        "metric": {"job": "api"},
+                        "values": [[1793181600, "4"], [1793181660, "2"], [1793181720, "NaN"]],
+                    },
+                    {"metric": {"job": "web"}, "values": [[1793181660, "1"]]},
+                ],
+            }
+        )
+        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
+            response = self._post(
+                {
+                    "promql": "sum by (job) (up)",
+                    "dateFrom": "2026-10-28T10:00:00Z",
+                    "dateTo": "2026-10-28T11:00:00Z",
+                    "interval": "minute",
+                    "output": "summary",
+                }
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        api, web = response.json()["results"]
+        assert "points" not in api
+        assert {key: api[key] for key in ("labels", "last", "time", "min", "max", "avg")} == {
+            "labels": {"job": "api"},
+            "last": 2.0,
+            "time": "2026-10-28T10:01:00+00:00",
+            "min": 2.0,
+            "max": 4.0,
+            "avg": 3.0,
+        }
+        assert (web["last"], web["min"], web["max"], web["avg"]) == (1.0, 1.0, 1.0, 1.0)
+
+    def test_promql_query_links_to_the_metrics_viewer(self) -> None:
+        upstream = self._snuffle({"resultType": "vector", "result": []})
+        with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
+            response = self._post({"promql": 'sum(up{job="api"})', "time": "2026-10-28T11:00:00Z"})
+
+        params = parse_qs(response.json()["url_params"])
+        assert params == {
+            "activeTab": ["viewer"],
+            "language": ["promql"],
+            "query": ['sum(up{job="api"})'],
+            "dateFrom": ["2026-10-28T10:00:00+00:00"],
+            "dateTo": ["2026-10-28T11:00:00+00:00"],
+        }
 
     def test_promql_query_needs_the_snuffle_flag(self) -> None:
         def flag_enabled(flag: str, *args: Any, **kwargs: Any) -> bool:
@@ -574,20 +718,37 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("rejected_expression", 400, status.HTTP_400_BAD_REQUEST, "parse error at char 5"),
-            ("upstream_rate_limit", 429, status.HTTP_503_SERVICE_UNAVAILABLE, "parse error at char 5"),
-            ("upstream_failure", 502, status.HTTP_503_SERVICE_UNAVAILABLE, "Try again later"),
+            ("rejected_expression", 400, "parse error at char 5", 400, "parse_error", "parse error at char 5"),
+            ("upstream_rate_limit", 429, "parse error at char 5", 503, "promql_backend_unavailable", "parse error"),
+            ("upstream_failure", 502, "parse error at char 5", 503, "promql_backend_unavailable", "Try again later"),
+            ("bad_query", 422, "parse error at char 5", 400, "parse_error", "parse error at char 5"),
+            (
+                "clickhouse_deadline",
+                422,
+                "read: context deadline exceeded",
+                504,
+                "query_timeout",
+                "Narrow the date range",
+            ),
+            (
+                "engine_deadline",
+                422,
+                "query timed out in expression evaluation",
+                504,
+                "query_timeout",
+                "Narrow the date",
+            ),
         ]
     )
     def test_promql_errors_keep_their_retry_class(
-        self, _name: str, upstream_status: int, expected_status: int, detail: str
+        self, _name: str, upstream_status: int, error: str, expected_status: int, code: str, detail: str
     ) -> None:
         upstream = MagicMock(spec=requests.Response, status_code=upstream_status, headers={})
-        upstream.json.return_value = {"status": "error", "error": "parse error at char 5"}
+        upstream.json.return_value = {"status": "error", "error": error}
         with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream):
             response = self._post({"promql": "sum(("})
 
-        assert response.status_code == expected_status
+        assert (response.status_code, response.json()["code"]) == (expected_status, code), response.json()
         assert detail in response.json()["detail"]
 
     @parameterized.expand(
@@ -741,21 +902,15 @@ class TestMetricsQueryCountsApi(APIBaseTest):
         assert response.json()["attr"] == "days"
 
 
-class TestMetricsFeatureFlagGate(APIBaseTest):
-    @parameterized.expand(
-        [
-            ("enabled", True, status.HTTP_200_OK),
-            ("disabled", False, status.HTTP_403_FORBIDDEN),
-        ]
-    )
-    def test_metrics_flag_gates_the_api(self, _name: str, flag_enabled: bool, expected_status: int) -> None:
+class TestMetricsOpenAlpha(APIBaseTest):
+    def test_api_is_reachable_without_any_feature_flag(self) -> None:
         with (
-            patch("posthoganalytics.feature_enabled", return_value=flag_enabled),
+            patch("posthoganalytics.feature_enabled", return_value=False),
             patch("products.metrics.backend.presentation.api.team_has_metrics", return_value=True),
         ):
             response = self.client.get(f"/api/projects/{self.team.id}/metrics/has_metrics/")
 
-        assert response.status_code == expected_status
+        assert response.status_code == status.HTTP_200_OK
 
 
 @pytest.mark.ee

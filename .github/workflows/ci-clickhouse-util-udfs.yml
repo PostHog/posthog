@@ -29,7 +29,7 @@ jobs:
                 working-directory: clickhouse-udfs/util
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
                       clickhouse-udfs/util
@@ -37,12 +37,16 @@ jobs:
                       posthog/user_scripts
                   sparse-checkout-cone-mode: false
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/setup-go@v6.4.0
+            - uses: actions/setup-go@v6.5.0
               with:
                   go-version-file: clickhouse-udfs/util/go.mod
                   cache: false
             - name: Build and test
-              run: ./scripts/build.sh
+              run: |
+                  docker compose -f docker-compose.yml pull &
+                  pull_pid=$!
+                  ./scripts/build.sh
+                  wait "$pull_pid"
             - name: Verify checked binaries
               run: git diff --exit-code -- ../../posthog/user_scripts
             - name: Smoke benchmarks

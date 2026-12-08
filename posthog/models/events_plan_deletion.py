@@ -20,6 +20,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.team.event_retention import (
     TeamPlan,
+    is_exempt_from_events_deletion,
     organization_events_retention_months,
     reconcile_organization_events_retention,
     retention_periods,
@@ -101,7 +102,9 @@ def after_pass(state: PlanDeletionState, today: date) -> PlanDeletionState:
     return replace(state, next_deletion_on=max(state.next_deletion_on, next_pass_on(today)))
 
 
-def deletion_months(setting: TeamEventsRetention | None, due_pass_months: int | None) -> int | None:
+def deletion_months(team_id: int, setting: TeamEventsRetention | None, due_pass_months: int | None) -> int | None:
+    if is_exempt_from_events_deletion(team_id):
+        return None
     periods = [months for months in (setting.months if setting else None, due_pass_months) if months is not None]
     return min(periods) if periods else None
 
@@ -228,9 +231,13 @@ def _notice(organization: Organization, deletion_on: date | None) -> dict[str, o
 def _notify_admins(event: str, notices: dict[UUID, dict[str, object]]) -> None:
     if not is_cloud() or not notices:
         return
-    admins = OrganizationMembership.objects.filter(
-        organization_id__in=notices, level__gte=OrganizationMembership.Level.ADMIN, user__is_active=True
-    ).values_list("organization_id", "user__distinct_id")
+    admins = (
+        OrganizationMembership.objects.with_effective_level()
+        .filter(
+            organization_id__in=notices, resolved_level__gte=OrganizationMembership.Level.ADMIN, user__is_active=True
+        )
+        .values_list("organization_id", "user__distinct_id")
+    )
     with ph_scoped_capture(raise_on_error=True, event_region=get_instance_region()) as capture:
         for organization_id, distinct_id in admins:
             capture(

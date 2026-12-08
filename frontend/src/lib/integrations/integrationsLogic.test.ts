@@ -7,19 +7,11 @@ import { expectLogic } from 'kea-test-utils'
 import { LemonDialog, lemonToast } from '@posthog/lemon-ui'
 
 import apiReal, { ApiError } from 'lib/api'
-import { preflightLogic } from 'lib/logic/preflightLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import {
-    IntegrationKind,
-    IntegrationType,
-    PreflightStatus,
-    Region,
-    SLACK_INTEGRATION_SCOPES,
-    SLACK_INTEGRATION_SCOPES_IN_REVIEW,
-} from '~/types'
+import { IntegrationKind, IntegrationType, SLACK_INTEGRATION_SCOPES } from '~/types'
 
 import * as integrationsApi from 'products/integrations/frontend/generated/api'
 import type {
@@ -28,6 +20,7 @@ import type {
 } from 'products/integrations/frontend/generated/api.schemas'
 
 import { integrationsLogic, reconnectReturnUrl } from './integrationsLogic'
+import { WAREHOUSE_SOURCE_DISCONNECT_REASON } from './utils'
 
 const githubIntegration = (overrides: Partial<IntegrationType> = {}): IntegrationType =>
     ({
@@ -294,6 +287,23 @@ describe('integrationsLogic', () => {
             expect(dialogProps.description).toBe(description)
         })
 
+        it('refuses a warehouse source credentials row without asking for a confirmation', async () => {
+            integrationsPayload = [
+                githubIntegration({ id: 43, kind: 'postgresql', config: { warehouse_source_type: 'Postgres' } }),
+            ]
+            await expectLogic(logic, () => logic.actions.loadIntegrations()).toDispatchActions([
+                'loadIntegrationsSuccess',
+            ])
+            const deleteSpy = jest.spyOn(apiReal.integrations, 'delete')
+            const infoSpy = jest.spyOn(lemonToast, 'info').mockImplementation(() => 'toast')
+
+            logic.actions.deleteIntegration(43)
+
+            expect(dialogProps).toBeNull()
+            expect(deleteSpy).not.toHaveBeenCalled()
+            expect(infoSpy).toHaveBeenCalledWith(WAREHOUSE_SOURCE_DISCONNECT_REASON)
+        })
+
         it.each([false, true])('refreshes suggestions after disconnect with failure=%s', async (fails) => {
             integrationsPayload = [githubIntegration()]
             await expectLogic(logic, () => logic.actions.loadIntegrations()).toDispatchActions([
@@ -492,7 +502,9 @@ describe('integrationsLogic', () => {
 
             await expectLogic(logic, () => {
                 logic.actions.handleOauthCallback('slack' as IntegrationKind, { state, code: 'oauth-code' })
-            }).toFinishAllListeners()
+            })
+                .toDispatchActions(['reportIntegrationStateMismatch'])
+                .toFinishAllListeners()
 
             expect(createSpy).not.toHaveBeenCalled()
             expect(router.values.location.pathname).toBe(expectedPathname)
@@ -573,6 +585,30 @@ describe('integrationsLogic', () => {
                 expect(router.values.searchParams.integration_id).toBe(7)
             })
 
+            // A second connect started before the first returns (another tab, a double click) must not
+            // break the first one: each flow keeps its own state cookie, and the used one is cleared.
+            it('verifies a flow against its own state cookie while a later flow is in progress', async () => {
+                const firstToken = 'a'.repeat(66)
+                const secondToken = 'b'.repeat(66)
+                document.cookie = 'ph_oauth_state=; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+                document.cookie = `ph_oauth_state_${firstToken.slice(0, 16)}=${firstToken}; path=/`
+                document.cookie = `ph_oauth_state_${secondToken.slice(0, 16)}=${secondToken}; path=/`
+                const state = `next=%2Fproject%2F228502%2Fsettings%2Fproject-integrations&token=${firstToken}`
+
+                await expectLogic(logic, () => {
+                    logic.actions.handleOauthCallback('slack' as IntegrationKind, { state, code: 'oauth-code' })
+                }).toFinishAllListeners()
+
+                expect(createSpy).toHaveBeenCalledWith(
+                    { kind: 'slack', config: { state, code: 'oauth-code' } },
+                    undefined
+                )
+                expect(document.cookie).not.toContain(firstToken)
+                expect(document.cookie).toContain(secondToken)
+
+                document.cookie = `ph_oauth_state_${secondToken.slice(0, 16)}=; max-age=0; path=/`
+            })
+
             it('falls back to the current team when the OAuth state carries no team_id', async () => {
                 // In-flight flows started before team_id was added to the state keep the old behavior.
                 const state = 'next=%2Fproject%2F228502%2Fsettings%2Fproject-integrations&token=csrf-tok'
@@ -588,45 +624,38 @@ describe('integrationsLogic', () => {
                 expect(requestedTeamIds).toEqual([String(MOCK_TEAM_ID)])
             })
 
-            const approvedScopes = SLACK_INTEGRATION_SCOPES.join(',')
-            const allScopes = [...SLACK_INTEGRATION_SCOPES, ...SLACK_INTEGRATION_SCOPES_IN_REVIEW].join(',')
             it.each([
-                ['US', 'every requested scope', approvedScopes, null],
+                ['every requested scope', SLACK_INTEGRATION_SCOPES.join(','), null],
                 [
-                    'US',
                     'fewer scopes than requested',
                     SLACK_INTEGRATION_SCOPES.filter((scope) => scope !== 'users:read' && scope !== 'files:write').join(
                         ','
                     ),
                     ['files:write', 'users:read'],
                 ],
-                ['US', 'no recorded scopes', undefined, null],
-                ['DEV', 'every requested scope', allScopes, null],
-                ['DEV', 'only the approved scopes', approvedScopes, [...SLACK_INTEGRATION_SCOPES_IN_REVIEW]],
-            ])(
-                'reports a Slack install on %s that granted %s',
-                async (region, _name, grantedScope, expectedMissing) => {
-                    preflightLogic.mount()
-                    preflightLogic.actions.loadPreflightSuccess({
-                        ...preflightLogic.values.preflight,
-                        is_debug: false,
-                        region: region as Region,
-                    } as PreflightStatus)
-                    createdConfig = grantedScope === undefined ? {} : { scope: grantedScope }
-                    const successSpy = jest.spyOn(lemonToast, 'success').mockImplementation(() => 'toast')
-                    const warningSpy = jest.spyOn(lemonToast, 'warning').mockImplementation(() => 'toast')
-                    const state = 'next=%2Fproject%2F228502%2Fsettings%2Fproject-integrations&token=csrf-tok'
+                [
+                    'the scopes from before canvases:read and channels:join',
+                    SLACK_INTEGRATION_SCOPES.filter(
+                        (scope) => scope !== 'canvases:read' && scope !== 'channels:join'
+                    ).join(','),
+                    ['canvases:read', 'channels:join'],
+                ],
+                ['no recorded scopes', undefined, null],
+            ])('reports a Slack install that granted %s', async (_name, grantedScope, expectedMissing) => {
+                createdConfig = grantedScope === undefined ? {} : { scope: grantedScope }
+                const successSpy = jest.spyOn(lemonToast, 'success').mockImplementation(() => 'toast')
+                const warningSpy = jest.spyOn(lemonToast, 'warning').mockImplementation(() => 'toast')
+                const state = 'next=%2Fproject%2F228502%2Fsettings%2Fproject-integrations&token=csrf-tok'
 
-                    await expectLogic(logic, () => {
-                        logic.actions.handleOauthCallback('slack' as IntegrationKind, { state, code: 'oauth-code' })
-                    }).toFinishAllListeners()
+                await expectLogic(logic, () => {
+                    logic.actions.handleOauthCallback('slack' as IntegrationKind, { state, code: 'oauth-code' })
+                }).toFinishAllListeners()
 
-                    expect(warningSpy.mock.calls.map(([message]) => message)).toEqual(
-                        expectedMissing ? [expect.stringContaining(`: ${expectedMissing.join(', ')}.`)] : []
-                    )
-                    expect(successSpy).toHaveBeenCalledTimes(expectedMissing ? 0 : 1)
-                }
-            )
+                expect(warningSpy.mock.calls.map(([message]) => message)).toEqual(
+                    expectedMissing ? [expect.stringContaining(`: ${expectedMissing.join(', ')}.`)] : []
+                )
+                expect(successSpy).toHaveBeenCalledTimes(expectedMissing ? 0 : 1)
+            })
         })
     })
 })

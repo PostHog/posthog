@@ -31,6 +31,8 @@ class HelpScoutEndpointConfig:
     # Help Scout versions its Mailbox API per endpoint: only these endpoints have a v3 route, so
     # a v3 pin moves them and leaves every other endpoint on its v2 route.
     has_v3_route: bool = False
+    # Endpoints Help Scout publishes only on v3, which every API version pin calls on v3.
+    v3_only: bool = False
     # Structural requirement of `FanoutEndpointLike` (see common/rest_source/fanout.py); unused
     # here since threads' fan-out passes `page_size_param=None` (Help Scout has no page-size param).
     page_size: int = 50
@@ -143,6 +145,70 @@ HELP_SCOUT_ENDPOINTS: dict[str, HelpScoutEndpointConfig] = {
         partition_key="ratingCreatedAt",
         params={"sortField": "number", "sortOrder": "ASC"},
         is_report=True,
+    ),
+    "team_members": HelpScoutEndpointConfig(
+        name="team_members",
+        path="/teams/{team_id}/members",
+        embedded_key="users",
+        # A user can belong to several teams, so the team id is part of the key.
+        primary_key=["team_id", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="teams",
+            resolve_param="team_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "team_id"},
+        ),
+    ),
+    "user_conversation_history": HelpScoutEndpointConfig(
+        name="user_conversation_history",
+        # The report takes the user as a query param, not a path segment.
+        path="/reports/user/conversation-history?user={user_id}",
+        embedded_key="results",
+        # `id` is the conversation id. Help Scout returns one row per reply the user sent, so a
+        # conversation can repeat for a user; the transport collapses those repeats.
+        primary_key=["user_id", "id"],
+        # Rows carry no timestamp.
+        partition_key=None,
+        # Sorting on the conversation number keeps a conversation's repeated rows adjacent.
+        params={"sortField": "number", "sortOrder": "ASC"},
+        is_report=True,
+        fanout=DependentEndpointConfig(
+            parent_name="users",
+            resolve_param="user_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "user_id"},
+        ),
+    ),
+    "mailbox_folders": HelpScoutEndpointConfig(
+        name="mailbox_folders",
+        path="/mailboxes/{mailbox_id}/folders",
+        embedded_key="folders",
+        primary_key=["mailbox_id", "id"],
+        # Folders carry only a mutable `updatedAt`.
+        partition_key=None,
+        fanout=DependentEndpointConfig(
+            parent_name="mailboxes",
+            resolve_param="mailbox_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "mailbox_id"},
+        ),
+    ),
+    "customer_properties": HelpScoutEndpointConfig(
+        name="customer_properties",
+        path="/customer-properties",
+        embedded_key="customer-properties",
+        # Property definitions have no numeric id; the slug identifies them.
+        primary_key=["slug"],
+        partition_key=None,
+    ),
+    "system_users": HelpScoutEndpointConfig(
+        name="system_users",
+        path="/system-users",
+        embedded_key="system_users",
+        v3_only=True,
     ),
 }
 

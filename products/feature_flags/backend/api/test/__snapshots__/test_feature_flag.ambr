@@ -1,5 +1,5 @@
 # serializer version: 1
-# name: TestBlastRadius.test_persons_seen_so_far_ignores_team_v2_argmax_modifier
+# name: TestBlastRadius.test_persons_seen_so_far_pins_v1_and_bounds_memory
   '''
   SELECT count() AS `count()`
   FROM
@@ -8,12 +8,14 @@
      WHERE equals(person.team_id, 99999)
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1)))) SETTINGS optimize_aggregation_in_order=1) AS persons
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -22,7 +24,7 @@
                      use_hive_partitioning=0
   '''
 # ---
-# name: TestBlastRadius.test_persons_seen_so_far_ignores_team_v2_argmax_modifier.1
+# name: TestBlastRadius.test_persons_seen_so_far_pins_v1_and_bounds_memory.1
   '''
   SELECT count(DISTINCT persons.id) AS `count(DISTINCT persons.id)`
   FROM
@@ -37,12 +39,14 @@
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1))))) AS persons
   WHERE and(equals(persons.team_id, 99999), ifNull(equals(persons.properties___group, '0'), 0))
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -51,7 +55,7 @@
                      use_hive_partitioning=0
   '''
 # ---
-# name: TestBlastRadius.test_persons_seen_so_far_ignores_team_v2_argmax_modifier.2
+# name: TestBlastRadius.test_persons_seen_so_far_pins_v1_and_bounds_memory.2
   '''
   SELECT count() AS `count()`
   FROM
@@ -60,12 +64,14 @@
      WHERE equals(person.team_id, 99999)
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1)))) SETTINGS optimize_aggregation_in_order=1) AS persons
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -90,12 +96,14 @@
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1))))) AS persons
   WHERE and(equals(persons.team_id, 99999), in(persons.properties___group, tuple('0', '1', '2', '3')))
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -114,12 +122,14 @@
      WHERE equals(person.team_id, 99999)
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1)))) SETTINGS optimize_aggregation_in_order=1) AS persons
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -320,26 +330,6 @@
 # ---
 # name: TestBlastRadius.test_user_blast_radius_with_multiple_precalculated_cohorts
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestBlastRadius.test_user_blast_radius_with_multiple_precalculated_cohorts.1
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestBlastRadius.test_user_blast_radius_with_multiple_precalculated_cohorts.2
-  '''
   /* user_id:0 request:_snapshot_ */
   SELECT count(DISTINCT persons.id) AS `count(DISTINCT persons.id)`
   FROM
@@ -365,12 +355,14 @@
                                                                                                                                                                                      (SELECT cohortpeople.person_id AS person_id
                                                                                                                                                                                       FROM cohortpeople
                                                                                                                                                                                       WHERE and(equals(cohortpeople.team_id, 99999), equals(cohortpeople.cohort_id, 99999), equals(cohortpeople.version, 0))))))
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -379,7 +371,7 @@
                      use_hive_partitioning=0
   '''
 # ---
-# name: TestBlastRadius.test_user_blast_radius_with_multiple_precalculated_cohorts.3
+# name: TestBlastRadius.test_user_blast_radius_with_multiple_precalculated_cohorts.1
   '''
   /* user_id:0 request:_snapshot_ */
   SELECT count() AS `count()`
@@ -389,12 +381,14 @@
      WHERE equals(person.team_id, 99999)
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1)))) SETTINGS optimize_aggregation_in_order=1) AS persons
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -435,12 +429,14 @@
                                                      (SELECT person_static_cohort.person_id AS person_id
                                                       FROM person_static_cohort
                                                       WHERE and(equals(person_static_cohort.team_id, 99999), equals(person_static_cohort.cohort_id, 99999)))), in(persons.properties___group, tuple('1', '2', '4', '5', '6'))))
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -459,12 +455,14 @@
      WHERE equals(person.team_id, 99999)
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1)))) SETTINGS optimize_aggregation_in_order=1) AS persons
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -474,16 +472,6 @@
   '''
 # ---
 # name: TestBlastRadius.test_user_blast_radius_with_multiple_static_cohorts.3
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestBlastRadius.test_user_blast_radius_with_multiple_static_cohorts.4
   '''
   /* user_id:0 request:_snapshot_ */
   SELECT count(DISTINCT persons.id) AS `count(DISTINCT persons.id)`
@@ -510,12 +498,14 @@
                                                                                                                                                                     (SELECT cohortpeople.person_id AS person_id
                                                                                                                                                                      FROM cohortpeople
                                                                                                                                                                      WHERE and(equals(cohortpeople.team_id, 99999), equals(cohortpeople.cohort_id, 99999), equals(cohortpeople.version, 0))))))
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -524,7 +514,7 @@
                      use_hive_partitioning=0
   '''
 # ---
-# name: TestBlastRadius.test_user_blast_radius_with_multiple_static_cohorts.5
+# name: TestBlastRadius.test_user_blast_radius_with_multiple_static_cohorts.4
   '''
   /* user_id:0 request:_snapshot_ */
   SELECT count() AS `count()`
@@ -534,12 +524,14 @@
      WHERE equals(person.team_id, 99999)
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1)))) SETTINGS optimize_aggregation_in_order=1) AS persons
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -564,12 +556,14 @@
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1))))) AS persons
   WHERE and(equals(persons.team_id, 99999), or(ifNull(equals(persons.properties___group, 'none'), 0), in(persons.properties___group, tuple('1', '2', '3'))))
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -588,12 +582,14 @@
      WHERE equals(person.team_id, 99999)
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1)))) SETTINGS optimize_aggregation_in_order=1) AS persons
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -603,16 +599,6 @@
   '''
 # ---
 # name: TestBlastRadius.test_user_blast_radius_with_single_cohort.2
-  '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestBlastRadius.test_user_blast_radius_with_single_cohort.3
   '''
   /* user_id:0 request:_snapshot_ */
   SELECT count(DISTINCT persons.id) AS `count(DISTINCT persons.id)`
@@ -633,12 +619,14 @@
                                                  (SELECT cohortpeople.person_id AS person_id
                                                   FROM cohortpeople
                                                   WHERE and(equals(cohortpeople.team_id, 99999), equals(cohortpeople.cohort_id, 99999), equals(cohortpeople.version, 0)))))
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -647,7 +635,7 @@
                      use_hive_partitioning=0
   '''
 # ---
-# name: TestBlastRadius.test_user_blast_radius_with_single_cohort.4
+# name: TestBlastRadius.test_user_blast_radius_with_single_cohort.3
   '''
   /* user_id:0 request:_snapshot_ */
   SELECT count() AS `count()`
@@ -657,12 +645,14 @@
      WHERE equals(person.team_id, 99999)
      GROUP BY person.id
      HAVING and(equals(argMax(person.is_deleted, person.version), 0), less(argMax(toTimeZone(person.created_at, 'UTC'), person.version), plus(now64(6, 'UTC'), toIntervalDay(1)))) SETTINGS optimize_aggregation_in_order=1) AS persons
-  LIMIT 100 SETTINGS readonly=2,
+  LIMIT 100 SETTINGS optimize_aggregation_in_order=1,
+                     readonly=2,
                      max_execution_time=60,
+                     timeout_overflow_mode='throw',
                      allow_experimental_object_type=1,
                      max_ast_elements=4000000,
                      max_expanded_ast_elements=4000000,
-                     max_bytes_before_external_group_by=0,
+                     max_bytes_before_external_group_by=4294967296,
                      transform_null_in=1,
                      optimize_min_equality_disjunction_chain_length=4294967295,
                      optimize_rewrite_aggregate_function_with_if=0,
@@ -683,6 +673,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -723,6 +714,7 @@
          "posthog_organization"."session_cookie_age",
          "posthog_organization"."is_member_join_email_enabled",
          "posthog_organization"."is_ai_data_processing_approved",
+         "posthog_organization"."is_ai_data_processing_locked",
          "posthog_organization"."is_ai_training_opted_in",
          "posthog_organization"."is_ai_training_locked",
          "posthog_organization"."is_ai_training_cta_shown",
@@ -778,8 +770,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -861,6 +851,7 @@
          "posthog_organization"."session_cookie_age",
          "posthog_organization"."is_member_join_email_enabled",
          "posthog_organization"."is_ai_data_processing_approved",
+         "posthog_organization"."is_ai_data_processing_locked",
          "posthog_organization"."is_ai_training_opted_in",
          "posthog_organization"."is_ai_training_locked",
          "posthog_organization"."is_ai_training_cta_shown",
@@ -918,6 +909,7 @@
          AND "posthog_filesystem"."type" = 'cohort'
          AND NOT ("posthog_filesystem"."shortcut"
                   AND "posthog_filesystem"."shortcut" IS NOT NULL))
+  ORDER BY "posthog_filesystem"."id" ASC
   '''
 # ---
 # name: TestFeatureFlag.test_creating_static_cohort.11
@@ -977,6 +969,8 @@
          "posthog_cohort"."behavioral_filters_shape_hash",
          "posthog_cohort"."person_filters_shape_hash",
          "posthog_cohort"."last_realtime_cohort_calculation_at",
+         "posthog_cohort"."realtime_enabled_at",
+         "posthog_cohort"."realtime_ready_notify_user_id",
          "posthog_cohort"."last_import_total_count",
          "posthog_cohort"."last_import_unmatched_count",
          "posthog_cohort"."is_static",
@@ -1004,6 +998,7 @@
          "posthog_featureflag"."deleted",
          "posthog_featureflag"."active",
          "posthog_featureflag"."archived",
+         "posthog_featureflag"."rollback_suggestions_disabled",
          "posthog_featureflag"."version",
          "posthog_featureflag"."last_modified_by_id",
          "posthog_featureflag"."ensure_experience_continuity",
@@ -1013,7 +1008,9 @@
          "posthog_featureflag"."has_encrypted_payloads",
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
-         "posthog_featureflag"."last_called_at"
+         "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids"
   FROM "posthog_featureflag"
   INNER JOIN "posthog_team" ON ("posthog_featureflag"."team_id" = "posthog_team"."id")
   WHERE (NOT ("posthog_featureflag"."deleted")
@@ -1024,11 +1021,16 @@
 # ---
 # name: TestFeatureFlag.test_creating_static_cohort.15
   '''
-  SELECT "feature_flags_teamfeatureflagsconfig"."property_matching_version" AS "property_matching_version"
+  SELECT "feature_flags_teamfeatureflagsconfig"."team_id" AS "team_id",
+         "feature_flags_teamfeatureflagsconfig"."minimal_flag_called_events" AS "minimal_flag_called_events",
+         "feature_flags_teamfeatureflagsconfig"."property_matching_version" AS "property_matching_version",
+         "feature_flags_teamfeatureflagsconfig"."null_counts_as_not_set" AS "null_counts_as_not_set"
   FROM "feature_flags_teamfeatureflagsconfig"
-  WHERE "feature_flags_teamfeatureflagsconfig"."team_id" = 99999
-  ORDER BY "feature_flags_teamfeatureflagsconfig"."team_id" ASC
-  LIMIT 1
+  WHERE "feature_flags_teamfeatureflagsconfig"."team_id" IN (1,
+                                                             2,
+                                                             3,
+                                                             4,
+                                                             5 /* ... */)
   '''
 # ---
 # name: TestFeatureFlag.test_creating_static_cohort.16
@@ -1052,8 +1054,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -1166,8 +1166,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -1266,6 +1264,7 @@
          AND "posthog_filesystem"."type" = 'cohort'
          AND NOT ("posthog_filesystem"."shortcut"
                   AND "posthog_filesystem"."shortcut" IS NOT NULL))
+  ORDER BY "posthog_filesystem"."id" ASC
   '''
 # ---
 # name: TestFeatureFlag.test_creating_static_cohort.2
@@ -1288,6 +1287,7 @@
          "posthog_organization"."session_cookie_age",
          "posthog_organization"."is_member_join_email_enabled",
          "posthog_organization"."is_ai_data_processing_approved",
+         "posthog_organization"."is_ai_data_processing_locked",
          "posthog_organization"."is_ai_training_opted_in",
          "posthog_organization"."is_ai_training_locked",
          "posthog_organization"."is_ai_training_cta_shown",
@@ -1371,6 +1371,8 @@
          "posthog_cohort"."behavioral_filters_shape_hash",
          "posthog_cohort"."person_filters_shape_hash",
          "posthog_cohort"."last_realtime_cohort_calculation_at",
+         "posthog_cohort"."realtime_enabled_at",
+         "posthog_cohort"."realtime_ready_notify_user_id",
          "posthog_cohort"."last_import_total_count",
          "posthog_cohort"."last_import_unmatched_count",
          "posthog_cohort"."is_static",
@@ -1416,8 +1418,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -1505,6 +1505,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -1680,6 +1681,7 @@
          "posthog_featureflag"."deleted",
          "posthog_featureflag"."active",
          "posthog_featureflag"."archived",
+         "posthog_featureflag"."rollback_suggestions_disabled",
          "posthog_featureflag"."version",
          "posthog_featureflag"."last_modified_by_id",
          "posthog_featureflag"."ensure_experience_continuity",
@@ -1690,6 +1692,8 @@
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
          "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids",
          "posthog_user"."id",
          "posthog_user"."password",
          "posthog_user"."last_login",
@@ -1700,6 +1704,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -1740,6 +1745,7 @@
          "T5"."uuid",
          "T5"."current_organization_id",
          "T5"."current_team_id",
+         "T5"."type",
          "T5"."email",
          "T5"."pending_email",
          "T5"."distinct_id",
@@ -1804,6 +1810,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -1836,6 +1843,7 @@
          "posthog_user"."email_opt_in",
          "ee_role"."id",
          "ee_role"."name",
+         "ee_role"."organization_access_level",
          "ee_role"."organization_id",
          "ee_role"."created_at",
          "ee_role"."created_by_id",
@@ -1897,14 +1905,15 @@
          "posthog_experiment"."name",
          "posthog_experiment"."feature_flag_id",
          "posthog_experiment"."start_date",
-         "posthog_experiment"."end_date"
+         "posthog_experiment"."end_date",
+         "posthog_experiment"."feature_flag_rule_id"
   FROM "posthog_experiment"
-  WHERE (NOT "posthog_experiment"."deleted"
-         AND "posthog_experiment"."feature_flag_id" IN (1,
-                                                        2,
-                                                        3,
-                                                        4,
-                                                        5 /* ... */))
+  WHERE ("posthog_experiment"."feature_flag_id" IN (1,
+                                                    2,
+                                                    3,
+                                                    4,
+                                                    5 /* ... */)
+         AND NOT "posthog_experiment"."deleted")
   '''
 # ---
 # name: TestFeatureFlag.test_creating_static_cohort.8
@@ -1928,8 +1937,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -2028,5 +2035,6 @@
          AND "posthog_filesystem"."type" = 'cohort'
          AND NOT ("posthog_filesystem"."shortcut"
                   AND "posthog_filesystem"."shortcut" IS NOT NULL))
+  ORDER BY "posthog_filesystem"."id" ASC
   '''
 # ---

@@ -79,8 +79,6 @@ To enable INFO logging for a specific module, add it to `posthog/settings/logs.p
 
 Note: calling `logger.setLevel(logging.INFO)` in your code doesn't work with structlog - you must add the config entry above.
 
-Celery task lifecycle events (`task_started`, `task_succeeded`, etc.) are logged automatically by `django-structlog` at INFO level and are already enabled.
-
 ##### Security
 
 Don’t log sensitive information. Make sure you never log:
@@ -90,6 +88,10 @@ Don’t log sensitive information. Make sure you never log:
 - financial data
 - health data
 - PII (Personal Identifiable Information)
+
+Django and Temporal logging pass every log line through `scrub_log_event` in `posthog/helpers/url_scrubbing.py`.
+It replaces URL user info, credential parameters such as `token=`, and fields with credential names such as `password` with `[REDACTED]`.
+Treat it as a safety net: it only catches credentials it can recognize, so keep sensitive data out of log calls in the first place.
 
 ### Testing
 

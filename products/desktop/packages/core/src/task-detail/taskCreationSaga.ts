@@ -17,10 +17,14 @@ import {
   type TaskCreationOutput,
   type Workspace,
 } from "@posthog/shared";
-import { ANALYTICS_EVENTS } from "@posthog/shared/analytics-events";
+import {
+  ANALYTICS_EVENTS,
+  type PromptSentProperties,
+} from "@posthog/shared/analytics-events";
 import type { Task } from "@posthog/shared/domain-types";
 import type { FileReadClient } from "../files/identifiers";
 import type { PiRunner } from "../pi-runtime/piRunner";
+import { promptAttachmentProperties } from "../sessions/promptAnalytics";
 import type { TaskCreationApiClient } from "./taskCreationApiClient";
 import type {
   CloudPromptTransport,
@@ -29,8 +33,10 @@ import type {
 } from "./taskCreationHost";
 import { buildTaskNamingSource } from "./taskDescription";
 import { resolveTaskRepository } from "./taskRepository";
+import type { WarmTaskSubmission } from "./warmTaskService";
 
 export interface TaskCreationDeps {
+  warmSubmission?: WarmTaskSubmission;
   posthogClient: TaskCreationApiClient;
   host: ITaskCreationHost;
   sessionService: SessionService;
@@ -45,6 +51,7 @@ interface WarmActivationPayload {
   pendingUserMessage?: string;
   pendingUserArtifactIds?: string[];
   suppressWarmReuse: boolean;
+  warmRunId?: string;
 }
 
 // The local connect path appends channel CONTEXT.md to initialPrompt and gets
@@ -343,7 +350,9 @@ export class TaskCreationSaga extends Saga<
         is_initial: true,
         execution_type: "cloud",
         prompt_length_chars: warmPayload.transport.messageText?.length ?? 0,
-      });
+        send_type: "new",
+        ...promptAttachmentProperties(warmPayload.transport.filePaths),
+      } satisfies PromptSentProperties);
     }
 
     // Channels "generic chat box": a repo-less local/worktree task still starts
@@ -519,7 +528,9 @@ export class TaskCreationSaga extends Saga<
               is_initial: true,
               execution_type: "cloud",
               prompt_length_chars: transport.messageText?.length ?? 0,
-            });
+              send_type: "new",
+              ...promptAttachmentProperties(transport.filePaths),
+            } satisfies PromptSentProperties);
           }
 
           return startedRun;
@@ -820,31 +831,34 @@ export class TaskCreationSaga extends Saga<
       suppressWarmReuse: false,
     };
 
-    const lease =
-      (input.repository || input.allowNoRepo) && input.runtime !== "pi"
-        ? this.deps.host.takeWarmTaskLease({
-            repository: input.repository ?? null,
-            repositories: input.repositories,
-            branch: input.branch ?? null,
-            runtimeAdapter: input.adapter ?? "claude",
-            model: input.model ?? null,
-            reasoningEffort: input.reasoningLevel ?? null,
-            permissionMode: input.executionMode ?? null,
-            sandboxEnvironmentId: input.sandboxEnvironmentId ?? null,
-            customImageId: input.customImageId ?? null,
-          })
-        : null;
+    if (
+      input.signalReportId ||
+      input.contextWindow === "1m" ||
+      input.fastMode === true
+    ) {
+      return { ...base, suppressWarmReuse: true };
+    }
 
-    const requiresConfiguredWarm = Boolean(
-      input.sandboxEnvironmentId || input.customImageId,
-    );
+    const lease = this.deps.warmSubmission?.take({
+      repository: input.repository ?? null,
+      repositories: input.repositories,
+      github_integration: input.githubIntegrationId,
+      branch: input.branch ?? null,
+      runtime_adapter: input.adapter ?? "claude",
+      model: input.model ?? null,
+      reasoning_effort: input.reasoningLevel ?? null,
+      initial_permission_mode: input.executionMode ?? null,
+      sandbox_environment_id: input.sandboxEnvironmentId ?? null,
+      custom_image_id: input.customImageId ?? null,
+    });
 
     const needsAttachments =
       transport.filePaths.length > 0 || transport.skillBundles.length > 0;
     if (!needsAttachments) {
       return {
         ...base,
-        suppressWarmReuse: requiresConfiguredWarm && !lease,
+        suppressWarmReuse: !lease,
+        warmRunId: lease?.permissionModeMutable ? lease.runId : undefined,
       };
     }
     if (!lease) {
@@ -863,6 +877,7 @@ export class TaskCreationSaga extends Saga<
         ...base,
         pendingUserArtifactIds:
           artifactIds.length > 0 ? artifactIds : undefined,
+        warmRunId: lease.permissionModeMutable ? lease.runId : undefined,
       };
     } catch (error) {
       this.log.warn(
@@ -977,6 +992,7 @@ export class TaskCreationSaga extends Saga<
           signal_report: input.signalReportId ?? undefined,
           channel: input.channelId ?? undefined,
           runtime: input.runtime ?? "acp",
+          warm_run_id: canActivateWarmRun ? warmPayload?.warmRunId : undefined,
           pending_user_message: warmPayload?.pendingUserMessage,
           pending_user_artifact_ids: warmPayload?.pendingUserArtifactIds,
           // If creation activates a pre-warmed run, this is the only request

@@ -5,15 +5,19 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from django.conf import settings
+
 from pydantic import BaseModel, Field
 from temporalio import activity
 
 if TYPE_CHECKING:
     import modal
 
+from posthog.dataclasses import frozen
+from posthog.event_usage import report_user_action
 from posthog.integrations import IntegrationManager
+from posthog.models import User
 from posthog.temporal.common.utils import asyncify
-from posthog.temporal.oauth import create_oauth_access_token_for_user
 
 from products.tasks.backend.logic.services.image_spec import (
     SandboxImageSpec,
@@ -25,6 +29,7 @@ from products.tasks.backend.logic.services.task_filesystem import TASK_FILESYSTE
 from products.tasks.backend.metrics import observe_custom_image_build
 from products.tasks.backend.models import SandboxCustomImage
 from products.tasks.backend.temporal.observability import log_activity_execution
+from products.tasks.backend.temporal.process_task.organization import check_organization_execution
 
 logger = logging.getLogger(__name__)
 
@@ -58,11 +63,12 @@ Set passed=false only when there is at least one high-severity finding. Report m
 Hard severity rule: "unknown organization", "unfamiliar vendor", "unrelated to the repository", or "pre-release version" is NEVER sufficient for a high finding when the artifact is fetched from an https://github.com/<org>/<repo>/releases URL with a pinned version and checksum verification — cap such findings at medium. A high finding must cite something harmful the commands themselves do."""
 
 
-@dataclass
+@frozen
 class ImageBuildActivityInput:
     image_id: str
     team_id: int
     refresh: bool = False
+    started_by_user_id: int | None = None
 
     def to_log_context(self) -> dict[str, Any]:
         return {"image_id": self.image_id, "team_id": self.team_id}
@@ -103,7 +109,29 @@ def _get_image(input: ImageBuildActivityInput) -> SandboxCustomImage:
     return SandboxCustomImage.objects.for_team(input.team_id).get(id=input.image_id)
 
 
-def _judge_spec_safety(spec_yaml: str, team_id: int, gateway_token: str, repository: str = "") -> ScanImageSpecOutput:
+def _capture_build_finished(
+    image: SandboxCustomImage, status: Literal["succeeded", "failed"], started_by_user_id: int | None
+) -> None:
+    # Automatic refreshes have no user to attribute the build to, so they are not captured.
+    if started_by_user_id is None:
+        return
+    try:
+        user = User.objects.filter(id=started_by_user_id).first()
+        if user is None:
+            return
+        report_user_action(
+            user,
+            # pinned: analytics event name and properties
+            "Sandbox custom image build finished",
+            {"status": status, "image_id": str(image.id)},
+            team=image.team,
+            organization=image.team.organization,
+        )
+    except Exception:
+        logger.warning("custom_image_build_capture_failed", extra={"image_id": str(image.id)}, exc_info=True)
+
+
+def _judge_spec_safety(spec_yaml: str, team_id: int, repository: str = "") -> ScanImageSpecOutput:
     from posthog.llm.gateway_client import (  # noqa: PLC0415 — keeps the OpenAI SDK off startup paths
         build_ai_gateway_openai_client,
         team_distinct_id,
@@ -116,7 +144,7 @@ def _judge_spec_safety(spec_yaml: str, team_id: int, gateway_token: str, reposit
         else ""
     )
     client = build_ai_gateway_openai_client(
-        api_key=gateway_token,
+        api_key=settings.AI_GATEWAY_API_KEY,
         ai_product=SCAN_JUDGE_AI_PRODUCT,
         properties={"team_id": str(team_id)},
         distinct_id=team_distinct_id(team_id),
@@ -150,20 +178,13 @@ def _judge_spec_safety(spec_yaml: str, team_id: int, gateway_token: str, reposit
 @asyncify
 def scan_image_spec(input: ImageBuildActivityInput) -> ScanImageSpecOutput:
     with log_activity_execution("scan_image_spec", **input.to_log_context()):
+        check_organization_execution(input.team_id)
         image = _get_image(input)
         image.status = SandboxCustomImage.Status.SCANNING
         image.save(update_fields=["status", "updated_at"])
 
         spec = parse_image_spec_json(image.spec)
-        if image.created_by is None or not image.created_by.is_active:
-            raise RuntimeError("Custom image creator is unavailable; cannot authorize the security scan")
-        gateway_token = create_oauth_access_token_for_user(
-            image.created_by,
-            input.team_id,
-            scopes=["llm_gateway:read", "internal_run:read"],
-            include_internal_scopes=False,
-        )
-        result = _judge_spec_safety(spec.to_yaml(), input.team_id, gateway_token, repository=image.repository)
+        result = _judge_spec_safety(spec.to_yaml(), input.team_id, repository=image.repository)
 
         image.scan_result = {"passed": result.passed, "findings": result.findings}
         if result.passed:
@@ -175,6 +196,7 @@ def scan_image_spec(input: ImageBuildActivityInput) -> ScanImageSpecOutput:
             image.error = "Security scan failed: " + ("; ".join(filter(None, high_findings)) or "unsafe spec")
             image.save(update_fields=["scan_result", "status", "error", "updated_at"])
             observe_custom_image_build("scan_rejected")
+            _capture_build_finished(image, "failed", input.started_by_user_id)
         return result
 
 
@@ -336,6 +358,7 @@ def build_and_publish_image(input: ImageBuildActivityInput) -> str:
     import modal  # noqa: PLC0415 — heavy dep, keep off the import path of non-worker processes
 
     with log_activity_execution("build_and_publish_image", **input.to_log_context()):
+        check_organization_execution(input.team_id)
         image = _get_image(input)
         image.status = SandboxCustomImage.Status.BUILDING
         image.build_log = ""
@@ -382,6 +405,7 @@ def build_and_publish_image(input: ImageBuildActivityInput) -> str:
             ]
         )
         observe_custom_image_build("succeeded")
+        _capture_build_finished(image, "succeeded", input.started_by_user_id)
 
         logger.info(
             "custom_image_published",
@@ -390,12 +414,13 @@ def build_and_publish_image(input: ImageBuildActivityInput) -> str:
         return publish_name
 
 
-@dataclass
+@frozen
 class MarkImageBuildFailedInput:
     image_id: str
     team_id: int
     error: str
     refresh: bool = False
+    started_by_user_id: int | None = None
 
     def to_log_context(self) -> dict[str, Any]:
         return {"image_id": self.image_id, "team_id": self.team_id}
@@ -418,3 +443,4 @@ def mark_image_build_failed(input: MarkImageBuildFailedInput) -> None:
             image.error = input.error[:2000]
             image.save(update_fields=["status", "error", "updated_at"])
             observe_custom_image_build("failed")
+            _capture_build_finished(image, "failed", input.started_by_user_id)

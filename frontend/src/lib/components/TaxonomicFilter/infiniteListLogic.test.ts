@@ -676,6 +676,31 @@ describe('infiniteListLogic', () => {
         )
     })
 
+    it('reports each property list load with its phase and whether the cache answered it', async () => {
+        const captureSpy = jest.spyOn(posthog, 'capture')
+        logic = logicWith({
+            listGroupType: TaxonomicFilterGroupType.EventProperties,
+            taxonomicGroupTypes: [TaxonomicFilterGroupType.EventProperties],
+        })
+        await expectLogic(logic).toDispatchActions(['loadRemoteItemsSuccess'])
+        for (const query of ['misc', 'misc-1', 'misc']) {
+            await expectLogic(logic, () => logic.actions.setSearchQuery(query)).toDispatchActions([
+                'loadRemoteItemsSuccess',
+            ])
+        }
+
+        const loads = captureSpy.mock.calls
+            .filter(([event]) => event === 'taxonomy list loaded')
+            .map(([, props]) => props)
+        expect(loads).toEqual([
+            expect.objectContaining({ picker: 'taxonomic_filter', kind: 'event', phase: 'open', cache: 'miss' }),
+            expect.objectContaining({ phase: 'search', cache: 'miss' }),
+            expect.objectContaining({ phase: 'search', cache: 'miss' }),
+            expect.objectContaining({ phase: 'search', cache: 'hit' }),
+        ])
+        captureSpy.mockRestore()
+    })
+
     describe('unmounting clears the shared api cache', () => {
         it('does not keep serving a cached response after the list unmounts', async () => {
             let requestCount = 0
@@ -1083,7 +1108,7 @@ describe('infiniteListLogic', () => {
                 .toMatchValues({
                     showErrorState: true,
                     showEmptyState: false,
-                    showNonCapturedEventOption: false,
+                    showNonCapturedOption: false,
                     results: [],
                     value: selectedEvent,
                 })
@@ -1091,7 +1116,7 @@ describe('infiniteListLogic', () => {
             await expectLogic(retryingLogic, () => {
                 retryingLogic.actions.retryRemoteItems()
                 expect(retryingLogic.values.results).toEqual([])
-                expect(retryingLogic.values.showNonCapturedEventOption).toBe(false)
+                expect(retryingLogic.values.showNonCapturedOption).toBe(false)
             })
                 .toDispatchActions(['retryRemoteItems', 'loadRemoteItems', 'loadRemoteItemsSuccess'])
                 .toFinishAllListeners()
@@ -1187,6 +1212,23 @@ describe('infiniteListLogic', () => {
             }
             return { suggested: suggested!, tfl }
         }
+
+        it.each([
+            ['browser', '$browser'],
+            ['purchase', 'purchase_value'],
+        ])('keeps matching results when extending and repeating %s', async (prefix, fullName) => {
+            const { suggested, tfl } = mountAggregate()
+            await expectLogic(suggested).toFinishAllListeners()
+
+            for (const query of [prefix, fullName, prefix, prefix, fullName]) {
+                await expectLogic(tfl, () => tfl.actions.setSearchQuery(query)).toFinishAllListeners()
+                expect(tfl.values.anyGroupStale).toBe(false)
+                expect(suggested.values.results).toEqual(
+                    expect.arrayContaining([expect.objectContaining({ name: fullName })])
+                )
+                expect(suggested.values.showEmptyState).toBe(false)
+            }
+        })
 
         it('never shows "No results" while a sibling group is stale for a query that has matches', async () => {
             const { suggested, tfl } = mountAggregate()
@@ -1356,7 +1398,38 @@ describe('infiniteListLogic', () => {
                 listLogic.actions.setSearchQuery(query)
             })
                 .toFinishAllListeners()
-                .toMatchValues({ showNonCapturedEventOption: expected })
+                .toMatchValues({ showNonCapturedOption: expected })
+        })
+    })
+
+    describe('the "not seen yet" option per group', () => {
+        it.each([
+            ['offers', TaxonomicFilterGroupType.PersonProperties, 'plan_from_flags', {}, true],
+            ['offers nothing for a defined name', TaxonomicFilterGroupType.PersonProperties, 'is_admin', {}, false],
+            [
+                'offers nothing when only events are allowed',
+                TaxonomicFilterGroupType.PersonProperties,
+                'plan_from_flags',
+                { allowNonCapturedPersonProperties: false, allowNonCapturedEvents: true },
+                false,
+            ],
+            ['offers nothing in the events group', TaxonomicFilterGroupType.Events, 'checkout_started', {}, false],
+        ])('%s (%s, searching %p)', async (_, listGroupType, query, props, expected) => {
+            const listLogic = infiniteListLogic({
+                taxonomicFilterLogicKey: `not-seen-per-group-${listGroupType}-${query}-${expected}`,
+                listGroupType,
+                taxonomicGroupTypes: [listGroupType],
+                showNumericalPropsOnly: false,
+                allowNonCapturedPersonProperties: true,
+                ...props,
+            })
+            listLogic.mount()
+
+            await expectLogic(listLogic, () => {
+                listLogic.actions.setSearchQuery(query)
+            })
+                .toFinishAllListeners()
+                .toMatchValues({ showNonCapturedOption: expected })
         })
     })
 
@@ -1381,7 +1454,7 @@ describe('infiniteListLogic', () => {
                     listLogic.actions.setSearchQuery(query)
                 })
                     .toFinishAllListeners()
-                    .toMatchValues({ showNonCapturedEventOption: false })
+                    .toMatchValues({ showNonCapturedOption: false })
             }
         )
     })
@@ -1469,6 +1542,26 @@ describe('infiniteListLogic', () => {
                 .toMatchValues({
                     results: partial([partial({ name: 'first' }), partial({ name: 'second' })]),
                 })
+        })
+
+        it('prefers the caller options over the default options of a group', async () => {
+            // The internal event properties group defaults to activity log keys; a destination trigger
+            // for another internal event passes its own keys.
+            const internalLogic = infiniteListLogic({
+                taxonomicFilterLogicKey: 'testInternalList',
+                listGroupType: TaxonomicFilterGroupType.InternalEventProperties,
+                taxonomicGroupTypes: [TaxonomicFilterGroupType.InternalEventProperties],
+                showNumericalPropsOnly: false,
+                optionsFromProp: {
+                    [TaxonomicFilterGroupType.InternalEventProperties]: [{ name: 'priority' }, { name: 'repo_slug' }],
+                },
+            })
+            internalLogic.mount()
+
+            await expectLogic(internalLogic).toMatchValues({
+                results: [partial({ name: 'priority' }), partial({ name: 'repo_slug' })],
+            })
+            internalLogic.unmount()
         })
     })
 

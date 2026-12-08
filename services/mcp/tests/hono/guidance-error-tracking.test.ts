@@ -5,7 +5,8 @@ import {
     MCP_GUIDANCE_ERROR_TRACKING_EMPTY_FILTERS_FLAG,
     MCP_GUIDANCE_ERROR_TRACKING_EMPTY_RANGE_FLAG,
     MCP_GUIDANCE_ERROR_TRACKING_EMPTY_SETUP_FLAG,
-} from '@/hono/guidance/rules'
+    MCP_GUIDANCE_ERROR_TRACKING_SQL_ISSUES_FLAG,
+} from '@/hono/guidance/rules/error-tracking'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 
 import { makeToolExecutorState } from '../shared/test-utils'
@@ -15,6 +16,14 @@ const ALL_FLAGS = {
     [MCP_GUIDANCE_ERROR_TRACKING_EMPTY_SETUP_FLAG]: true,
     [MCP_GUIDANCE_ERROR_TRACKING_EMPTY_FILTERS_FLAG]: true,
     [MCP_GUIDANCE_ERROR_TRACKING_EMPTY_RANGE_FLAG]: true,
+    [MCP_GUIDANCE_ERROR_TRACKING_SQL_ISSUES_FLAG]: true,
+}
+
+const GROUPED_EXCEPTION_SQL =
+    "SELECT properties.$exception_issue_id AS issue, count() FROM events WHERE event = '$exception' GROUP BY issue"
+
+function sql(query: string, extra: Partial<GuidanceCall> & { args?: Record<string, unknown> } = {}): GuidanceCall {
+    return { toolName: 'execute-sql', isError: false, ...extra, args: { query, ...extra.args } }
 }
 
 function emptyList(args: Record<string, unknown> = {}): GuidanceCall {
@@ -129,6 +138,71 @@ describe('error tracking empty-result guidance', () => {
         await engine.evaluate(state, { toolName: 'docs-search', args: {}, isError: false })
         await expect(engine.evaluate(state, emptyList())).resolves.toEqual({
             ruleId: 'error-tracking-empty-to-setup',
+            outcome: 'suppressed',
+        })
+    })
+
+    it.each([
+        ['a query grouped by issue', sql(GROUPED_EXCEPTION_SQL), { exists: true }, 'shown'],
+        [
+            'a query grouped by exception type',
+            sql('select properties.$exception_types, uniq(person_id)\nfrom events\ngroup by 1'),
+            { exists: true },
+            'shown',
+        ],
+        [
+            'one stack trace',
+            sql("SELECT properties.$exception_list FROM events WHERE event = '$exception' LIMIT 1"),
+            { exists: true },
+            undefined,
+        ],
+        [
+            'a count for one issue',
+            sql("SELECT count() FROM events WHERE properties.$exception_issue_id = 'a'"),
+            { exists: true },
+            undefined,
+        ],
+        [
+            'a daily count that reads no error content',
+            sql("SELECT toDate(timestamp) AS day, count() FROM events WHERE event = '$exception' GROUP BY day"),
+            { exists: true },
+            undefined,
+        ],
+        ['a failed query', sql(GROUPED_EXCEPTION_SQL, { isError: true }), { exists: true }, undefined],
+        [
+            'a direct warehouse connection',
+            sql(GROUPED_EXCEPTION_SQL, { args: { connectionId: 'c1' } }),
+            { exists: true },
+            undefined,
+        ],
+        ['a project with no issues', sql(GROUPED_EXCEPTION_SQL), { exists: false }, undefined],
+    ])('handles error SQL for %s', async (_label, call, exists, expected) => {
+        const { state } = makeState({ request: async () => exists })
+        const notice = await new GuidanceEngine(makeGuidanceRedis()).evaluate(state, call)
+        expect(notice?.outcome).toBe(expected)
+        expect(notice?.ruleId).toBe(expected && 'error-tracking-sql-to-issues')
+    })
+
+    it.each([
+        ['no filters', {}, true],
+        ['the test account filter off', { filters: { filterTestAccounts: false } }, true],
+        ['the test account filter on', { filters: { filterTestAccounts: true } }, false],
+    ])('describes the test account filter for a query with %s', async (_label, args, mentionsFilter) => {
+        const { state } = makeState()
+        const notice = await new GuidanceEngine(makeGuidanceRedis()).evaluate(
+            state,
+            sql(GROUPED_EXCEPTION_SQL, { args })
+        )
+        expect(notice?.text).toContain('with status')
+        expect(notice?.text?.includes('test account filter')).toBe(mentionsFilter)
+    })
+
+    it('reports a suppressed SQL notice after the session read an issue', async () => {
+        const { state } = makeState()
+        const engine = new GuidanceEngine(makeGuidanceRedis())
+        await engine.evaluate(state, { toolName: 'query-error-tracking-issue', args: {}, isError: false })
+        await expect(engine.evaluate(state, sql(GROUPED_EXCEPTION_SQL))).resolves.toEqual({
+            ruleId: 'error-tracking-sql-to-issues',
             outcome: 'suppressed',
         })
     })

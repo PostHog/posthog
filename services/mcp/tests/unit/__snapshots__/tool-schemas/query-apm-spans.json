@@ -89,6 +89,11 @@
                     "description": "Return the matching spans themselves, one row per span (root and child), instead of collapsing to traces. Use this to search by a child-span attribute (e.g. code.filepath) without the whole-trace grouping. Distinct from rootSpans. Defaults to false.",
                     "type": "boolean"
                 },
+                "includeEvents": {
+                    "default": false,
+                    "description": "Include each span's OpenTelemetry events, such as recorded exceptions. The events are large, so keep `limit` small. Ignored when `excludeAttributes` is true. Defaults to false.",
+                    "type": "boolean"
+                },
                 "limit": {
                     "default": 100,
                     "description": "Max results (1-1000). Defaults to 100.",
@@ -124,6 +129,18 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "anyOf": [
+                        {
+                            "maxLength": 200,
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope."
                 },
                 "statusCodes": {
                     "description": "Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans.",

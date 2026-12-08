@@ -121,7 +121,11 @@ def endpoint_config(endpoint: CrispEndpoint, website_id: str) -> Endpoint:
             "json_values": [True],
             "action": "raise",
             "message": "Crisp returned an API error",
-        }
+        },
+        # Crisp can answer with 425 ("Too Early") as a transient, come-back-later signal, same as
+        # 429/5xx. The shared client only retries 408/429/5xx on its own, so without this a 425
+        # fails the sync outright instead of retrying.
+        {"status_code": 425, "action": "retry"},
     ]
     if endpoint.name in ("conversations", "people"):
         response_actions.append({"status_code": 416, "action": "ignore"})

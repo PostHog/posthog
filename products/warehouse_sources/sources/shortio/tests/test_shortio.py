@@ -1,10 +1,21 @@
+import time_machine
+from unittest.mock import patch
+
 from parameterized import parameterized
 from requests.exceptions import HTTPError
 
 from products.warehouse_sources.sources.sdk import RESTClientRetryableError
 from products.warehouse_sources.sources.sdk.testing import RecordedRequest, ScriptedResponse, SourceDriver, always
+from products.warehouse_sources.sources.shortio import shortio
 from products.warehouse_sources.sources.shortio._config import ShortioSourceConfig
-from products.warehouse_sources.sources.shortio.shortio import SHORTIO_BASE_URL, ShortioResumeConfig
+from products.warehouse_sources.sources.shortio.shortio import (
+    CLICKS_PAGE_SIZE,
+    CLICKS_START_DATE,
+    DOMAIN_TOP_DIMENSIONS,
+    SHORTIO_BASE_URL,
+    TOP_DIMENSIONS,
+    ShortioResumeConfig,
+)
 from products.warehouse_sources.sources.shortio.source import ShortioSource
 
 DOMAINS_URL = f"{SHORTIO_BASE_URL}/api/domains"
@@ -92,7 +103,7 @@ class TestShortioSource:
         statistics = (
             [{"lnk_a": 0, "lnk_z": 3}, {"lnk_b": 12}]
             if endpoint == "link_clicks"
-            else [{"clickStatistics": []}, {"clickStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 12}]}]
+            else [{"clicksStatistics": []}, {"clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 12}]}]
         )
         result = _driver().run(
             endpoint,
@@ -136,6 +147,7 @@ class TestShortioSource:
             )
             assert result.rows == [{"domain_id": 1, "link_id": "lnk_b", "x": "2026-01-01T00:00:00Z", "y": 12}]
 
+    @time_machine.travel("2026-02-01T00:00:00Z", tick=False)
     def test_last_clicks_paginate_and_reset_for_each_domain(self) -> None:
         result = _driver().run(
             "last_clicks",
@@ -150,16 +162,23 @@ class TestShortioSource:
 
         assert result.raised is None
         assert [row["domain_id"] for row in result.rows] == [1, 1]
+        period = {
+            "period": "custom",
+            "startDate": CLICKS_START_DATE,
+            "endDate": "2026-02-01T00:00:00.000Z",
+            "tz": "UTC",
+            "limit": CLICKS_PAGE_SIZE,
+        }
         assert [request.json() for request in result.requests[1:]] == [
-            {"period": "total", "tz": "UTC", "limit": 30},
-            {"period": "total", "tz": "UTC", "limit": 30, "beforeDate": "2026-01-02T00:00:00Z"},
-            {"period": "total", "tz": "UTC", "limit": 30, "beforeDate": "2026-01-01T00:00:00Z"},
-            {"period": "total", "tz": "UTC", "limit": 30},
+            period,
+            {**period, "beforeDate": "2026-01-02T00:00:00Z"},
+            {**period, "beforeDate": "2026-01-01T00:00:00Z"},
+            period,
         ]
         assert result.committed_states
         assert result.completed_state is None
 
-    @parameterized.expand([(30,), (60,)])
+    @parameterized.expand([(CLICKS_PAGE_SIZE,), (CLICKS_PAGE_SIZE * 2,)])
     def test_last_clicks_resume_before_date(self, limit: int) -> None:
         result = _driver().run(
             "last_clicks",
@@ -179,13 +198,14 @@ class TestShortioSource:
     @parameterized.expand([(0, False), (10, False), (0, True), (10, True)])
     def test_last_clicks_preserve_clicks_sharing_page_boundary(self, newer_count: int, inclusive: bool) -> None:
         newer = [{"dt": "2026-01-02T00:00:00Z", "path": "/newer"} for _ in range(newer_count)]
-        boundary = [{"dt": "2026-01-01T00:00:00Z", "path": "/same"} for _ in range(31)]
+        boundary = [{"dt": "2026-01-01T00:00:00Z", "path": "/same"} for _ in range(CLICKS_PAGE_SIZE + 1)]
 
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.path == "/api/domains":
                 return ScriptedResponse(json=[{"id": 1}])
             body = request.json()
-            before_date = body.get("beforeDate")
+            # Short.io ignores the cursor under the "total" period.
+            before_date = body.get("beforeDate") if body["period"] != "total" else None
             rows = [
                 row
                 for row in newer + boundary
@@ -200,7 +220,24 @@ class TestShortioSource:
 
         assert result.raised is None
         assert result.rows == [{**row, "domain_id": 1} for row in newer + boundary]
-        assert any(request.json()["limit"] == 60 for request in result.requests[1:])
+        assert any(request.json()["limit"] == CLICKS_PAGE_SIZE * 2 for request in result.requests[1:])
+
+    def test_last_clicks_stop_at_page_cap(self) -> None:
+        clicks = [{"dt": f"2026-01-0{day}T00:00:00Z", "path": "/a"} for day in (3, 2, 1)]
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/domains":
+                return ScriptedResponse(json=[{"id": 1}])
+            before_date = request.json().get("beforeDate")
+            return ScriptedResponse(json=[row for row in clicks if before_date is None or row["dt"] < before_date][:1])
+
+        with patch.object(shortio, "MAX_CLICK_PAGES", 2):
+            result = _driver().run("last_clicks", respond)
+
+        assert result.raised is None
+        assert [row["dt"] for row in result.rows] == ["2026-01-03T00:00:00Z", "2026-01-02T00:00:00Z"]
+        assert len(result.requests) == 3
+        assert result.completed_state is None
 
     @parameterized.expand([(False,), (True,)])
     def test_last_clicks_reject_unsafe_pagination(self, oversized_group: bool) -> None:
@@ -242,3 +279,123 @@ class TestShortioSource:
         else:
             assert result.raised is None
         assert result.rows == []
+
+    @parameterized.expand(
+        [
+            ("documented_key", {"clickStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}, {"clickStatistics": []}),
+            (
+                "live_key_wins",
+                {
+                    "clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}],
+                    "clickStatistics": [{"x": "old", "y": 1}],
+                },
+                {"clicksStatistics": [], "clickStatistics": [{"x": "old", "y": 1}]},
+            ),
+            (
+                "datasets",
+                {"clicksStatistics": {"datasets": [{"data": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}]}},
+                {"clicksStatistics": {"datasets": [{"data": []}]}},
+            ),
+            (
+                "empty_datasets",
+                {"clicksStatistics": {"datasets": [{"data": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}]}},
+                {"clicksStatistics": {"datasets": []}},
+            ),
+            ("null", {"clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}, {"clicksStatistics": None}),
+            (
+                "parent_id_wins",
+                {"clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4, "domain_id": 99}]},
+                {"clicksStatistics": []},
+            ),
+        ]
+    )
+    def test_domain_by_interval_walks_all_domains(
+        self, _name: str, first_domain: dict[str, object], second_domain: dict[str, object]
+    ) -> None:
+        result = _driver().run(
+            "domain_by_interval",
+            [
+                ScriptedResponse(json=[{"id": 1}, {"id": 2}]),
+                ScriptedResponse(json=first_domain),
+                ScriptedResponse(json=second_domain),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(request.method, request.path) for request in result.requests[1:]] == [
+            ("POST", "/statistics/domain/1/by_interval"),
+            ("POST", "/statistics/domain/2/by_interval"),
+        ]
+        assert all(
+            request.json() == {"period": "total", "tz": "UTC", "clicksChartInterval": "day"}
+            for request in result.requests[1:]
+        )
+        assert result.rows == [{"domain_id": 1, "x": "2026-01-01T00:00:00Z", "y": 4}]
+
+    @parameterized.expand(
+        [
+            ("no_key", ScriptedResponse(json={"message": "Invalid request"})),
+            ("string_value", ScriptedResponse(json={"clicksStatistics": "invalid"})),
+            ("null_body", ScriptedResponse(body=b"null")),
+            ("no_datasets", ScriptedResponse(json={"clicksStatistics": {"labels": [], "data": []}})),
+            ("two_datasets", ScriptedResponse(json={"clicksStatistics": {"datasets": [{"data": []}, {"data": []}]}})),
+            ("dataset_not_object", ScriptedResponse(json={"clicksStatistics": {"datasets": ["x"]}})),
+            ("point_not_object", ScriptedResponse(json={"clicksStatistics": [["2026-01-01T00:00:00Z", 4]]})),
+        ]
+    )
+    def test_domain_by_interval_rejects_unknown_shapes(self, _name: str, response: ScriptedResponse) -> None:
+        result = _driver().run("domain_by_interval", [ScriptedResponse(json=[{"id": 1}]), response])
+
+        assert isinstance(result.raised, ValueError)
+        assert "unknown shape" in str(result.raised)
+        assert result.rows == []
+
+    @parameterized.expand(
+        [
+            ("domain_top", "/statistics/domain/{}/top", DOMAIN_TOP_DIMENSIONS),
+            ("link_top", "/statistics/link/lnk_{}/top", TOP_DIMENSIONS),
+        ]
+    )
+    def test_top_values_fan_out_over_every_dimension(
+        self, endpoint: str, path_template: str, dimensions: tuple[str, ...]
+    ) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/domains":
+                return ScriptedResponse(json=[{"id": 1}, {"id": 2}])
+            if request.path == "/api/links":
+                domain_id = request.param("domain_id")
+                return ScriptedResponse(json={"links": [{"idString": f"lnk_{domain_id}"}], "nextPageToken": None})
+            dimension = request.json()["column"]
+            # An empty ranking for one dimension must not stop the other dimensions.
+            if dimension == "social":
+                return ScriptedResponse(json=[])
+            return ScriptedResponse(json=[{"column": f"{dimension}-a", "displayName": "A", "score": 7}])
+
+        result = _driver().run(endpoint, respond)
+
+        assert result.raised is None
+        top_requests = [request for request in result.requests if request.origin == "https://statistics.short.io"]
+        assert [(request.method, request.path, request.json()) for request in top_requests] == [
+            (
+                "POST",
+                path_template.format(parent),
+                {"period": "total", "tz": "UTC", "column": dimension, "limit": 100},
+            )
+            for parent in (1, 2)
+            for dimension in dimensions
+        ]
+        # The dimension moves into the body; a stray query parameter is not part of the documented request.
+        assert all(not request.query for request in top_requests)
+        assert result.rows == [
+            {
+                "domain_id": parent,
+                **({"link_id": f"lnk_{parent}"} if endpoint == "link_top" else {}),
+                "dimension": dimension,
+                "value": f"{dimension}-a",
+                "displayName": "A",
+                "score": 7,
+            }
+            for parent in (1, 2)
+            for dimension in dimensions
+            if dimension != "social"
+        ]

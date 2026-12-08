@@ -1,4 +1,17 @@
-import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    afterMount,
+    connect,
+    isBreakpoint,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    reducers,
+    selectors,
+} from 'kea'
 import { combineUrl, router } from 'kea-router'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
@@ -360,7 +373,7 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
             sceneActions.setObservationStatus(observation.status)
         }
         return {
-            loadObservation: async () => {
+            loadObservation: async (_, breakpoint) => {
                 const teamId = teamLogic.values.currentTeamId
                 if (!teamId) {
                     actions.loadObservationFailure() // Clear the loading flag; a bare return spins forever.
@@ -373,9 +386,15 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
                         props.id,
                         values.pageNeighbors ? undefined : values.neighborParams
                     )
+                    // The poll and the stream both reload, so a slow in-flight response must not land over a settled one.
+                    breakpoint()
                     actions.loadObservationSuccess(response)
                     syncScene(response)
                 } catch (error: any) {
+                    if (isBreakpoint(error)) {
+                        throw error
+                    }
+                    breakpoint()
                     // Only toast the initial load — background poll retries would otherwise spam one toast per tick.
                     if (!values.loadedObservation) {
                         lemonToast.error(`Failed to load observation${error.detail ? `: ${error.detail}` : ''}`)
@@ -408,8 +427,7 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
             },
 
             retryObservation: async () => {
-                // The retried row is deleted, so this page's id dangles afterwards. Hand off to whatever
-                // owns the observation, which is where the replacement appears.
+                // Hand off to whatever owns the observation, where the re-run shows its progress.
                 const observation = values.observation
                 const lands = observation && hasScannerPage(observation) ? 'scanner page' : 'recording'
                 const retried = await requestObservationRetry(
@@ -427,9 +445,9 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
                 if (!observation || !stillHere) {
                     return
                 }
-                // Land on the unfiltered parent, not the reader's saved list view: the replacement is
-                // pending with no verdict yet, so a filtered or paged list would hide the row we just
-                // promised appears "shortly". Replace, because the retry deletes this observation.
+                // Land on the unfiltered parent, not the reader's saved list view: the re-run is pending
+                // with no verdict yet, so a filtered or paged list would hide the row we just promised
+                // appears "shortly".
                 router.actions.replace(observationParentUrl(observation))
             },
 

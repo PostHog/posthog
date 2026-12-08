@@ -7,16 +7,18 @@ It is exercised locally via management commands, and it is also used by the prod
 
 - `select_repo.py`
   Selects the most relevant GitHub repository for a set of signals.
-  - If no eligible repo passes the source-visibility check: returns `None`. The `self-driving-github-optional` pilot continues research with project data; other projects go to `pending_input`.
+  - If no eligible repo passes the source-visibility check: returns `None`. Missing GitHub access permits project-data research only for eligible projects; other projects suspend new research until access returns. With working GitHub, research and eligible automatic implementation can replace an agent-selected target using evidence from the project’s eligible repositories. A person’s explicit selection stays pinned.
   - If 1 eligible repo passes the source-visibility check: returns it directly (no sandbox needed).
   - If multiple eligible repos pass the source-visibility check: spawns a sandbox agent that uses `gh` CLI to explore candidates and pick the best match. Uses `PostHog/.github` as a small dummy repo for the sandbox clone, since the agent only needs `gh` CLI access (not the repo itself).
   - Output: `RepoSelectionResult(repository: str | None, reason: str)`.
   - Persisted as a `repo_selection` artefact on the report (by the caller activity, not here).
-  - On re-promotion, the activity reuses the previous artefact only when current source-visibility rules allow it. Data-only research preserves a saved target only while those rules allow it; implementation dispatch rechecks them too. Expired visibility requires refresh; a failed refresh cannot confirm privacy.
+    A selection a person wrote (`created_by` set) is never replaced by an agent stage: a run that reused it unchanged writes no copy, and `_refresh_inferred_repository` leaves it alone.
+  - On re-promotion, the activity reuses the previous artefact only when the team's GitHub installation still reaches it and current source-visibility rules allow it. Data-only research preserves a saved target only while the visibility rules allow it; implementation dispatch rechecks them too. Expired visibility requires refresh; a failed refresh cannot confirm privacy. Implementation dispatch also blocks a repository the installation no longer reaches. An installation whose repository cache was never synced counts as reaching it.
   - A source repository is the agent's default when eligible. Code ownership, applicable routing rules, and past corrections can override it; matching paths alone do not establish ownership. Equally plausible candidates favor the source. See `source_repository.py`.
   - Before the shortcut or agent runs, a source not confirmed public restricts destinations to itself when eligible or to confirmed-private candidates. Missing or non-boolean visibility is unconfirmed. The restricted candidates also govern result validation.
 - `source_repository.py`
   The repository a report's signals were filed against. A single unambiguous GitHub issue repository supplies a selection default; issues from two repositories supply none. An unavailable source can still route to an eligible confirmed-private repository, or to any eligible repository when the source is confirmed public.
+  `source_issue_urls` lists the issues a report was filed from: GitHub issue signals and `source_issue` artefacts. Research and actionability prompts exempt these issues, and their assignees, from the in-flight check, in both prompt variants. A link that another source quotes exempts nothing.
 - `research.py`
   Orchestrates a multi-turn sandbox session over a report's signals.
   With `code_available=False`, the opening prompt states once that no repository is checked out. Research uses project evidence, omits code-history requirements, and converts its response to the canonical `SignalFinding` before persistence.
@@ -45,7 +47,7 @@ It is exercised locally via management commands, and it is also used by the prod
   Matches a finding's relevant code paths against the repository's `owners.yaml` and CODEOWNERS on the connected GitHub repository. When both name different project members, it suggests the `owners.yaml` owner first and the CODEOWNERS owner second. The artefact write path preserves human pins, exclusions, and confirmed lists during later research.
 
 - `research_reviewers.py`
-  Validates research reviewer decisions against active project members. The `signals-research-reviewer-selection` flag enables this step. Research checks each candidate against the affected behavior, using ownership, substantive work, and scoped corrections. It cites that evidence and returns up to three member UUIDs, or none when evidence is insufficient. Research picks are the report recipients and the ordered candidates for one PR owner. The PR worker chooses the first eligible person with a linked GitHub account and assignment enabled; it never adds a candidate outside the report. Autostart independently confirms the same member through the ownership and commit resolver before applying personal thresholds. Confirmation uses current project access and a linked GitHub identity. Lookup failures retain the existing team fallback and no-runner behavior. An empty decision clears automatic suggestions and records its reason. Missing, malformed, or entirely rejected decisions retain valid existing recipients and record failure; they never invoke the legacy selector while selection is enabled. The artefact write path rechecks access and corrections before saving. Lookup failures leave report findings intact. Human corrections take precedence. Unchanged accepted content does not add reviewer rows. Telemetry records the resolution outcome and whether notification already occurred.
+  Validates research reviewer decisions against active project members. The `signals-research-reviewer-selection` flag enables this step. Research checks each candidate against the affected behavior, using ownership, substantive work, and scoped corrections. It cites that evidence and returns up to three member UUIDs, or none when evidence is insufficient. The first pick meets the responsibility bar, and up to two more qualify on a lower bar: a concrete, current reason to want to know about the report. Research picks are the report recipients and the ordered candidates for one PR owner. The PR worker chooses the first eligible person with a linked GitHub account and assignment enabled; it never adds a candidate outside the report. Autostart independently confirms the same member through the ownership and commit resolver before applying personal thresholds. Confirmation uses current project access and a linked GitHub identity. Lookup failures retain the existing team fallback and no-runner behavior. An empty decision clears automatic suggestions and records its reason. Missing, malformed, or entirely rejected decisions retain valid existing recipients and record failure; they never invoke the legacy selector while selection is enabled. The artefact write path rechecks access and corrections before saving. Lookup failures leave report findings intact. Human corrections take precedence. Unchanged accepted content does not add reviewer rows. Telemetry records the resolution outcome and whether notification already occurred.
 
 - `team_membership.py`
   Resolves which teams a person belongs to, so a report can be routed at a team slug rather than at a name. Provider-neutral by design (a membership is a slug, a display name, and whether the person maintains the team); the synced GitHub org roster read through the engineering_analytics facade is the only source behind it today.
@@ -56,6 +58,7 @@ It is exercised locally via management commands, and it is also used by the prod
   Emits the `signals_suggested_reviewers_resolved` product-analytics event whenever a report's suggested reviewers are persisted, recording which GitHub logins link to a PostHog user and which don't (unlinkable reviewers can't be routed or run autostart, but still count as "assigned" in reviewer metrics).
   - Called after the artefact write commits (via `transaction.on_commit` where a transaction is open), never in-transaction: the research activity (`source="pipeline"`), scout report creation and reviewer edits (`"scout"` / `"scout_edit"`), custom-agent persistence (`"custom_agent"`), the app reviewers PUT (`"user_edit"`), and the artefacts POST (`"api"`).
   - Best-effort: failures are logged and never break report generation.
+  - A person's reviewer edit that removes someone records `removed_reviewer_positions`, the 1-based place each removed person held before the edit, so removal rates can be read separately for the first reviewer and the ones added on the lower bar.
   - Delivery is at-least-once (activity retries re-fire an identical payload) and reviewer edits legitimately re-fire with the new list, so consumers read report state as the latest event per `report_id`, never by counting raw events.
   - Also emits `signals_suggested_reviewers_unresolved` when the legacy resolver returns no reviewers (that path persists no empty list, so this is the only record of why): the `outcome` (`no_repository`, `no_commit_hashes`, `no_github_integration`, `github_rate_limited`, `no_commit_authors`, `only_bot_authors`, `no_candidates`) plus lookup counters from `ReviewerResolutionDiagnostics` in `resolve_reviewers.py`. Same latest-per-`report_id` read contract, which is why a re-promotion that resolves nobody stays silent when the report's previous reviewers remain its live set.
   - Two outcomes read narrower than they are: `no_github_integration` also covers an access probe that failed transiently, and `no_repository` never reaches this event (the summary workflow bails to `repo_selection_required` before research runs) — see the comment on `ReviewerResolutionOutcome`.
@@ -79,15 +82,16 @@ It is exercised locally via management commands, and it is also used by the prod
   lightly validate old findings before reusing them
   fully research only new or stale signals
   show previous actionability, priority, title, and summary as context
-  the agent confirms still-correct findings/assessments (via the `*Update` wrapper schemas) instead of regenerating them — `ReportResearchOutput` splits its findings/assessments into `old_artefacts` (confirmed unchanged, already persisted) and `new_artefacts` (produced this run), and the caller activity persists the new ones unconditionally; read the report's effective state via the `effective_*` accessors
+  the agent confirms still-correct findings/assessments (via the `*Update` wrapper schemas) instead of regenerating them — `ReportResearchOutput` splits its findings/assessments into `old_artefacts` (confirmed unchanged, already persisted) and `new_artefacts` (produced this run), and the caller activity persists the new ones, except a decision a person holds: a person's actionability stands (the activity returns it as the run's choice, so the workflow moves the report on it), and a priority a person changed mid-run is kept; read the report's effective state via the `effective_*` accessors
 
-When a signal matches a resolved or fixed-dismissed report, the grouping pipeline can create a new report for the recurrence.
+When a signal matches a resolved report, or a report dismissed for a reason other than `wontfix_*`, the grouping pipeline can create a new report for the recurrence.
 It writes a directed `recurrence_of` report link from the new report to its parent.
 The caller activity prefers this link and supports legacy `related_to` links for resolved parents only.
-The parent must be resolved or dismissed as fixed. The activity excludes parents whose latest safety judgment rejects their content.
+The parent must be resolved or dismissed as fixed, or dismissed for a reason that leaves the issue open (not `wrong_repo`, whose successor researches another repository). The activity excludes parents whose latest safety judgment rejects their content.
 It reads that judgment from the writer database to avoid replica lag.
 The activity passes `resolved_report_title` and `resolved_report_summary` to a `## Previously closed report` prompt block.
 The agent uses this context to assess regression, a new part of the same issue, or a separate issue.
+A dismissed parent also passes its dismissal reason and note, escaped as untrusted data, and the prompt tells the agent not to reuse an analysis the dismissal rejected.
 
 In production, the `update` path is triggered automatically when a `ready` report is re-promoted after accumulating enough new signals. The caller activity (`temporal/agentic/report.py`) reconstructs the previous `ReportResearchOutput` from stored artefacts and the report's title/summary fields, then passes it to `run_multi_turn_research()`.
 
@@ -140,7 +144,7 @@ A figure with no event or action query behind it, such as a database statistic, 
 
 **`unit` is one word.** A non-currency unit is one lowercase word, such as `users`, `sessions`, `failure`, `ms`, or `s`. A `%` unit is redundant. Revenue uses an uppercase ISO currency code such as `USD`.
 
-The caller activity passes `has_business_knowledge=True` when the team's business knowledge product is both feature-flagged on and has at least one READY source (via `products.business_knowledge.backend.logic.is_available_for_team`). When true, the research prompt includes a `## Business knowledge` block that instructs the agent to search the team's curated knowledge base via MCP tools.
+The caller activity passes `has_business_knowledge=True` when the team's business knowledge has at least one READY source (via `products.business_knowledge.backend.logic.is_available_for_team`). When true, the research prompt includes a `## Business knowledge` block that instructs the agent to search the team's curated knowledge base via MCP tools.
 
 ### Tags
 
@@ -148,6 +152,15 @@ The presentation step can also return `tags`, the report's whole slug tag set. T
 
 - **A bad tag never fails the run.** `ReportPresentationOutput` coerces `tags` through `report_tags.coerce_report_tags`: it drops each tag that does not normalize and keeps the first `SignalReport.MAX_TAGS`, with a warning. A value that is not a list reads as omitted.
 - **Each pass replaces the whole set, atomically with the prose.** The ready and pending-input transitions write `tags` with the title and summary. `None` (an omitted field, the no-repo branch, or an older workflow history) keeps the stored set.
+
+### Suggested prompts
+
+The presentation step can also return up to three `suggested_prompts`, the follow-ups the inbox offers above the report's Ask AI box. The authoring guidance is `report_prompts.suggested_prompts_guidance`, shared with the scout report tools. The prompt shows the report's stored prompts, including ones a scout wrote, so a run can keep the ones that still fit.
+
+- **Judged with the report text before they are stored.** The pipeline judges input signals before research runs, so research-written text and prompts need their own pass. A reader's click sends a prompt to an agent run that reads the report. `_judge_research_output` normalizes the set, checks its bounds, and sends it with the title and summary as one signal through `report_safety_judge.judge_suggested_prompts`. A safe verdict covers both.
+- **Unsafe text fails the report, and unsafe prompts only drop.** When the prompt verdict is unsafe or missing, `judge_report_prose` judges the text alone. Unsafe text, a refusal, or a judge error sets `unsafe_prose_explanation`, and the summary workflow fails the report with `research_safety_judge_rejected`. Otherwise the run stores `[]` and logs why.
+- **Never raises.** A raise would make Temporal retry the activity and repeat the whole research.
+- **Each pass replaces the whole set, atomically with the prose.** The run always returns a list, because stored prompts describe the summary the run replaces. The no-repo branch keeps the prose, so it keeps the prompts.
 
 ### Fleet steering
 
@@ -236,3 +249,5 @@ Renders a concise timeline of: prompts, tool calls, tool outputs, agent messages
 Fix verification may revise only the Expected impact section of the presentation summary; validation preserves all other sections and chart links.
 With Monitoring enabled, verification guidance and proposed-check notes use the entire fixed window from the recorded Monitoring start through the soak deadline. PR completion uses the latest implementation PR merge timestamp; manual entry uses the time Monitoring starts.
 Read [Verification plans](../../../../docs/internal/signals-pr-lifecycle.md#verification-plans) when changing these timing instructions.
+
+Read [research access and recovery](../../../../docs/internal/signals-pr-lifecycle.md#github-optional-research-access) when changing GitHub prerequisites or publication. The shared server policy governs all run origins; billing remains separate.

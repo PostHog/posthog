@@ -1,7 +1,10 @@
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import api from 'lib/api'
+import { ApiError } from 'lib/api-error'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 
 import { initKeaTests } from '~/test/init'
 import { ExternalDataSchemaStatus, ExternalDataSchemaWithSource } from '~/types'
@@ -11,6 +14,8 @@ import * as warehouseSourcesApi from 'products/warehouse_sources/frontend/genera
 import { schemaSceneLogic } from './schemaSceneLogic'
 
 jest.mock('lib/api')
+
+const MESSAGE = 'Could not connect to the database.'
 
 const makeSchema = (overrides: Partial<ExternalDataSchemaWithSource> = {}): ExternalDataSchemaWithSource =>
     ({
@@ -102,26 +107,106 @@ describe('schemaSceneLogic', () => {
         expect(logic.values.schema?.status).toBe(ExternalDataSchemaStatus.Running)
     })
 
-    it.each([true, false])('confirms a pending schema before enabling when pending is %s', async (pending) => {
+    it('sends one live query save for a double toggle, with only that field', async () => {
         await expectLogic(logic).toFinishAllListeners()
-        logic.actions.loadSchemaSuccess(makeSchema({ should_sync: false, pending_self_managed_table: pending }))
+
+        let resolveSave: (() => void) | null = null
+        const saveSpy = jest
+            .spyOn(warehouseSourcesApi, 'externalDataSchemasPartialUpdate')
+            .mockReturnValue(new Promise((resolve) => (resolveSave = () => resolve(makeSchema() as any))))
+
+        logic.actions.setLiveQueryEnabled(true)
+        logic.actions.setLiveQueryEnabled(true)
+        expect(logic.values.savingLiveQuery).toBe(true)
+
+        resolveSave!()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(saveSpy).toHaveBeenCalledTimes(1)
+        expect(saveSpy).toHaveBeenCalledWith(expect.any(String), 'schema-1', { live_query_enabled: true })
+        expect(logic.values.savingLiveQuery).toBe(false)
+    })
+
+    it('shows the API reason and reloads the schema when a live query save fails', async () => {
+        await expectLogic(logic).toFinishAllListeners()
+
+        jest.spyOn(warehouseSourcesApi, 'externalDataSchemasPartialUpdate').mockRejectedValue(
+            new Error('This table has no column information yet.')
+        )
+        const errorToastSpy = jest.spyOn(lemonToast, 'error')
+        const getSpy = jest.spyOn(api.externalDataSchemas, 'get')
+        getSpy.mockClear()
+
+        logic.actions.setLiveQueryEnabled(true)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(errorToastSpy).toHaveBeenCalledWith('This table has no column information yet.')
+        expect(getSpy).toHaveBeenCalled()
+        expect(logic.values.savingLiveQuery).toBe(false)
+    })
+
+    it.each([
+        ['a migrated table, with the frequency picked in the confirm dialog', true, '24hour'],
+        ['a regular table, with its own frequency and no dialog', false, '6hour'],
+    ] as const)('turning on syncing for %s', async (_, pending, expectedFrequency) => {
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.loadSchemaSuccess(
+            makeSchema({
+                should_sync: false,
+                sync_type: 'full_refresh',
+                sync_frequency: '6hour',
+                pending_self_managed_table: pending,
+            })
+        )
 
         const updateSpy = jest.spyOn(api.externalDataSchemas, 'update').mockResolvedValue(makeSchema())
-        const dialogSpy = jest.spyOn(LemonDialog, 'open').mockImplementation()
-        const schema = makeSchema({ should_sync: true, pending_self_managed_table: pending })
+        const dialogSpy = jest.spyOn(LemonDialog, 'openForm').mockImplementation()
+        const schema = makeSchema({
+            should_sync: true,
+            sync_type: 'full_refresh',
+            sync_frequency: '6hour',
+            pending_self_managed_table: pending,
+        })
 
         logic.actions.updateSchema(schema)
 
         if (pending) {
             expect(dialogSpy).toHaveBeenCalledTimes(1)
             expect(updateSpy).not.toHaveBeenCalled()
-            const confirm = dialogSpy.mock.calls[0][0].primaryButton?.onClick as () => void
-            confirm()
+            const { description, initialValues, onSubmit } = dialogSpy.mock.calls[0][0]
+            expect(description).toContain('This table uses full refresh')
+            await onSubmit(initialValues)
         } else {
             expect(dialogSpy).not.toHaveBeenCalled()
         }
 
         await expectLogic(logic).toFinishAllListeners()
-        expect(updateSpy).toHaveBeenCalledWith('schema-1', expect.objectContaining({ should_sync: true }))
+        // Without the dialog's frequency the migrated table keeps the 6 hour default nobody chose,
+        // and each full refresh bills every row again.
+        expect(updateSpy).toHaveBeenCalledWith(
+            'schema-1',
+            expect.objectContaining({ should_sync: true, sync_frequency: expectedFrequency })
+        )
+    })
+
+    describe('loading the sync methods fails', () => {
+        it.each([
+            ['a database the user must make reachable', 400, false],
+            ['a server error', 500, true],
+        ])('for %s, shows one toast and reports only when the cause is ours', async (_, status, reported) => {
+            await expectLogic(logic).toFinishAllListeners()
+            const error = new ApiError(MESSAGE, status, undefined, { detail: MESSAGE })
+            jest.spyOn(api.externalDataSchemas, 'incremental_fields').mockRejectedValue(error)
+            const captureSpy = jest.spyOn(posthog, 'captureException').mockImplementation(() => undefined as any)
+            const errorToastSpy = jest.spyOn(lemonToast, 'error')
+
+            logic.actions.loadSchemaIncrementalFields('schema-1')
+            await expectLogic(logic).toDispatchActions(['loadSchemaIncrementalFieldsFailure']).toFinishAllListeners()
+
+            expect(captureSpy.mock.calls.filter(([captured]) => captured === error)).toHaveLength(reported ? 1 : 0)
+            expect(errorToastSpy.mock.calls.map(([toast]) => toast)).toEqual(
+                reported ? [MESSAGE, `Load schema incremental fields failed: ${MESSAGE}`] : [MESSAGE]
+            )
+        })
     })
 })

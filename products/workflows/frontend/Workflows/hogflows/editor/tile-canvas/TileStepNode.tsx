@@ -6,6 +6,7 @@ import { cn } from 'lib/utils/css-classes'
 import { StepImportNotesBadge } from '../../../import/StepImportNotesBadge'
 import { canMoveStep } from '../../hogFlowEditorLogic'
 import type { HogFlow, HogFlowAction } from '../../types'
+import { ABTestTileBadge } from './ABTestTileBadge'
 import { tileCanvasLogic } from './tileCanvasLogic'
 import { MOVING_STEP_ATTR, STEP_DRAG_DATA_TYPE } from './tileCanvasModel'
 import { TileCaption } from './TileCaption'
@@ -48,6 +49,7 @@ export function TileStepNode({
     const { openStepMenu, startDraggingStep, endDraggingStep } = useActions(tileCanvasLogic)
     const draggable = interactive && !isViewOnly && canMoveStep(workflow, action.id)
     useRaisedNode(ref, hover.mounted)
+    const published = action.type === 'ab_test' && 'experiment_id' in action.config ? action.config : undefined
     const face = (
         <div
             className={cn(
@@ -55,8 +57,23 @@ export function TileStepNode({
                 (selected || menuOpen) && 'ring-2 ring-[var(--color-accent)] ring-offset-4'
             )}
         >
-            <TileFace tile={tile} count={count} />
-            {interactive && workflow.id ? <StepImportNotesBadge workflowId={workflow.id} stepId={action.id} /> : null}
+            <TileFace
+                tile={tile}
+                count={count}
+                badge={
+                    published ? (
+                        <ABTestTileBadge
+                            experimentId={published.experiment_id}
+                            holdout={!!published.holdout}
+                            color={tile.color}
+                            fallback={tile.badge}
+                        />
+                    ) : undefined
+                }
+            />
+            {interactive && workflow.id ? (
+                <StepImportNotesBadge workflowId={workflow.id} stepId={action.id} belowWarning={tile.invalid} />
+            ) : null}
             {hover.mounted && (
                 <TileHoverCard open={hover.open} action={action} tile={tile} count={count} workflowId={workflow.id} />
             )}

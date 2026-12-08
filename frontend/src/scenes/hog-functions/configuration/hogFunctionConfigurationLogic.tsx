@@ -23,7 +23,7 @@ import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
-import api from 'lib/api'
+import api, { ApiConfig } from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import {
     CyclotronJobInputsValidation,
@@ -84,6 +84,7 @@ import {
     IntegrationType,
 } from '~/types'
 
+import { hogFunctionTemplatesRetrieve } from 'products/cdp/frontend/generated/api'
 import { asDisplay } from 'products/persons/frontend/person-utils'
 import { destinationWorkflowSuggestionLogic } from 'products/workflows/frontend/DestinationWorkflowSuggestion/destinationWorkflowSuggestionLogic'
 import { workflowEventsFromFilters } from 'products/workflows/frontend/DestinationWorkflowSuggestion/messagingDestinations'
@@ -292,6 +293,41 @@ export const templateToConfiguration = (template: HogFunctionTemplateType): HogF
     }
 }
 
+// A #configuration= link can carry mappings without an inputs_schema. Without a schema, sanitizeInputs drops
+// the mapping inputs and the API refuses the save, so take a template schema that has every input key of the
+// link mapping. A schema without those keys would drop the inputs and save a mapping that sends nothing useful,
+// so a mapping with no such schema keeps the API error.
+function withTemplateMappingSchemas(
+    mappings: HogFunctionMappingType[],
+    mappingTemplates: HogFunctionMappingTemplateType[],
+    defaultMappings: HogFunctionMappingType[]
+): HogFunctionMappingType[] {
+    return mappings.map((mapping, index) => {
+        if (mapping.inputs_schema) {
+            return mapping
+        }
+        const name = mapping.name?.toLowerCase()
+        const inputKeys = Object.keys(mapping.inputs ?? {})
+        const candidates = [
+            mappingTemplates.find((mappingTemplate) => mappingTemplate.name.toLowerCase() === name),
+            defaultMappings[index],
+            ...mappingTemplates,
+        ]
+        const inputsSchema = candidates
+            .map((candidate) => candidate?.inputs_schema)
+            .find((schemas) => schemas && inputKeys.every((key) => schemas.some((schema) => schema.key === key)))
+        if (!inputsSchema) {
+            return mapping
+        }
+        const defaultInputs = Object.fromEntries(
+            inputsSchema
+                .filter((schema) => schema.default !== undefined)
+                .map((schema) => [schema.key, { value: schema.default }])
+        )
+        return { ...mapping, inputs_schema: inputsSchema, inputs: { ...defaultInputs, ...mapping.inputs } }
+    })
+}
+
 export function convertToHogFunctionInvocationGlobals(
     event: EventType,
     person: PersonType
@@ -383,7 +419,7 @@ export interface hogFunctionConfigurationLogicValues {
     currentProject: ProjectType | null // projectLogic
     currentProjectId: number | null // projectLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
-    hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number | undefined) => boolean // userLogic
+    hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean // userLogic
     baseEventsQuery: EventsQuery | null
     canEditSource: boolean
     canLoadSampleGlobals: boolean
@@ -429,6 +465,7 @@ export interface hogFunctionConfigurationLogicValues {
     mightDropEvents: boolean
     newFilters: CyclotronJobFiltersType | null
     newHogCode: string | null
+    newInputValues: Record<string, CyclotronJobInputType> | null
     newInputs: CyclotronJobInputSchemaType[] | null
     oldFilters: CyclotronJobFiltersType | null
     oldHogCode: string | null
@@ -476,6 +513,25 @@ export interface hogFunctionConfigurationLogicActions {
         onContinue: () => void
         template: HogFunctionTemplateType
     } // destinationWorkflowSuggestionLogic
+    acceptInputsDiff: () => {
+        value: true
+    }
+    changeInput: (
+        key: string,
+        input: CyclotronJobInputType
+    ) => {
+        input: {
+            bytecode?: any
+            order?: number | undefined
+            secret?: boolean | undefined
+            templating?: 'hog' | 'liquid' | undefined
+            value: any
+        }
+        key: string
+    }
+    changeInputsSchema: (inputsSchema: CyclotronJobInputSchemaType[]) => {
+        inputsSchema: CyclotronJobInputSchemaType[]
+    }
     clearFiltersDiff: () => {
         value: true
     }
@@ -627,6 +683,18 @@ export interface hogFunctionConfigurationLogicActions {
     setNewHogCode: (newHogCode: string) => {
         newHogCode: string
     }
+    setNewInputValues: (newInputValues: Record<string, CyclotronJobInputType>) => {
+        newInputValues: Record<
+            string,
+            {
+                bytecode?: any
+                order?: number | undefined
+                secret?: boolean | undefined
+                templating?: 'hog' | 'liquid' | undefined
+                value: any
+            }
+        >
+    }
     setNewInputs: (newInputs: CyclotronJobInputSchemaType[]) => {
         newInputs: CyclotronJobInputSchemaType[]
     }
@@ -766,9 +834,7 @@ export interface hogFunctionConfigurationLogicMeta {
         logicProps: (arg: any) => HogFunctionConfigurationLogicProps
         surveyIdFromFilters: (configuration: HogFunctionConfigurationType) => string | null
         type: (configuration: HogFunctionConfigurationType, hogFunction: HogFunctionType | null) => HogFunctionTypeType
-        hasGroupsAddon: (
-            hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number | undefined) => boolean // userLogic
-        ) => boolean
+        hasGroupsAddon: (hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean) => boolean
         useMapping: (
             hogFunction: HogFunctionType | null,
             template: HogFunctionTemplateType | null
@@ -946,6 +1012,10 @@ export const hogFunctionConfigurationLogic = kea<hogFunctionConfigurationLogicTy
         reportAIFiltersPromptOpen: true,
         setOldInputs: (oldInputs: CyclotronJobInputSchemaType[]) => ({ oldInputs }),
         setNewInputs: (newInputs: CyclotronJobInputSchemaType[]) => ({ newInputs }),
+        setNewInputValues: (newInputValues: Record<string, CyclotronJobInputType>) => ({ newInputValues }),
+        changeInput: (key: string, input: CyclotronJobInputType) => ({ key, input }),
+        changeInputsSchema: (inputsSchema: CyclotronJobInputSchemaType[]) => ({ inputsSchema }),
+        acceptInputsDiff: true,
         clearInputsDiff: true,
         reportAIHogFunctionInputsPrompted: true,
         reportAIHogFunctionInputsAccepted: true,
@@ -1038,12 +1108,19 @@ export const hogFunctionConfigurationLogic = kea<hogFunctionConfigurationLogicTy
                 clearInputsDiff: () => null,
             },
         ],
+        newInputValues: [
+            null as Record<string, CyclotronJobInputType> | null,
+            {
+                setNewInputValues: (_, { newInputValues }) => newInputValues,
+                clearInputsDiff: () => null,
+            },
+        ],
     })),
     loaders(({ actions, props, values, cache }) => ({
         template: [
             null as HogFunctionTemplateType | null,
             {
-                loadTemplate: async () => {
+                loadTemplate: async (): Promise<HogFunctionTemplateType | null> => {
                     cache.configFromUrl = router.values.hashParams.configuration
                     if (!props.templateId) {
                         return null
@@ -1055,7 +1132,21 @@ export const hogFunctionConfigurationLogic = kea<hogFunctionConfigurationLogicTy
                         }
                     }
 
-                    const res = await api.hogFunctions.getTemplate(props.templateId)
+                    let res: HogFunctionTemplateType
+                    try {
+                        res = (await hogFunctionTemplatesRetrieve(
+                            String(ApiConfig.getCurrentProjectId()),
+                            props.templateId
+                        )) as HogFunctionTemplateType
+                    } catch (e) {
+                        // A template id that does not exist (a stale or mistyped link) 404s here. Fall back
+                        // to null so the scene renders its not-found state instead of filing the rejection
+                        // in error tracking.
+                        if (e instanceof ApiError && e.status === 404) {
+                            return null
+                        }
+                        throw e
+                    }
 
                     if (!res) {
                         throw new Error('Template not found')
@@ -1346,6 +1437,12 @@ export const hogFunctionConfigurationLogic = kea<hogFunctionConfigurationLogicTy
                 }
             },
             submit: async (data) => {
+                // The editor shows a pending PostHog AI suggestion that is not in `data` yet.
+                if (values.inputsDiff) {
+                    lemonToast.error('Accept or reject the suggested inputs first')
+                    return
+                }
+
                 // Check HOG code size immediately before submission
                 if (data.hog) {
                     const hogSize = new Blob([data.hog]).size
@@ -2043,6 +2140,34 @@ export const hogFunctionConfigurationLogic = kea<hogFunctionConfigurationLogicTy
         reportAIHogFunctionInputsPrompted: () => {
             posthog.capture('ai_hog_function_inputs_prompted', { type: values.type })
         },
+        changeInput: ({ key, input }) => {
+            // A suggested value stays pending until accept. Fields such as the JSON editor also report
+            // a change when they render a new value, so writing it to the form here would apply it early.
+            if (values.newInputValues && key in values.newInputValues) {
+                actions.setNewInputValues({ ...values.newInputValues, [key]: input })
+                return
+            }
+            actions.setConfigurationValue(`inputs.${key}`, input)
+        },
+        acceptInputsDiff: () => {
+            if (values.newInputs) {
+                actions.setConfigurationValue('inputs_schema', values.newInputs)
+            }
+            for (const [key, input] of Object.entries(values.newInputValues ?? {})) {
+                actions.setConfigurationValue(`inputs.${key}`, input)
+            }
+            actions.reportAIHogFunctionInputsAccepted()
+            actions.clearInputsDiff()
+        },
+        changeInputsSchema: ({ inputsSchema }) => {
+            // The editor builds the edited schema from the suggested one, so a schema edit during a
+            // suggestion takes the suggestion with it, including the values it holds as pending.
+            for (const [key, input] of Object.entries(values.newInputValues ?? {})) {
+                actions.setConfigurationValue(`inputs.${key}`, input)
+            }
+            actions.clearInputsDiff()
+            actions.setConfigurationValue('inputs_schema', inputsSchema)
+        },
         reportAIHogFunctionInputsAccepted: () => {
             posthog.capture('ai_hog_function_inputs_accepted', { type: values.type })
         },
@@ -2101,6 +2226,13 @@ export const hogFunctionConfigurationLogic = kea<hogFunctionConfigurationLogicTy
             const config: HogFunctionConfigurationType = {
                 ...baseConfig,
                 ...cache.configFromUrl,
+            }
+            if (Array.isArray(cache.configFromUrl?.mappings)) {
+                config.mappings = withTemplateMappingSchemas(
+                    cache.configFromUrl.mappings,
+                    values.template?.mapping_templates ?? [],
+                    baseConfig.mappings ?? []
+                )
             }
 
             const paramsFromUrl = cache.paramsFromUrl ?? {}

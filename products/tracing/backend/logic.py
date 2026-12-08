@@ -10,7 +10,7 @@ import base64
 import decimal
 import datetime as dt
 from functools import cached_property
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
 from posthog.schema import (
@@ -47,8 +47,16 @@ from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner, ExecutionMode, QueryRunner
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 
+from products.tracing.backend.facade.contracts import TRACING_QUERY_STATUS_LABEL
+from products.tracing.backend.span_identity import str_attr_field
+
 if TYPE_CHECKING:
     from posthog.models import Team, User
+
+    from products.access_control.backend.facade.user_access_control import UserAccessControl
+
+    from .aggregation_query_runner import TraceSpansAggregationQueryRunner
+    from .models import TracingIdentityAttributeKeys
 
 
 # Day-range bound on time_bucket, pinned to UTC. With convertToProjectTimezone=False the date
@@ -77,6 +85,9 @@ _ROW_LIMIT = 5000
 # ordered by total_duration_nano DESC, so the default still surfaces the heaviest operations;
 # callers that need the long tail opt into a higher `limit` (up to _ROW_LIMIT) or paginate.
 DEFAULT_AGGREGATION_ROW_LIMIT = 100
+DEFAULT_SPAN_LIST_LIMIT = 100
+MAX_SPAN_LIST_LIMIT = 1000
+MAX_PREFETCH_SPANS = 100
 
 RECENT_TRACES_SPANS_PER_TRACE = 100
 
@@ -361,6 +372,7 @@ def span_filter_exprs(
     *,
     service_names: list[str] | None,
     status_codes: list[int] | None = None,
+    session_scope: ast.Expr | None = None,
 ) -> list[ast.Expr]:
     """The WHERE conditions for a span query's filters, without its date range."""
     exprs: list[ast.Expr] = []
@@ -387,7 +399,47 @@ def span_filter_exprs(
         exprs.append(property_to_expr(with_attribute_set_guards(list(filters.span_attribute)), team=team))
     for resource_filter in with_attribute_set_guards(list(filters.resource_attribute)):
         exprs.append(property_to_expr(resource_filter, team=team))
+    if session_scope is not None:
+        # The printer may rewrite the expression, and compare mode reuses one scope for both windows.
+        exprs.append(clone_expr(session_scope))
     return exprs
+
+
+def session_scope_keys(
+    team: "Team", session_id: str | None, identity_keys: "TracingIdentityAttributeKeys | None"
+) -> list[str] | None:
+    """The attribute keys a session scope matches on, or None when the query has no non-blank session id."""
+    if session_id is None or not session_id.strip():
+        return None
+    if identity_keys is not None:
+        return identity_keys.session
+    # Imported here because a module-level import of models is circular.
+    from .models import resolved_tracing_identity_attribute_keys  # noqa: PLC0415
+
+    return resolved_tracing_identity_attribute_keys(team).session
+
+
+def session_scope_expr(team: "Team", session_id: str | None, session_keys: list[str] | None = None) -> ast.Expr | None:
+    """Match spans that carry `session_id` under any session id key, in span or resource attributes."""
+    # Built server-side because the keys must be OR'd, and the runners AND every leaf of a filterGroup.
+    if session_id is None:
+        return None
+    session_id = session_id.strip()
+    if not session_id:
+        # An empty id would otherwise match every span missing the attribute.
+        return ast.Constant(value=False)
+
+    if session_keys is None:
+        session_keys = session_scope_keys(team, session_id, None) or []
+
+    # Compared as strings directly, since property_to_expr coerces ids like "true" and looks up property types.
+    return ast.Or(
+        exprs=[
+            ast.CompareOperation(op=ast.CompareOperationOp.Eq, left=read, right=ast.Constant(value=session_id))
+            for attribute_key in session_keys
+            for read in (str_attr_field(attribute_key), ast.Field(chain=["resource_attributes", attribute_key]))
+        ]
+    )
 
 
 class TraceSpansQueryRunnerMixin(QueryRunner):
@@ -406,6 +458,12 @@ class TraceSpansQueryRunnerMixin(QueryRunner):
         self.modifiers.propertyGroupsMode = PropertyGroupsMode.OPTIMIZED
 
         self.filters = split_span_filters(self.query.filterGroup)
+        self._session_keys = session_scope_keys(self.team, self.query.sessionId, getattr(self, "_identity_keys", None))
+        self._session_scope = session_scope_expr(self.team, self.query.sessionId, self._session_keys)
+
+    def get_cache_payload(self) -> dict:
+        # The session scope matches on keys from the team's tracing config, which the query does not carry.
+        return {**super().get_cache_payload(), "tracing_session_scope_keys": self._session_keys}
 
     @property
     def _unbounded_trace_lookup(self) -> bool:
@@ -436,7 +494,11 @@ class TraceSpansQueryRunnerMixin(QueryRunner):
 
         exprs.extend(
             span_filter_exprs(
-                self.team, self.filters, service_names=self.query.serviceNames, status_codes=self.query.statusCodes
+                self.team,
+                self.filters,
+                service_names=self.query.serviceNames,
+                status_codes=self.query.statusCodes,
+                session_scope=self._session_scope,
             )
         )
 
@@ -567,15 +629,58 @@ class TraceSpansScalarQueryRunnerMixin(TraceSpansQueryRunnerMixin):
         return response.results
 
 
+def assert_tracing_viewer(user: "User", team: "Team", user_access_control: "UserAccessControl | None" = None) -> bool:
+    """The check the tracing API's permission class makes, so `/query` and dashboard batches gate spans the same way.
+
+    Pass the runner's `user_access_control` so a batch of tiles reads the team's rules once, not once per tile.
+    """
+    from products.access_control.backend.facade.user_access_control import UserAccessControlError  # noqa: PLC0415
+    from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
+
+    with authorization.authorization_session():
+        if user_access_control is not None:
+            authorization.reuse_current_rules(user_access_control)
+        allowed = authorization.check(
+            resource=Resource(type=ResourceType.TRACING, project_id=team.pk),
+            action=Action.VIEW,
+            subject=Subject(user_id=user.pk),
+        )
+    if not allowed:
+        raise UserAccessControlError("tracing", "viewer")
+    return True
+
+
+def span_list_query_runner(
+    query: TraceSpansQuery | dict[str, Any], *, team: "Team", **kwargs
+) -> "TraceSpansQueryRunner":
+    """The span list runner for `/query` and dashboard batches, held to the tracing API's page caps."""
+    query = TraceSpansQuery.model_validate(query)
+    if query.limit is not None:
+        query.limit = min(query.limit, MAX_SPAN_LIST_LIMIT)
+    if query.prefetchSpans is not None:
+        query.prefetchSpans = min(query.prefetchSpans, MAX_PREFETCH_SPANS)
+    return TraceSpansQueryRunner(query, team=team, **kwargs)
+
+
 class TraceSpansQueryRunner(TraceSpansQueryRunnerMixin, AnalyticsQueryRunner[TraceSpansQueryResponse]):
     query: TraceSpansQuery
     cached_response: CachedTraceSpansQueryResponse
     paginator: HogQLHasMorePaginator
 
-    def validate_query_runner_access(self, user: "User") -> bool:
-        from products.access_control.backend.facade.user_access_control import UserAccessControlError
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # The tracing UI always pages, but a dashboard tile may not, and the query has no LIMIT without one.
+        if self.query.limit is None:
+            self.query.limit = DEFAULT_SPAN_LIST_LIMIT
 
-        raise UserAccessControlError("tracing", "viewer")
+    def validate_query_runner_access(self, user: "User") -> bool:
+        return assert_tracing_viewer(user, self.team, self.user_access_control if self.user == user else None)
+
+    def query_status_labels(self) -> list[str] | None:
+        # Retrieving an async result skips validate_query_runner_access, so the status asks for the check again.
+        return [TRACING_QUERY_STATUS_LABEL]
 
     def _calculate(self) -> TraceSpansQueryResponse:
         flat = self._flat_spans
@@ -636,15 +741,10 @@ class TraceSpansQueryRunner(TraceSpansQueryRunnerMixin, AnalyticsQueryRunner[Tra
 
         return TraceSpansQueryResponse(results=results, **self.paginator.response_params())
 
-    def run(self, *args, **kwargs) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
-        response = super().run(*args, **kwargs)
-        assert isinstance(response, TraceSpansQueryResponse | CachedTraceSpansQueryResponse)
-        return response
-
     @property
     def _include_events(self) -> bool:
-        """Only the single-trace view reads span events. The column is large, so list queries skip it."""
-        return bool(self.query.traceId) and not self.query.excludeAttributes
+        """The single-trace view reads span events. The column is large, so list queries skip it unless they ask."""
+        return bool(self.query.traceId or self.query.includeEvents) and not self.query.excludeAttributes
 
     def _events_column(self) -> ast.Expr:
         # Select an empty array when skipped, so the positional result mapping stays stable.
@@ -1122,6 +1222,10 @@ def run_service_names_query(
         interval=IntervalType.MINUTE,
         interval_count=2,
         now=dt.datetime.now(),
+        # {date_from}/{date_to} print as naive wall-clock strings in this range's timezone, and
+        # TIME_BUCKET_DATE_RANGE_WHERE reads them as UTC. A team-timezone range west of UTC lands
+        # the bounds on the previous UTC day and drops the current day's spans.
+        timezone_info=ZoneInfo("UTC"),
     )
 
     exprs: list[ast.Expr] = [
@@ -1444,6 +1548,7 @@ def run_aggregation_query(
     date_range: DateRange,
     compare_filter: CompareFilter | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     service_names: list[str] | None = None,
     limit: int | None = None,
     offset: int = 0,
@@ -1452,6 +1557,26 @@ def run_aggregation_query(
     include_health: bool = False,
 ) -> TraceSpansAggregationQueryResponse | CachedTraceSpansAggregationQueryResponse:
     """Facade-friendly entry point for running a flat span aggregation query."""
+    query = TraceSpansAggregationQuery(
+        dateRange=date_range,
+        compareFilter=compare_filter,
+        filterGroup=filter_group,
+        sessionId=session_id,
+        serviceNames=service_names,
+        includeImpact=include_impact,
+        groupByEndpoint=group_by_endpoint,
+        includeHealth=include_health,
+    )
+    runner = aggregation_query_runner(query, team=team, limit=limit, offset=offset)
+    response = runner.run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+    assert isinstance(response, TraceSpansAggregationQueryResponse | CachedTraceSpansAggregationQueryResponse)
+    return response
+
+
+def aggregation_query_runner(
+    query: TraceSpansAggregationQuery | dict[str, Any], *, team: "Team", **kwargs
+) -> "TraceSpansAggregationQueryRunner":
+    """The flat span aggregation runner, for the tracing API and for `get_query_runner`."""
     # The runners import `translate_span_filter` from this module, so a module-level import here is circular.
     from .aggregation_query_runner import TraceSpansAggregationQueryRunner  # noqa: PLC0415
 
@@ -1459,25 +1584,13 @@ def run_aggregation_query(
     # on its own thread, where a Django read would open a second connection.
     from .models import resolved_tracing_identity_attribute_keys  # noqa: PLC0415 — circular at module level
 
-    query = TraceSpansAggregationQuery(
-        dateRange=date_range,
-        compareFilter=compare_filter,
-        filterGroup=filter_group,
-        serviceNames=service_names,
-        includeImpact=include_impact,
-        groupByEndpoint=group_by_endpoint,
-        includeHealth=include_health,
-    )
-    runner = TraceSpansAggregationQueryRunner(
+    query = TraceSpansAggregationQuery.model_validate(query)
+    return TraceSpansAggregationQueryRunner(
         query,
-        team,
-        limit=limit,
-        offset=offset,
-        identity_keys=resolved_tracing_identity_attribute_keys(team) if include_impact else None,
+        team=team,
+        identity_keys=resolved_tracing_identity_attribute_keys(team) if query.includeImpact else None,
+        **kwargs,
     )
-    response = runner.run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
-    assert isinstance(response, TraceSpansAggregationQueryResponse | CachedTraceSpansAggregationQueryResponse)
-    return response
 
 
 def run_tree_query(
@@ -1488,6 +1601,7 @@ def run_tree_query(
     service_name: str,
     compare_filter: CompareFilter | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     service_names: list[str] | None = None,
 ) -> TraceSpansTreeQueryResponse | CachedTraceSpansTreeQueryResponse:
     """Facade-friendly entry point for running a span call-tree aggregation query."""
@@ -1500,6 +1614,7 @@ def run_tree_query(
         serviceName=service_name,
         compareFilter=compare_filter,
         filterGroup=filter_group,
+        sessionId=session_id,
         serviceNames=service_names,
     )
     runner = TraceSpansTreeQueryRunner(query, team)

@@ -2,6 +2,7 @@ import { type ComponentType, type ReactElement, useEffect, useState } from 'reac
 import { ScrollView, Text, View } from 'react-native'
 import { useAuthStore } from '@/auth/authStore'
 import { ProjectSheet } from '@/features/projects/ProjectSheet'
+import { InternalUsersToggle } from '@/features/settings/InternalUsersToggle'
 import type { PostHogStatus } from '@/features/status/usePostHogStatus'
 import { track } from '@/lib/analytics'
 import { FloatingCard } from '@/ui/FloatingCard'
@@ -26,10 +27,16 @@ import type { TabHeaderSlot } from './tabHeaderStore'
 interface NavMenuProps {
     visible: boolean
     projectName: string
+    organizationName: string
     /** The focused tab's Edit pins row, in its own section above Settings. Null leaves the section out. */
     editPins: TabHeaderSlot['editPins']
-    /** A pinnable list's rows, at the top while its tab is focused. Null leaves the section out. */
-    navList: { pinned: boolean; onTogglePin: () => void; onOpenWeb: (() => void) | null } | null
+    /** A list tab's rows, at the top while its tab is focused. Null leaves the section out. */
+    navList: {
+        /** Null while the navigation pin slot is retired. */
+        pin: { pinned: boolean; onToggle: () => void } | null
+        onOpenWeb: (() => void) | null
+        showInternalUsersToggle: boolean
+    } | null
     onClose: () => void
     status: PostHogStatus
     onOpenStatus: () => void
@@ -73,6 +80,7 @@ function MenuRow({ label, Icon, disabled = false, onPress, testID }: MenuRowProp
 export function NavMenu({
     visible,
     projectName,
+    organizationName,
     editPins,
     navList,
     onClose,
@@ -128,15 +136,25 @@ export function NavMenu({
                     <Pressable44
                         onPress={openPicker}
                         disabled={signOutPending}
-                        accessibilityLabel={projectName}
+                        accessibilityLabel={[projectName || 'Choose a project', organizationName]
+                            .filter(Boolean)
+                            .join(', ')}
                         accessibilityHint="Switch project"
                         pressedBackground={colors.sunken}
                         style={styles.header}
                         testID="nav-project"
                     >
-                        <Text style={styles.project} numberOfLines={1}>
-                            {projectName}
-                        </Text>
+                        <View style={styles.labels}>
+                            <Text style={styles.project} numberOfLines={1}>
+                                {projectName || 'Choose a project'}
+                            </Text>
+                            {organizationName ? (
+                                <Text numberOfLines={1} style={styles.organization}>
+                                    {organizationName}
+                                </Text>
+                            ) : null}
+                        </View>
+
                         <ChevronUpDownIcon size={iconSizes.small} color={colors.tertiary} />
                     </Pressable44>
                     <View style={styles.divider} />
@@ -186,12 +204,17 @@ export function NavMenu({
                             <View style={[styles.divider, styles.sectionDivider]} />
                             {navList ? (
                                 <>
-                                    <MenuRow
-                                        label={navList.pinned ? 'Unpin from navigation' : 'Pin to navigation'}
-                                        Icon={PinIcon}
-                                        onPress={navList.onTogglePin}
-                                        testID={navList.pinned ? 'nav-list-unpin' : 'nav-list-pin'}
-                                    />
+                                    {navList.showInternalUsersToggle ? (
+                                        <InternalUsersToggle testID="web-exclude-internal-users" />
+                                    ) : null}
+                                    {navList.pin ? (
+                                        <MenuRow
+                                            label={navList.pin.pinned ? 'Unpin from navigation' : 'Pin to navigation'}
+                                            Icon={PinIcon}
+                                            onPress={navList.pin.onToggle}
+                                            testID={navList.pin.pinned ? 'nav-list-unpin' : 'nav-list-pin'}
+                                        />
+                                    ) : null}
                                     {navList.onOpenWeb ? (
                                         <MenuRow
                                             label="Open on web"
@@ -249,6 +272,8 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: 14,
         borderRadius: radii.menuRow,
     },
+    labels: { flexShrink: 1 },
+    organization: { ...type.meta, color: colors.secondary },
     project: {
         ...type.bodyStrong,
         color: colors.ink,

@@ -18,7 +18,10 @@ const VALUE = { start: new Date(2023, 0, 10), end: new Date(2023, 0, 20), range:
 const MAX = new Date(2030, 0, 1)
 
 describe('DateTimePicker', () => {
-    afterEach(cleanup)
+    afterEach(() => {
+        cleanup()
+        jest.useRealTimers()
+    })
 
     it('marks the range start, end, and in-between days from the shared grid', () => {
         render(<DateTimePicker value={VALUE} maxDate={MAX} onApply={jest.fn()} onCancel={jest.fn()} />)
@@ -75,5 +78,21 @@ describe('DateTimePicker', () => {
         expect(applied.start).toEqual(new Date(2022, 11, 1))
         expect(applied.end).toEqual(new Date(2022, 11, 31, 23, 59, 59))
         expect(applied.range).toBe(lastMonth)
+    })
+
+    it('without a value, waits for a pick and applies the first clicked day alone', async () => {
+        jest.useFakeTimers({ now: new Date(2023, 0, 20, 12) })
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+        const onApply = jest.fn()
+        render(<DateTimePicker maxDate={MAX} onApply={onApply} />)
+
+        await user.click(screen.getByLabelText('Apply date range'))
+        expect(onApply).not.toHaveBeenCalled()
+
+        await user.click(screen.getByLabelText('Select Jan 10, 2023'))
+        await user.click(screen.getByLabelText('Apply date range'))
+
+        const applied = onApply.mock.calls[0][0]
+        expect([applied.start.getDate(), applied.end.getDate()]).toEqual([10, 10])
     })
 })

@@ -1,13 +1,18 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { resolveScopePreset } from '@/lib/scope-preset'
+import type { ConfirmedActionRecord } from '@/tools/confirmed-action-runtime'
+
+import { placementState } from 'products/workflows/mcp/messagingPlacements'
 
 import type { RedisLike } from '../cache/RedisCache'
 import { resolveSessionKey } from '../mcp-context'
 import { guidanceEvaluationErrorsTotal, guidanceNoticesTotal } from '../metrics'
 import type { ResolvedState } from '../request-state-resolver'
 import { GuidanceProductState } from './product-state'
-import { GUIDANCE_RULES, type GuidanceRule } from './rules'
+import type { ExperimentGuidanceRule, GuidanceRule } from './rule-schema'
+import { GUIDANCE_RULES } from './rules'
+import { selfDrivingActivationGuidance } from './self-driving-activation'
 
 // A conversation handle outlives any single request, so its counters keep the session store's
 // idle TTL. Without a handle the counters key on the caller and expire like a 30-minute idle
@@ -28,15 +33,20 @@ export interface GuidanceCall {
     args: Record<string, unknown> | undefined
     isError: boolean
     resultEmpty?: boolean | undefined
+    /** What the user confirmed, on an execute call that passed its guard. */
+    confirmed?: ConfirmedActionRecord | undefined
+    /** The handler's result before formatting. */
+    result?: unknown
 }
 
-export type GuidanceOutcome = 'shown' | 'flag_off' | 'suppressed' | 'no_consent'
+export type GuidanceOutcome = 'shown' | 'flag_off' | 'suppressed' | 'no_consent' | 'holdout' | 'already_shown'
 
 export interface GuidanceNotice {
     ruleId: string
     outcome: GuidanceOutcome
     /** Only present when the notice is shown to the agent. */
     text?: string
+    attemptId?: string
 }
 
 export function matchesToolPattern(pattern: string, toolName: string): boolean {
@@ -133,10 +143,11 @@ redis.call('EXPIRE', KEYS[1], ttl)
 redis.call('EXPIRE', KEYS[2], ttl)
 redis.call('EXPIRE', KEYS[3], ttl)
 if ARGV[4] == 'mirror' then
-    if ARGV[5] == '1' then
-        redis.call('INCR', KEYS[3])
+    if ARGV[5] == '1' and redis.call('INCR', KEYS[3]) > tonumber(ARGV[3]) then
         redis.call('EXPIRE', KEYS[3], ttl)
+        return 3
     end
+    redis.call('EXPIRE', KEYS[3], ttl)
     return 0
 end
 if ARGV[5] ~= '1' or matched < tonumber(ARGV[2]) then
@@ -157,6 +168,8 @@ enum RuleResult {
     None = 0,
     Fired = 1,
     Suppressed = 2,
+    // The mirror scope had already spent its allowance, so the notice belongs to another call.
+    MirrorTaken = 3,
 }
 
 type RuleMode = 'match' | 'suppress' | 'mirror' | 'touch'
@@ -172,26 +185,40 @@ export class GuidanceEngine {
         if (!isGuidanceAudience(state)) {
             return undefined
         }
-        const preset = resolveScopePreset(state.apiKeyScopes)
-        const rules = this.rules.filter((rule) => ruleApplies(rule, state, preset))
-        if (rules.length === 0) {
-            return undefined
-        }
         try {
-            const scopes = countingScopes(state)
             const productState = new GuidanceProductState(this.redis, state)
+            const firstSessionCall = await productState.withinBudget('session_seen', () =>
+                isFirstSessionCall(this.redis, state)
+            )
+            if (firstSessionCall === undefined) {
+                throw new Error('session lookup failed or timed out')
+            }
+            const activation = await selfDrivingActivationGuidance(
+                this.redis,
+                state,
+                call,
+                productState,
+                firstSessionCall
+            )
+            if (activation) {
+                guidanceNoticesTotal.inc({ rule: activation.ruleId, outcome: activation.outcome })
+            }
+            if (activation?.text) {
+                return activation
+            }
+            // A `flag_off` activation sends no text, so it must not take the slot from the ordinary rules.
+            // The activation stamp is kept below unless another rule actually shows a notice on this call.
+            const preset = resolveScopePreset(state.apiKeyScopes)
+            const rules = this.rules.filter((rule) => ruleApplies(rule, state, preset))
+            if (rules.length === 0) {
+                return activation
+            }
+            const scopes = countingScopes(state, firstSessionCall)
             let winner: GuidanceNotice | undefined
             for (const rule of rules) {
                 const result = await this.touchRule(rule, scopes, call, winner === undefined, productState)
                 if (result === RuleResult.Fired) {
-                    const outcome = firedOutcome(rule, state)
-                    winner = {
-                        ruleId: rule.id,
-                        outcome,
-                        ...(outcome === 'shown'
-                            ? { text: typeof rule.text === 'string' ? rule.text : rule.text(call) }
-                            : {}),
-                    }
+                    winner = await this.firedNotice(rule, state, call, productState)
                 } else if (result === RuleResult.Suppressed && !winner) {
                     winner = { ruleId: rule.id, outcome: 'suppressed' }
                 }
@@ -199,12 +226,32 @@ export class GuidanceEngine {
             if (winner) {
                 guidanceNoticesTotal.inc({ rule: winner.ruleId, outcome: winner.outcome })
             }
-            return winner
+            return winner?.text ? winner : (activation ?? winner)
         } catch (error) {
             guidanceEvaluationErrorsTotal.inc()
             console.warn('[Guidance] evaluation failed:', error instanceof Error ? error.message : String(error))
             return undefined
         }
+    }
+
+    private async firedNotice(
+        rule: GuidanceRule,
+        state: ResolvedState,
+        call: GuidanceCall,
+        productState: GuidanceProductState
+    ): Promise<GuidanceNotice> {
+        const notice = await ruleNotice(rule, state, call, productState)
+        if (notice.outcome !== 'shown' || rule.oncePerUserDays === undefined) {
+            return notice
+        }
+        const reserved = await this.redis.set(
+            userShownKey(state, rule),
+            '1',
+            'EX',
+            rule.oncePerUserDays * 24 * 60 * 60,
+            'NX'
+        )
+        return reserved === 'OK' ? notice : { ruleId: rule.id, outcome: 'already_shown' }
     }
 
     private async touchRule(
@@ -218,12 +265,20 @@ export class GuidanceEngine {
         if (!suppressing && !triggerMatches(rule, call)) {
             return RuleResult.None
         }
+        if (suppressing) {
+            await productState.withinBudget('rule_suppress', () =>
+                Promise.all([
+                    this.runRuleScript(rule, scopes.primary, scopes.ttl, 'suppress', canFire),
+                    this.mirrorRule(rule, scopes, 'suppress', false),
+                ])
+            )
+            return RuleResult.None
+        }
         const { condition } = rule
-        if (suppressing || !condition) {
-            const mode = suppressing ? 'suppress' : 'match'
-            const result = await this.runRuleScript(rule, scopes.primary, scopes.ttl, mode, canFire)
-            await this.mirrorRule(rule, scopes, suppressing ? 'suppress' : 'mirror', result !== RuleResult.None)
-            return result as RuleResult
+        if (!condition) {
+            const result = await this.runRuleScript(rule, scopes.primary, scopes.ttl, 'match', canFire)
+            const mirrored = await this.mirrorRule(rule, scopes, 'mirror', result !== RuleResult.None)
+            return keepUnlessMirrorTaken(result, mirrored)
         }
         // `touch` keeps a capped rule's counters alive without the `match` count, so a rejected call
         // spends no `maxPerSession`. `match` is a separate step so that a gate that outlives the budget
@@ -242,16 +297,19 @@ export class GuidanceEngine {
             await productState.withinBudget('rule_mirror', () => this.mirrorRule(rule, scopes, 'touch', false))
             return RuleResult.None
         }
-        await productState.withinBudget('rule_mirror', () =>
+        const mirrored = await productState.withinBudget('rule_mirror', () =>
             this.mirrorRule(rule, scopes, 'mirror', result !== RuleResult.None)
         )
-        return result as RuleResult
+        return keepUnlessMirrorTaken(result, mirrored)
     }
 
-    private async mirrorRule(rule: GuidanceRule, scopes: CountingScopes, mode: RuleMode, flag: boolean): Promise<void> {
-        if (scopes.mirror) {
-            await this.runRuleScript(rule, scopes.mirror, SESSION_TTL_SECONDS, mode, flag)
-        }
+    private async mirrorRule(
+        rule: GuidanceRule,
+        scopes: CountingScopes,
+        mode: RuleMode,
+        flag: boolean
+    ): Promise<number | undefined> {
+        return scopes.mirror ? this.runRuleScript(rule, scopes.mirror, SESSION_TTL_SECONDS, mode, flag) : undefined
     }
 
     private async runRuleScript(
@@ -278,18 +336,37 @@ export class GuidanceEngine {
     }
 }
 
+function keepUnlessMirrorTaken(result: number, mirrored: number | undefined): RuleResult {
+    return result === RuleResult.Fired && mirrored === RuleResult.MirrorTaken ? RuleResult.None : (result as RuleResult)
+}
+
 // A call with a minted handle counts under the caller, because a client that never echoes gets a new
 // handle on every call. It also records under the handle, so a client that echoes keeps its own counters.
-function countingScopes(state: ResolvedState): CountingScopes {
+function countingScopes(state: ResolvedState, firstSessionCall: boolean): CountingScopes {
     const handle = resolveSessionKey(state.requestContext)
     const callerScope = scopeKey(state.distinctId, undefined)
     if (!handle) {
         return { primary: callerScope, ttl: CALLER_TTL_SECONDS }
     }
     const handleScope = scopeKey(state.distinctId, handle)
-    return state.carriedContextHandle === false
+    return state.carriedContextHandle === false || firstSessionCall
         ? { primary: callerScope, ttl: CALLER_TTL_SECONDS, mirror: handleScope }
         : { primary: handleScope, ttl: SESSION_TTL_SECONDS }
+}
+
+// Some clients run `initialize` before every tool call, so each call arrives on a fresh legacy session.
+// Until a session carries a second call, it counts under the caller like a handle that was never echoed.
+async function isFirstSessionCall(redis: RedisLike, state: ResolvedState): Promise<boolean> {
+    const { mcpConversationId, mcpSessionId } = state.requestContext
+    if (mcpConversationId || !mcpSessionId || resolveSessionKey(state.requestContext) !== mcpSessionId) {
+        return false
+    }
+    const key = `mcp:guidance:session-seen:{${hashKey(`${state.distinctId}|${mcpSessionId}`)}}`
+    if ((await redis.set(key, '1', 'EX', SESSION_TTL_SECONDS, 'NX')) === 'OK') {
+        return true
+    }
+    await redis.expire(key, SESSION_TTL_SECONDS)
+    return false
 }
 
 // The braces are a cluster hash tag, so the script can touch a rule's three keys together.
@@ -297,11 +374,58 @@ function scopeKey(distinctId: string, handle: string | undefined): string {
     return `mcp:guidance:{${hashKey(`${distinctId}|${handle ?? ''}`)}}`
 }
 
-function firedOutcome(rule: GuidanceRule, state: ResolvedState): GuidanceOutcome {
+async function ruleNotice(
+    rule: GuidanceRule,
+    state: ResolvedState,
+    call: GuidanceCall,
+    productState: GuidanceProductState
+): Promise<GuidanceNotice> {
     if (rule.requiresAiConsent && state.aiConsentGiven !== true) {
-        return 'no_consent'
+        return { ruleId: rule.id, outcome: 'no_consent' }
     }
-    return state.toolFeatureFlags?.[rule.flag] === true ? 'shown' : 'flag_off'
+    if ('experiment' in rule) {
+        return experimentNotice(rule, state)
+    }
+    if (rule.flag !== undefined && state.toolFeatureFlags?.[rule.flag] !== true) {
+        return { ruleId: rule.id, outcome: 'flag_off' }
+    }
+    const text = typeof rule.text === 'string' ? rule.text : await rule.text(call, productState)
+    return { ruleId: rule.id, outcome: 'shown', text }
+}
+
+function experimentNotice(rule: ExperimentGuidanceRule, state: ResolvedState): GuidanceNotice {
+    const placement = placementState(rule.experiment.placement, {
+        value: (flag) => state.toolFeatureFlags?.[flag],
+        payload: (flag) => state.guidanceFlagPayloads?.[flag],
+    })
+    if (!placement.active) {
+        if (typeof state.toolFeatureFlags?.[rule.flag] === 'string') {
+            reportExposure(rule.flag, state)
+        }
+        return { ruleId: rule.id, outcome: placement.reason === 'holdout' ? 'holdout' : 'flag_off' }
+    }
+    reportExposure(rule.flag, state)
+    const attemptId = randomUUID()
+    const text = rule.experiment.text({ copy: placement.copy, attemptId })
+    if (!text.trim()) {
+        return { ruleId: rule.id, outcome: 'flag_off' }
+    }
+    return { ruleId: rule.id, outcome: 'shown', text, attemptId }
+}
+
+function reportExposure(flag: string, state: ResolvedState): void {
+    try {
+        state.reportFlagExposure?.(flag)
+    } catch (error) {
+        console.warn('[Guidance] exposure report failed:', error instanceof Error ? error.message : String(error))
+    }
+}
+
+function userShownKey(state: ResolvedState, rule: GuidanceRule): string {
+    const identity = createHash('sha256')
+        .update(JSON.stringify([state.context.api.config.baseUrl, state.distinctId]))
+        .digest('base64url')
+    return `mcp:guidance:user-shown:{${identity}}:${rule.id}`
 }
 
 function hashKey(value: string): string {
@@ -332,5 +456,11 @@ export function attachGuidanceNotice(
 }
 
 export function guidanceAnalyticsProperties(notice: GuidanceNotice | undefined): Record<string, unknown> {
-    return notice ? { mcp_guidance_rule: notice.ruleId, mcp_guidance_outcome: notice.outcome } : {}
+    return notice
+        ? {
+              mcp_guidance_rule: notice.ruleId,
+              mcp_guidance_outcome: notice.outcome,
+              ...(notice.attemptId ? { mcp_guidance_attempt_id: notice.attemptId } : {}),
+          }
+        : {}
 }

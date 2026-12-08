@@ -8,6 +8,7 @@ import {
     TaskAgentCreateSchema,
     TaskAgentRunCreateSchema,
 } from '@/schema/tool-inputs'
+import { normalizeParamAliases } from '@/tools/cast-helpers'
 import { withPostHogUrl, pickResponseFields, omitResponseFields, type WithPostHogUrl } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
@@ -359,6 +360,8 @@ const TasksCreateSchema = () => {
         auto_publish: true,
         channel: true,
         scheduled_at: true,
+        warm_submission_id: true,
+        warm_run_id: true,
         start_run: true,
         signal_report_discussion_question: true,
         naming_source: true,
@@ -492,6 +495,7 @@ const tasksList = (): ToolBase<
                 sources: params.sources,
                 stage: params.stage,
                 status: params.status,
+                task_status: params.task_status,
             },
         })
         const filtered = {
@@ -508,6 +512,9 @@ const tasksList = (): ToolBase<
                     'channel',
                     'created_by.first_name',
                     'created_by.last_name',
+                    'status',
+                    'status_reason',
+                    'status_detail',
                     'latest_run.id',
                     'latest_run.status',
                     'latest_run.error_message',
@@ -763,32 +770,47 @@ const tasksRunsRetrieve = (): ToolBase<ReturnType<typeof TasksRunsRetrieveSchema
 })
 
 const TasksRunsSessionLogsRetrieveSchema = () => {
-    const TasksRunsSessionLogsRetrieveParams = orvalSchemas.TasksRunsSessionLogsRetrieveParams()
-    const TasksRunsSessionLogsRetrieveQueryParams = orvalSchemas.TasksRunsSessionLogsRetrieveQueryParams()
-    return TasksRunsSessionLogsRetrieveParams.omit({ project_id: true })
-        .extend(TasksRunsSessionLogsRetrieveQueryParams.shape)
-        .extend({
-            limit: TasksRunsSessionLogsRetrieveQueryParams.shape['limit']
-                .default(100)
-                .optional()
-                .describe('Maximum number of entries to return (default 100, max 5000)'),
-        })
+    const TasksRunsLogEntriesRetrieveParams = orvalSchemas.TasksRunsLogEntriesRetrieveParams()
+    const TasksRunsLogEntriesRetrieveQueryParams = orvalSchemas.TasksRunsLogEntriesRetrieveQueryParams()
+    return z.preprocess(
+        normalizeParamAliases({ start: ['offset'] }),
+        TasksRunsLogEntriesRetrieveParams.omit({ project_id: true })
+            .extend(TasksRunsLogEntriesRetrieveQueryParams.omit({ before: true, tail_bytes: true, view: true }).shape)
+            .extend({
+                output: TasksRunsLogEntriesRetrieveQueryParams.shape['output']
+                    .default('json')
+                    .optional()
+                    .describe('Response format. Leave it as json, the only format this tool returns.'),
+                start: TasksRunsLogEntriesRetrieveQueryParams.shape['start'].describe(
+                    'Zero-based index of the first event to return (default 0). With a filter, it counts only the matching events.'
+                ),
+                limit: TasksRunsLogEntriesRetrieveQueryParams.shape['limit']
+                    .default(100)
+                    .optional()
+                    .describe('Maximum number of entries to return (default 100, max 5000)'),
+            })
+    )
 }
 
-const tasksRunsSessionLogsRetrieve = (): ToolBase<ReturnType<typeof TasksRunsSessionLogsRetrieveSchema>, unknown> => ({
+const tasksRunsSessionLogsRetrieve = (): ToolBase<
+    ReturnType<typeof TasksRunsSessionLogsRetrieveSchema>,
+    Schemas.TaskRunLogPageResponse
+> => ({
     name: 'tasks-runs-session-logs-retrieve',
     schema: TasksRunsSessionLogsRetrieveSchema(),
     handler: async (context: Context, params: z.infer<ReturnType<typeof TasksRunsSessionLogsRetrieveSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
-        const result = await context.api.request<unknown>({
+        const result = await context.api.request<Schemas.TaskRunLogPageResponse>({
             method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/tasks/${encodeURIComponent(String(params.task_id))}/runs/${encodeURIComponent(String(params.id))}/session_logs/`,
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/tasks/${encodeURIComponent(String(params.task_id))}/runs/${encodeURIComponent(String(params.id))}/log_entries/`,
             query: {
                 after: params.after,
                 event_types: params.event_types,
                 exclude_types: params.exclude_types,
                 limit: params.limit,
-                offset: params.offset,
+                output: params.output,
+                scope: params.scope,
+                start: params.start,
             },
         })
         return result

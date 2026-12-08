@@ -66,10 +66,10 @@ def _client_config(api_key: str, environment: str | None) -> ClientConfig:
     }
 
 
-def _cursor_paginator() -> JSONResponseCursorPaginator:
-    # Yousign paginates with an `after` query param; the body carries `meta.next_cursor`
-    # (null on the last page).
-    return JSONResponseCursorPaginator(cursor_path="meta.next_cursor", cursor_param="after")
+def _cursor_paginator(cursor_path: str = "meta.next_cursor") -> JSONResponseCursorPaginator:
+    # Yousign paginates with an `after` query param; the body carries the next cursor (null on
+    # the last page).
+    return JSONResponseCursorPaginator(cursor_path=cursor_path, cursor_param="after")
 
 
 def _date_filter_value(value: Any) -> str | None:
@@ -102,6 +102,8 @@ def _date_filter_value(value: Any) -> str | None:
 SIGNER_CAPABILITY_FIELDS = ("signature_link",)
 # `approval_link` lets the holder approve or reject the request on the approver's behalf.
 APPROVER_CAPABILITY_FIELDS = ("approval_link",)
+# `follower_link` opens the follower's view of the request and its documents without a login.
+FOLLOWER_CAPABILITY_FIELDS = ("follower_link",)
 
 
 def _scrub_signer_capabilities(signer: dict[str, Any]) -> dict[str, Any]:
@@ -114,6 +116,12 @@ def _scrub_approver_capabilities(approver: dict[str, Any]) -> dict[str, Any]:
     for field_name in APPROVER_CAPABILITY_FIELDS:
         approver.pop(field_name, None)
     return approver
+
+
+def _scrub_follower_capabilities(follower: dict[str, Any]) -> dict[str, Any]:
+    for field_name in FOLLOWER_CAPABILITY_FIELDS:
+        follower.pop(field_name, None)
+    return follower
 
 
 def _scrub_signature_request_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -133,6 +141,8 @@ def _row_transform_for(config: YousignEndpointConfig) -> Callable[[dict[str, Any
         return _scrub_signer_capabilities
     if config.name == "approvers":
         return _scrub_approver_capabilities
+    if config.name == "followers":
+        return _scrub_follower_capabilities
     if config.name == "signature_requests":
         return _scrub_signature_request_row
     return None
@@ -161,7 +171,7 @@ def get_resource(
         "path": config.path,
         "params": params,
         "data_selector": config.data_selector,
-        "paginator": _cursor_paginator() if config.paginated else SinglePagePaginator(),
+        "paginator": _cursor_paginator(config.cursor_path) if config.paginated else SinglePagePaginator(),
     }
 
     return {
@@ -182,10 +192,9 @@ def _make_source_response(
         name=config.name,
         items=items_fn,
         primary_keys=config.primary_key if isinstance(config.primary_key, list) else [config.primary_key],
-        # Yousign exposes no sort param and pages arrive newest-first (observed, undocumented),
-        # so never declare "asc" — the pipeline would checkpoint the incremental watermark at
-        # ≈now after the first batch.
-        sort_mode="desc",
+        # Yousign exposes no sort param, so never declare "asc", because the pipeline would
+        # checkpoint the incremental watermark at ≈now after the first batch.
+        sort_mode=config.sort_mode,
         partition_count=1 if config.partition_key else None,
         partition_size=1 if config.partition_key else None,
         partition_mode="datetime" if config.partition_key else None,
@@ -240,7 +249,7 @@ def yousign_source(
                     "data_selector": parent_config.data_selector,
                 },
                 child_endpoint_extra={
-                    "paginator": SinglePagePaginator(),
+                    "paginator": _cursor_paginator() if config.paginated else SinglePagePaginator(),
                     "data_selector": config.data_selector,
                 },
             ),

@@ -1,5 +1,5 @@
 import { Fragment, type ReactElement, useEffect, useRef, useState } from 'react'
-import { Text, View } from 'react-native'
+import { ActivityIndicator, Text, View } from 'react-native'
 import { useReducedMotion } from 'react-native-reanimated'
 
 import { groupThousands } from '@/model/adapters/text'
@@ -16,6 +16,7 @@ interface Stat {
     label: string
     about: string
     value: number | null
+    loading?: boolean
 }
 
 interface LiveStatsProps {
@@ -23,47 +24,79 @@ interface LiveStatsProps {
     uniqueVisitors: number | null
     pageviews: number | null
     onAbout: (text: string) => void
+    audience?: 'web' | 'mobile' | 'mixed'
+    metrics?: Stat[]
+    online?: boolean
 }
 
-/** The web's three live numbers in columns with dividers. A changed number counts to its new value and flashes blue. */
-export function LiveStats({ usersOnline, uniqueVisitors, pageviews, onAbout }: LiveStatsProps): ReactElement {
+export function LiveStats({
+    usersOnline,
+    uniqueVisitors,
+    pageviews,
+    onAbout,
+    audience = 'web',
+    metrics,
+    online = false,
+}: LiveStatsProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
-    const stats: Stat[] = [
+    const stats: Stat[] = metrics ?? [
         {
             key: 'users-online',
             label: 'Users online',
-            about: 'People active on your site right now.',
+            about: 'Users active right now.',
             value: usersOnline,
         },
         {
             key: 'unique-visitors',
-            label: 'Unique visitors',
-            about: 'Distinct visitors in the last 30 minutes.',
+            label: audience === 'web' ? 'Unique visitors' : 'Active users',
+            about:
+                audience === 'web' ? 'Unique visitors in the last 30 minutes.' : 'Unique users in the last 30 minutes.',
             value: uniqueVisitors,
         },
-        { key: 'pageviews', label: 'Pageviews', about: 'Total pages viewed in the last 30 minutes.', value: pageviews },
+        { key: 'pageviews', label: 'Pageviews', about: 'Pages viewed in the last 30 minutes.', value: pageviews },
     ]
     return (
         <View style={styles.card} testID="live-stats">
             {stats.map((stat, index) => (
                 <Fragment key={stat.key}>
                     {index > 0 ? <View style={styles.divider} /> : null}
-                    <View style={styles.stat}>
-                        <Pressable44
-                            onPress={() => onAbout(stat.about)}
-                            accessibilityLabel={`${stat.label}. ${stat.about}`}
-                            pressedBackground={colors.pressed}
-                            style={styles.labelButton}
-                            testID={`live-stat-${stat.key}-label`}
-                        >
-                            <Text style={styles.label} numberOfLines={2}>
-                                {stat.label}
-                            </Text>
-                            <InfoIcon size={12} color={colors.tertiary} />
-                        </Pressable44>
-                        <AnimatedCount value={stat.value} label={stat.label} testID={`live-stat-${stat.key}`} />
-                    </View>
+                    <Pressable44
+                        style={styles.stat}
+                        hitSlop={0}
+                        onPress={() => onAbout(stat.about)}
+                        accessibilityLabel={`${stat.label}: ${stat.value === null ? (stat.loading !== false ? 'Loading' : 'unavailable') : groupThousands(stat.value)}. ${stat.about}`}
+                        pressedBackground={colors.pressed}
+                        testID={`live-stat-${stat.key}-label`}
+                    >
+                        <View style={styles.metricHeader}>
+                            <Text style={styles.label}>{stat.label}</Text>
+                            <View style={styles.infoIcon}>
+                                <InfoIcon size={14} color={colors.tertiary} />
+                            </View>
+                        </View>
+                        {stat.value === null && stat.loading !== false ? (
+                            <View style={styles.loading}>
+                                <ActivityIndicator
+                                    color={colors.tertiary}
+                                    accessibilityLabel={`Loading ${stat.label}`}
+                                    testID={`live-stat-${stat.key}-loading`}
+                                />
+                            </View>
+                        ) : (
+                            <View style={styles.countRow}>
+                                <AnimatedCount
+                                    online={stat.key === 'users-online'}
+                                    value={stat.value}
+                                    label={stat.label}
+                                    testID={`live-stat-${stat.key}`}
+                                />
+                                {stat.key === 'users-online' ? (
+                                    <View style={[styles.dot, online && styles.onlineDot]} />
+                                ) : null}
+                            </View>
+                        )}
+                    </Pressable44>
                 </Fragment>
             ))}
         </View>
@@ -73,10 +106,12 @@ export function LiveStats({ usersOnline, uniqueVisitors, pageviews, onAbout }: L
 function AnimatedCount({
     value,
     label,
+    online,
     testID,
 }: {
     value: number | null
     label: string
+    online: boolean
     testID: string
 }): ReactElement {
     const colors = useColors()
@@ -118,7 +153,7 @@ function AnimatedCount({
     }, [value, reduced])
     return (
         <Text
-            style={[styles.value, changing && { color: colors.blue }]}
+            style={[styles.value, changing && { color: colors.blue }, online && styles.onlineValue]}
             numberOfLines={1}
             adjustsFontSizeToFit
             accessibilityLabel={`${label}: ${value === null ? 'not loaded' : groupThousands(value)}`}
@@ -131,6 +166,11 @@ function AnimatedCount({
 }
 
 const useStyles = createStyles(({ colors }) => ({
+    dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.disabled },
+    onlineDot: { backgroundColor: colors.diffGreen },
+    onlineValue: { color: colors.diffGreen },
+    countRow: { flexDirection: 'row', gap: 6, alignItems: 'center' },
+    loading: { height: 38, alignItems: 'flex-start', justifyContent: 'center' },
     card: {
         flexDirection: 'row',
         paddingVertical: 12,
@@ -143,32 +183,36 @@ const useStyles = createStyles(({ colors }) => ({
     stat: {
         flex: 1,
         minWidth: 0,
-        gap: 4,
-        paddingHorizontal: 10,
+        justifyContent: 'space-between',
+        minHeight: 44,
+        gap: 6,
+        paddingHorizontal: 8,
     },
     divider: {
+        alignSelf: 'stretch',
         width: 1,
         marginVertical: 4,
         backgroundColor: colors.hairline,
     },
-    labelButton: {
+    metricHeader: {
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         gap: 4,
-        minHeight: 32,
-        borderRadius: 6,
     },
     label: {
-        ...type.eyebrow,
-        textTransform: 'uppercase',
-        color: colors.tertiary,
-        flexShrink: 1,
+        ...type.meta,
+        fontWeight: '600',
+        color: colors.muted,
+        flex: 1,
+        minWidth: 0,
+    },
+    infoIcon: {
+        height: type.meta.lineHeight,
+        justifyContent: 'center',
     },
     value: {
-        fontSize: 28,
-        lineHeight: 34,
-        fontWeight: '700',
-        letterSpacing: -0.4,
+        ...type.screenTitle,
+        flexShrink: 1,
         color: colors.ink,
         fontVariant: ['tabular-nums'],
     },

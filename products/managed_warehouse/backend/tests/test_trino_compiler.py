@@ -11,6 +11,10 @@ from structlog.testing import capture_logs
 from posthog.schema import HogQLQuery
 
 from posthog.hogql.constants import LimitContext
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.models import StringDatabaseField
+from posthog.hogql.database.s3_table import DataWarehouseTable as HogQLDataWarehouseTable
+from posthog.hogql.database.trino_locator import TrinoModelLocatorKey, resolve_trino_table_locator
 from posthog.hogql.errors import QueryError
 from posthog.hogql.transforms.trino.manifest import (
     TrinoCatalogManifest,
@@ -285,9 +289,15 @@ class TestCompileHogQLToTrinoSQL:
             ("SELECT tuple(1, 'x') AS tag", True),
             ("SELECT 1 AS id, [tuple(1, 'x')] AS tags", True),
             ("SELECT map('a', tuple(1)) AS pairs", True),
+            ("SELECT 1 > 0 AS flag", True),
+            ("SELECT toBool(1) AS flag", True),
+            ("SELECT [1 > 0] AS flags", True),
+            ("SELECT map('a', 1 = 1) AS flags", True),
+            ("SELECT JSONHas(properties, 'key') AS flag FROM events", True),
+            ("SELECT [JSONHas(properties, 'key')] AS flags FROM events", True),
         ],
     )
-    def test_flags_output_columns_that_may_hold_anonymous_rows(self, query: str, needs_probe: bool) -> None:
+    def test_flags_output_columns_whose_types_the_build_reads_back(self, query: str, needs_probe: bool) -> None:
         organization = Organization.objects.create(name="trino-row-type-probe")
         team = Team.objects.create(organization=organization)
         membership = _membership(team_id=team.pk, organization_id=str(organization.pk))
@@ -360,9 +370,9 @@ class TestCompileHogQLToTrinoSQL:
         assert compiled.sql == (
             'SELECT "org_catalog"."posthog"."events_production"."event" '
             'FROM "org_catalog"."posthog"."events_production" '
-            'WHERE ("org_catalog"."posthog"."events_production"."event" = %(hogql_val_0)s)' + trino_limit_clause
+            'WHERE ("org_catalog"."posthog"."events_production"."event" = \'signup\')' + trino_limit_clause
         )
-        assert compiled.values == {"hogql_val_0": "signup"}
+        assert compiled.values == {}
         assert compiled.hogql == "SELECT event FROM events WHERE equals(event, 'signup')" + limit_clause
 
     @pytest.mark.django_db
@@ -486,7 +496,7 @@ class TestCompileHogQLToTrinoSQL:
         assert (compiled.sql, compiled.values) == (without_diagnostics.sql, without_diagnostics.values)
         assert (round_trip.sql, round_trip.values) == (compiled.sql, compiled.values)
         assert '"org_catalog"."posthog"."events_production"' in compiled.sql
-        assert "signup" in compiled.values.values()
+        assert "'signup'" in compiled.sql
         assert "translation_source" in compiled.hogql
 
     def test_fails_closed_without_a_ready_catalog(self) -> None:
@@ -536,8 +546,8 @@ class TestPreparedTrinoCompiler:
             ) as build_database,
         ):
             compiler = prepare_hogql_to_trino_compiler(team.pk, team=team)
-            first = compiler.compile(HogQLQuery(query="SELECT {value}", values={"value": "first"}))
-            second = compiler.compile(HogQLQuery(query="SELECT {value}", values={"value": "second"}))
+            first = compiler.compile(HogQLQuery(query="SELECT {value}", values={"value": "fir\0st"}))
+            second = compiler.compile(HogQLQuery(query="SELECT {value}", values={"value": "sec\0ond"}))
             groups = compiler.compile(HogQLQuery(query="SELECT index, key, properties.name FROM groups"))
             raw_groups = compiler.compile(HogQLQuery(query="SELECT key, updated_at FROM raw_groups"))
 
@@ -547,8 +557,8 @@ class TestPreparedTrinoCompiler:
         assert compiler.team_id == team.pk
         assert compiler.organization_id == str(team.organization_id)
         assert compiler.catalog_name == "org_catalog"
-        assert first.values == {"hogql_val_0": "first"}
-        assert second.values == {"hogql_val_0": "second"}
+        assert first.values == {"hogql_val_0": "fir\0st"}
+        assert second.values == {"hogql_val_0": "sec\0ond"}
         for result in (groups, raw_groups):
             assert '"org_catalog"."posthog"."groups_production"' in result.sql
             assert "group_key" in result.sql
@@ -682,7 +692,7 @@ def test_build_trino_table_locators_uses_provisioned_names_and_canonical_source_
         "persons": ("org_catalog", "posthog", "persons_production"),
         "groups": ("org_catalog", "posthog", "groups_production"),
         "raw_groups": ("org_catalog", "posthog", "groups_production"),
-        "orders_model": (
+        TrinoModelLocatorKey(saved_query_id=str(saved_query_id)): (
             "org_catalog",
             f"posthog_data_modeling_team_{team.pk}",
             f"model_{saved_query_id.hex}",
@@ -690,3 +700,90 @@ def test_build_trino_table_locators_uses_provisioned_names_and_canonical_source_
         "myprefix_stripe_customers": ("org_catalog", "imports_production", "stripe_myprefix_customers"),
         "stripe.myprefix.customers": ("org_catalog", "imports_production", "stripe_myprefix_customers"),
     }
+
+
+_COLLIDING_MODEL_ID = UUID("42345678-1234-5678-1234-567812345678")
+
+
+def _s3_relation(name: str, *, saved_query_id: str | None = None) -> HogQLDataWarehouseTable:
+    return HogQLDataWarehouseTable(
+        name=name,
+        url="https://bucket.s3.amazonaws.com/any/*.parquet",
+        format="Parquet",
+        structure="`id` String",
+        fields={"id": StringDatabaseField(name="id")},
+        saved_query_id=saved_query_id,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("imported_table_name", [f"model:{_COLLIDING_MODEL_ID}", str(_COLLIDING_MODEL_ID)])
+def test_build_trino_table_locators_keeps_a_model_apart_from_an_imported_table_named_like_its_key(
+    imported_table_name: str,
+) -> None:
+    organization = Organization.objects.create(name="trino-locator-collision")
+    team = Team.objects.create(organization=organization)
+    model_table = DataWarehouseTable.objects.create(
+        name="orders_model",
+        format="Parquet",
+        team=team,
+        url_pattern="https://bucket.s3.amazonaws.com/models/orders/*.parquet",
+    )
+    DataWarehouseSavedQuery.objects.create(
+        id=_COLLIDING_MODEL_ID,
+        team=team,
+        name="orders_model",
+        query={"query": "SELECT 1", "kind": "HogQLQuery"},
+        table=model_table,
+        is_materialized=True,
+    )
+    source = ExternalDataSource.objects.create(
+        team=team,
+        source_id="source_id",
+        connection_id="connection_id",
+        status=ExternalDataSource.Status.COMPLETED,
+        source_type=ExternalDataSourceType.STRIPE,
+        prefix="myprefix_",
+    )
+    imported_table = DataWarehouseTable.objects.create(
+        name=imported_table_name,
+        format="Parquet",
+        team=team,
+        external_data_source=source,
+        url_pattern="https://bucket.s3.amazonaws.com/stripe/customers/*.parquet",
+    )
+    ExternalDataSchema.objects.create(
+        team=team, name="customers", source=source, table=imported_table, should_sync=True
+    )
+    database = mock.Mock()
+    database.has_table.return_value = True
+
+    with mock.patch(
+        "products.managed_warehouse.backend.team_state.data_imports_table_naming_version",
+        return_value="copy_v1",
+    ):
+        locators = build_trino_table_locators(
+            database,
+            team.pk,
+            catalog_name="org_catalog",
+            table_names=ManagedWarehouseTableNames(
+                events_table="events_production",
+                persons_table="persons_production",
+                data_imports_schema="imports_production",
+            ),
+        )
+    context = HogQLContext(trino_table_locators=locators)
+
+    model_relation = _s3_relation("orders_model", saved_query_id=str(_COLLIDING_MODEL_ID))
+    imported_relation = _s3_relation(imported_table_name)
+
+    assert resolve_trino_table_locator(model_relation, context) == (
+        "org_catalog",
+        f"posthog_data_modeling_team_{team.pk}",
+        f"model_{_COLLIDING_MODEL_ID.hex}",
+    )
+    assert resolve_trino_table_locator(imported_relation, context) == (
+        "org_catalog",
+        "imports_production",
+        "stripe_myprefix_customers",
+    )

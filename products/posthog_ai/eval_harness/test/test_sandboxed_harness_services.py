@@ -22,6 +22,7 @@ from redis.exceptions import (
     TimeoutError as RedisTimeoutError,
 )
 
+from products.aeo.backend.facade.contracts import AI_VISIBILITY_ACCESS_FLAG
 from products.posthog_ai.eval_harness import long_lived_subprocess
 from products.posthog_ai.eval_harness.harness import services
 from products.posthog_ai.eval_harness.harness.services import (
@@ -29,6 +30,7 @@ from products.posthog_ai.eval_harness.harness.services import (
     maintain_ai_gateway_mint_key,
     package_local_skills_archive,
     provision_ai_gateway_mint_key,
+    run_mcp_flag_overrides,
     start_mcp_server,
 )
 from products.posthog_ai.eval_harness.harness.skill_snapshot import SkillSnapshot
@@ -213,6 +215,9 @@ def test_start_mcp_server_isolates_the_selected_skill_delivery(
                 "POSTHOG_MCP_SKILLS_URL": "https://stale.example/skills.zip",
                 "POSTHOG_MCP_LOCAL_SKILLS_URL": "https://local.example/skills.zip",
                 "POSTHOG_MCP_SKILLS_SHA256": "stale",
+                "EVAL_MCP_FLAG_OVERRIDES": json.dumps(
+                    {"a-run-flag": "its-variant", "mcp-exec-skills": not expected_flag_value}
+                ),
             },
         ),
         patch("products.posthog_ai.eval_harness.harness.services.settings.BASE_DIR", tmp_path),
@@ -230,10 +235,15 @@ def test_start_mcp_server_isolates_the_selected_skill_delivery(
 
     env = start.call_args.kwargs["env"]
     overrides = json.loads(env["FEATURE_FLAG_OVERRIDES"])
+    assert overrides["a-run-flag"] == "its-variant"
+    # A run's own overrides must not undo the skill delivery the run was started with.
     assert overrides["mcp-exec-skills"] is expected_flag_value
     assert start.call_args.kwargs.get("readiness_timeout", 30) == (120 if exec_skills_enabled else 30)
     # The skill delivery switch must not displace the overrides every eval run relies on.
     assert overrides["dashboard-widgets"] is True
+    assert overrides["notebook-app-builder"] is True
+    assert overrides[AI_VISIBILITY_ACCESS_FLAG] is True
+    assert overrides["mcp-guidance-error-tracking-sd-activation"] is True
     if skill_archive_url is None:
         assert "POSTHOG_MCP_SKILLS_URL" not in env
         assert "POSTHOG_MCP_SKILLS_SHA256" not in env
@@ -242,6 +252,14 @@ def test_start_mcp_server_isolates_the_selected_skill_delivery(
         assert env["POSTHOG_MCP_SKILLS_SHA256"] == "a" * 64
     assert "POSTHOG_MCP_LOCAL_SKILLS_URL" not in env
     assert result is stop
+
+
+@pytest.mark.parametrize("raw", ["{not json", '["a-flag"]', '{"a-flag": 1}'])
+def test_run_mcp_flag_overrides_rejects_a_malformed_value(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv("EVAL_MCP_FLAG_OVERRIDES", raw)
+
+    with pytest.raises(ValueError, match="EVAL_MCP_FLAG_OVERRIDES"):
+        run_mcp_flag_overrides()
 
 
 @pytest.mark.parametrize("failures,retries,recovers", [(1, 2, True), (3, 2, False), (1, 0, False)])
@@ -321,11 +339,15 @@ def test_service_startup_does_not_retry_permanent_errors_or_interrupts(
 @pytest.mark.parametrize("credit_status", [200, 503])
 def test_gateway_provisioning_requires_test_credits(requests_mock: requests_mock.Mocker, credit_status: int) -> None:
     base_url = "http://localhost:18080"
-    credits = requests_mock.post(f"{base_url}/internal/teams/42/credits", status_code=credit_status, json={})
+    org_id = "0190b3a1-1111-7000-8000-000000000001"
+    credits = requests_mock.post(f"{base_url}/internal/accounts/{org_id}/credits", status_code=credit_status, json={})
     requests_mock.get(f"{base_url}/v1/models", json={"data": [{"id": "test-model"}]})
     requests_mock.post(f"{base_url}/v1/tokens", json={"token": "phe_test"})
 
-    with patch("products.posthog_ai.eval_harness.harness.services.call_command"):
+    with (
+        patch("products.posthog_ai.eval_harness.harness.services.call_command"),
+        patch("products.posthog_ai.eval_harness.harness.services._team_organization_id", return_value=org_id),
+    ):
         if credit_status == 200:
             assert provision_ai_gateway_mint_key(42, agent_model="test-model").startswith("phs_")
         else:

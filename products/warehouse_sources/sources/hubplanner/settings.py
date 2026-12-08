@@ -140,6 +140,35 @@ HUBPLANNER_ENDPOINTS: dict[str, HubPlannerEndpointConfig] = {
         path="/project-tag",
         incremental_fields=[],
     ),
+    "resource_tags": HubPlannerEndpointConfig(
+        name="resource_tags",
+        path="/resource-tag",
+        incremental_fields=[],
+    ),
+    # The docs don't say whether these endpoints need an extension, as unassigned work does.
+    # A 403 would match the invalid-key error and fail every sync, so they start off.
+    "project_custom_field_templates": HubPlannerEndpointConfig(
+        name="project_custom_field_templates",
+        path="/project/customField/template",
+        partition_key="createdDate",
+        incremental_fields=[],
+        should_sync_default=False,
+    ),
+    "resource_custom_field_templates": HubPlannerEndpointConfig(
+        name="resource_custom_field_templates",
+        path="/resource/customField/template",
+        partition_key="createdDate",
+        incremental_fields=[],
+        should_sync_default=False,
+    ),
+    # The docs describe only the group's `type` and give no example or property table, so
+    # there's no confirmed creation timestamp to partition on. Custom groups need the Booking
+    # Category Groups extension; without it the endpoint still returns the default group.
+    "booking_category_groups": HubPlannerEndpointConfig(
+        name="booking_category_groups",
+        path="/category-groups",
+        incremental_fields=[],
+    ),
     # Only available when the account has the Unassigned Work extension enabled, so it starts off.
     "unassigned_work": HubPlannerEndpointConfig(
         name="unassigned_work",

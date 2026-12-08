@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 import { getOtelRequestContextStep } from './_snippets/otel-request-context'
@@ -29,7 +32,7 @@ export const getSmolagentsSteps = (ctx: OnboardingComponentsContext): StepDefini
                     <CodeBlock
                         language="bash"
                         code={dedent`
-                            pip install smolagents openai opentelemetry-sdk "posthog[otel]<8" opentelemetry-instrumentation-openai-v2
+                            pip install smolagents openai opentelemetry-sdk "posthog[otel]~=8.0" opentelemetry-instrumentation-openai-v2
                         `}
                     />
                 </>

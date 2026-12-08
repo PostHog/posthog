@@ -1,3 +1,4 @@
+import { IconWarning } from '@posthog/icons'
 import { Tooltip } from '@posthog/lemon-ui'
 
 import { humanFriendlyLargeNumber } from 'lib/utils/numbers'
@@ -7,6 +8,7 @@ import { TILE_SIZE } from './tileCanvasLayout'
 import type { TileShape, TileStep } from './useTileStep'
 
 const CORNER = 12
+const NEEDS_ATTENTION = 'This step needs attention. Open it to see what is missing.'
 
 function tileRadius(shape: TileShape): string {
     const round = `${TILE_SIZE / 2}px`
@@ -17,7 +19,16 @@ function tileRadius(shape: TileShape): string {
           : `${CORNER}px`
 }
 
-export function TileFace({ tile, count }: { tile: TileStep; count: number | undefined }): JSX.Element {
+export function TileFace({
+    tile,
+    count,
+    badge,
+}: {
+    tile: TileStep
+    count: number | undefined
+    /** Replaces the tile's setting badge, for a step whose badge loads its own data. */
+    badge?: React.ReactNode
+}): JSX.Element {
     return (
         <div className="relative" data-tile-anchor>
             <div
@@ -33,14 +44,21 @@ export function TileFace({ tile, count }: { tile: TileStep; count: number | unde
                 {tile.icon}
             </div>
             {count !== undefined && <TileBadge placement="count">{humanFriendlyLargeNumber(count)}</TileBadge>}
-            {tile.badge && (
-                <TileBadge placement="setting" color={tile.color}>
-                    {tile.badge}
-                </TileBadge>
-            )}
+            {badge ??
+                (tile.badge && (
+                    <TileBadge placement="setting" color={tile.color}>
+                        {tile.badge}
+                    </TileBadge>
+                ))}
             {tile.invalid && (
-                <Tooltip title="This step needs attention. Open it to see what is missing.">
-                    <span className="absolute -left-1 -top-1 size-2.5 rounded-full border-2 border-primary bg-warning" />
+                <Tooltip title={NEEDS_ATTENTION}>
+                    <span
+                        className="absolute -left-3 -top-3 z-[2] flex size-6 items-center justify-center rounded-full border-2 border-primary bg-warning text-black shadow-sm"
+                        role="img"
+                        aria-label={NEEDS_ATTENTION}
+                    >
+                        <IconWarning className="size-4" />
+                    </span>
                 </Tooltip>
             )}
         </div>

@@ -20,7 +20,7 @@ from ..facade.api import (
     MAX_METRIC_RUN_PAGES,
     METRIC_NAME_MAX_LENGTH,
 )
-from ..facade.enums import CreatedSource, JudgeRelation, ShapeOutcome, UsageSnapshotStatus
+from ..facade.enums import CreatedSource, JudgeRelation, ShapeOutcome, UsageSection, UsageSnapshotStatus
 from ..facade.models import Metric, RelationshipProposal, TableCertification
 
 
@@ -111,7 +111,9 @@ class MetricRunRequestSerializer(serializers.Serializer):
 
     date_from = serializers.CharField(
         required=False,
-        help_text="Override the start of the query window (e.g. '-7d'). Rejected for HogQLQuery metrics, whose window is fixed in SQL.",
+        help_text="Override the start of the query window (e.g. '-7d'). A HogQLQuery metric accepts date overrides only "
+        "when its {filters} applies the date range. There, a date_from replaces the stored window, so an omitted date_to "
+        "means up to today. A date_to alone keeps the stored start.",
     )
     date_to = serializers.CharField(required=False, help_text="Override the end of the query window.")
     interval = serializers.ChoiceField(
@@ -477,7 +479,6 @@ class RelationshipProposalSerializer(serializers.ModelSerializer):
             "joining_table_key",
             "field_name",
             "configuration",
-            "confidence",
             "reasoning",
             "evidence",
             "status",
@@ -504,7 +505,6 @@ class RelationshipProposalSerializer(serializers.ModelSerializer):
             "joining_table_name": {"help_text": "Name of the table being joined in."},
             "joining_table_key": {"help_text": "HogQL key expression on the joining table (casts allowed)."},
             "field_name": {"help_text": "Accessor the join adds to the source table."},
-            "confidence": {"help_text": "Discovery confidence in this join, 0-1."},
             "reasoning": {"help_text": "Why this join is proposed."},
         }
 
@@ -545,57 +545,174 @@ class AdjustedRunSerializer(serializers.Serializer):
     sql = serializers.CharField(help_text="The SQL the agent ran.")
     reasoning = serializers.CharField(help_text="Why the judge matched the query to the metric.")
     occurred_at = serializers.DateTimeField(help_text="When the agent ran the query.")
-    session_id = serializers.CharField(allow_null=True, help_text="Agent session of the query, when known.")
+    session_id = serializers.CharField(
+        allow_null=True,
+        help_text="Agent conversation of the query, when known: the session id of the conversation's first piece. "
+        "Every query in one conversation carries the same id.",
+    )
     is_scout = serializers.BooleanField(help_text="True when a scout (scheduled agent) ran the query.")
 
 
 class TopicCoverageSerializer(serializers.Serializer):
-    canonical = serializers.IntegerField(help_text="Sessions that ran a catalog metric directly.")
-    adapted = serializers.IntegerField(help_text="Sessions that read a catalog metric, then changed it.")
-    silent = serializers.IntegerField(help_text="Sessions that re-derived a catalog metric without consulting it.")
-    raw_sql_only = serializers.IntegerField(help_text="Sessions that ran SQL that matches no catalog metric.")
-    no_sql = serializers.IntegerField(help_text="Sessions that ran no query.")
+    metric = serializers.IntegerField(help_text="Sessions that asked for a metric and found one that fits.")
+    table = serializers.IntegerField(
+        help_text="Sessions that asked for a metric, found none, and found a table or view description that fits."
+    )
+    nothing = serializers.IntegerField(help_text="Sessions that asked for a metric and found neither.")
 
 
 class TopicClusterSerializer(serializers.Serializer):
-    title = serializers.CharField(help_text="Short name of the topic, written by a model from sample intents.")
-    session_count = serializers.IntegerField(help_text="Agent sessions in the topic. Scout sessions are not clustered.")
-    coverage = TopicCoverageSerializer(help_text="How the topic's sessions got their numbers.")
-    sample_intents = serializers.ListField(
-        child=serializers.CharField(), help_text="A few intents from the topic's sessions."
+    title = serializers.CharField(help_text="Short name of the subject. 'Other' holds the sessions that fit no topic.")
+    description = serializers.CharField(allow_blank=True, help_text="One sentence on what the topic covers.")
+    session_count = serializers.IntegerField(help_text="Agent sessions in the topic. Scout sessions are not included.")
+    people = serializers.IntegerField(help_text="Distinct people behind the topic's sessions.")
+    coverage = TopicCoverageSerializer(help_text="What the sessions that asked for a metric ended up with.")
+
+
+class TableSourceSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Name of the table or view, as the agent's search returned it.")
+    sessions = serializers.IntegerField(
+        help_text="Sessions in the window that found its description and then queried it."
+    )
+    people = serializers.IntegerField(help_text="Distinct people behind those sessions.")
+
+
+class TopicSessionCountsSerializer(serializers.Serializer):
+    analysis = serializers.IntegerField(help_text="Sampled sessions that calculated or compared data.")
+    lookup = serializers.IntegerField(help_text="Sampled sessions that read or checked specific things.")
+    automation = serializers.IntegerField(help_text="Sampled sessions from a scheduled or repeated job.")
+    unclear = serializers.IntegerField(help_text="Sampled sessions whose intents did not show what they did with data.")
+    unread = serializers.IntegerField(help_text="Sampled sessions that the model failed to read.")
+    coverage_unchecked = serializers.IntegerField(
+        help_text="Analysis sessions whose coverage check failed. They count as a metric only after a direct run."
     )
 
 
-class UncoveredGroupSerializer(serializers.Serializer):
-    fingerprint_digest = serializers.CharField(help_text="Stable ID of the measure the queries compute.")
-    measure = serializers.CharField(help_text="Readable description of the measure.")
+class ChartSourceSerializer(serializers.Serializer):
+    insight_short_id = serializers.CharField(help_text="Short ID of the saved chart, for a link to it.")
+    insight_name = serializers.CharField(help_text="Name of the saved chart.")
+    dashboard_id = serializers.IntegerField(allow_null=True, help_text="The dashboard that ran the chart, if any.")
+    dashboard_name = serializers.CharField(allow_null=True, help_text="Name of the dashboard, if any.")
+    people = serializers.IntegerField(help_text="Distinct people whose visit ran the chart. Viewers count.")
+
+
+class SurfaceSourceSerializer(serializers.Serializer):
+    product = serializers.CharField(help_text="The web app area that ran the query. Empty when it is unknown.")
+    people = serializers.IntegerField(help_text="Distinct people who ran the query there.")
+    runs = serializers.IntegerField(help_text="Query runs from that area.")
+
+
+class AgentSourceSerializer(serializers.Serializer):
+    people = serializers.IntegerField(help_text="Distinct people whose agents ran the query, without scouts.")
+    sessions = serializers.IntegerField(help_text="Agent sessions that ran the query, without scouts.")
+    runs = serializers.IntegerField(help_text="Query runs by agents, without scouts.")
+
+
+class SuggestedMetricSerializer(serializers.Serializer):
+    key = serializers.CharField(
+        help_text="Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash "
+        "of its definition."
+    )
+    name = serializers.CharField(
+        allow_null=True, help_text="Drafted metric name, or null when the measure has no draft."
+    )
+    measure = serializers.CharField(
+        allow_null=True, help_text="Readable description of the measure. Null for a proposal, which merges measures."
+    )
+    description = serializers.CharField(
+        allow_blank=True, help_text="What the drafted metric counts. Empty when the measure has no draft."
+    )
+    sql = serializers.CharField(
+        allow_blank=True,
+        help_text="Drafted HogQL definition. A measure without a draft shows one query that computes it. "
+        "Empty when the drafter named a proposal but wrote no definition.",
+    )
+    measures = serializers.IntegerField(help_text="Recurring measures that the row merges. 1 for a single measure.")
     outcome = serializers.ChoiceField(
         choices=ShapeOutcome.choices,
-        help_text="covered: a catalog metric computes it. slice: a catalog metric computes it without the "
-        "extra filters. uncovered: no catalog metric computes it.",
+        help_text="slice: a catalog metric computes the measure without the extra filters. "
+        "uncovered: no catalog metric computes it.",
     )
     matched_metric_id = serializers.UUIDField(
-        allow_null=True, help_text="The matching catalog metric, for covered and slice."
+        allow_null=True, help_text="The catalog metric that computes the measure, for a slice."
     )
-    distinct_people = serializers.IntegerField(help_text="Distinct people who ran the measure, without scouts.")
-    runs = serializers.IntegerField(help_text="Query runs of the measure, without scouts.")
-    sample_sql = serializers.CharField(help_text="One query that computes the measure.")
-    draft_name = serializers.CharField(allow_null=True, help_text="Proposed metric name, when one was drafted.")
-    draft_description = serializers.CharField(
-        allow_null=True, help_text="Proposed metric description, when one was drafted."
+    people = serializers.IntegerField(
+        help_text="Distinct people who wrote the measures or created a chart of them, directly or through an agent. "
+        "Without scouts."
     )
+    views = serializers.IntegerField(
+        help_text="Runs of the measure that a person saw, in the web app or an agent session. At least the built count."
+    )
+    built = serializers.IntegerField(
+        help_text="Times a person or an agent wrote the most-built measure, plus one per chart, notebook query or "
+        "canvas query."
+    )
+    charts = ChartSourceSerializer(
+        many=True, help_text="Saved charts that ran the queries and that the reader may open, most people first."
+    )
+    other_charts = serializers.IntegerField(help_text="Saved charts that are not listed in charts.")
+    surfaces = SurfaceSourceSerializer(many=True, help_text="Web app areas that ran the queries outside a saved chart.")
+    agents = AgentSourceSerializer(allow_null=True, help_text="Agent use, or null when no agent use was counted.")
+    complexity = serializers.IntegerField(
+        help_text="How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse."
+    )
+    priority = serializers.FloatField(
+        help_text="Rank score from complexity and the people who built or viewed the measures. A higher score ranks "
+        "first. 0 on scans before the score existed."
+    )
+
+
+class SuggestedMetricsQuerySerializer(serializers.Serializer):
+    limit = serializers.IntegerField(
+        min_value=1,
+        max_value=api.SHOWN_SUGGESTED_METRICS,
+        default=api.SHOWN_SUGGESTED_METRICS,
+        help_text="Rows on the page.",
+    )
+    offset = serializers.IntegerField(min_value=0, default=0, help_text="Rows to skip before the page.")
+    search = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=200,
+        help_text="Text that the name, the measure or the description must contain. The match ignores case.",
+    )
+
+
+class SuggestedMetricsPageSerializer(serializers.Serializer):
+    window_start = serializers.DateTimeField(help_text="Start of the scanned window.")
+    window_end = serializers.DateTimeField(help_text="End of the scanned window.")
+    computed_at = serializers.DateTimeField(allow_null=True, help_text="When the scan finished.")
+    count = serializers.IntegerField(
+        help_text=f"Rows that the reader may see and that match the search, across all pages. "
+        f"At most {api.SHOWN_SUGGESTED_METRICS}."
+    )
+    results = SuggestedMetricSerializer(many=True, help_text="The rows of this page, highest rank first.")
+    failure_reason = serializers.CharField(
+        allow_null=True, help_text="Why the scan step that builds the list failed, or null when it did not fail."
+    )
+
+
+class SectionFailureSerializer(serializers.Serializer):
+    section = serializers.ChoiceField(choices=UsageSection.choices, help_text="The payload section whose step failed.")
+    reason = serializers.CharField(help_text="Why the scan step failed.")
 
 
 class UsageSnapshotPayloadSerializer(serializers.Serializer):
     metric_runs = MetricRunCountsSerializer(
         many=True, allow_null=True, help_text="Run counts per metric. Null until the scan counts runs."
     )
-    adjusted_runs = AdjustedRunSerializer(
-        many=True, allow_null=True, help_text="Agent queries that re-derived a metric. Null until judged."
+    topics = TopicClusterSerializer(many=True, allow_null=True, help_text="Agent session topics. Null until grouped.")
+    topic_sessions = TopicSessionCountsSerializer(
+        allow_null=True, help_text="What the sampled sessions were about, by kind. Null until grouped."
     )
-    topics = TopicClusterSerializer(many=True, allow_null=True, help_text="Agent session topics. Null until clustered.")
-    uncovered = UncoveredGroupSerializer(
-        many=True, allow_null=True, help_text="Recurring query shapes and their catalog outcome. Null until grouped."
+    table_sources = TableSourceSerializer(
+        many=True,
+        allow_null=True,
+        help_text="Tables and views that agents found by description and then queried. Null until counted.",
+    )
+    failed_sections = SectionFailureSerializer(
+        many=True, help_text="Sections whose scan step failed. Each one stays null, and the others keep their results."
     )
 
 
@@ -613,7 +730,14 @@ class UsageSnapshotSummarySerializer(serializers.Serializer):
 
 
 class UsageSnapshotSerializer(UsageSnapshotSummarySerializer):
-    payload = UsageSnapshotPayloadSerializer(help_text="The scan result, one key per section.")
+    payload = UsageSnapshotPayloadSerializer(
+        help_text="The scan result, one key per section. The suggested metrics and the usage of each metric have "
+        "their own endpoints."
+    )
+    hidden_topics = serializers.IntegerField(
+        help_text="How many of the scan's topics the payload leaves out for this reader. A topic is left out when "
+        "its sessions read a table or view the reader is denied, or read data the scan could not trace to tables."
+    )
 
 
 class MetricUsageSerializer(serializers.Serializer):
@@ -626,9 +750,29 @@ class MetricUsageSerializer(serializers.Serializer):
     adjusted_runs = AdjustedRunSerializer(
         many=True, help_text="Agent queries that re-derived the metric. is_scout marks the ones a scout ran."
     )
+    failed_sections = SectionFailureSerializer(
+        many=True, help_text="Failed sections that these numbers read, so a missing count is not a zero."
+    )
+
+
+class MetricAvailabilitySerializer(serializers.Serializer):
+    has_metrics = serializers.BooleanField(
+        help_text="Whether the project has any live metric, counted before per-table access checks."
+    )
 
 
 class PendingReviewCountsSerializer(serializers.Serializer):
     metrics = serializers.IntegerField(help_text="Proposed metrics you can see that wait for approval.")
     relationships = serializers.IntegerField(help_text="Proposed joins that wait to be accepted or rejected.")
     certifications = serializers.IntegerField(help_text="Proposed certifications that wait for review.")
+
+
+class CatalogAttentionSerializer(serializers.Serializer):
+    pending_review = PendingReviewCountsSerializer(
+        allow_null=True,
+        help_text="Items that wait in each review queue. Every count is 0 without data catalog access. "
+        "Null when the counts could not be read, so the badge keeps its last counts.",
+    )
+    failing_models = serializers.IntegerField(
+        help_text="Models whose last run failed or whose scheduled runs are suspended. 0 without data warehouse read access."
+    )

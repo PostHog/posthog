@@ -1,5 +1,6 @@
 import re
 import json
+import socket
 import dataclasses
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -8,11 +9,17 @@ import pytest
 from unittest.mock import MagicMock
 
 from requests import Response
-from requests.exceptions import HTTPError, ProxyError, RequestException
+from requests.exceptions import ChunkedEncodingError, ConnectionError, HTTPError, ProxyError, RequestException, Timeout
+from urllib3.connection import HTTPConnection
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
 from products.warehouse_sources.sources.mailchimp._config import MailchimpSourceConfig
 from products.warehouse_sources.sources.mailchimp.mailchimp import (
     EVENT_TABLE_APPEND_ERROR,
+    INVALID_API_KEY_FORMAT_ERROR,
+    INVALID_DATA_CENTER_ERROR,
+    MAILCHIMP_CONNECTION_DROPPED_ERROR,
+    MAILCHIMP_UNREACHABLE_ERROR,
     MAX_RETRY_ATTEMPTS,
     MailchimpResumeConfig,
     MailchimpRetryableError,
@@ -20,6 +27,7 @@ from products.warehouse_sources.sources.mailchimp.mailchimp import (
     _format_incremental_value,
     _get_with_retry,
     _incremental_query_params,
+    _is_dns_resolution_failure,
     extract_data_center,
     validate_credentials,
 )
@@ -38,7 +46,7 @@ from products.warehouse_sources.sources.sdk.testing import (
 
 class TestExtractDataCenter:
     def test_invalid_key_raises(self):
-        with pytest.raises(ValueError, match="Invalid Mailchimp API key format"):
+        with pytest.raises(ValueError, match="valid Mailchimp API key"):
             extract_data_center("invalidkey")
 
     @pytest.mark.parametrize(
@@ -53,8 +61,74 @@ class TestExtractDataCenter:
         ],
     )
     def test_malicious_dc_values_raise(self, malicious_key):
-        with pytest.raises(ValueError, match="Invalid Mailchimp API key format"):
+        with pytest.raises(ValueError, match="valid Mailchimp API key"):
             extract_data_center(malicious_key)
+
+
+def _raised_from(outer: BaseException, inner: BaseException) -> BaseException:
+    try:
+        try:
+            raise inner
+        except BaseException as caught:
+            raise outer from caught
+    except BaseException as raised:
+        return raised
+
+
+def _raised_during(outer: BaseException, inner: BaseException) -> BaseException:
+    try:
+        try:
+            raise inner
+        except BaseException:
+            raise outer
+    except BaseException as raised:
+        return raised
+
+
+_GAIERROR = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+
+class TestIsDnsResolutionFailure:
+    @pytest.mark.parametrize(
+        ("error", "expected"),
+        [
+            (_GAIERROR, True),
+            (ConnectionError(_GAIERROR), True),
+            (ConnectionError(MaxRetryError(MagicMock(), "/3.0/ping", _GAIERROR)), True),
+            (
+                ConnectionError(
+                    MaxRetryError(
+                        MagicMock(),
+                        "/3.0/ping",
+                        reason=NewConnectionError(HTTPConnection("us1.api.mailchimp.com"), "no host"),
+                    )
+                ),
+                False,
+            ),
+            (_raised_from(ConnectionError("failed"), _GAIERROR), True),
+            (_raised_during(ConnectionError("failed"), _GAIERROR), True),
+            (_raised_from(ConnectionError("failed"), OSError("Connection reset by peer")), False),
+            (ConnectionError(OSError("Connection reset by peer")), False),
+            (Timeout("read timed out"), False),
+            (ConnectionError(socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")), False),
+            (_raised_from(ConnectionError("failed"), socket.gaierror(socket.EAI_AGAIN, "try again")), False),
+        ],
+        ids=[
+            "bare-gaierror",
+            "gaierror-in-args",
+            "gaierror-in-nested-args",
+            "reason-without-gaierror",
+            "chained-cause",
+            "chained-context",
+            "cause-is-connection-reset",
+            "connection-reset-in-args",
+            "timeout",
+            "temporary-resolver-failure-in-args",
+            "temporary-resolver-failure-in-cause",
+        ],
+    )
+    def test_walks_the_exception_chain(self, error: BaseException, expected: bool) -> None:
+        assert _is_dns_resolution_failure(error) is expected
 
 
 class TestValidateCredentials:
@@ -65,15 +139,27 @@ class TestValidateCredentials:
         assert network.requests_log[0].path == "/3.0/ping"
 
     def test_invalid_api_key_format_is_surfaced(self):
-        valid, error = validate_credentials("invalidkey")
-        assert valid is False
-        assert error is not None and "Invalid Mailchimp API key format" in error
+        assert validate_credentials("invalidkey") == (False, INVALID_API_KEY_FORMAT_ERROR)
+
+    @pytest.mark.parametrize(
+        "pasted_key",
+        ["key-us6 ", "key-us6\n", "\tkey-us6\r\n"],
+    )
+    def test_source_accepts_a_key_pasted_with_surrounding_whitespace(self, pasted_key: str) -> None:
+        with scripted_network([ScriptedResponse(json={})]) as network:
+            result = MailchimpSource().validate_credentials(MailchimpSourceConfig(api_key=pasted_key), team_id=1)
+
+        assert result == (True, None)
+        assert network.requests_log[0].path == "/3.0/ping"
 
     @pytest.mark.parametrize(
         "exception",
         [
-            ProxyError("Cannot connect to proxy.", OSError("Tunnel connection failed: 502 Bad gateway")),
+            ProxyError("Unable to connect to proxy", OSError("Tunnel connection failed: 502 Bad gateway")),
             RequestException("connection reset"),
+            Timeout("read timed out"),
+            ConnectionError(OSError("Connection reset by peer")),
+            ConnectionError(socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")),
         ],
     )
     def test_network_errors_return_friendly_message_without_raw_details(self, exception: RequestException) -> None:
@@ -81,7 +167,25 @@ class TestValidateCredentials:
             valid, error = validate_credentials("key-us6")
 
         assert valid is False
-        assert error == "Could not reach the Mailchimp API. Check your network connection and try again."
+        assert error == MAILCHIMP_UNREACHABLE_ERROR
+        assert "network connection" not in error
+        assert {request.path for request in network.requests_log} == {"/3.0/ping"}
+
+    @pytest.mark.parametrize(
+        "exception",
+        [
+            ConnectionError(_GAIERROR),
+            ConnectionError(MaxRetryError(MagicMock(), "/3.0/ping", reason=_GAIERROR)),
+        ],
+        ids=["gaierror-in-args", "gaierror-as-max-retry-reason"],
+    )
+    def test_dns_failure_points_at_the_data_center(self, exception: RequestException) -> None:
+        with scripted_network(always(exception)) as network:
+            valid, error = validate_credentials("key-usx")
+
+        assert valid is False
+        assert error == INVALID_DATA_CENTER_ERROR
+        assert "data center" in error
         assert {request.path for request in network.requests_log} == {"/3.0/ping"}
 
 
@@ -117,6 +221,41 @@ class TestGetWithRetry:
         assert session.get.call_count == expected_call_count
 
     @pytest.mark.parametrize(
+        ("name", "error"),
+        [
+            ("ended_prematurely", ChunkedEncodingError(ProtocolError("Response ended prematurely"))),
+            (
+                "invalid_chunk_length",
+                ChunkedEncodingError(
+                    ProtocolError("Connection broken: InvalidChunkLength(got length b'', 0 bytes read)")
+                ),
+            ),
+        ],
+    )
+    def test_truncated_chunked_response_is_retried_then_classified_retryable(self, name, error):
+        session = MagicMock()
+        session.get.side_effect = error
+
+        with pytest.raises(MailchimpRetryableError) as excinfo:
+            _get_with_retry(session, "https://us6.api.mailchimp.com/3.0/automations")
+
+        assert session.get.call_count == MAX_RETRY_ATTEMPTS
+        retryable_errors = MailchimpSource().get_retryable_errors()
+        assert any(key in str(excinfo.value) for key in retryable_errors), str(excinfo.value)
+
+    def test_truncated_chunked_response_recovers_on_retry(self):
+        session = MagicMock()
+        session.get.side_effect = [
+            ChunkedEncodingError(ProtocolError("Response ended prematurely")),
+            _make_http_response({"automations": []}),
+        ]
+
+        response = _get_with_retry(session, "https://us6.api.mailchimp.com/3.0/automations")
+
+        assert response.json() == {"automations": []}
+        assert session.get.call_count == 2
+
+    @pytest.mark.parametrize(
         ("status_code", "reason", "expected_prefix"),
         [
             (429, "Too Many Requests", "429 Client Error"),
@@ -139,6 +278,26 @@ class TestGetWithRetry:
 
         assert str(excinfo.value).startswith(expected_prefix)
         assert url in str(excinfo.value)
+
+    def test_chunked_encoding_error_is_retried(self):
+        # `session.get` reads the whole body before returning (no `stream=True`), so a
+        # connection dropped mid-chunk raises here rather than as an HTTP status. It's a bare
+        # `RequestException`, not a `ConnectionError` subclass, so it must be caught on its own.
+        # The raw message can carry bytes read off the wire (Mailchimp responses hold subscriber
+        # PII and campaign content), so the case below pins a message with such bytes and checks
+        # none of them survive into the raised error or its chain.
+        session = MagicMock()
+        session.get.side_effect = ChunkedEncodingError(
+            "Connection broken: InvalidChunkLength(got length b'jane@example.com', 0 bytes read)"
+        )
+
+        with pytest.raises(MailchimpRetryableError) as excinfo:
+            _get_with_retry(session, "https://us6.api.mailchimp.com/3.0/automations")
+
+        assert session.get.call_count == MAX_RETRY_ATTEMPTS
+        assert str(excinfo.value) == f"{MAILCHIMP_CONNECTION_DROPPED_ERROR} (ChunkedEncodingError)"
+        assert excinfo.value.__cause__ is None
+        assert excinfo.value.__suppress_context__ is True
 
 
 def _driver() -> SourceDriver:
@@ -718,6 +877,14 @@ class TestSourceResponseForNewEndpoints:
         assert result.rows == [{"campaign_id": "c1", "country_code": "US", "region": ""}]
         assert result.paths == ["/3.0/reports", "/3.0/reports/c1/locations"]
 
+    def test_sync_strips_whitespace_pasted_around_the_api_key(self) -> None:
+        driver = SourceDriver(MailchimpSource(), MailchimpSourceConfig(api_key="key-us6\n"))
+
+        result = driver.run("lists", [ScriptedResponse(json={"lists": [{"id": "l1"}], "total_items": 1})])
+
+        assert result.raised is None
+        assert result.rows == [{"id": "l1"}]
+
     @pytest.mark.parametrize(
         ("endpoint", "expected_primary_keys", "expected_partition_keys", "first_response"),
         [
@@ -749,12 +916,19 @@ class TestMailchimpRetryableErrors:
         [
             ("401", "401 Client Error: Unauthorized for url: https://us15.api.mailchimp.com/3.0/lists"),
             ("403", "403 Client Error: Forbidden for url: https://us15.api.mailchimp.com/3.0/lists"),
-            ("invalid_key_format", "Invalid Mailchimp API key format. Expected format: key-dc"),
+            ("invalid_key_format", INVALID_API_KEY_FORMAT_ERROR),
         ],
     )
     def test_non_retryable_errors_do_not_match(self, name: str, observed_error: str) -> None:
         retryable_errors = MailchimpSource().get_retryable_errors()
         assert not any(key in observed_error for key in retryable_errors), observed_error
+
+    def test_invalid_key_format_during_sync_is_non_retryable(self) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            extract_data_center("invalidkey")
+
+        non_retryable_errors = MailchimpSource().get_non_retryable_errors()
+        assert any(key in str(exc_info.value) for key in non_retryable_errors)
 
     @pytest.mark.parametrize(
         ("name", "observed_error"),
@@ -769,6 +943,10 @@ class TestMailchimpRetryableErrors:
                 "HTTPSConnectionPool(host='us15.api.mailchimp.com', port=443): Max retries exceeded with url: "
                 '/3.0/campaigns?count=1000&offset=0 (Caused by ReadTimeoutError("HTTPSConnectionPool('
                 "host='us15.api.mailchimp.com', port=443): Read timed out. (read timeout=120)\"))",
+            ),
+            (
+                "chunked_encoding_exhausted",
+                f"{MAILCHIMP_CONNECTION_DROPPED_ERROR} (ChunkedEncodingError)",
             ),
         ],
     )

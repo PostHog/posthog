@@ -19,6 +19,7 @@ import {
 import type { UserGitHubIntegrationItemApi } from '~/generated/core/api.schemas'
 
 import type { TeamPublicType, TeamType } from '../../../types'
+import type { IntegrationType } from '../../../types'
 
 export interface PersonalGitHubIntegration {
     kind: 'github'
@@ -57,12 +58,17 @@ export interface LinkableSlackWorkspace {
 
 const SLACK_LINK_ERROR_MESSAGES: Record<string, string> = {
     access_denied: 'Slack authorization was canceled.',
-    invalid_state: 'The Slack link request expired or could not be verified. Please try again.',
+    invite_expired: 'This Slack link has expired. Link your Slack account again from this page.',
+    invalid_invite: "This Slack link couldn't be verified. Link your Slack account again from this page.",
+    state_expired: 'The Slack authorization took too long and expired. Link your Slack account again from this page.',
+    invalid_state: "The Slack link request couldn't be verified. Link your Slack account again from this page.",
+    missing_code: "Slack didn't send back an authorization. Link your Slack account again from this page.",
     workspace_not_found: 'The Slack workspace is no longer connected to PostHog.',
     flag_off: "Slack identity linking isn't enabled for this organization.",
     exchange_failed: 'Slack rejected the authorization. Please try again.',
     team_mismatch: 'You signed in to a different Slack workspace than the one that started this flow.',
-    org_mismatch: "You aren't a member of the PostHog organization connected to this Slack workspace.",
+    org_mismatch:
+        "You aren't a member of the PostHog organization connected to this Slack workspace. Check your messages from PostHog in Slack to ask an admin to invite you.",
     session_mismatch:
         'This Slack link was started in a different PostHog session. Please start the link again from settings.',
     not_configured: 'Slack is not configured for this PostHog instance.',
@@ -118,10 +124,10 @@ export interface personalIntegrationsLogicValues {
 export interface personalIntegrationsLogicActions {
     loadProjectIntegrations: (_?: any) => any // integrationsLogic
     projectIntegrationsLoaded: (
-        integrations: import('../../../types').IntegrationType[],
+        integrations: IntegrationType[],
         payload?: any
     ) => {
-        integrations: import('../../../types').IntegrationType[]
+        integrations: IntegrationType[]
         payload?: any
     } // integrationsLogic
     connectGitHub: () => {

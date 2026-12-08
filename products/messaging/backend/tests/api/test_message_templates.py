@@ -8,17 +8,29 @@ from unittest.mock import patch
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.models import Organization, Team
+from posthog.api.tagged_item import set_tags_on_object
+from posthog.models import Organization, Team, User
 
 from products.cdp.backend.presentation.hog_functions import build_html_wrap_design
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.unlayer import UnlayerNotConfiguredError, UnlayerRenderError
 
-MINIMAL_DESIGN = {
+MINIMAL_DESIGN: dict[str, Any] = {
     "counters": {"u_row": 1},
     "schemaVersion": 16,
     "body": {"id": "b", "rows": [{"id": "r", "cells": [1], "columns": [], "values": {}}], "values": {}},
+}
+
+STORED_HTML = "<p>Stored html</p>"
+EDITOR_HTML = "<p>New editor html</p>"
+OLD_EDITOR_HTML = "<p>Old editor export</p>"
+RENDERED = "<p>Rendered from the edited design</p>"
+STORED_DOCUMENT = {"version": 2, "doc": {"type": "doc", "content": []}, "html": STORED_HTML}
+EDITOR_DOCUMENT = {**STORED_DOCUMENT, "html": EDITOR_HTML}
+EDITED_DESIGN: dict[str, Any] = {
+    **MINIMAL_DESIGN,
+    "body": {**MINIMAL_DESIGN["body"], "values": {"backgroundColor": "#000"}},
 }
 
 
@@ -83,21 +95,50 @@ class TestMessageTemplatesAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("all", "", {"Test Template", "Password reset", "Receipt"}),
-            ("transactional", "?transactional=true", {"Password reset", "Receipt"}),
-            ("not transactional", "?transactional=false", {"Test Template"}),
+            ("transactional", "transactional=true", {"Password reset", "Receipt"}),
+            ("not transactional", "transactional=false", {"Test Template"}),
+            ("search by name", "search=RESET", {"Password reset"}),
+            ("search by description", "search=confirmation", {"Receipt"}),
+            ("search by tag", "search=bill", {"Receipt"}),
+            ("creator", "created_by={me}", {"Password reset"}),
+            ("creator and transactional", "created_by={other}&transactional=true", {"Receipt"}),
+            ("one tag", "tags=auth", {"Password reset"}),
+            ("tag in another case", "tags=Auth", {"Password reset"}),
+            ("any of several tags", "tags=auth&tags=billing", {"Password reset", "Receipt"}),
+            ("tag and search", "tags=auth&tags=billing&search=receipt", {"Receipt"}),
         ]
     )
-    def test_list_filters_templates_by_transactional(self, _name: str, query: str, expected: set[str]) -> None:
-        for name in ("Password reset", "Receipt"):
-            MessageTemplate.objects.create(
-                team=self.team, name=name, type="email", transactional_hog_flow_id=UUID(int=len(name))
+    def test_list_filters_templates(self, _name: str, query: str, expected: set[str]) -> None:
+        other_user = User.objects.create_and_join(self.organization, "other@example.com", None)
+        for name, description, creator, tags in (
+            ("Password reset", "", self.user, ["auth", "transactional"]),
+            ("Receipt", "Order confirmation", other_user, ["billing", "transactional"]),
+        ):
+            template = MessageTemplate.objects.create(
+                team=self.team,
+                name=name,
+                description=description,
+                type="email",
+                transactional_hog_flow_id=UUID(int=len(name)),
+                created_by=creator,
             )
-        MessageTemplate.objects.filter(id=self.other_team_template.id).update(transactional_hog_flow_id=UUID(int=1))
+            set_tags_on_object(tags, template)
+        MessageTemplate.objects.filter(id=self.other_team_template.id).update(
+            transactional_hog_flow_id=UUID(int=1), created_by=self.user
+        )
+        set_tags_on_object(["auth", "billing"], self.other_team_template)
         MessageTemplate.objects.create(
-            team=self.team, name="Deleted", type="email", transactional_hog_flow_id=UUID(int=2), deleted=True
+            team=self.team,
+            name="Deleted reset",
+            type="email",
+            transactional_hog_flow_id=UUID(int=2),
+            deleted=True,
+            created_by=self.user,
         )
 
-        response = self.client.get(f"/api/projects/{self.team.id}/messaging_templates/{query}")
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/messaging_templates/?{query.format(me=self.user.id, other=other_user.id)}"
+        )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["count"] == len(expected)
@@ -157,6 +198,113 @@ class TestMessageTemplatesAPI(APIBaseTest):
 
         response = self.client.patch(url, {"tags": []}, format="json")
         assert response.json()["tags"] == []
+
+    def test_click_tracking_enabled_round_trips_and_appears_in_basic_list(self):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/",
+            {
+                "name": "Password reset",
+                "content": {"email": {"subject": "Reset", "text": "Body"}},
+                "type": "email",
+                "sensitive": True,
+                "click_tracking_enabled": True,
+            },
+            format="json",
+        )
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        template_id = response.json()["id"]
+        assert response.json()["click_tracking_enabled"] is True
+
+        url = f"/api/projects/{self.team.id}/messaging_templates/{template_id}/"
+        renamed = self.client.patch(url, {"name": "Renamed"}, format="json")
+        assert renamed.status_code == status.HTTP_200_OK, renamed.json()
+        assert renamed.json()["click_tracking_enabled"] is True
+
+        disabled = self.client.patch(url, {"click_tracking_enabled": False}, format="json")
+        assert disabled.status_code == status.HTTP_200_OK, disabled.json()
+        assert disabled.json()["click_tracking_enabled"] is False
+
+        basic_rows = {
+            row["id"]: row
+            for row in self.client.get(f"/api/projects/{self.team.id}/messaging_templates/?basic=true").json()[
+                "results"
+            ]
+        }
+        assert basic_rows[template_id]["click_tracking_enabled"] is False
+
+        cleared = self.client.patch(url, {"click_tracking_enabled": None}, format="json")
+        assert cleared.status_code == status.HTTP_200_OK, cleared.json()
+        assert cleared.json()["click_tracking_enabled"] is None
+
+    @parameterized.expand(
+        [
+            ("same_sensitivity_keeps_override", True, True, {"sensitive": True}, True),
+            ("flipping_off_resets_override", True, True, {"sensitive": False}, None),
+            ("flipping_on_resets_override", False, False, {"sensitive": True}, None),
+            (
+                "flip_with_explicit_value_keeps_sent_value",
+                False,
+                None,
+                {"sensitive": True, "click_tracking_enabled": True},
+                True,
+            ),
+        ]
+    )
+    def test_click_tracking_enabled_resets_when_sensitivity_changes_unless_sent(
+        self,
+        _name: str,
+        initial_sensitive: bool,
+        initial_clicks: bool | None,
+        patch_body: dict[str, Any],
+        expected: bool | None,
+    ):
+        template = MessageTemplate.objects.create(
+            team=self.team,
+            name="Password reset",
+            content={"email": {"subject": "Reset", "text": "Body"}},
+            type="email",
+            sensitive=initial_sensitive,
+            click_tracking_enabled=initial_clicks,
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{template.id}/", patch_body, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["click_tracking_enabled"] is expected
+
+    @parameterized.expand(
+        [
+            ("non_sensitive_opt_out", False, False),
+            ("sensitive_opt_out", True, False),
+            ("sensitive_opt_in", True, True),
+        ]
+    )
+    def test_form_put_omitting_click_tracking_enabled_preserves_existing_setting(
+        self, _name: str, initial_sensitive: bool, initial_clicks: bool
+    ):
+        template = MessageTemplate.objects.create(
+            team=self.team,
+            name="Receipt",
+            content={"email": {"subject": "Receipt", "text": "Body"}},
+            type="email",
+            sensitive=initial_sensitive,
+            click_tracking_enabled=initial_clicks,
+        )
+
+        response = self.client.put(
+            f"/api/projects/{self.team.id}/messaging_templates/{template.id}/",
+            {"name": "Renamed receipt"},
+            format="multipart",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["sensitive"] is initial_sensitive
+        assert response.json()["click_tracking_enabled"] is initial_clicks
+        template.refresh_from_db()
+        assert template.sensitive is initial_sensitive
+        assert template.click_tracking_enabled is initial_clicks
 
     def test_rejects_a_tag_that_grows_past_the_column_limit_when_lowercased(self):
         # "\u0130" lowercases to two code points, so 128 of them fit the field but not Tag.name.
@@ -454,6 +602,80 @@ class TestMessageTemplatesAPI(APIBaseTest):
         mock_render.assert_called_once_with(MINIMAL_DESIGN)
         self.message_template.refresh_from_db()
         assert self.message_template.content["email"]["html"] == "<html><body>Re-rendered</body></html>"
+
+    @parameterized.expand(
+        [
+            ("agent_edits_design_and_resends_stored_html", EDITED_DESIGN, STORED_DOCUMENT, STORED_HTML, RENDERED, None),
+            ("agent_edits_design_without_html", EDITED_DESIGN, STORED_DOCUMENT, None, RENDERED, None),
+            ("agent_strips_document_and_resends_stored_html", EDITED_DESIGN, None, STORED_HTML, RENDERED, None),
+            (
+                "new_editor_saves_its_own_edit",
+                EDITED_DESIGN,
+                EDITOR_DOCUMENT,
+                EDITOR_HTML,
+                EDITOR_HTML,
+                EDITOR_DOCUMENT,
+            ),
+            ("old_editor_saves_over_it", EDITED_DESIGN, None, OLD_EDITOR_HTML, OLD_EDITOR_HTML, None),
+            ("resave_without_changes", MINIMAL_DESIGN, STORED_DOCUMENT, STORED_HTML, STORED_HTML, STORED_DOCUMENT),
+        ]
+    )
+    @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
+    def test_update_of_new_editor_email(
+        self, _name, sent_design, sent_document, sent_html, expected_html, expected_document, mock_render
+    ):
+        mock_render.return_value = RENDERED
+        self.message_template.content = {
+            "email": {
+                "subject": "Hi",
+                "html": STORED_HTML,
+                "design": {**MINIMAL_DESIGN, "emailDocument": STORED_DOCUMENT},
+            }
+        }
+        self.message_template.save()
+        sent: dict[str, Any] = {"subject": "Hi", "design": dict(sent_design)}
+        if sent_document:
+            sent["design"]["emailDocument"] = sent_document
+        if sent_html:
+            sent["html"] = sent_html
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/",
+            data={"content": {"email": sent}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        email = MessageTemplate.objects.get(id=self.message_template.id).content["email"]
+        assert email["html"] == expected_html
+        assert email["design"] == (
+            {**sent_design, "emailDocument": expected_document} if expected_document else sent_design
+        )
+
+    @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
+    def test_update_with_only_the_new_editor_document_keeps_the_stored_html(self, mock_render):
+        self.message_template.content = {
+            "email": {
+                "subject": "Hi",
+                "html": STORED_HTML,
+                "design": {**MINIMAL_DESIGN, "emailDocument": STORED_DOCUMENT},
+            }
+        }
+        self.message_template.save()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/",
+            data={
+                "content": {
+                    "email": {"subject": "Hi", "html": STORED_HTML, "design": {"emailDocument": STORED_DOCUMENT}}
+                }
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        mock_render.assert_not_called()
+        assert MessageTemplate.objects.get(id=self.message_template.id).content["email"]["html"] == STORED_HTML
 
     def test_cannot_bind_template_to_other_teams_message_category_via_patch(self):
         """Regression: PATCH must not accept a MessageCategory pk owned by a different team."""

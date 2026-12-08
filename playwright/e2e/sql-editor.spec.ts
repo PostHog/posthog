@@ -46,6 +46,7 @@ test.describe('SQL Editor', () => {
         workspace = await playwrightSetup.createWorkspace({
             skip_onboarding: true,
             use_current_time: true,
+            no_demo_data: true,
         })
     })
 
@@ -70,7 +71,7 @@ test.describe('SQL Editor', () => {
 
             await expect(page.getByTestId('sql-editor-save-options-button')).toBeEnabled()
             await page.getByTestId('sql-editor-save-options-button').click()
-            await page.getByText('Save as view', { exact: true }).click()
+            await page.getByTestId('sql-editor-save-view-button').click()
 
             const uniqueViewName = `materialized_test_view_${test.info().repeatEachIndex}_${Date.now()}`
             const nameInput = page.getByTestId('sql-editor-input-save-view-name')

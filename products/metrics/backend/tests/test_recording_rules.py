@@ -19,10 +19,9 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models.scoping import team_scope
-from posthog.temporal.schedule import schedules
 
 from products.metrics.backend.facade.contracts import MAX_RECORDING_RULES_PER_TEAM, RecordingRuleError
-from products.metrics.backend.facade.temporal import create_metrics_recording_rules_schedule
+from products.metrics.backend.facade.temporal import TEMPORAL, create_metrics_recording_rules_schedule
 from products.metrics.backend.models import MetricRecordingRule
 from products.metrics.backend.recording_rules.evaluation import (
     MAX_SERIES,
@@ -332,9 +331,18 @@ class TestRecordingRuleEvaluation(APIBaseTest):
 
         assert teams_with_recording_rules() == [other_team.id, self.team.id]
 
-    def test_nothing_is_recorded_until_ingestion_reports_how_far_it_has_reached(self) -> None:
+    @parameterized.expand(
+        [
+            ("no_checkpoint", None),
+            # Capture would store a minute this old as a current sample.
+            ("checkpoint_older_than_capture_accepts", timedelta(hours=23, minutes=1)),
+        ]
+    )
+    def test_nothing_is_recorded_until_ingestion_reports_how_far_it_has_reached(
+        self, _name: str, checkpoint_age: timedelta | None
+    ) -> None:
         self.checkpoint.side_effect = None
-        self.checkpoint.return_value = None
+        self.checkpoint.return_value = None if checkpoint_age is None else self.now - checkpoint_age
 
         assert self._evaluate() == 0
 
@@ -432,4 +440,4 @@ async def test_a_team_whose_rules_fail_does_not_stop_the_other_teams() -> None:
 
 
 def test_recording_rules_schedule_is_registered() -> None:
-    assert create_metrics_recording_rules_schedule in schedules
+    assert create_metrics_recording_rules_schedule in TEMPORAL.schedules

@@ -1,14 +1,17 @@
 import { router } from 'kea-router'
+import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { expectLogic } from '~/test/keaTestUtils'
 
 import { catalogTablesLogic } from './catalogTablesLogic'
-import { dataCatalogSceneLogic } from './dataCatalogSceneLogic'
+import { certificationsLogic } from './certificationsLogic'
+import { SECTION_VIEWED_EVENT, dataCatalogSceneLogic } from './dataCatalogSceneLogic'
 
 describe('dataCatalogSceneLogic', () => {
     let logic: ReturnType<typeof dataCatalogSceneLogic.build>
@@ -30,6 +33,8 @@ describe('dataCatalogSceneLogic', () => {
                 '/api/projects/:team_id/query/:query_kind/': { tables: {}, joins: [] },
             },
         })
+        // Feature flags persist in local storage, so clear it to start each test with no flags.
+        window.localStorage.clear()
         initKeaTests()
         tablesLogic = undefined
     })
@@ -37,15 +42,7 @@ describe('dataCatalogSceneLogic', () => {
     afterEach(() => {
         tablesLogic?.unmount()
         logic?.unmount()
-    })
-
-    it('keeps the certifications tab when the catalog restructure is off', async () => {
-        router.actions.push('/data-catalog?tab=certifications')
-        logic = dataCatalogSceneLogic()
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.activeTab).toEqual('certifications')
+        jest.restoreAllMocks()
     })
 
     it.each([
@@ -53,10 +50,6 @@ describe('dataCatalogSceneLogic', () => {
         ['/data-catalog?tab=certifications&table=orders', 'any', 'orders'],
         ['/data-catalog?tab=tables&filter=proposed', 'proposed', ''],
     ])('the Tables tab opened from %s shows the %s trust filter', async (path, expectedTrust, expectedSearch) => {
-        featureFlagLogic.actions.setFeatureFlags([], {
-            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
-            [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE]: true,
-        })
         router.actions.push(path)
         logic = dataCatalogSceneLogic()
         logic.mount()
@@ -69,5 +62,73 @@ describe('dataCatalogSceneLogic', () => {
         expect(tablesLogic.values.filters.trust).toEqual(expectedTrust)
         expect(tablesLogic.values.search).toEqual(expectedSearch)
         expect(router.values.searchParams).toEqual({ tab: 'tables' })
+    })
+
+    it.each([
+        ['usage', [FEATURE_FLAGS.DATA_MODELING_USAGE], 'usage'],
+        ['usage', [], 'overview'],
+        ['governance', [FEATURE_FLAGS.DATA_CATALOG_USAGE], 'governance'],
+        ['governance', [], 'overview'],
+        ['suggestions', [FEATURE_FLAGS.WAREHOUSE_SUGGESTIONS], 'suggestions'],
+    ])(
+        'opens a %s link that arrives before the flags only when its flags are on (flags: %j)',
+        async (tab, flags, expectedTab) => {
+            featureFlagLogic.actions.setFeatureFlags([], {})
+            logic = dataCatalogSceneLogic()
+            logic.mount()
+            router.actions.push(urls.dataCatalog(tab))
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.activeTab).toBe('overview')
+
+            featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.activeTab).toBe(expectedTab)
+        }
+    )
+
+    it('keeps certificationsLogic mounted after a section that used it unmounts', async () => {
+        logic = dataCatalogSceneLogic()
+        logic.mount()
+        const unmountSection = certificationsLogic.mount()
+        unmountSection()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(certificationsLogic.isMounted()).toBe(true)
+    })
+
+    it.each([
+        [
+            'flags before the URL',
+            [],
+            ['/data-catalog', '/data-catalog?tab=tables', '/data-catalog?tab=tables&filter=proposed'],
+            null,
+            [
+                ['overview', 'restructured'],
+                ['tables', 'restructured'],
+            ],
+        ],
+        ['flags that arrive after the URL', null, ['/data-catalog'], [], [['overview', 'restructured']]],
+    ])('reports each section view once (%s)', async (_, flagsBefore, paths, flagsAfter, expected) => {
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation()
+        const setFlags = (flags: string[]): void =>
+            featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
+        if (flagsBefore) {
+            setFlags(flagsBefore)
+        }
+        router.actions.push(paths[0])
+        logic = dataCatalogSceneLogic()
+        logic.mount()
+        for (const path of paths.slice(1)) {
+            router.actions.push(path)
+        }
+        if (flagsAfter) {
+            setFlags(flagsAfter)
+        }
+        await expectLogic(logic).toFinishAllListeners()
+
+        const views = capture.mock.calls
+            .filter(([event]) => event === SECTION_VIEWED_EVENT)
+            .map(([, properties]) => [properties?.section, properties?.layout])
+        expect(views).toEqual(expected)
     })
 })

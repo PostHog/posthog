@@ -1,9 +1,10 @@
 import { focusManager } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react-native'
 
+import * as analytics from '@/lib/analytics'
 import type { Freshness } from '@/model/views'
 
-import { READ_FLOOR_MS, REFRESH_MIN_MS } from './freshness'
+import { HINT_MS, READ_FLOOR_MS, REFRESH_MIN_MS } from './freshness'
 import type { ReadResult, RefreshMode } from './refreshQueue'
 import { viewsQueue } from './refreshQueue'
 import { type RefreshContainer, type RefreshItem, useViewRefresh, type ViewRefreshOptions } from './useViewRefresh'
@@ -255,6 +256,169 @@ describe('useViewRefresh on a dashboard', () => {
         }
     }
 
+    test.each([
+        ['eligible', ['force_blocking']],
+        ['cooling', []],
+        ['unknown', []],
+        ['dashboard floor', []],
+        ['failed dashboard read', []],
+        ['expired cache', ['blocking']],
+    ] as const)('opening a dashboard with %s freshness', async (window, expectedModes) => {
+        const now = Date.now()
+        let snapshot: Freshness = {
+            ...oldValue(),
+            cacheTargetAge: new Date(now + 60_000).toISOString(),
+            nextAllowedRefreshAt: null,
+        }
+        const itemRead = jest.fn(async (_mode: RefreshMode) => OK)
+        const item: RefreshItem = {
+            key: 'dashboard-tile',
+            family: 'insights',
+            windowMode: 'force_cache',
+            snapshot: () => snapshot,
+            read: itemRead,
+        }
+        const props = options('7d', [item])
+        const { unmount } = renderHook(() =>
+            useViewRefresh({
+                ...props,
+                container: {
+                    ...dashboard('7d'),
+                    lastRefresh: () => (window === 'dashboard floor' ? new Date(now).toISOString() : null),
+                    read: async () => {
+                        await read('7d-dashboard', true)()
+                        snapshot = {
+                            ...snapshot,
+                            lastRefreshAt:
+                                window === 'dashboard floor' ? new Date(now).toISOString() : snapshot.lastRefreshAt,
+                            cacheTargetAge:
+                                window === 'expired cache' ? snapshot.lastRefreshAt : snapshot.cacheTargetAge,
+                            nextAllowedRefreshAt:
+                                window === 'unknown'
+                                    ? null
+                                    : new Date(now + (window === 'cooling' ? 60_000 : -60_000)).toISOString(),
+                        }
+                        return window === 'failed dashboard read' ? { status: 'failed', computed: false } : OK
+                    },
+                },
+            })
+        )
+        try {
+            await flush()
+            expect(itemRead).not.toHaveBeenCalled()
+            await settle('7d-dashboard')
+            expect(itemRead.mock.calls.map(([mode]) => mode)).toEqual(expectedModes)
+        } finally {
+            unmount()
+        }
+    })
+
+    test.each([
+        ['successful', ['force_blocking']],
+        ['failed', []],
+    ] as const)('opening a dashboard after a %s preview read', async (outcome, expectedModes) => {
+        const container = { ...dashboard('7d'), readAt: () => Date.now() }
+        if (outcome === 'failed') {
+            useItemErrors.getState().set(container.key, 'failed')
+        }
+        const itemRead = jest.fn(async (_mode: RefreshMode) => OK)
+        const items = tiles('7d', 1, false).map((item) => ({
+            ...item,
+            snapshot: () => ({ ...oldValue(), cacheTargetAge: new Date(Date.now() + 60_000).toISOString() }),
+            read: itemRead,
+        }))
+        const { unmount } = renderHook(() => useViewRefresh({ ...options('7d', items), container }))
+        try {
+            await flush()
+            expect(reads).toEqual([])
+            expect(itemRead.mock.calls.map(([mode]) => mode)).toEqual(expectedModes)
+        } finally {
+            unmount()
+        }
+    })
+
+    test('a dashboard refreshes on return, while scrolling uses the normal cache lifetime', async () => {
+        jest.useFakeTimers()
+        const itemRead = jest.fn(async (_mode: RefreshMode) => OK)
+        const items = tiles('7d', 2, false).map((item) => ({
+            ...item,
+            snapshot: () => ({
+                ...oldValue(),
+                cacheTargetAge: new Date(Date.now() + 60_000).toISOString(),
+            }),
+            read: itemRead,
+        }))
+        const props = { ...options('7d', items), visibleKeys: new Set(['7d-tile-0']) }
+        const { rerender, unmount } = renderHook((options: ViewRefreshOptions) => useViewRefresh(options), {
+            initialProps: props,
+        })
+        try {
+            await flush()
+            expect(itemRead.mock.calls.map(([mode]) => mode)).toEqual(['force_blocking'])
+
+            const scrolled = { ...props, visibleKeys: new Set(['7d-tile-1']) }
+            rerender(scrolled)
+            await flush()
+            expect(itemRead).toHaveBeenCalledTimes(1)
+
+            mockFocused = false
+            rerender(scrolled)
+            await act(async () => jest.advanceTimersByTimeAsync(READ_FLOOR_MS))
+            mockFocused = true
+            rerender(scrolled)
+            await flush()
+            expect(itemRead.mock.calls.map(([mode]) => mode)).toEqual(['force_blocking', 'force_blocking'])
+        } finally {
+            unmount()
+            jest.useRealTimers()
+        }
+    })
+
+    test('a visible dashboard refreshes eligible tiles after a minute in the background', async () => {
+        jest.useFakeTimers()
+        const now = Date.now()
+        const snapshot: Freshness = {
+            ...oldValue(),
+            cacheTargetAge: new Date(now + 600_000).toISOString(),
+            nextAllowedRefreshAt: new Date(now + 30_000).toISOString(),
+        }
+        const itemRead = jest.fn(async (_mode: RefreshMode) => OK)
+        const items = tiles('7d', 1, false).map((item) => ({ ...item, snapshot: () => snapshot, read: itemRead }))
+        let readAt: number | null = null
+        const container: RefreshContainer = {
+            ...dashboard('7d'),
+            readAt: () => readAt,
+            read: async () => {
+                readAt = Date.now()
+                return read('7d-dashboard', false)()
+            },
+        }
+        const { unmount } = renderHook(() => useViewRefresh({ ...options('7d', items), container }))
+        try {
+            await flush()
+            expect(reads).toEqual(['7d-dashboard'])
+            expect(itemRead).not.toHaveBeenCalled()
+
+            act(() => focusManager.setFocused(false))
+            await act(async () => jest.advanceTimersByTimeAsync(READ_FLOOR_MS - 1))
+            act(() => focusManager.setFocused(true))
+            await flush()
+            expect(reads).toEqual(['7d-dashboard'])
+            expect(itemRead).not.toHaveBeenCalled()
+
+            act(() => focusManager.setFocused(false))
+            await act(async () => jest.advanceTimersByTimeAsync(READ_FLOOR_MS))
+            act(() => focusManager.setFocused(true))
+            await flush()
+            expect(reads).toEqual(['7d-dashboard', '7d-dashboard'])
+            expect(itemRead.mock.calls.map(([mode]) => mode)).toEqual(['force_blocking'])
+        } finally {
+            unmount()
+            focusManager.setFocused(undefined)
+            jest.useRealTimers()
+        }
+    })
+
     test.each(['fresh list', 'refresh window', 'fast list', 'slow list', 'failed list'] as const)(
         'a pull gives feedback and settles with %s',
         async (scenario) => {
@@ -426,6 +590,7 @@ describe('useViewRefresh on a dashboard', () => {
         '$screen $trigger refresh reads immediately with a $window server window',
         async ({ screen, trigger, window }) => {
             jest.useFakeTimers()
+            const track = jest.spyOn(analytics, 'track')
             try {
                 const modes: RefreshMode[] = []
                 let snapshot: Freshness = {
@@ -492,14 +657,68 @@ describe('useViewRefresh on a dashboard', () => {
                     screen === 'dashboard' ? (trigger === 'pull' ? ['dashboard', 'dashboard'] : ['dashboard']) : []
                 )
                 expect(result.current.busy).toBe(false)
-                expect(result.current.hint).toBeNull()
+                const showsHint = screen === 'dashboard' && trigger === 'pull' && window !== 'allowed'
+                expect(result.current.hint).toBe(
+                    !showsHint
+                        ? null
+                        : window === 'unknown'
+                          ? 'Showing the latest available data.'
+                          : `You can refresh again in ${window === 'dashboard_floor' ? 5 : 2} min.`
+                )
+                if (trigger === 'pull') {
+                    expect(track).toHaveBeenCalledWith(
+                        'mobile_views_refreshed',
+                        expect.objectContaining({ screen, trigger, hint_shown: showsHint })
+                    )
+                }
                 expect(result.current.pulling).toBe(false)
+                await act(async () => jest.advanceTimersByTimeAsync(HINT_MS))
+                expect(result.current.hint).toBeNull()
                 unmount()
             } finally {
+                track.mockRestore()
                 jest.useRealTimers()
             }
         }
     )
+
+    test.each(['read failure', 'tile error', 'blur'])('a dashboard pull shows no hint after %s', async (scenario) => {
+        const track = jest.spyOn(analytics, 'track')
+        let snapshot = {
+            ...oldValue(),
+            cacheTargetAge: new Date(Date.now() + 3_600_000).toISOString(),
+            nextAllowedRefreshAt: new Date(Date.now() + 60_000).toISOString(),
+        }
+        const items = tiles('7d', 1, false).map((tile) => ({ ...tile, snapshot: () => snapshot }))
+        const props = options('7d', scenario === 'tile error' ? items : [])
+        props.container = {
+            ...dashboard('7d'),
+            readAt: () => Date.now(),
+            read: async () => {
+                await read('dashboard', true)()
+                snapshot = { ...snapshot, readAt: Date.now(), refreshFailed: scenario === 'tile error' }
+                return { status: scenario === 'read failure' ? 'failed' : 'ok', computed: false }
+            },
+        }
+        const { result, rerender, unmount } = renderHook(() => useViewRefresh(props))
+        try {
+            act(() => result.current.onPull())
+            await flush()
+            if (scenario === 'blur') {
+                mockFocused = false
+                rerender(undefined)
+            }
+            await settle('dashboard')
+            expect(result.current.hint).toBeNull()
+            expect(track).toHaveBeenCalledWith(
+                'mobile_views_refreshed',
+                expect.objectContaining({ trigger: 'pull', hint_shown: false })
+            )
+        } finally {
+            unmount()
+            track.mockRestore()
+        }
+    })
 
     test('a new range drops the queued reads of the range left, and its own reads go next', async () => {
         const { rerender, unmount } = renderHook((props: ViewRefreshOptions) => useViewRefresh(props), {

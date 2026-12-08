@@ -36,7 +36,7 @@ from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_origin_r
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 
 from products.autoresearch.backend.facade import api
-from products.autoresearch.backend.facade.access import has_autoresearch_access
+from products.autoresearch.backend.facade.access import access_refusal, has_autoresearch_access
 from products.autoresearch.backend.facade.contracts import (
     ArtifactNotFound,
     ArtifactStorageUnavailable,
@@ -45,13 +45,14 @@ from products.autoresearch.backend.facade.contracts import (
     InvalidTarget,
     PipelineNotFound,
     SuggestionNotFound,
+    TrainingBudgetReached,
     TrainingRunCapReached,
     TrainingRunNotFound,
 )
 from products.tasks.backend.facade import api as tasks_facade
-from products.tasks.backend.facade.access import code_access_required_response, usage_limit_response
 
 from .serializers import (
+    START_TRAINING_REFUSED_SERIALIZER,
     AgentModelOptionsSerializer,
     ArtifactContentSerializer,
     ArtifactDeleteResultSerializer,
@@ -73,6 +74,7 @@ from .serializers import (
     OnlinePerformanceSerializer,
     OpenTrainingRunSerializer,
     ProjectLimitsSerializer,
+    ProjectLimitsUpdateSerializer,
     RecordIterationSerializer,
     ResolvedTemplateSerializer,
     ResolveTemplateRequestSerializer,
@@ -80,6 +82,7 @@ from .serializers import (
     StartTrainingRequestSerializer,
     StoredArtifactSerializer,
     TemplateInfoSerializer,
+    TrainingBudgetReachedSerializer,
     TrainingRunCapReachedSerializer,
     TrainingRunHistoryQuerySerializer,
     TrainingRunHistorySerializer,
@@ -189,6 +192,7 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
         "archive",
         "pause",
         "resume",
+        "update_limits",
     ]
     permission_classes = [AutoresearchAccessPermission]
     serializer_class = AutoresearchPipelineSerializer
@@ -204,6 +208,11 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
         if self.action == "start_training":
             raise PermissionDenied(
                 "Training cannot be started from inside a sandbox. Start training from the pipeline's page in PostHog."
+            )
+        # The training spend cap bounds what sandboxes cost, so no sandbox agent may change it.
+        if self.action == "update_limits":
+            raise PermissionDenied(
+                "The training budget cannot be changed from inside a sandbox. Change it in PostHog instead."
             )
         # A sandbox token carries team-wide autoresearch:write, and the training agent writes only
         # through its run, so a confused or injected agent must not reach pipeline writes. A
@@ -346,13 +355,47 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
         description=(
             "Return the project's autoresearch limits and how much of each it is using: sandbox training runs "
             "against the daily limit, with when the next run can start at the limit, the "
-            "most experiments per training run, and live pipelines against the live pipeline limit. "
+            "most experiments per training run, live pipelines against the live pipeline limit, and this UTC "
+            "calendar month's training spend against the monthly budget, with when it resets. "
             "Read-only; it runs no queries."
         ),
     )
     @action(detail=False, methods=["get"], url_path="limits", pagination_class=None)
     def limits(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         return Response(ProjectLimitsSerializer(instance=api.get_project_limits(self.team_id)).data)
+
+    @validated_request(
+        request_serializer=ProjectLimitsUpdateSerializer,
+        responses={
+            200: OpenApiResponse(
+                response=ProjectLimitsSerializer, description="The project's limits after the change."
+            ),
+            400: OpenApiResponse(
+                description=(
+                    "The budget is above training_spend_ceiling_usd_per_month, which the error names, "
+                    "or the body names a limit only staff can change."
+                )
+            ),
+            403: OpenApiResponse(description="The request came from inside a sandbox."),
+        },
+        operation_id="autoresearch_limits_partial_update",
+        summary="Change the project's training budget",
+        description=(
+            "Set the project's own monthly budget for sandbox training, in whole US dollars, up to the ceiling that "
+            "the limits endpoint reports. At the budget a new training run is refused, a run in progress finishes, "
+            "and scoring continues. The month is the UTC calendar month. Null clears the project's budget, so the "
+            "ceiling applies. The other limits can only be changed by staff. The change is recorded in the activity log."
+        ),
+    )
+    @limits.mapping.patch
+    def update_limits(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        try:
+            project_limits = api.set_project_training_spend_cap(
+                self.team_id, request.validated_data["max_training_spend_usd_per_month"]
+            )
+        except AutoresearchConflict as exc:
+            raise ValidationError({"max_training_spend_usd_per_month": str(exc)}) from exc
+        return Response(ProjectLimitsSerializer(instance=project_limits).data)
 
     @validated_request(
         request_serializer=ResolveTemplateRequestSerializer,
@@ -456,19 +499,18 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
             ),
             403: OpenApiResponse(
                 description=(
-                    "The caller has no PostHog Desktop access, which cloud runs need, "
-                    "or the request comes from inside a sandbox."
+                    "The organization is deactivated or pending deletion (code 'organization_deactivated'), "
+                    "autoresearch is not enabled for the caller, or the request comes from inside a sandbox."
                 )
             ),
             404: OpenApiResponse(description="The pipeline does not exist or is archived."),
             429: OpenApiResponse(
-                response=TrainingRunCapReachedSerializer,
+                response=START_TRAINING_REFUSED_SERIALIZER,
                 description=(
-                    "The project used its daily limit of training runs (this body), "
-                    "or the team is over its PostHog Desktop usage limit."
+                    "The project used its daily limit of training runs, or its monthly training budget "
+                    "(code 'training_budget_reached')."
                 ),
             ),
-            503: OpenApiResponse(description="PostHog Desktop access could not be checked. Try again."),
         },
         summary="Start a training run",
         description=(
@@ -487,11 +529,9 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
         required_scopes=["autoresearch:write", "query:read", "insight:read"],
     )
     def start_training(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        # The run is a paid Tasks sandbox, so it takes the same entitlement and usage gates as a Task launch.
-        if access_response := code_access_required_response(request, self.organization):
-            return access_response
-        if limit_response := usage_limit_response(request.user, self.team_id):
-            return limit_response
+        # Session auth passes ActiveOrganizationPermission, so a deactivated organization is refused here.
+        if refusal := access_refusal(request.user, self.organization, team_id=self.team_id):
+            raise PermissionDenied(refusal.detail, code=refusal.code)
         try:
             training_run = api.start_training(
                 self.team_id,
@@ -510,6 +550,15 @@ class AutoresearchPipelineViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet)
         except TrainingRunCapReached as exc:
             body = {"detail": str(exc), "used": exc.used, "limit": exc.limit, "next_slot_at": exc.next_slot_at}
             return Response(TrainingRunCapReachedSerializer(instance=body).data, status=429)
+        except TrainingBudgetReached as exc:
+            budget_body = {
+                "detail": str(exc),
+                "code": exc.code,
+                "spent_usd": exc.spent_usd,
+                "limit_usd": exc.limit_usd,
+                "resets_at": exc.resets_at,
+            }
+            return Response(TrainingBudgetReachedSerializer(instance=budget_body).data, status=429)
         return Response(AutoresearchTrainingRunSerializer(instance=training_run).data)
 
     @validated_request(
@@ -894,7 +943,8 @@ class AutoresearchTrainingRunViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
             400: OpenApiResponse(
                 description=(
                     "Recipe failed validation (feature_sql does not read from {anchors}, model_class missing, "
-                    "a non-object model_params), the run is not running, or its iteration budget is used."
+                    "a non-object model_params), the run is not running, its iteration budget is used, or "
+                    "baseline_of_model is not the current champion or another iteration is already the baseline."
                 )
             ),
         },
@@ -904,7 +954,8 @@ class AutoresearchTrainingRunViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
             "same number updates that iteration. A new iteration_number is refused once the run's "
             "iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only "
             "SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist "
-            "applies only at completion, to a run that uploaded no bundle."
+            "applies only at completion, to a run that uploaded no bundle. baseline_of_model marks the one "
+            "iteration that refits the current champion's recipe on this run's data."
         ),
     )
     @action(detail=True, methods=["post"], url_path="iterations")
@@ -1008,6 +1059,9 @@ class AutoresearchTrainingRunViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
                 reader_summary=data.get("reader_summary"),
                 headline=data.get("headline"),
                 next_steps=data.get("next_steps"),
+                verdict=data.get("verdict"),
+                verdict_reason=data.get("verdict_reason"),
+                verdict_next_run_in_days=data.get("verdict_next_run_in_days"),
             )
         except TrainingRunNotFound:
             raise NotFound("Training run not found.")
@@ -1284,6 +1338,8 @@ class AutoresearchSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericView
                 priority=data.get("priority", "consider"),
                 # The permission class rejects anonymous callers, so this is always a real user.
                 created_by=cast(User, request.user),
+                from_training_agent=is_sandbox_origin_request(request)
+                and _is_training_agent_sandbox(request, self.team_id),
             )
         except PipelineNotFound as exc:
             raise NotFound(str(exc)) from exc

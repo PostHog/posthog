@@ -3,13 +3,21 @@ from prometheus_client import Counter, Gauge, Histogram
 DELTA_WRITE_DURATION_SECONDS = Histogram(
     "warehouse_load_delta_write_duration_seconds",
     "Duration of Delta Lake write operations",
-    labelnames=["write_type"],
+    labelnames=["write_type", "sync_type"],
     buckets=(0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0),
 )
 
 DELTA_ROWS_WRITTEN_TOTAL = Counter(
     "warehouse_load_delta_rows_written_total",
     "Total rows written to Delta Lake",
+    labelnames=["sync_type"],
+)
+
+DELTA_TABLE_FILE_COUNT = Histogram(
+    "warehouse_load_delta_table_file_count",
+    "Files in the Delta table after a batch's write, on batches that sample the file count",
+    labelnames=["sync_type"],
+    buckets=(1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 100000),
 )
 
 IDEMPOTENCY_HIT_TOTAL = Counter(

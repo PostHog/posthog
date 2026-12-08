@@ -70,6 +70,7 @@ INVALID_ACCOUNT_ID_FORM_ERROR = (
 )
 REPORTING_EVENTS_UNAVAILABLE_ERROR = "Chatwoot reporting events are not available on this instance"
 AUDIT_LOGS_UNAVAILABLE_ERROR = "Chatwoot audit logs are not available on this instance"
+RETRYABLE_API_ERROR = "Chatwoot API error (retryable)"
 
 # Authority chars that let `urlparse` and the HTTP client disagree on where the host ends. A userinfo
 # separator or a (raw or percent-encoded) backslash in `https://169.254.169.254\@attacker.example`
@@ -217,7 +218,16 @@ def _read_capped_body(response: requests.Response) -> bytes:
 
 
 @retry(
-    retry=retry_if_exception_type((ChatwootRetryableError, requests.ReadTimeout, requests.ConnectionError)),
+    retry=retry_if_exception_type(
+        (
+            ChatwootRetryableError,
+            requests.ReadTimeout,
+            requests.ConnectionError,
+            # A connection reset mid-body-stream (in _read_capped_body's iter_content) surfaces from
+            # requests as ChunkedEncodingError, a sibling of ConnectionError rather than a subclass.
+            requests.exceptions.ChunkedEncodingError,
+        )
+    ),
     stop=stop_after_attempt(MAX_RETRIES),
     wait=wait_exponential_jitter(initial=1, max=30),
     reraise=True,
@@ -229,7 +239,7 @@ def _fetch_json(session: requests.Session, url: str, logger: FilteringBoundLogge
     # Chatwoot rate-limits at 3000 req/min per IP (rack-attack default) and returns a plain 429.
     if response.status_code == 429 or response.status_code >= 500:
         response.close()
-        raise ChatwootRetryableError(f"Chatwoot API error (retryable): status={response.status_code}, url={url}")
+        raise ChatwootRetryableError(f"{RETRYABLE_API_ERROR}: status={response.status_code}, url={url}")
 
     if response.is_redirect or response.is_permanent_redirect:
         response.close()
@@ -703,6 +713,8 @@ def get_rows(
     if config.kind == "single":
         url = _build_url(base_url, config.path, dict(config.params))
         items = _extract_items(_fetch_json(session, url, logger), config.data_path, url)
+        if config.excluded_fields:
+            items = [{k: v for k, v in item.items() if k not in config.excluded_fields} for item in items]
         if items:
             yield items
         return

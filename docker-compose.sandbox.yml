@@ -33,6 +33,8 @@ services:
                     @capture-ai {
                         path /i/v0/ai
                         path /i/v0/ai/*
+                        path /i/v1/ai/events
+                        path /i/v1/ai/events/
                     }
 
                     @capture {
@@ -173,8 +175,8 @@ services:
             # JetBrains IDE backend for Gateway (populated by bin/sandbox)
             - jetbrains:/opt/idea
         # Sandbox uses the shared service-connection defaults but NOT .env.development —
-        # the latter has host-side URLs (SESSION_RECORDING_V2_S3_ENDPOINT=localhost:8333,
-        # OBJECT_STORAGE_PUBLIC_ENDPOINT=localhost:19000) that don't resolve inside the
+        # the latter has host-side URLs (SESSION_RECORDING_V2_S3_ENDPOINT and
+        # OBJECT_STORAGE_PUBLIC_ENDPOINT on localhost:19000) that don't resolve inside the
         # container. Dev runtime knobs (DEBUG, etc.) are set inline below. The user's
         # sandbox.env (resolved to a real path or /dev/null by bin/sandbox) injects
         # their secrets straight into the sandbox environment.
@@ -200,7 +202,7 @@ services:
             JS_URL: 'http://localhost:${SANDBOX_VITE_PORT:-49001}'
             CDP_VALKEY_HOST: valkey-cluster
             CDP_FREQUENCY_CAP_VALKEY_HOST: valkey-cluster
-            CDP_IDEMPOTENCY_VALKEY_HOST: valkey-cluster
+            CDP_EMAIL_ATTACHMENTS_VALKEY_HOST: valkey-cluster
             SES_RATE_LIMITER_VALKEY_HOST: valkey-cluster
         depends_on:
             db:
@@ -216,7 +218,7 @@ services:
             kafka-init:
                 condition: service_completed_successfully
             objectstorage:
-                condition: service_started
+                condition: service_healthy
 
     db:
         # Not using extends — base mounts volumes that merge with ours,
@@ -342,14 +344,6 @@ services:
         extends:
             file: docker-compose.base.yml
             service: objectstorage
-
-    seaweedfs:
-        extends:
-            file: docker-compose.base.yml
-            service: seaweedfs
-        command: ['server', '-s3', '-s3.port=8333', '-filer', '-dir=/data']
-        volumes:
-            - seaweedfs-data:/data
 
     elasticsearch:
         extends:
@@ -581,7 +575,6 @@ volumes:
     postgres-data:
     redpanda-data:
     clickhouse-data:
-    seaweedfs-data:
     redis-cluster-data:
     duckgres-data:
     python-env:

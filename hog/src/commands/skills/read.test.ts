@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import type {
+    FeatureFlagValues,
     SkillAssetStatus,
     SkillReadRequest,
     SkillReadResult,
@@ -10,6 +11,7 @@ import type {
     SkillsLibraryOptions,
 } from '@posthog/mcp/src/cli/library-types'
 
+import { EXIT_FAILURE, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
 import { SKILL_COMMANDS } from '@/core/skill-commands'
 import { runHog, type HogRun } from '@/testing'
 
@@ -41,6 +43,7 @@ interface FakeSkills {
     library: (options: SkillsLibraryOptions) => SkillsLibrary
     calls: readonly (SkillReadRequest | string)[]
     options: SkillsLibraryOptions[]
+    flags: FeatureFlagValues[]
 }
 
 const FOUND: SkillSearchResult = {
@@ -57,13 +60,19 @@ const FOUND: SkillSearchResult = {
     assets: NETWORK,
 }
 
-function fakeSkills(answer: SkillReadResult | SkillsError = READ, found = FOUND): FakeSkills {
+function fakeSkills(
+    answer: SkillReadResult | SkillsError = READ,
+    found = FOUND,
+    { headerFlags = [] }: { headerFlags?: string[] } = {}
+): FakeSkills {
     const calls: (SkillReadRequest | string)[] = []
     const options: SkillsLibraryOptions[] = []
+    const flags: FeatureFlagValues[] = []
 
     return {
         calls,
         options,
+        flags,
         library: (given) => {
             options.push(given)
 
@@ -75,6 +84,9 @@ function fakeSkills(answer: SkillReadResult | SkillsError = READ, found = FOUND)
                 },
                 search: async (keywords) => {
                     calls.push(keywords)
+                    if (given.featureFlags) {
+                        flags.push(await given.featureFlags(headerFlags))
+                    }
 
                     return { ok: true, value: found }
                 },
@@ -87,6 +99,19 @@ function fakeSkills(answer: SkillReadResult | SkillsError = READ, found = FOUND)
             }
         },
     }
+}
+
+const FLAGS_URL = 'https://us.i.posthog.com/flags/?v=2'
+
+function flagsOn(body: unknown): Record<string, { enabled: boolean }> {
+    const { flag_keys_to_evaluate: keys } = body as { flag_keys_to_evaluate: string[] }
+    return Object.fromEntries(keys.map((key) => [key, { enabled: true }]))
+}
+
+function flagKeysAsked(result: HogRun): unknown[] {
+    return result.requests
+        .filter((request) => request.url === FLAGS_URL)
+        .map((request) => (request.body as { flag_keys_to_evaluate: string[] }).flag_keys_to_evaluate)
 }
 
 function read(argv: string[], skills: FakeSkills, caller: 'agent' | 'person' = 'agent'): Promise<HogRun> {
@@ -109,7 +134,7 @@ describe('hog skills read and search', () => {
     ])('hog skills %j asks the library for %j', async (argv, request) => {
         const skills = fakeSkills()
         const result = await runHog(['skills', ...argv], { env: { CLAUDECODE: '1' }, skills: skills.library })
-        expect(result.exitCode).toBe(0)
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
         expect(skills.calls).toEqual([request])
     })
 
@@ -124,8 +149,51 @@ describe('hog skills read and search', () => {
 
         const result = await runHog(['skills', ...argv], { env: { CLAUDECODE: '1' }, skills: skills.library })
 
-        expect(result.exitCode).toBe(2)
+        expect(result.exitCode).toBe(EXIT_USAGE)
         expect(skills.calls).toEqual([])
+    })
+
+    test('a PostHog Cloud login asks for a flag a new skill download names at once, not after the hour', async () => {
+        const search = async (
+            headerFlags: string[],
+            options: { files?: Record<string, string>; now?: number } = {}
+        ): Promise<{ result: HogRun; flags: FeatureFlagValues[] }> => {
+            const skills = fakeSkills(READ, FOUND, { headerFlags })
+            const result = await runHog(['skills', 'search', 'replay'], {
+                env: {
+                    CLAUDECODE: '1',
+                    HOG_PERSONAL_API_KEY: 'phx_test',
+                    HOG_PROJECT_ID: '7',
+                    HOG_HOST: 'https://us.posthog.com',
+                },
+                telemetryToken: 'phc_test',
+                skills: skills.library,
+                respond: (url, body) =>
+                    url === FLAGS_URL
+                        ? { status: 200, body: { flags: flagsOn(body) } }
+                        : url === 'https://us.posthog.com/api/users/@me/'
+                          ? { status: 200, body: { distinct_id: 'user-1' } }
+                          : { status: 404, body: {} },
+                ...options,
+            })
+            return { result, flags: skills.flags }
+        }
+
+        const first = await search(['skill-gate'])
+        const redownloaded = await search(['skill-gate', 'new-gate'], {
+            files: first.result.files,
+            now: Date.UTC(2026, 0, 1, 0, 5),
+        })
+        const again = await search(['skill-gate', 'new-gate'], {
+            files: redownloaded.result.files,
+            now: Date.UTC(2026, 0, 1, 0, 10),
+        })
+
+        expect(first.flags).toEqual([{ 'skill-gate': true }])
+        expect(flagKeysAsked(redownloaded.result)).toEqual([['new-gate', 'skill-gate']])
+        expect(redownloaded.flags).toEqual([{ 'new-gate': true, 'skill-gate': true }])
+        expect(flagKeysAsked(again.result)).toEqual([])
+        expect(again.flags).toEqual([{ 'new-gate': true, 'skill-gate': true }])
     })
 
     test('a person reads the skill text without logging in, and the skills cache in ~/.posthog/skills', async () => {
@@ -133,7 +201,7 @@ describe('hog skills read and search', () => {
 
         const result = await read(['posthog:instrument-integration'], skills, 'person')
 
-        expect(result.exitCode).toBe(0)
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
         expect(result.stdout).toBe(`${SKILL_TEXT}\n`)
         expect(result.requests).toEqual([])
         expect(skills.options).toEqual([
@@ -141,6 +209,7 @@ describe('hog skills read and search', () => {
                 cacheDir: '/home/test/.posthog/skills',
                 commands: SKILL_COMMANDS,
                 fetch: expect.any(Function),
+                featureFlags: expect.any(Function),
             },
         ])
     })
@@ -176,31 +245,31 @@ describe('hog skills read and search', () => {
             { code: 'offline', message: "Couldn't download the PostHog skills.", assets: NETWORK },
             'skills_offline',
             'Check your internet connection, then run the command again.',
-            1,
+            EXIT_FAILURE,
         ],
         [
             { code: 'unknown_skill', message: 'Unknown skill: "nope".' },
             'unknown_skill',
             'Run `hog skills list` to see every skill.',
-            1,
+            EXIT_FAILURE,
         ],
         [
             { code: 'unknown_file', message: 'Unknown file: "nope.md".' },
             'unknown_file',
             'Run `hog skills read <skill>` to see the files in the skill.',
-            1,
+            EXIT_FAILURE,
         ],
         [
             { code: 'unavailable', message: 'This CLI serves PostHog skills only.' },
             'skills_unavailable',
             'Run `hog skills list` to see every skill.',
-            1,
+            EXIT_FAILURE,
         ],
         [
             { code: 'usage', message: 'Invalid line range 1:999. instrument-integration/SKILL.md has 3 lines.' },
             'invalid_read_command',
             'Run `hog skills read --help` to see how to read a skill.',
-            2,
+            EXIT_USAGE,
         ],
     ] as const)('a %j failure is the HogError %s', async (error, code, hint, exitCode) => {
         const result = await read(['instrument-integration', '--file', 'nope.md'], fakeSkills(error))
@@ -214,7 +283,7 @@ describe('hog skills read and search', () => {
 
         const result = await read(['funnels', '--lines', 'ten'], skills)
 
-        expect(result.exitCode).toBe(2)
+        expect(result.exitCode).toBe(EXIT_USAGE)
         expect(result.error().code).toBe('invalid_input')
         expect(skills.calls).toEqual([])
     })

@@ -5,6 +5,16 @@ held back to where the team's ingestion has reached. Each series the query retur
 condition. Under grouping by result labels, each distinct set of grouping label values is a group.
 Without grouping, the alert has one group that breaches when any series does.
 
+An alert that fires on N of its last M checks reads those M checks as one range query, at the check
+interval, ending at the same instant. Each group's earlier breaches come from the earlier steps, so the
+alert fires once the condition has held for the window, as `for:` does in Prometheus. A step where a
+group has no breaching series counts as clear, because Prometheus resets a pending alert whose series
+stops matching. A group missing now keeps its earlier breaches, so it is judged like a group that
+cleared now.
+
+Both queries send the check interval as the step. Snuffle sizes a MetricsQL rollup that names no window,
+such as `increase(x)`, from the step, so the same alert measures the same value whatever its window.
+
 A series the query no longer returns resolves its group, as in Prometheus, once the partition
 checkpoint shows every ingestion partition has passed the instant the check read. A team's samples
 spread over those partitions, so without the checkpoint a missing series could be one a lagging
@@ -27,7 +37,6 @@ import operator
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
-from uuid import uuid4
 
 from django.conf import settings
 
@@ -37,7 +46,6 @@ from pydantic import ValidationError
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.dataclasses import frozen
 from posthog.models import Team
-from posthog.temporal.alerts.admission import hold_evaluation_slot, release_evaluation_slot
 
 from products.alerts_platform.backend.facade.api import due_checks, has_incident_destination, slot_of
 from products.alerts_platform.backend.facade.contracts import (
@@ -50,13 +58,18 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
 )
 from products.alerts_platform.backend.facade.enums import PlatformAlertState
+from products.alerts_platform.backend.facade.fair_share_pool import (
+    FairSharePool,
+    release_token,
+    take_token,
+    wait_for_token,
+)
 from products.alerts_platform.backend.facade.grouping import (
     GroupObservation,
     bounded_grouping_key,
     decide_groups,
     delivery_parts,
     muted_value,
-    not_breaching,
 )
 from products.alerts_platform.backend.facade.lifecycle import (
     NOTIFICATION_EVENT_KINDS,
@@ -69,17 +82,21 @@ from products.alerts_platform.backend.facade.lifecycle import (
     decide_incident_action,
     evaluate_alert_check,
 )
+from products.alerts_platform.backend.facade.parallel_queries import StartedQuery, rotation_start, run_queries
 from products.alerts_platform.backend.facade.payload import MAX_BATCH_PAYLOAD_BYTES, payload_bytes
 from products.alerts_platform.backend.facade.platform_metrics import (
     increment_checks,
     increment_checks_deferred,
+    increment_checks_skipped,
     increment_state_transition,
     record_batch_duration,
+    record_ingestion_checkpoint_lag,
     safe_record,
 )
 from products.alerts_platform.backend.facade.scheduling import is_utc_datetime_blocked, parse_blocked_windows_tuples
 from products.metrics.backend.alerts.destinations import EVENT_IDS_BY_INCIDENT_ACTION, EVENT_IDS_BY_KIND
 from products.metrics.backend.alerts.freshness import (
+    TRANSPORT_MARGIN_SECONDS,
     IngestionReach,
     fetch_metrics_freshness,
     fetch_partition_checkpoint,
@@ -88,33 +105,47 @@ from products.metrics.backend.alerts.read_floor import raise_read_floors, read_f
 from products.metrics.backend.alerts.source_config import MetricsPlatformAlertCondition, MetricsPlatformAlertConfig
 from products.metrics.backend.alerts.wording import alert_url
 from products.metrics.backend.promql import PromQLQueryError, snuffle_payload
+from products.metrics.backend.query_counts import record_promql_queries
 
 logger = structlog.get_logger(__name__)
 
 SOURCE: Final = SourceKind.METRICS
 POLICY: Final = PLATFORM_DEFAULT_ALERT_POLICY
 
-# The batch's query time, which `EVALUATE_START_TO_CLOSE` in the workflow sits above. Checks run one
-# after another, and a check the budget has no room for keeps its due time for a later tick.
+# The batch's query time, which `EVALUATE_START_TO_CLOSE` in the workflow sits above. A check the
+# budget has no room for keeps its due time for a later tick.
 BATCH_QUERY_BUDGET_SECONDS: Final = 25
 # No single query may spend the whole budget, or the first slow one starves the rest.
 MAX_QUERY_SECONDS: Final = 10
 # Below this there is no point starting another query.
 MIN_QUERY_SECONDS: Final = 2
 FRESHNESS_QUERY_SECONDS: Final = 5
-INFLIGHT_KEY: Final = "alerts:platform:metrics:batches:inflight"
+# How long a batch waits for its first token. Every tick starts its batches at once, so the pool is
+# fullest at the start of the minute, and it frees a token each time a query ends.
+FIRST_TOKEN_WAIT_SECONDS: Final = 5
+QUERY_POOL_KEY: Final = "alerts:platform:metrics:queries"
+# Covers the longest query, and the two freshness reads the batch's first token is held for. Each
+# read can take its own limit plus the transport margin of its ClickHouse client.
+QUERY_TOKEN_LEASE_SECONDS: Final = max(MAX_QUERY_SECONDS, 2 * (FRESHNESS_QUERY_SECONDS + TRANSPORT_MARGIN_SECONDS)) + 5
+BATCH_POOL_KEY: Final = "alerts:platform:metrics:batch-slots"
 # Outlasts the evaluation activity's run, so a slot frees before its batch ends only when a worker
 # died mid-batch.
 BATCH_SLOT_LEASE_SECONDS: Final = 90
 # Ten times the most groups a configuration can hold. A query past it is refused before its series
 # are judged, so one high-cardinality expression cannot exhaust the worker.
 MAX_SERIES: Final = 1000
+# Bounds the response a check reads, so a long window over many series cannot exhaust the worker. An hour
+# of checks over `MAX_SERIES` series with short labels is about 3 MB.
+MAX_RESPONSE_BYTES: Final = 8_000_000
 # Applies only without a partition checkpoint. Far past any partition lag that leaves the team fresh,
 # and short enough that groups which stopped reporting cannot hold every instance slot.
 ABSENT_RESOLVE_AFTER: Final = timedelta(hours=1)
 
 _UNEXPECTED_ERROR: Final = "Alert check failed unexpectedly. PostHog has been notified."
 _INVALID_CONFIG: Final = "The alert's configuration is no longer valid. Edit the alert to fix it."
+_TOO_MANY_SERIES: Final = (
+    f"The query returned more than {MAX_SERIES} series. Aggregate it, for example with sum by (...)."
+)
 
 _COMPARE: Final[dict[str, Callable[[float, float], bool]]] = {
     "gt": operator.gt,
@@ -129,82 +160,162 @@ Decision = tuple[PlatformAlertOutcome, AlertDeliveryRequest | None]
 
 
 @frozen
+class _Read:
+    check: PlatformAlertCheckInput
+    config: MetricsPlatformAlertConfig
+    at: datetime
+
+
+@frozen
 class _Sample:
     labels: dict[str, str]
     # None for a sample that is not a number, such as the result of 0/0.
     value: float | None
 
 
-def evaluate_metrics_alert_batch(team_id: int, slot: str, cutoff: datetime) -> SourceBatchEvaluation:
+@frozen
+class _Observed:
+    observations: list[GroupObservation]
+    # Groups held without a verdict, because a series had no number.
+    unknown: frozenset[str]
+    # For each earlier check, newest first, the groups that had a breaching series.
+    prior: list[frozenset[str]]
+    duration_ms: int
+
+
+def evaluate_metrics_alert_batch(
+    team_id: int, slot: str, cutoff: datetime, *, chunk: int = 0, chunks: int = 1
+) -> SourceBatchEvaluation:
     """Evaluates one batch key of metrics alerts against the tick's cutoff."""
     started_at = time.monotonic()
-    checks = due_checks(team_id, SOURCE.value, slot, cutoff)
+    checks = due_checks(team_id, SOURCE.value, slot, cutoff, chunk=chunk, chunks=chunks)
     if not checks:
         return SourceBatchEvaluation(outcomes=(), deliveries=())
     team = Team.objects.filter(id=team_id).first()
     if team is None:
+        # Counted, because these checks stay due and nothing else would say why they never ran.
+        for _ in checks:
+            safe_record(increment_checks_skipped, SOURCE.value, "team_missing")
         return SourceBatchEvaluation(outcomes=(), deliveries=())
 
-    # One slot per batch, because a batch runs its queries one after another, so the batches in
-    # flight bound the concurrent metrics queries across the fleet. A batch the pool turns away
-    # records nothing, so its checks stay due and a later tick finds them again.
-    # Unique per execution: a redispatch of a batch whose old query still runs must hold its own slot.
-    member = f"{team_id}:{slot}:{uuid4().hex}"
-    held_until = hold_evaluation_slot(
-        member,
+    # A batch holds an evaluation worker slot while it runs, so the batch pool keeps metrics from
+    # taking the slots other sources need. A batch it turns away records nothing, so its checks stay
+    # due and a later tick finds them again.
+    batch_pool = _batch_pool()
+    batch_slot = take_token(batch_pool, team_id)
+    if batch_slot is None:
+        return _deferred(team_id, slot, checks)
+    try:
+        # The first query token also covers the freshness reads, so a batch the query pool turns
+        # away reads nothing.
+        query_pool = _query_pool()
+        token = wait_for_token(query_pool, team_id, until=started_at + FIRST_TOKEN_WAIT_SECONDS)
+        if token is None:
+            return _deferred(team_id, slot, checks)
+        try:
+            checkpoint = _read_instant(fetch_partition_checkpoint, team)
+            reach = IngestionReach(
+                checkpoint=checkpoint,
+                newest_point=None if checkpoint is not None else _read_instant(fetch_metrics_freshness, team),
+            )
+        finally:
+            release_token(query_pool, token)
+        if checkpoint is not None:
+            safe_record(
+                record_ingestion_checkpoint_lag, SOURCE.value, max(0, int((cutoff - checkpoint).total_seconds()))
+            )
+        return _evaluate_admitted(
+            team, slot, checks, pool=query_pool, reach=reach, cutoff=cutoff, started_at=started_at
+        )
+    finally:
+        release_token(batch_pool, batch_slot)
+
+
+def _deferred(team_id: int, slot: str, checks: Sequence[PlatformAlertCheckInput]) -> SourceBatchEvaluation:
+    logger.info("Deferred a platform metrics batch over the pool limit", team_id=team_id, slot=slot)
+    safe_record(increment_checks_deferred, SOURCE.value, len(checks))
+    return SourceBatchEvaluation(outcomes=(), deliveries=(), omitted=len(checks))
+
+
+def _batch_pool() -> FairSharePool:
+    return FairSharePool(
+        key=BATCH_POOL_KEY,
         limit=settings.ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES,
         lease_seconds=BATCH_SLOT_LEASE_SECONDS,
-        key=INFLIGHT_KEY,
     )
-    if held_until is None:
-        logger.info("Deferred a platform metrics batch over the pool limit", team_id=team_id, slot=slot)
-        safe_record(increment_checks_deferred, SOURCE.value, len(checks))
-        return SourceBatchEvaluation(outcomes=(), deliveries=(), omitted=len(checks))
-    try:
-        return _evaluate_admitted(team, slot, checks, cutoff=cutoff, started_at=started_at)
-    finally:
-        release_evaluation_slot(member, held_until=held_until, key=INFLIGHT_KEY)
+
+
+def _query_pool() -> FairSharePool:
+    return FairSharePool(
+        key=QUERY_POOL_KEY,
+        limit=settings.ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES,
+        lease_seconds=QUERY_TOKEN_LEASE_SECONDS,
+    )
 
 
 def _evaluate_admitted(
-    team: Team, slot: str, checks: Sequence[PlatformAlertCheckInput], *, cutoff: datetime, started_at: float
+    team: Team,
+    slot: str,
+    checks: Sequence[PlatformAlertCheckInput],
+    *,
+    pool: FairSharePool,
+    reach: IngestionReach,
+    cutoff: datetime,
+    started_at: float,
 ) -> SourceBatchEvaluation:
-    checkpoint = _read_instant(fetch_partition_checkpoint, team)
-    reach = IngestionReach(
-        checkpoint=checkpoint,
-        newest_point=None if checkpoint is not None else _read_instant(fetch_metrics_freshness, team),
-    )
     floors = read_floors(team.id, [str(check.id) for check in checks])
     deadline = started_at + BATCH_QUERY_BUDGET_SECONDS
     decided: list[Decision] = []
-    reads: dict[str, datetime] = {}
+    pending: list[_Read] = []
     behind_floor = 0
-    for check in checks:
+    start = rotation_start(len(checks), cutoff)
+    for check in [*checks[start:], *checks[:start]]:
         at = reach.evaluation_time(check.next_check_at or cutoff)
         floor = floors.get(str(check.id))
         if floor is not None and at < floor:
             behind_floor += 1
             continue
-        remaining = deadline - time.monotonic()
-        if remaining < MIN_QUERY_SECONDS:
-            break
-        decided.append(
-            _evaluate(
-                team,
-                check,
-                at=at,
-                now=cutoff,
-                reach=reach,
-                query_seconds=min(MAX_QUERY_SECONDS, remaining),
-                muted=_in_quiet_hours(check, cutoff, team.timezone),
+        try:
+            config = MetricsPlatformAlertConfig.model_validate(check.source_config)
+        except ValidationError:
+            # Saved through the same model, so this is a config an older version accepted.
+            decided.append(
+                _failed(check, _INVALID_CONFIG, transient=False, now=cutoff, muted=_muted(check, cutoff, team))
             )
-        )
-        reads[str(check.id)] = at
+            continue
+        pending.append(_Read(check=check, config=config, at=at))
+
+    observed: dict[int, _Observed] = {}
+    reads: dict[str, datetime] = {}
+
+    def observe(index: int, timeout_seconds: float) -> None:
+        observed[index] = _observe(team, pending[index], timeout_seconds)
+
+    def decide(started: StartedQuery) -> None:
+        read = pending[started.index]
+        decided.append(_decide(team, read, started, observed.pop(started.index, None), now=cutoff, reach=reach))
+        reads[str(read.check.id)] = read.at
+
+    run = run_queries(
+        len(pending),
+        observe,
+        decide,
+        pool=pool,
+        team_id=team.id,
+        concurrency=settings.ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH,
+        deadline=deadline,
+        first_token_by=deadline,
+        max_query_seconds=MAX_QUERY_SECONDS,
+        min_query_seconds=MIN_QUERY_SECONDS,
+    )
+    # One write for the batch rather than one per query, because queries that read the same metric
+    # would otherwise contend for its row and drop counts on the lock timeout.
+    record_promql_queries(team, [pending[started.index].config.query for started in run.started])
     evaluation = _collect(
         decided,
         team_id=team.id,
         slot=slot,
-        past_budget=len(checks) - len(decided) - behind_floor,
+        past_budget=run.unstarted,
         behind_floor=behind_floor,
     )
     # Only a recorded verdict sets a floor. A failed query read nothing, and a check cut from the
@@ -244,40 +355,53 @@ def _in_quiet_hours(check: PlatformAlertCheckInput, now: datetime, tz_name: str)
         return False
 
 
-def _evaluate(
+def _muted(check: PlatformAlertCheckInput, now: datetime, team: Team) -> bool:
+    return _in_quiet_hours(check, now, team.timezone)
+
+
+def _observe(team: Team, read: _Read, timeout_seconds: float) -> _Observed:
+    """Runs on a query thread, so it must not read Postgres. It keeps only each group's verdict, so
+    the batch drops each response's samples as soon as its query returns."""
+    started_at = time.monotonic()
+    steps = _query(
+        team,
+        read.config.query,
+        at=read.at,
+        periods=read.check.evaluation_periods,
+        interval=timedelta(minutes=read.check.check_interval_minutes),
+        timeout_seconds=timeout_seconds,
+    )
+    duration_ms = int((time.monotonic() - started_at) * 1000)
+    prior = _breaching_keys(read.check, read.config.condition, steps[1:])
+    observations, unknown = _observations(read.check, read.config.condition, steps[0], prior=prior)
+    return _Observed(observations=observations, unknown=unknown, prior=prior, duration_ms=duration_ms)
+
+
+def _decide(
     team: Team,
-    check: PlatformAlertCheckInput,
+    read: _Read,
+    started: StartedQuery,
+    observed: _Observed | None,
     *,
-    at: datetime,
     now: datetime,
     reach: IngestionReach,
-    query_seconds: float,
-    muted: bool,
 ) -> Decision:
-    started_at = time.monotonic()
-    try:
-        config = MetricsPlatformAlertConfig.model_validate(check.source_config)
-    except ValidationError:
-        # Saved through the same model, so this is a config an older version accepted.
-        return _failed(check, _INVALID_CONFIG, transient=False, now=now, muted=muted)
-    try:
-        samples = _query(team, config.query, at=at, timeout_seconds=query_seconds)
-    except PromQLQueryError as error:
-        return _failed(check, str(error), transient=error.transient, now=now, muted=muted)
-    except Exception:
-        logger.exception("Failed to evaluate a metrics alert", check_id=str(check.id))
+    check = read.check
+    muted = _muted(check, now, team)
+    if isinstance(started.error, PromQLQueryError):
+        return _failed(check, str(started.error), transient=started.error.transient, now=now, muted=muted)
+    if observed is None:
+        logger.error("Failed to evaluate a metrics alert", check_id=str(check.id), exc_info=started.error)
         return _failed(check, _UNEXPECTED_ERROR, transient=True, now=now, muted=muted)
-    duration_ms = int((time.monotonic() - started_at) * 1000)
-
-    observations, unknown = _observations(check, config.condition, samples)
+    observations, unknown, prior = observed.observations, observed.unknown, observed.prior
     decision = decide_groups(
         check,
         observations,
-        snapshot_of=lambda instance, _prior: _snapshot(check, instance),
+        snapshot_of=lambda instance, prior: _snapshot(check, instance, prior),
         policy=POLICY,
         now=now,
         muted=muted,
-        absent=lambda key: _absent(check, key, unknown=unknown, now=now, reach=reach),
+        absent=lambda key: _absent(check, key, unknown=unknown, now=now, reach=reach, prior=prior),
     )
     for verdict in decision.verdicts:
         safe_record(increment_checks, SOURCE.value, verdict.outcome.notification.value)
@@ -289,7 +413,7 @@ def _evaluate(
         configuration_id=check.id,
         evaluation_key=_evaluation_key(check, now),
         grouping=check.grouping,
-        query_duration_ms=duration_ms,
+        query_duration_ms=observed.duration_ms,
         results_cut=False,
     )
     moves = {
@@ -299,18 +423,63 @@ def _evaluate(
     return recorded, _request(check, recorded, moves, sends_messages=sends_messages)
 
 
-def _query(team: Team, expr: str, *, at: datetime, timeout_seconds: float) -> list[_Sample]:
-    """The series one PromQL instant query returns at `at`."""
+def _query(
+    team: Team, expr: str, *, at: datetime, periods: int, interval: timedelta, timeout_seconds: float
+) -> list[list[_Sample]]:
+    """The series the query returns at `at` and at each of the `periods - 1` checks before it, newest first."""
+    if periods <= 1:
+        return [
+            _instant_samples(
+                _snuffle(
+                    team,
+                    "/api/v1/query",
+                    {"query": expr, "time": str(at.timestamp()), "step": f"{int(interval.total_seconds())}s"},
+                    timeout_seconds,
+                )
+            )
+        ]
+    step_seconds = int(interval.total_seconds())
+    start = at - interval * (periods - 1)
+    data = _snuffle(
+        team,
+        "/api/v1/query_range",
+        {"query": expr, "start": str(start.timestamp()), "end": str(at.timestamp()), "step": f"{step_seconds}s"},
+        timeout_seconds,
+    )
+    if data.get("resultType") != "matrix":
+        raise PromQLQueryError(
+            f"A metrics alert query must return an instant vector or a scalar, not a {data.get('resultType')}."
+        )
+    result: list[Any] = data.get("result") or []
+    if len(result) > MAX_SERIES:
+        raise PromQLQueryError(_TOO_MANY_SERIES)
+    steps: list[list[_Sample]] = [[] for _ in range(periods)]
+    for series in result:
+        labels = {str(key): str(value) for key, value in (series.get("metric") or {}).items()}
+        for timestamp, raw in series.get("values") or []:
+            # Snuffle aligns each point to a step that ends at `at`, so the offset is a whole number of steps.
+            index = round((at.timestamp() - float(timestamp)) / step_seconds)
+            if 0 <= index < periods:
+                steps[index].append(_Sample(labels=labels, value=_number(raw)))
+    return steps
+
+
+def _snuffle(team: Team, path: str, data: dict[str, str], timeout_seconds: float) -> dict[str, Any]:
     payload = snuffle_payload(
         team,
         "POST",
-        "/api/v1/query",
-        data={"query": expr, "time": str(at.timestamp()), "timeout": f"{int(timeout_seconds)}s"},
+        path,
+        data={**data, "timeout": f"{int(timeout_seconds)}s"},
         timeout=timeout_seconds,
         ch_user=ClickHouseUser.ALERTS_PLATFORM_METRICS,
+        max_bytes=MAX_RESPONSE_BYTES,
+        # Counted once per batch, on the activity's own thread.
+        record_query=False,
     )
+    return payload.get("data") or {}
 
-    data = payload.get("data") or {}
+
+def _instant_samples(data: dict[str, Any]) -> list[_Sample]:
     result_type = data.get("resultType")
     result: Any = data.get("result")
     if result_type == "scalar":
@@ -318,9 +487,7 @@ def _query(team: Team, expr: str, *, at: datetime, timeout_seconds: float) -> li
     if result_type != "vector":
         raise PromQLQueryError(f"A metrics alert query must return an instant vector or a scalar, not a {result_type}.")
     if len(result or []) > MAX_SERIES:
-        raise PromQLQueryError(
-            f"The query returned more than {MAX_SERIES} series. Aggregate it, for example with sum by (...)."
-        )
+        raise PromQLQueryError(_TOO_MANY_SERIES)
     samples: list[_Sample] = []
     for series in result or []:
         # `__name__` stays, so an alert can group by it.
@@ -349,7 +516,13 @@ def _breached(condition: MetricsPlatformAlertCondition, value: float | None) -> 
 
 
 def _absent(
-    check: PlatformAlertCheckInput, key: str, *, unknown: frozenset[str], now: datetime, reach: IngestionReach
+    check: PlatformAlertCheckInput,
+    key: str,
+    *,
+    unknown: frozenset[str],
+    now: datetime,
+    reach: IngestionReach,
+    prior: Sequence[frozenset[str]] = (),
 ) -> GroupObservation | None:
     """A missing group's verdict, as the module docstring explains. None holds its state."""
     if key in unknown:
@@ -358,32 +531,41 @@ def _absent(
     held_long_enough = (
         reach.newest_point is not None and last_seen_at is not None and now - last_seen_at >= ABSENT_RESOLVE_AFTER
     )
-    return not_breaching(key) if reach.checkpoint is not None or held_long_enough else None
+    if reach.checkpoint is None and not held_long_enough:
+        return None
+    return GroupObservation(
+        grouping_key=key, current_breached=False, prior_breached=tuple(key in step for step in prior)
+    )
 
 
 def _observations(
-    check: PlatformAlertCheckInput, condition: MetricsPlatformAlertCondition, samples: Sequence[_Sample]
+    check: PlatformAlertCheckInput,
+    condition: MetricsPlatformAlertCondition,
+    samples: Sequence[_Sample],
+    *,
+    prior: Sequence[frozenset[str]] = (),
 ) -> tuple[list[GroupObservation], frozenset[str]]:
     """One observation per sample, leaving out the groups held without a verdict, and those groups' keys.
 
     A group with a sample that has no number is held, unless another of its samples breaches. A healthy
     sample beside it does not show that the unknown one recovered.
     """
-    by_labels = check.grouping.mode == GroupingMode.BY_RESULT_LABELS
     observations: list[GroupObservation] = []
     unknown: set[str] = set()
     for sample in samples:
-        if by_labels:
-            labels = {key: sample.labels.get(key, "") for key in check.grouping.keys}
-        else:
-            labels = {key: value for key, value in sample.labels.items() if key != "__name__"}
-        key = _grouping_key_of(labels) if by_labels else ""
+        key, labels = _group_of(check, sample)
         breached = _breached(condition, sample.value)
         if breached is None:
             unknown.add(key)
             continue
         observations.append(
-            GroupObservation(grouping_key=key, current_breached=breached, value=sample.value, labels=labels)
+            GroupObservation(
+                grouping_key=key,
+                current_breached=breached,
+                prior_breached=tuple(key in step for step in prior),
+                value=sample.value,
+                labels=labels,
+            )
         )
     breaching = {observation.grouping_key for observation in observations if observation.current_breached}
     held = frozenset(unknown - breaching)
@@ -391,8 +573,37 @@ def _observations(
     # An announced firing the query still returns is reported as still firing, which notifies nothing,
     # so the platform records it as seen and its absence hold counts from this check. An unannounced
     # one is left out, because a breach would announce it on a value that reached no verdict.
-    kept.extend(GroupObservation(grouping_key=key, current_breached=True) for key in held if _announced(check, key))
+    # A full window of breaches, so an alert that needs N of M breaches stays firing too.
+    kept.extend(
+        GroupObservation(grouping_key=key, current_breached=True, prior_breached=(True,) * len(prior))
+        for key in held
+        if _announced(check, key)
+    )
     return kept, held
+
+
+def _breaching_keys(
+    check: PlatformAlertCheckInput, condition: MetricsPlatformAlertCondition, steps: Sequence[Sequence[_Sample]]
+) -> list[frozenset[str]]:
+    """For each earlier step, newest first, the groups that had a breaching series."""
+    # One string per group across the steps, so a long evaluation window does not hold a copy of
+    # every key for every step.
+    keys: dict[str, str] = {}
+    return [
+        frozenset(
+            keys.setdefault(key, key)
+            for key in (_group_of(check, sample)[0] for sample in step if _breached(condition, sample.value))
+        )
+        for step in steps
+    ]
+
+
+def _group_of(check: PlatformAlertCheckInput, sample: _Sample) -> tuple[str, dict[str, str]]:
+    """The instance key of the group a sample belongs to, and the labels the group reports."""
+    if check.grouping.mode == GroupingMode.BY_RESULT_LABELS:
+        labels = {key: sample.labels.get(key, "") for key in check.grouping.keys}
+        return _grouping_key_of(labels), labels
+    return "", {key: value for key, value in sample.labels.items() if key != "__name__"}
 
 
 def _announced(check: PlatformAlertCheckInput, key: str) -> bool:
@@ -415,13 +626,18 @@ def _evaluation_key(check: PlatformAlertCheckInput, now: datetime) -> str:
     return f"slot:{slot_of(check.next_check_at, now)}"
 
 
-def _snapshot(check: PlatformAlertCheckInput, instance: InstanceCheckState) -> AlertSnapshot:
+def _snapshot(
+    check: PlatformAlertCheckInput, instance: InstanceCheckState, prior: tuple[bool, ...] = ()
+) -> AlertSnapshot:
     return AlertSnapshot(
         state=AlertState(instance.state),
         cooldown=timedelta(minutes=check.cooldown_minutes),
         last_notified_at=instance.last_notified_at,
         snooze_until=instance.snooze_until,
         consecutive_failures=check.consecutive_failures,
+        evaluation_periods=check.evaluation_periods,
+        datapoints_to_alarm=check.datapoints_to_alarm,
+        recent_events_breached=prior,
         firing_started_at=instance.firing_started_at,
     )
 

@@ -41,6 +41,7 @@ import type {
     PaginatedAutoresearchSuggestionListApi,
     PaginatedAutoresearchTrainingRunListApi,
     PatchedAutoresearchPipelineCreateApi,
+    PatchedProjectLimitsUpdateApi,
     ProjectLimitsApi,
     RecordIterationApi,
     ResolveTemplateRequestApi,
@@ -554,7 +555,7 @@ export const getAutoresearchTrainingRunsIterationsCreateUrl = (projectId: string
 }
 
 /**
- * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle.
+ * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle. baseline_of_model marks the one iteration that refits the current champion's recipe on this run's data.
  * @summary Record a training iteration
  */
 export const autoresearchTrainingRunsIterationsCreate = async (
@@ -930,7 +931,7 @@ export const getAutoresearchLimitsRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * Return the project's autoresearch limits and how much of each it is using: sandbox training runs against the daily limit, with when the next run can start at the limit, the most experiments per training run, and live pipelines against the live pipeline limit. Read-only; it runs no queries.
+ * Return the project's autoresearch limits and how much of each it is using: sandbox training runs against the daily limit, with when the next run can start at the limit, the most experiments per training run, live pipelines against the live pipeline limit, and this UTC calendar month's training spend against the monthly budget, with when it resets. Read-only; it runs no queries.
  * @summary Read the project's limits
  */
 export const autoresearchLimitsRetrieve = async (
@@ -940,6 +941,27 @@ export const autoresearchLimitsRetrieve = async (
     return apiMutator<ProjectLimitsApi>(getAutoresearchLimitsRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getAutoresearchLimitsPartialUpdateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/autoresearch/limits/`
+}
+
+/**
+ * Set the project's own monthly budget for sandbox training, in whole US dollars, up to the ceiling that the limits endpoint reports. At the budget a new training run is refused, a run in progress finishes, and scoring continues. The month is the UTC calendar month. Null clears the project's budget, so the ceiling applies. The other limits can only be changed by staff. The change is recorded in the activity log.
+ * @summary Change the project's training budget
+ */
+export const autoresearchLimitsPartialUpdate = async (
+    projectId: string,
+    patchedProjectLimitsUpdateApi?: PatchedProjectLimitsUpdateApi,
+    options?: RequestInit
+): Promise<ProjectLimitsApi> => {
+    return apiMutator<ProjectLimitsApi>(getAutoresearchLimitsPartialUpdateUrl(projectId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedProjectLimitsUpdateApi),
     })
 }
 

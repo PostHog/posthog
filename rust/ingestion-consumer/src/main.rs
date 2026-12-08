@@ -6,6 +6,13 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use common_kafka_consumer::AssignmentEpoch;
+use common_log_redaction::{ScrubbingFields, ScrubbingMakeWriter};
+use common_worker_routing::aperture;
+use common_worker_routing::discovery::{
+    DiscoveryMode, EndpointSliceDiscovery, StaticDiscovery, WorkerDiscovery,
+};
+use common_worker_routing::routing::RoutingStrategy;
+use common_worker_routing::worker_registry::{WorkerId, WorkerRegistry};
 use envconfig::Envconfig;
 use futures::future::ready;
 use futures::StreamExt;
@@ -19,7 +26,6 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
-use ingestion_consumer::aperture;
 use ingestion_consumer::batcher::worker_pool::WorkerPoolSource;
 use ingestion_consumer::batcher::{Batcher, BatcherObserver};
 use ingestion_consumer::config::{Config, GRACEFUL_SHUTDOWN, LIVENESS_DEADLINE};
@@ -27,12 +33,9 @@ use ingestion_consumer::consumer::IngestionConsumer;
 use ingestion_consumer::debug_recorder::{
     BatcherLoad, DebugLoad, DebugRecorder, DebugState, GovernorLoad, RoutingDebug, WorkerStatus,
 };
-use ingestion_consumer::discovery::{
-    DiscoveryMode, EndpointSliceDiscovery, StaticDiscovery, WorkerDiscovery,
-};
 use ingestion_consumer::grpc_transport::{GrpcPort, GrpcTransport};
-use ingestion_consumer::routing::RoutingStrategy;
-use ingestion_consumer::worker_registry::{WorkerId, WorkerRegistry, WorkerRegistryConfig};
+use ingestion_consumer::registry_config::WorkerRegistryConfig;
+use ingestion_consumer::startup_gate::{wait_for_peer_list, ConsumerReadiness};
 
 common_alloc::used!();
 
@@ -78,6 +81,7 @@ async fn async_main(config: Config) -> Result<()> {
 
     let log_layer = if is_debug {
         fmt::layer()
+            .fmt_fields(ScrubbingFields)
             .with_target(true)
             .with_level(true)
             .with_ansi(true)
@@ -89,6 +93,7 @@ async fn async_main(config: Config) -> Result<()> {
             .boxed()
     } else {
         fmt::layer()
+            .with_writer(ScrubbingMakeWriter::new(std::io::stdout))
             .json()
             .flatten_event(true)
             .with_current_span(true)
@@ -130,7 +135,7 @@ async fn async_main(config: Config) -> Result<()> {
     let metrics_handle =
         manager.register("metrics", ComponentOptions::new().is_observability(true));
 
-    let readiness = manager.readiness_handler();
+    let readiness = ConsumerReadiness::new(manager.readiness_handler());
     let liveness = manager.liveness_handler();
 
     // Install Prometheus recorder with custom histogram buckets matching the
@@ -186,7 +191,26 @@ async fn async_main(config: Config) -> Result<()> {
                     16_777_216.0,
                 ],
             )
-            .expect("request_bytes buckets");
+            .expect("request_bytes buckets")
+            .set_buckets_for_metric(
+                Matcher::Full("ingestion_consumer_request_duration_seconds".into()),
+                &[
+                    0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 7.5, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0,
+                ],
+            )
+            .expect("request_duration buckets")
+            .set_buckets_for_metric(
+                Matcher::Full("ingestion_consumer_request_keys".into()),
+                &[1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0],
+            )
+            .expect("request_keys buckets")
+            .set_buckets_for_metric(
+                Matcher::Full("ingestion_consumer_budget_pause_seconds".into()),
+                &[
+                    1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1_200.0, 1_800.0,
+                ],
+            )
+            .expect("budget_pause buckets");
 
         // Global default labels (match the Node.js `initializePrometheusLabels`
         // defaults): every metric carries ingestion_pipeline / ingestion_lane so
@@ -229,7 +253,8 @@ async fn async_main(config: Config) -> Result<()> {
     let registry_config = WorkerRegistryConfig::from(&config);
     let mut registry = WorkerRegistry::new(&[], registry_config);
     if let Some(recorder) = &debug_recorder {
-        registry.set_debug_recorder(Arc::clone(recorder));
+        let observer: Arc<DebugRecorder> = Arc::clone(recorder);
+        registry.set_observer(observer);
     }
     let registry = Arc::new(registry);
 
@@ -314,7 +339,13 @@ async fn async_main(config: Config) -> Result<()> {
     // Select the worker discovery provider and start it (static applies the
     // configured list immediately; endpointslice watches and keeps in sync).
     let discovery: Box<dyn WorkerDiscovery> = match config.worker_discovery_mode {
-        DiscoveryMode::Static => Box::new(StaticDiscovery::new(config.worker_urls())),
+        DiscoveryMode::Static => {
+            let urls = config.worker_urls();
+            if urls.is_empty() {
+                anyhow::bail!("No worker addresses configured");
+            }
+            Box::new(StaticDiscovery::new(urls))
+        }
         DiscoveryMode::EndpointSlice => {
             if config.worker_service_name.is_empty() {
                 anyhow::bail!("WORKER_SERVICE_NAME is required for endpointslice discovery");
@@ -523,8 +554,8 @@ async fn async_main(config: Config) -> Result<()> {
     });
 
     // For dynamic discovery, wait for the first workers before consuming so the
-    // first batch has somewhere to route. Readiness stays 503 until the consumer
-    // starts; the server above keeps the probes answering during the wait.
+    // first batch has somewhere to route. Readiness stays 503 until the gate
+    // opens below; the server above keeps the probes answering during the wait.
     if config.worker_discovery_mode == DiscoveryMode::EndpointSlice {
         info!("Waiting for the first workers from EndpointSlice discovery");
         while registry.worker_count() == 0 {
@@ -535,6 +566,12 @@ async fn async_main(config: Config) -> Result<()> {
                 }
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {}
             }
+        }
+    }
+
+    if config.routing_strategy == RoutingStrategy::Aperture {
+        if let Some(tracker) = &peer_tracker {
+            wait_for_peer_list(tracker, &config.peer_service_name, &consumer_handle).await;
         }
     }
 
@@ -554,20 +591,17 @@ async fn async_main(config: Config) -> Result<()> {
                 }
                 // A worker that left the pool while idle has no in-flight to
                 // resolve, so `on_sub_batch_resolved` never completes its drain.
-                // Complete it here so it's reaped now rather than at the timeout.
-                for worker in registry.draining_workers() {
-                    if !observer.has_in_flight(&worker) {
-                        registry.complete_drain(&worker);
-                    }
-                }
-                for worker in registry.reapable_workers() {
-                    registry.remove_worker(&worker);
-                    transport.remove_worker(&worker);
-                }
+                // The reaper completes it so it's reaped now rather than at the
+                // timeout.
+                registry.reap_drained(
+                    |worker| observer.has_in_flight(worker),
+                    |worker| transport.remove_worker(worker),
+                );
             }
         });
     }
 
+    readiness.open();
     let consumer = IngestionConsumer::new(
         &config,
         batcher,

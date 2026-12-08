@@ -80,11 +80,12 @@ class TestToUnixTs:
 
 class TestOffsetPagination:
     def test_multi_page_advances_offset(self) -> None:
+        # Mailjet's `Total` equals the row count of the page, so it must not end the sync.
         result = _driver().run(
             "contact",
             [
-                _response([{"ID": i} for i in range(LIMIT)], total=LIMIT + 2),
-                _response([{"ID": i} for i in range(2)], total=LIMIT + 2),
+                _response([{"ID": i} for i in range(LIMIT)], total=LIMIT),
+                _response([{"ID": LIMIT + i} for i in range(2)], total=2),
             ],
         )
 
@@ -99,6 +100,19 @@ class TestOffsetPagination:
 
         assert result.raised is None
         assert result.requests[0].param("Sort") == MAILJET_ENDPOINTS[endpoint].sort
+
+    def test_sender_requests_deleted_senders_on_every_page(self) -> None:
+        # Campaigns and messages keep the IDs of deleted senders, so every page must ask for them.
+        result = _driver().run(
+            "sender",
+            [
+                _response([{"ID": i} for i in range(LIMIT)], total=LIMIT),
+                _response([{"ID": LIMIT}], total=1),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.params("ShowDeleted") == ["true", "true"]
 
     def test_campaigndraft_does_not_sort_on_created_at(self) -> None:
         # Regression guard for the Sort fallback documented in settings.py.

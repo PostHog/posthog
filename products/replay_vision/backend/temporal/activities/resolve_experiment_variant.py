@@ -8,21 +8,20 @@ the exposure data does not attribute to a watched variant is ineligible at no cr
 import dataclasses
 
 import structlog
-from temporalio import activity
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.replay_vision.backend.error_kinds import IneligibleSessionKind
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
-from products.replay_vision.backend.temporal.decorators import track_activity
+from products.replay_vision.backend.scope.load import scope_for
 from products.replay_vision.backend.temporal.errors import FailureKind, IneligibleSessionError, ScannerFailureError
 from products.replay_vision.backend.temporal.snapshots import ScannerSnapshot
 from products.replay_vision.backend.temporal.types import ResolveExperimentVariantInputs, ResolveExperimentVariantOutput
+from products.session_replay.backend.facade import api as session_replay_api
 
 logger = structlog.get_logger(__name__)
 
@@ -32,9 +31,7 @@ logger = structlog.get_logger(__name__)
 _MAX_DESCRIPTION_CHARS = 2_000
 
 
-@activity.defn
-@track_activity()
-async def resolve_experiment_variant_activity(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariantOutput:
+async def resolve_experiment_variant(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariantOutput:
     return await database_sync_to_async(_resolve, thread_sensitive=False)(inputs)
 
 
@@ -64,10 +61,13 @@ def _resolve(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariant
             kind=FailureKind.INTERNAL_ERROR,
         )
     snapshot = ScannerSnapshot.load_for(inputs.observation_id, observation.scanner_snapshot)
-    scope = snapshot.experiment_scope()
-    experiment_id = (scope or {}).get("experiment_id")
-    if experiment_id is None:
+    # Read through `scope_for`, so an observation from a scanner narrowed only by the `scope`
+    # column still gets its variant resolved. Reading the legacy store would report the scan as
+    # watching no experiment and leave every session unlabeled.
+    scope = scope_for(snapshot)
+    if scope is None:
         return ResolveExperimentVariantOutput(applicable=False)
+    experiment_id = scope.settings.experiment_id
 
     team = Team.objects.get(pk=inputs.team_id)
     try:
@@ -77,8 +77,10 @@ def _resolve(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariant
         linkage = resolve_exposure_linkage(
             team,
             experiment_id=experiment_id,
-            variant=scope.get("variant") if scope else None,
-            variants=scope.get("variants") if scope else None,
+            # `scope_for` folds a legacy singular `variant` into a one-item list, so the plural
+            # carries both shapes and the singular is always None here.
+            variant=None,
+            variants=scope.settings.variants,
         )
     except UserAccessControlError as exc:
         raise IneligibleSessionError(
@@ -103,14 +105,14 @@ def _resolve(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariant
             kind=IneligibleSessionKind.EXPERIMENT_UNRESOLVED,
         ) from exc
 
-    metadata = SessionReplayEvents().get_metadata(
-        session_id=inputs.session_id, team=team, ch_user=ClickHouseUser.REPLAY_VISION
+    metadata = session_replay_api.recording_metadata(
+        team=team, session_id=inputs.session_id, ch_user=ClickHouseUser.REPLAY_VISION
     )
     if metadata is None:
         # The same gate `fetch_session_events` applies; whichever of the two parallel activities
         # lands first fails the scan with the same reason.
         raise IneligibleSessionError("No replay metadata found", kind=IneligibleSessionKind.NO_RECORDING)
-    distinct_id = metadata.get("distinct_id")
+    distinct_id = metadata.distinct_id
     attribution = session_attribution(linkage, distinct_id) if distinct_id else None
     if attribution is None:
         raise IneligibleSessionError(
@@ -120,7 +122,7 @@ def _resolve(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariant
     # The bound the recordings list enforces in-query: a session that ended before the person's
     # first exposure shows behavior the experiment can't have caused. The sweep never selects one,
     # but a manual observe on an older session reaches here.
-    if attribution.first_exposure_time is not None and metadata["end_time"] < attribution.first_exposure_time:
+    if attribution.first_exposure_time is not None and metadata.end_time < attribution.first_exposure_time:
         raise IneligibleSessionError(
             "This session ended before the user's first exposure to the experiment",
             kind=IneligibleSessionKind.NOT_EXPOSED,
@@ -128,7 +130,7 @@ def _resolve(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariant
     # The other end of the same bound. Ending an experiment leaves its flag on, so a manual observe
     # can reach a later session, and the sweep and backfills already stop at the end date.
     status = experiment_status(team, experiment_id=experiment_id)
-    if status is not None and status.end_date is not None and metadata["end_time"] > status.end_date:
+    if status is not None and status.end_date is not None and metadata.end_time > status.end_date:
         raise IneligibleSessionError(
             "This session ended after the experiment ended",
             kind=IneligibleSessionKind.NOT_EXPOSED,
@@ -141,7 +143,7 @@ def _resolve(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariant
     return ResolveExperimentVariantOutput(
         applicable=True,
         experiment_variant=attribution.variant,
-        session_duration_s=float(metadata["duration"]),
+        session_duration_s=float(metadata.duration),
         experiment_context=context_dict,
     )
 

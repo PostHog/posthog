@@ -1,4 +1,3 @@
-import { SESv2Client } from '@aws-sdk/client-sesv2'
 import { DateTime } from 'luxon'
 import { AddressInfo, Server, Socket, createServer } from 'net'
 
@@ -17,19 +16,22 @@ import { waitForExpect } from '~/tests/helpers/expectations'
 import { RedisPool } from '~/types'
 
 import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../../../types'
+import { buildWorkflowStepDispatchKey } from '../../../utils/workflow-step-dispatch-key'
 import { HogInputsService } from '../../hog-inputs.service'
 import { HogFlowExecutorService } from '../../hogflows/hogflow-executor.service'
+import { SesBucket } from '../../job-queue/job-queue-rate-limited-postgres-v2'
 import { TeamWorkflowsConfigService } from '../../managers/team-workflows-config.service'
 import { RecipientPreferencesService } from '../recipient-preferences.service'
 import { RecipientTokensService } from '../recipient-tokens.service'
-import { capturedAnalytics, sandboxEventsCapturedInMemory } from './_tests/captured-analytics'
+import { SesTransport } from '../ses-transport'
+import { capturedAnalytics, capturedFor, sandboxEventsCapturedInMemory } from './_tests/captured-analytics'
 import { SES_REJECTED, SES_THROTTLE, SesReply } from './_tests/fake-ses-endpoint'
 import { SandboxFaults, useSandboxWorld } from './_tests/sandbox-world'
-import { claimSandboxCaps } from './sandbox-caps'
+import { SandboxCaps, claimSandboxCaps } from './sandbox-caps'
 import { SandboxEmailEvents } from './sandbox-email-events'
 import { MAX_SANDBOX_RETRIES, SandboxEmailSendStep } from './sandbox-email-step'
 import { DeliveredAddressReader, deliveredAddressReader } from './sandbox-render'
-import { SandboxSesBucket, sandboxWorkerSesBucket } from './sandbox-ses-bucket'
+import { sandboxWorkerSesBucket } from './sandbox-ses-bucket'
 import { SandboxSesClient } from './sandbox-ses-client'
 
 describe('SandboxEmailSendStep', () => {
@@ -40,7 +42,7 @@ describe('SandboxEmailSendStep', () => {
     let events: SandboxEmailEvents
     let pubSubPool: RedisPool
     let pubSub: PubSub
-    let sesBucket: SandboxSesBucket
+    let sesBucket: SesBucket
 
     const member = () => `Member-${world.team.id}@Example.com`
     const frequencyCapKeys = () => `@posthog/workflows-frequency-cap/${world.team.id}/`
@@ -129,6 +131,7 @@ describe('SandboxEmailSendStep', () => {
             siteUrl: 'http://localhost:8000',
             recipientPreferences: recipientPreferences(),
             events,
+            teamWorkflowsConfig: new TeamWorkflowsConfigService(world.postgres, pubSub),
             sesBucket,
         })
         return new HogFlowExecutorService(
@@ -223,11 +226,17 @@ describe('SandboxEmailSendStep', () => {
         expect(sent.invocation.queue).toBe('hogflow')
         expect(metricNames([sent])).toEqual([['email_sandbox_sent', 'email']])
         await waitForExpect(() =>
-            expect(capturedAnalytics).toEqual([
+            expect(capturedFor(world.team.uuid)).toEqual([
                 expect.objectContaining({
                     distinctId: world.team.uuid,
                     event: 'workflows sandbox email sent',
-                    properties: { team: world.team.uuid, workflow_id: hogFlow.id, action_id: 'email', is_test: false },
+                    properties: {
+                        team: world.team.uuid,
+                        workflow_id: hogFlow.id,
+                        action_id: 'email',
+                        is_test: false,
+                        source: 'workflow',
+                    },
                     groups: expect.objectContaining({
                         project: world.team.uuid,
                         organization: world.team.organization_id,
@@ -257,6 +266,12 @@ describe('SandboxEmailSendStep', () => {
             world.ses.replyNext(...sesReplies)
             return Promise.resolve()
         }
+
+    const ANALYTICS_EVENTS: Record<string, string> = {
+        email_sandbox_sent: 'workflows sandbox email sent',
+        email_sandbox_blocked: 'workflows sandbox email blocked',
+        email_sandbox_failed: 'workflows sandbox email failed',
+    }
 
     it.each<[string, () => Promise<void>, object, string, number, number]>([
         [
@@ -307,10 +322,10 @@ describe('SandboxEmailSendStep', () => {
             1,
         ],
         [
-            'SES may have accepted a send before failing transiently, while one daily allowance is left',
+            'SES may have taken a send before the connection dropped',
             replies({ kind: 'drop' }),
-            { status: 'skipped', reason: 'daily_cap_reached' },
-            'email_sandbox_blocked',
+            { status: 'failed', reason: 'ses_outcome_unknown' },
+            'email_sandbox_failed',
             1,
             0,
         ],
@@ -327,6 +342,11 @@ describe('SandboxEmailSendStep', () => {
             expect(metricNames(segments)).toEqual([[metric, 'email']])
             expect(finished.invocation.state.currentAction?.id).toBe('wait')
             expect(finished.invocation.state.variables?.email_result).toEqual(stepResult)
+            await waitForExpect(() =>
+                expect(
+                    capturedFor(world.team.uuid).map(({ event, properties }) => [event, properties?.source])
+                ).toEqual([[ANALYTICS_EVENTS[metric], 'workflow']])
+            )
         }
     )
 
@@ -430,7 +450,8 @@ describe('SandboxEmailSendStep', () => {
         const lostReply = await executor.execute(nextDequeue(routed.invocation))
         const redelivered = await executor.execute(nextDequeue(routed.invocation))
 
-        expect(lostReply.invocation.queue).toBe('emailsandbox')
+        expect(lostReply.invocation.queue).toBe('hogflow')
+        expect(metricNames([lostReply])).toEqual([['email_sandbox_failed', 'email']])
         expect(world.ses.attempts).toBe(1)
         expect(world.ses.delivered).toHaveLength(1)
         expect(redelivered.invocation.queue).toBe('hogflow')
@@ -446,10 +467,9 @@ describe('SandboxEmailSendStep', () => {
         const roomy = { team: 100, recipient: 100 }
         const workingSes = world.sesClient
         world.sesClient = new SandboxSesClient(
-            new SESv2Client({
+            new SesTransport({
                 region: 'us-east-1',
                 endpoint: 'http://127.0.0.1:1',
-                maxAttempts: 1,
                 credentials: () => new Promise<never>(() => {}),
             }),
             { configurationSet: 'sandbox-config-set', tenantName: 'sandbox-tenant', sendTimeoutMs: 500 }
@@ -474,6 +494,102 @@ describe('SandboxEmailSendStep', () => {
         expect(world.ses.delivered).toHaveLength(1)
         expect(metricNames([retried])).toEqual([['email_sandbox_sent', 'email']])
     }, 5_000)
+
+    const capsOfOne = { team: 1, recipient: 1 }
+
+    const sesClientThatIsRefused = async (): Promise<SandboxSesClient> => {
+        const closed = createServer()
+        await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve))
+        const { port } = closed.address() as AddressInfo
+        await new Promise((resolve) => closed.close(resolve))
+        return new SandboxSesClient(
+            new SesTransport({
+                region: 'us-east-1',
+                endpoint: `http://127.0.0.1:${port}`,
+                credentials: { accessKeyId: 'fake-ses-access-key', secretAccessKey: 'fake-ses-secret-key' },
+            }),
+            { configurationSet: 'sandbox-config-set', tenantName: 'sandbox-tenant' }
+        )
+    }
+
+    const allowanceClaims = async (): Promise<Record<string, string>[]> =>
+        (await world.valkey.useClient({ name: 'test:allowance-claims' }, async (client) => {
+            const keys = await client.keys(`@posthog/sandbox-email/{${world.organizationId}}/claim/*`)
+            return Promise.all(keys.map((key) => client.hgetall(key)))
+        })) ?? []
+
+    const claimIdOnAWorkerOfEitherVersion = (queued: CyclotronJobInvocationHogFlow, suffix: number): string => {
+        const { actionStepCount, rerunAttempts } = queued.state
+        const visit =
+            actionStepCount === undefined
+                ? `${queued.id}:email`
+                : buildWorkflowStepDispatchKey(queued.id, 'email', actionStepCount, rerunAttempts)
+        return `${visit}/${suffix}`
+    }
+
+    const claimAllowance = (dailyCaps: SandboxCaps, claimId: string) =>
+        claimSandboxCaps(world.limiter('sandbox-email-caps'), dailyCaps, {
+            organizationId: world.organizationId,
+            teamId: world.team.id,
+            storedAddress: member(),
+            claimId,
+        })
+
+    it('releases the one daily allowance when SES refuses the connection, and sends the step on its retry with it on a worker of either version', async () => {
+        const workingSes = world.sesClient
+        world.sesClient = await sesClientThatIsRefused()
+        const executor = buildExecutor(capsOfOne)
+        const routed = await executor.execute(runFor(member()))
+        const refused = await executor.execute(nextDequeue(routed.invocation))
+        world.sesClient = workingSes
+        const queued = nextDequeue(refused.invocation)
+
+        expect(refused.invocation.queue).toBe('emailsandbox')
+        expect(queued.state.currentAction).toMatchObject({ sandboxEmailRetries: 1 })
+        expect(queued.state.currentAction?.sandboxEmailUncertainSends).toBeUndefined()
+        expect(await allowanceClaims()).toEqual([expect.not.objectContaining({ spent: expect.anything() })])
+        expect(await world.allowanceLeft(capsOfOne, member())).toBe(false)
+        const previousVersionSuffix = queued.state.currentAction?.sandboxEmailUncertainSends ?? 0
+        const previousVersionClaim = await claimAllowance(
+            capsOfOne,
+            claimIdOnAWorkerOfEitherVersion(queued, previousVersionSuffix)
+        )
+        expect(previousVersionClaim.ok).toBe(true)
+
+        const [retried] = await runSandboxQueue(executor, queued)
+
+        expect(world.ses.delivered).toHaveLength(1)
+        expect(metricNames([retried])).toEqual([['email_sandbox_sent', 'email']])
+        expect(await allowanceClaims()).toEqual([expect.objectContaining({ spent: expect.any(String) })])
+    })
+
+    it.each<[string, SandboxCaps, object, number]>([
+        ['one', capsOfOne, { status: 'skipped', reason: 'daily_cap_reached' }, 0],
+        ['two', { team: 2, recipient: 2 }, { status: 'accepted', message_id: 'ses-1' }, 1],
+    ])(
+        'resumes a retry the previous version queued with its claim moved past a spent one, at daily caps of %s',
+        async (_caps, dailyCaps, emailResult, delivered) => {
+            const executor = buildExecutor(dailyCaps)
+            const queued = nextDequeue((await executor.execute(runFor(member()))).invocation)
+            const spentByPreviousVersion = await claimAllowance(dailyCaps, claimIdOnAWorkerOfEitherVersion(queued, 0))
+            expect(spentByPreviousVersion.ok && (await spentByPreviousVersion.markSending())).toBe(true)
+            queued.state.currentAction = {
+                ...queued.state.currentAction!,
+                sandboxEmailRetries: 1,
+                sandboxEmailUncertainSends: 1,
+            }
+
+            const segments = await runSandboxQueue(executor, queued)
+            const finished = await executor.execute(nextDequeue(segments.at(-1)!.invocation))
+
+            expect(segments).toHaveLength(1)
+            expect(world.ses.delivered).toHaveLength(delivered)
+            expect(finished.invocation.state.variables?.email_result).toEqual(emailResult)
+            expect(await allowanceClaims()).toEqual(
+                Array(delivered + 1).fill(expect.objectContaining({ spent: expect.any(String) }))
+            )
+        }
+    )
 
     it('keeps the daily allowance it spent before an SES throttle through a later pause-state outage', async () => {
         world.ses.replyNext(SES_THROTTLE)
@@ -586,28 +702,54 @@ describe('SandboxEmailSendStep', () => {
         })
     })
 
-    it("delivers a marketing email until the person reaches the team's frequency cap, then skips the next one", async () => {
-        await world.postgres.query(
-            PostgresUse.COMMON_WRITE,
-            `INSERT INTO workflows_teamworkflowsconfig
-                (team_id, capture_workflows_engagement_events, email_tracking_consent_mode,
-                 email_sending_suspension_reason, marketing_frequency_cap_max_messages,
-                 marketing_frequency_cap_window_days)
-             VALUES ($1, false, 'off', '', 1, 7)`,
-            [world.team.id],
-            'test:cap-one-marketing-email-a-week'
-        )
-        const roomy = { dailyCaps: { team: 100, recipient: 100 } }
+    type EmailResult = { status: 'accepted'; message_id: string } | { status: 'skipped' | 'failed'; reason: string }
 
-        const first = await runToNextAction(member(), roomy)
-        const second = await runToNextAction(member(), roomy)
-
-        expect(world.ses.delivered).toHaveLength(1)
-        expect([first, second].map(({ finished }) => finished.invocation.state.variables?.email_result)).toEqual([
+    it.each<[string, () => Promise<void>, EmailResult, EmailResult]>([
+        [
+            'the first one is delivered',
+            () => Promise.resolve(),
             { status: 'accepted', message_id: 'ses-1' },
             { status: 'skipped', reason: 'frequency_capped' },
-        ])
-    })
+        ],
+        [
+            'the sandbox tenant is paused for the first one',
+            () => world.setTenant('DISABLED', new Date()),
+            { status: 'skipped', reason: 'tenant_paused' },
+            { status: 'accepted', message_id: 'ses-1' },
+        ],
+        [
+            "the sandbox tenant's state is stale for the first one",
+            () => world.setTenant('ENABLED', new Date(Date.now() - 600_000)),
+            { status: 'failed', reason: 'retries_exhausted' },
+            { status: 'accepted', message_id: 'ses-1' },
+        ],
+    ])(
+        "spends the team's frequency cap of one only on a marketing email the sandbox sends, when %s",
+        async (_name, arrangeFirst, firstResult, secondResult) => {
+            await world.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `INSERT INTO workflows_teamworkflowsconfig
+                    (team_id, capture_workflows_engagement_events, email_tracking_consent_mode,
+                     email_sending_suspension_reason, marketing_frequency_cap_max_messages,
+                     marketing_frequency_cap_window_days)
+                 VALUES ($1, false, 'off', '', 1, 7)`,
+                [world.team.id],
+                'test:cap-one-marketing-email-a-week'
+            )
+            const roomy = { dailyCaps: { team: 100, recipient: 100 } }
+
+            await arrangeFirst()
+            const first = await runToNextAction(member(), roomy)
+            await world.setTenant('ENABLED', new Date())
+            const second = await runToNextAction(member(), roomy)
+
+            expect(world.ses.delivered).toHaveLength(1)
+            expect([first, second].map(({ finished }) => finished.invocation.state.variables?.email_result)).toEqual([
+                firstResult,
+                secondResult,
+            ])
+        }
+    )
 
     it('logs why the template failed to render', async () => {
         const action = hogFlow.actions.find((candidate) => candidate.id === 'email')!
@@ -617,14 +759,16 @@ describe('SandboxEmailSendStep', () => {
 
         expect(segments[0].logs.map(({ level, message }) => [level, message])).toContainEqual([
             'error',
-            expect.stringContaining('failed to render: The rendered sandbox email is missing a recipient, subject'),
+            expect.stringContaining(
+                'failed to render: The rendered email from the PostHog test sender is missing a recipient, subject'
+            ),
         ])
     })
 
     it('backs off on the sandbox queue from 30 seconds up to 15 minutes between retries', async () => {
         const now = DateTime.utc()
         const clock = jest.spyOn(Date, 'now').mockReturnValue(now.toMillis())
-        world.ses.replyAlways({ kind: 'drop' })
+        world.ses.replyAlways(SES_THROTTLE)
 
         const { segments } = await runToNextAction(member(), { dailyCaps: { team: 100, recipient: 100 } }).finally(() =>
             clock.mockRestore()

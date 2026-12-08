@@ -3,13 +3,15 @@
 The cleaner splits event properties at insert: each `$feature/<key>` value goes into the typed `$feature_flags` map,
 `$active_feature_flags` is dropped, and the keys `is_temporary_event_property` names go into `temporary_properties`,
 which ClickHouse clears 60 days after insertion. A whole-document read puts those parts back so the document matches
-the legacy table while the parts exist. The JSON type cannot store `null`, so the cleaner drops every null field and
-records its path in the column's null-key array. This builder does not read those arrays, so a field sent as `null`
-has no member in the rebuilt document. The HogQL printer and the batch export source share this builder so every
-whole-document reader returns the same document.
+the legacy table while the parts exist. The cleaner also stores every object and array as a string of its JSON text,
+and the builder puts each one back as the object or array. The JSON type cannot store `null`, so the cleaner drops
+every top-level null field and records its key in the column's null-key array. This builder does not read those
+arrays, so a property sent as `null` has no member in the rebuilt document. The HogQL printer and the batch export
+source share this builder so every whole-document reader returns the same document.
 """
 
-from collections.abc import Iterable
+import re
+from collections.abc import Callable, Iterable
 
 from posthog.hogql.constants import (
     FEATURE_FLAG_PROPERTY_PREFIX,
@@ -22,10 +24,33 @@ from posthog.clickhouse.events_json import EVENTS_PROPERTIES_JSON_SUBCOLUMNS, PE
 
 _FEATURE_FLAGS_KEY = "$feature_flags"
 
+# `%2E`, the stored form of the dot in a dotted key. The percent sign is `\x25` because the driver would read a bare one
+# as the start of a query parameter.
+_ENCODED_DOT_SQL = r"'\x252E'"
 
-def declared_array_paths(subcolumns: dict[str, str]) -> tuple[str, ...]:
-    """The declared paths of a JSON column whose type is an array."""
-    return tuple(sorted(path for path, declared_type in subcolumns.items() if declared_type.startswith("Array(")))
+_JSON_ESCAPED = r'"\\\x00-\x1f\u2028\u2029'
+_MEMBER_EDGE = rf"[^%_{{}}\[\]:,{_JSON_ESCAPED}]"
+_ONE_MEMBER_PATTERN = re.compile(
+    rf"%(?={_MEMBER_EDGE})(?:[^%_{_JSON_ESCAPED}]|(?<={_MEMBER_EDGE})_(?={_MEMBER_EDGE}))+(?<={_MEMBER_EDGE})%"
+)
+
+
+def matches_within_one_member(like_pattern: str) -> bool:
+    """Whether a LIKE pattern can match document text only inside one name or one value.
+
+    A match that spans members needs a quote, or a separator at an edge of the pattern, as in `%:5%` or `%5,%`. A `_`
+    can stand for one of those characters, so it needs an ordinary character on each side. The document text also
+    escapes the characters of `_JSON_ESCAPED`, so a pattern that has one of them needs that text.
+    """
+    return _ONE_MEMBER_PATTERN.fullmatch(like_pattern) is not None
+
+
+def wildcard_needs_json_text(like_pattern: str) -> bool:
+    """Whether a pattern must be tested against the JSON text of each name and value.
+
+    A `_` stands for one character, and the document text writes each character of `_JSON_ESCAPED` as two or more.
+    """
+    return "_" in like_pattern
 
 
 def declared_string_paths(subcolumns: dict[str, str]) -> tuple[str, ...]:
@@ -37,37 +62,82 @@ def declared_string_paths(subcolumns: dict[str, str]) -> tuple[str, ...]:
     )
 
 
-EVENTS_PROPERTIES_DECLARED_ARRAY_PATHS = declared_array_paths(EVENTS_PROPERTIES_JSON_SUBCOLUMNS)
 EVENTS_PROPERTIES_DECLARED_STRING_PATHS = declared_string_paths(EVENTS_PROPERTIES_JSON_SUBCOLUMNS)
 PERSON_PROPERTIES_DECLARED_STRING_PATHS = declared_string_paths(PERSON_PROPERTIES_JSON_SUBCOLUMNS)
+
+
+def is_container_string_member_sql(raw_sql: str) -> str:
+    """Whether a member's raw JSON is a string that holds a JSON object or array.
+
+    `raw_sql` is a value as `JSONExtractKeysAndValuesRaw` returns it. The quoted prefix is tested first, so only a
+    string that starts like a container is unquoted and parsed.
+    """
+    starts_like_container = f"(startsWith({raw_sql}, '\"[') or startsWith({raw_sql}, '\"{{'))"
+    return f"{starts_like_container} and isValidJSON(JSONExtractString({raw_sql}))"
+
+
+def _present_member_conditions(
+    name_sql: str, is_empty_string_sql: str, *, exclude_key: str | None, declared_string_paths: Iterable[str]
+) -> list[str]:
+    conditions = []
+    string_paths = ", ".join(escape_clickhouse_string(path) for path in declared_string_paths)
+    if string_paths:
+        conditions.append(f"not ({is_empty_string_sql} and {name_sql} in ({string_paths}))")
+    if exclude_key is not None:
+        conditions.append(f"{name_sql} != {escape_clickhouse_string(exclude_key)}")
+    return conditions
 
 
 def json_member_pairs_sql(
     document_sql: str,
     *,
     exclude_key: str | None = None,
-    declared_array_paths: Iterable[str] = (),
+    exclude_empty_key: str | None = None,
     declared_string_paths: Iterable[str] = (),
 ) -> str:
     """`"key":<raw json>` strings for the members of a JSON column.
 
-    The JSON type materializes a declared path on every row, as `[]` for an array and `''` for a string, so under
-    those keys an empty value means the key was absent and the pair is left out. An empty array or string under any
-    other key was sent and stays.
+    The cleaner stores an object or array as a string of its JSON text, and nothing records which strings those are.
+    A string that is a valid JSON object or array therefore goes into the document as that object or array, whether
+    the cleaner stored it or the SDK sent that text.
+
+    The JSON type materializes a declared string path on every row as `''`, so under those keys an empty value means
+    the key was absent and the pair is left out. An empty string under any other key was sent and stays.
+    `exclude_empty_key` names a declared object path, such as the `$feature_flags` map, that every row has and that is
+    left out when it is empty.
     """
-    conditions = []
-    array_paths = ", ".join(escape_clickhouse_string(path) for path in declared_array_paths)
-    if array_paths:
-        conditions.append(f"not (kv.2 = '[]' and kv.1 in ({array_paths}))")
-    string_paths = ", ".join(escape_clickhouse_string(path) for path in declared_string_paths)
-    if string_paths:
-        conditions.append(f"not (kv.2 = '\"\"' and kv.1 in ({string_paths}))")
-    if exclude_key is not None:
-        conditions.append(f"kv.1 != {escape_clickhouse_string(exclude_key)}")
+    conditions = _present_member_conditions(
+        "kv.1", "kv.2 = '\"\"'", exclude_key=exclude_key, declared_string_paths=declared_string_paths
+    )
+    if exclude_empty_key is not None:
+        conditions.append(f"not (kv.1 = {escape_clickhouse_string(exclude_empty_key)} and kv.2 = '{{}}')")
     members = f"JSONExtractKeysAndValuesRaw(toJSONString({document_sql}))"
     if conditions:
         members = f"arrayFilter(kv -> {' and '.join(conditions)}, {members})"
-    return f"arrayMap(kv -> concat(toJSONString(kv.1), ':', kv.2), {members})"
+    value = f"if({is_container_string_member_sql('kv.2')}, JSONExtractString(kv.2), kv.2)"
+    return f"arrayMap(kv -> concat(toJSONString(kv.1), ':', {value}), {members})"
+
+
+def _is_container_text_sql(text_sql: str) -> str:
+    return f"(startsWith({text_sql}, '[') or startsWith({text_sql}, '{{')) and isValidJSON({text_sql})"
+
+
+def json_value_sql(path_sql: str) -> str:
+    """The JSON of the value at an undeclared path of a JSON column, or NULL when the row has no such key.
+
+    A string prints quoted and a number or a Bool as it is. A string that is a valid JSON object or array prints as
+    that object or array, the way `json_member_pairs_sql` puts it into a document.
+    """
+    text = f"CAST({path_sql}, 'Nullable(String)')"
+    return f"if(isNull({path_sql}), NULL, if({_is_container_text_sql(text)}, {text}, toJSONString({path_sql})))"
+
+
+def _feature_flag_variant_sql(value_sql: str) -> str:
+    branches = ", ".join(
+        f"{value_sql} = {escape_clickhouse_string(sentinel)}, {escape_clickhouse_string(variant)}"
+        for sentinel, variant in FEATURE_FLAG_VARIANT_SENTINELS.items()
+    )
+    return f"multiIf({branches}, {value_sql})"
 
 
 def feature_flag_pairs_sql(feature_flags_sql: str) -> str:
@@ -78,11 +148,7 @@ def feature_flag_pairs_sql(feature_flags_sql: str) -> str:
     evaluated to off, in map order, and is present whenever the map has an entry. A flag sent as `null` is not in the
     map, so it has no pair.
     """
-    variant_branches = ", ".join(
-        f"value = {escape_clickhouse_string(sentinel)}, {escape_clickhouse_string(variant)}"
-        for sentinel, variant in FEATURE_FLAG_VARIANT_SENTINELS.items()
-    )
-    flag_value = f"if(value in ('true', 'false'), value, toJSONString(multiIf({variant_branches}, value)))"
+    flag_value = f"if(value in ('true', 'false'), value, toJSONString({_feature_flag_variant_sql('value')}))"
     prefix = escape_clickhouse_string(FEATURE_FLAG_PROPERTY_PREFIX)
     flag_pairs = (
         f"arrayMap((key, value) -> concat(toJSONString(concat({prefix}, key)), ':', {flag_value}), "
@@ -97,16 +163,11 @@ def feature_flag_pairs_sql(feature_flags_sql: str) -> str:
 
 
 def json_document_sql(
-    document_sql: str,
-    *,
-    declared_array_paths: Iterable[str] = (),
-    declared_string_paths: Iterable[str] = (),
+    document_sql: str, *, exclude_empty_key: str | None = None, declared_string_paths: Iterable[str] = ()
 ) -> str:
     """A JSON column as document text, built from its member pairs so declared defaults can be left out."""
     pairs = json_member_pairs_sql(
-        document_sql,
-        declared_array_paths=declared_array_paths,
-        declared_string_paths=declared_string_paths,
+        document_sql, exclude_empty_key=exclude_empty_key, declared_string_paths=declared_string_paths
     )
     return f"concat('{{', arrayStringConcat({pairs}, ','), '}}')"
 
@@ -131,7 +192,6 @@ def event_document_sql(
         json_member_pairs_sql(
             properties_sql,
             exclude_key=_FEATURE_FLAGS_KEY,
-            declared_array_paths=EVENTS_PROPERTIES_DECLARED_ARRAY_PATHS,
             declared_string_paths=EVENTS_PROPERTIES_DECLARED_STRING_PATHS,
         )
     ]
@@ -139,3 +199,72 @@ def event_document_sql(
         pairs.append(feature_flag_pairs_sql(feature_flags_sql))
     pairs.append(json_member_pairs_sql(temporary_properties_sql))
     return f"concat('{{', arrayStringConcat(arrayConcat({', '.join(pairs)}), ','), '}}')"
+
+
+def _json_members_match_sql(
+    document_sql: str,
+    matches: Callable[[str], str],
+    *,
+    in_json_text: bool,
+    exclude_key: str | None = None,
+    declared_string_paths: Iterable[str] = (),
+) -> str:
+    name, value = f"replaceAll(name, {_ENCODED_DOT_SQL}, '.')", "value"
+    if in_json_text:
+        name, value = f"toJSONString({name})", f"if({_is_container_text_sql(value)}, {value}, toJSONString({value}))"
+    conditions = [
+        *_present_member_conditions(
+            "name", "value = ''", exclude_key=exclude_key, declared_string_paths=declared_string_paths
+        ),
+        f"({matches(value)} or {matches(name)})",
+    ]
+    return (
+        f"arrayExists((name, value) -> {' and '.join(conditions)}, "
+        f"JSONAllPaths({document_sql}), JSONAllValues({document_sql}))"
+    )
+
+
+def person_document_matches_sql(
+    person_properties_sql: str, matches: Callable[[str], str], *, in_json_text: bool
+) -> str:
+    """Whether `matches` holds for a name or a value of `person_document_sql`, without building the document."""
+    return _json_members_match_sql(
+        person_properties_sql,
+        matches,
+        in_json_text=in_json_text,
+        declared_string_paths=PERSON_PROPERTIES_DECLARED_STRING_PATHS,
+    )
+
+
+def event_document_matches_sql(
+    properties_sql: str,
+    temporary_properties_sql: str,
+    feature_flags_sql: str,
+    matches: Callable[[str], str],
+    *,
+    in_json_text: bool,
+) -> str:
+    """Whether `matches` holds for a name or a value of `event_document_sql`, without building the document.
+
+    `matches` prints a substring test of the SQL it gets. With `in_json_text` it gets each name and value as the
+    document escapes them, see `wildcard_needs_json_text`. The entries of `$active_feature_flags` are flag names, so the
+    test of `$feature/<key>` covers them.
+    """
+    flag_name = f"concat({escape_clickhouse_string(FEATURE_FLAG_PROPERTY_PREFIX)}, key)"
+    flag_value = _feature_flag_variant_sql("value")
+    if in_json_text:
+        flag_name, flag_value = f"toJSONString({flag_name})", f"toJSONString({flag_value})"
+    conditions = [
+        _json_members_match_sql(
+            properties_sql,
+            matches,
+            in_json_text=in_json_text,
+            exclude_key=_FEATURE_FLAGS_KEY,
+            declared_string_paths=EVENTS_PROPERTIES_DECLARED_STRING_PATHS,
+        ),
+        f"arrayExists((key, value) -> {matches(flag_name)} or {matches(flag_value)}, "
+        f"mapKeys({feature_flags_sql}), mapValues({feature_flags_sql}))",
+        f"(notEmpty({feature_flags_sql}) and {matches(escape_clickhouse_string('$active_feature_flags'))})",
+        _json_members_match_sql(temporary_properties_sql, matches, in_json_text=in_json_text),
+    ]
+    return f"or({', '.join(conditions)})"

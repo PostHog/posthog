@@ -43,11 +43,13 @@ from posthog.models.github_integration_base import (
     GITHUB_BRANCH_REFRESH_LOCK_SECONDS,
     GITHUB_REPOSITORY_CACHE_TTL_SECONDS,
     GitHubIntegrationBase,
+    PullRequestCiStatus,
     PullRequestRef,
     github_app_jwt_credentials,
 )
 from posthog.models.integration import (
     GitHubInstallationAccessFetchError,
+    GitHubInstallationUnavailableError,
     GitHubIntegration,
     GitHubIntegrationError,
     Integration,
@@ -401,6 +403,42 @@ class TestGitHubIntegrationModel(BaseTest):
         # The scoped token must never clobber the shared full-permission credential other flows read.
         integration.refresh_from_db()
         assert integration.sensitive_config == {"token": "REFRESH", "access_token": "FULL_TOKEN"}
+
+    @parameterized.expand(
+        [
+            ("2026-11-25T12:47:00+00:00", True, ["repo"]),
+            ("2026-11-25T12:47:00", False, ["repo"]),
+            ("2026-11-25T11:59:59Z", False, ["repo"]),
+            (None, False, ["repo"]),
+            ("2026-11-25T12:47:00+00:00", False, []),
+        ]
+    )
+    @time_machine.travel("2026-11-25T12:00:00Z", tick=False)
+    def test_scoped_credential_validates_scope_and_expiry(
+        self, expiry: str | None, valid: bool, repositories: list[str]
+    ) -> None:
+        integration = self.create_integration({"installation_id": "INSTALL"}, {"access_token": "FULL_TOKEN"})
+        github = GitHubIntegration(integration, source="test", priority=Priority.NORMAL)
+        response = MagicMock(status_code=201)
+        response.json.return_value = {"token": "synthetic-scoped-token", "expires_at": expiry}
+        with patch.object(github, "client_request", return_value=response) as client:
+            if not valid:
+                message = (
+                    "Invalid scoped installation token expiry"
+                    if repositories
+                    else "Scoped installation credential requires at least one repository"
+                )
+                with self.assertRaisesRegex(GitHubIntegrationError, message):
+                    github.mint_scoped_installation_credential({"contents": "read"}, repositories)
+                if not repositories:
+                    client.assert_not_called()
+                return
+            credential = github.mint_scoped_installation_credential({"contents": "read"}, repositories)
+        self.assertEqual(credential.expires_at, datetime(2026, 11, 25, 12, 47, tzinfo=UTC))
+        self.assertEqual(credential.token, "synthetic-scoped-token")
+        self.assertNotIn(credential.token, repr(credential))
+        integration.refresh_from_db()
+        self.assertEqual(integration.sensitive_config["access_token"], "FULL_TOKEN")
 
     @parameterized.expand(
         [
@@ -781,7 +819,9 @@ class TestGitHubIntegrationModel(BaseTest):
             return response
 
         with (
-            patch.object(github, "get_pull_request", return_value={"success": True, "head_sha": "abc123f"}),
+            patch.object(
+                github, "get_pull_request", return_value={"success": True, "head_sha": "abc123f", "mergeable": False}
+            ),
             patch.object(github, "_installation_authenticated_get", side_effect=fake_get),
         ):
             result = github.get_pull_request_checks("PostHog/posthog", 1)
@@ -791,6 +831,7 @@ class TestGitHubIntegrationModel(BaseTest):
             {"name": "unit", "status": "completed", "conclusion": "failure", "url": "https://github.com/checks/1"},
             {"name": "buildkite", "status": "completed", "conclusion": "success", "url": "https://bk/1"},
         ]
+        assert result["has_conflict"] is True
 
     def test_get_pull_request_checks_follows_pagination(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1053,8 +1094,36 @@ class TestGitHubIntegrationModel(BaseTest):
 
     @parameterized.expand(
         [
-            ("owner_repo", "PostHog/posthog", "https://api.github.com/repos/PostHog/posthog/pulls/123"),
-            ("bare_repo", "posthog", "https://api.github.com/repos/PostHog/posthog/pulls/123"),
+            ("only_a_suspended_installation", [], GitHubInstallationUnavailableError),
+            (
+                "suspended_then_transient",
+                [GitHubIntegrationError("unavailable", status_code=503)],
+                GitHubIntegrationError,
+            ),
+        ]
+    )
+    def test_first_for_team_repository_raises_installation_unavailable_for_a_suspended_installation(
+        self, _name, later_errors, expected_error
+    ):
+        # A failed token mint stamps this marker before it raises, so the installation reads as suspended.
+        self.create_integration(config={"installation_unavailable_since": 1700000000})
+        for _ in later_errors:
+            self.create_integration(sensitive_config={"access_token": "LATER"})
+        with patch.object(
+            GitHubIntegration,
+            "installation_can_access_repository",
+            side_effect=[GitHubIntegrationError("token refresh after 401 failed"), *later_errors],
+        ):
+            with pytest.raises(GitHubIntegrationError) as raised:
+                GitHubIntegration.first_for_team_repository(
+                    self.team.id, "PostHog/posthog", source="test", priority=Priority.CRITICAL
+                )
+        assert type(raised.value) is expected_error
+
+    @parameterized.expand(
+        [
+            ("owner_repo", "PostHog/posthog", "/repos/PostHog/posthog/pulls/123"),
+            ("bare_repo", "posthog", "/repos/PostHog/posthog/pulls/123"),
         ]
     )
     def test_close_pull_request_patches_state_closed(self, _name, repository, expected_url):
@@ -1087,7 +1156,7 @@ class TestGitHubIntegrationModel(BaseTest):
         with patch.object(github, "_installation_authenticated_patch", return_value=mock_response) as mock_patch:
             result = github.close_pull_request_from_url("https://github.com/PostHog/posthog/pull/42")
         assert result["success"] is True
-        assert mock_patch.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/pulls/42"
+        assert mock_patch.call_args.args[0] == "/repos/PostHog/posthog/pulls/42"
 
     def test_close_pull_request_from_url_rejects_non_pr_url(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1196,7 +1265,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.comment_on_pull_request("PostHog/posthog", 123, "hello")
         assert result == {"success": True}
         # PR comments go through the issues endpoint, not /pulls.
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/comments"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/123/comments"
         assert mock_post.call_args.kwargs["json_body"] == {"body": "hello"}
 
     def test_get_pull_request_includes_requested_reviewers_and_teams(self):
@@ -1246,7 +1315,7 @@ class TestGitHubIntegrationModel(BaseTest):
             second.json.return_value = last_page
         with patch.object(github, "_installation_authenticated_get", side_effect=[first, second]) as mock_get:
             assert github.get_removed_pull_request_reviewers("PostHog/posthog", 123) == expected
-        assert mock_get.call_args_list[0].args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/timeline"
+        assert mock_get.call_args_list[0].args[0] == "/repos/PostHog/posthog/issues/123/timeline"
 
     def test_list_submitted_pull_request_reviewers_reads_every_page(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1289,7 +1358,7 @@ class TestGitHubIntegrationModel(BaseTest):
         with patch.object(github, "_installation_authenticated_post", return_value=mock_response) as mock_post:
             result = github.comment_on_pull_request_from_url("https://github.com/PostHog/posthog/pull/42", "note")
         assert result["success"] is True
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/42/comments"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/42/comments"
 
     def test_add_pull_request_assignees_posts_to_issues_endpoint(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1301,7 +1370,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.add_pull_request_assignees("PostHog/posthog", 123, ["alice", "outsider"])
         assert result == {"success": True, "assignees": ["alice"]}
         # Assignees go through the issues endpoint, not /pulls.
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/assignees"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/123/assignees"
         assert mock_post.call_args.kwargs["json_body"] == {"assignees": ["alice", "outsider"]}
 
     def test_remove_pull_request_assignees_deletes_from_issues_endpoint(self):
@@ -1314,7 +1383,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.remove_pull_request_assignees("PostHog/posthog", 123, ["alice"])
 
         assert result == {"success": True, "assignees": ["bob"]}
-        assert mock_delete.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/assignees"
+        assert mock_delete.call_args.args[0] == "/repos/PostHog/posthog/issues/123/assignees"
         assert mock_delete.call_args.kwargs["json_body"] == {"assignees": ["alice"]}
 
     @parameterized.expand(
@@ -1353,7 +1422,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.request_pull_request_reviews("PostHog/posthog", 123, requested)
 
         assert result == {"success": True, "requested_reviewers": ["alice"]}
-        url = "https://api.github.com/repos/PostHog/posthog/pulls/123/requested_reviewers"
+        url = "/repos/PostHog/posthog/pulls/123/requested_reviewers"
         assert mock_post.call_args_list == [
             call(
                 url,
@@ -1422,7 +1491,7 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.add_pull_request_labels("PostHog/posthog", 123, ["self-driving"])
         assert result == {"success": True, "labels": ["self-driving"]}
         # Labels go through the issues endpoint, not /pulls.
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/123/labels"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/123/labels"
         assert mock_post.call_args.kwargs["json_body"] == {"labels": ["self-driving"]}
 
     def test_add_pull_request_labels_creates_a_label_the_repository_lacks(self):
@@ -1437,7 +1506,7 @@ class TestGitHubIntegrationModel(BaseTest):
         ) as mock_post:
             result = github.add_pull_request_labels("PostHog/posthog", 123, ["self-driving"])
         assert result == {"success": True, "labels": ["self-driving"]}
-        assert mock_post.call_args_list[1].args[0] == "https://api.github.com/repos/PostHog/posthog/labels"
+        assert mock_post.call_args_list[1].args[0] == "/repos/PostHog/posthog/labels"
         assert mock_post.call_args_list[1].kwargs["json_body"] == {"name": "self-driving"}
 
     @parameterized.expand(
@@ -1479,7 +1548,7 @@ class TestGitHubIntegrationModel(BaseTest):
         ) as mock_get:
             result = github.is_assignable("PostHog/posthog", "alice")
         assert result == expected
-        assert mock_get.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/assignees/alice"
+        assert mock_get.call_args.args[0] == "/repos/PostHog/posthog/assignees/alice"
 
     def test_is_assignable_reports_a_github_error(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1540,7 +1609,7 @@ class TestGitHubIntegrationModel(BaseTest):
         ) as mock_pages:
             result = github.list_team_members("PostHog", "team-devex")
         assert {key: result[key] for key in expected} == expected
-        assert mock_pages.call_args.args[0] == "https://api.github.com/orgs/PostHog/teams/team-devex/members"
+        assert mock_pages.call_args.args[0] == "/orgs/PostHog/teams/team-devex/members"
 
     @parameterized.expand(
         [
@@ -1564,7 +1633,7 @@ class TestGitHubIntegrationModel(BaseTest):
         ) as mock_pages:
             result = github.was_ever_unassigned("PostHog/posthog", 42)
         assert {key: result[key] for key in expected} == expected
-        assert mock_pages.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/42/events"
+        assert mock_pages.call_args.args[0] == "/repos/PostHog/posthog/issues/42/events"
 
     def test_add_pull_request_assignees_from_url_parses_and_posts(self):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
@@ -1574,7 +1643,7 @@ class TestGitHubIntegrationModel(BaseTest):
         with patch.object(github, "_installation_authenticated_post", return_value=mock_response) as mock_post:
             result = github.add_pull_request_assignees_from_url("https://github.com/PostHog/posthog/pull/42", ["alice"])
         assert result["success"] is True
-        assert mock_post.call_args.args[0] == "https://api.github.com/repos/PostHog/posthog/issues/42/assignees"
+        assert mock_post.call_args.args[0] == "/repos/PostHog/posthog/issues/42/assignees"
 
     @parameterized.expand(
         [
@@ -1748,7 +1817,13 @@ class TestGitHubIntegrationModel(BaseTest):
         mock_client_request.side_effect = self.mock_github_client_request(
             permissions={"contents": "read", "metadata": "read"}
         )
-        integration = GitHubIntegration.integration_from_installation_id("INSTALLATION_ID", self.team.id, self.user)
+        with (
+            patch("posthog.tasks.integrations.recover_github_access.delay") as recover,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            integration = GitHubIntegration.integration_from_installation_id("INSTALLATION_ID", self.team.id, self.user)
+            recover.assert_not_called()
+        recover.assert_called_once_with("INSTALLATION_ID", self.team.id)
         assert integration.config["permissions"] == {"contents": "read", "metadata": "read"}
 
         # A permission update to the App shows up on the next hourly token refresh, including for
@@ -3334,24 +3409,38 @@ class TestGitHubIntegrationPullRequestCiStatuses(BaseTest):
         return GitHubIntegration(_create_github_integration(self.team), source="test", priority=Priority.CRITICAL)
 
     @staticmethod
-    def _rollup(state: str | None) -> dict:
-        return {"pullRequest": {"commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": state}}}]}}}
+    def _rollup(state: str | None, mergeable: str = "MERGEABLE") -> dict:
+        return {
+            "pullRequest": {
+                "mergeable": mergeable,
+                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": state}}}]},
+            }
+        }
 
     def test_one_call_resolves_every_pull_request_against_its_own_reference(self):
         # The whole point of the batch: a list of PRs costs one GraphQL call, and each rollup lands on
         # the reference it was asked about. A mismatch here paints CI onto the wrong report.
+        # Only CONFLICTING is a conflict. UNKNOWN means GitHub has not computed it yet.
         references = [
             PullRequestRef(owner="acme", repo="widgets", number=7),
             PullRequestRef(owner="acme", repo="widgets", number=8),
             PullRequestRef(owner="other", repo="thing", number=3),
         ]
-        payload = {"pr0": self._rollup("SUCCESS"), "pr1": self._rollup("FAILURE"), "pr2": self._rollup(None)}
+        payload = {
+            "pr0": self._rollup("SUCCESS", mergeable="CONFLICTING"),
+            "pr1": self._rollup("FAILURE"),
+            "pr2": self._rollup(None, mergeable="UNKNOWN"),
+        }
 
         with patch.object(GitHubIntegration, "_gh_graphql", return_value=payload) as mock_graphql:
             statuses = self._github().get_pull_request_ci_statuses(references)
 
         mock_graphql.assert_called_once()
-        assert statuses == {references[0]: "passing", references[1]: "failing", references[2]: "none"}
+        assert statuses == {
+            references[0]: PullRequestCiStatus(ci_status="passing", has_conflict=True),
+            references[1]: PullRequestCiStatus(ci_status="failing", has_conflict=False),
+            references[2]: PullRequestCiStatus(ci_status="none", has_conflict=False),
+        }
         variables = mock_graphql.call_args.args[1]
         assert variables["owner2"] == "other" and variables["repo2"] == "thing" and variables["number2"] == 3
 
@@ -3364,7 +3453,7 @@ class TestGitHubIntegrationPullRequestCiStatuses(BaseTest):
         with patch.object(GitHubIntegration, "_gh_graphql", return_value={"pr0": self._rollup("PENDING"), "pr1": None}):
             statuses = self._github().get_pull_request_ci_statuses([readable, unreadable])
 
-        assert statuses == {readable: "pending"}
+        assert statuses == {readable: PullRequestCiStatus(ci_status="pending", has_conflict=False)}
 
     def test_more_pull_requests_than_one_batch_holds_are_split_across_calls(self):
         # Without chunking a big inbox would build one query past GitHub's node limit and get nothing.

@@ -1,14 +1,17 @@
 import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
-import { LemonButton, LemonTag, Link } from '@posthog/lemon-ui'
+import { LemonButton, LemonCollapse, LemonTag, Link } from '@posthog/lemon-ui'
 
+import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { inboxTaskKickoffLogic } from '../../inboxTaskKickoffLogic'
 import { inboxReportDetailLogic } from '../../logics/inboxReportDetailLogic'
+import { scoutFleetLogic } from '../../logics/scoutFleetLogic'
 import { SignalReport } from '../../types'
 import { asReportMetricSeriesQuery, formatReportMetricValue } from '../../utils/reportMetrics'
+import { ReportCheckExplanation } from './ReportCheckExplanation'
 import { ReportCheckMetricChart } from './ReportCheckMetricChart'
 import { ReportCheckMetricSuggestionModal } from './ReportCheckMetricSuggestionModal'
 import {
@@ -61,13 +64,15 @@ export function ReportExpectedImpact({
         useValues(logic)
     const { approveReportCheck, loadReportChecks } = useActions(logic)
     const { currentProjectId } = useValues(inboxTaskKickoffLogic)
+    const { scoutNamesBySkill } = useValues(scoutFleetLogic)
     if (!monitoringEnabled) {
         return null
     }
     const measurements = buildReportCheckRows(
         reportChecks ?? [],
         latestCheckExplanations(reportArtefacts ?? []),
-        report.status
+        report.status,
+        scoutNamesBySkill
     )
         .filter(({ check }) => check.status !== 'cancelled')
         .flatMap((row) => {
@@ -111,7 +116,7 @@ export function ReportExpectedImpact({
                     </div>
                 )}
                 {measurements.length ? (
-                    measurements.map(({ check, reportStatus, config, metric, goal, detail, tag, cancellable }) => {
+                    measurements.map(({ check, reportStatus, config, metric, goal, tag, cancellable, ...row }) => {
                         const query = asReportMetricSeriesQuery(metric)
                         const showApprovalLabel =
                             cancellable &&
@@ -163,38 +168,61 @@ export function ReportExpectedImpact({
                                 ) : (
                                     <p className="text-tertiary m-0">The query is not available to you.</p>
                                 )}
-                                {config.monitoring ? (
-                                    <ReportMonitoringDetails
-                                        config={config}
-                                        monitoring={config.monitoring}
-                                        metric={metric}
-                                        timingDescription={
-                                            <ReportCheckTiming
-                                                check={check}
-                                                reportStatus={reportStatus}
-                                                detail={
-                                                    showApprovalLabel && check.soak_minutes != null
-                                                        ? `Check observation window after implementation: ${monitoringPeriodLabel(check.soak_minutes)}.`
-                                                        : detail
-                                                }
-                                            />
-                                        }
-                                    />
-                                ) : (
+                                {!config.monitoring && (
                                     <>
                                         {config.baseline_value != null && (
                                             <p className="m-0 text-secondary text-sm">{`Baseline: ${formatReportMetricValue(metric, config.baseline_value) ?? config.baseline_value}`}</p>
                                         )}
-                                        <p className="m-0 text-secondary text-sm">{detail}</p>
+                                        <p className="m-0 text-secondary text-sm">{row.detail}</p>
                                     </>
                                 )}
-                                {config.query != null && (
-                                    <details className="text-sm">
-                                        <summary className="cursor-pointer">View measurement query</summary>
-                                        <pre className="max-h-64 overflow-auto rounded bg-surface-secondary p-2 text-xs">
-                                            {JSON.stringify(config.query, null, 2)}
-                                        </pre>
-                                    </details>
+                                {row.explanation && <ReportCheckExplanation explanation={row.explanation} />}
+                                {(config.monitoring || config.query != null) && (
+                                    <LemonCollapse
+                                        multiple
+                                        embedded
+                                        size="small"
+                                        panels={[
+                                            !!config.monitoring && {
+                                                key: 'details',
+                                                dataAttr: 'report-measurement-details-toggle',
+                                                header: 'Measurement details',
+                                                content: (
+                                                    <ReportMonitoringDetails
+                                                        config={config}
+                                                        monitoring={config.monitoring}
+                                                        metric={metric}
+                                                        timingDescription={
+                                                            <ReportCheckTiming
+                                                                check={check}
+                                                                reportStatus={reportStatus}
+                                                                detail={
+                                                                    showApprovalLabel && check.soak_minutes != null
+                                                                        ? `Check observation window after implementation: ${monitoringPeriodLabel(check.soak_minutes)}.`
+                                                                        : row.detail
+                                                                }
+                                                            />
+                                                        }
+                                                    />
+                                                ),
+                                            },
+                                            config.query != null && {
+                                                key: 'query',
+                                                dataAttr: 'report-measurement-query-toggle',
+                                                header: 'Measurement query',
+                                                content: (
+                                                    <CodeSnippet
+                                                        language={Language.JSON}
+                                                        compact
+                                                        thing="measurement query"
+                                                        className="[&_pre]:max-h-64 [&_pre]:overflow-auto"
+                                                    >
+                                                        {JSON.stringify(config.query, null, 2)}
+                                                    </CodeSnippet>
+                                                ),
+                                            },
+                                        ]}
+                                    />
                                 )}
                             </div>
                         )

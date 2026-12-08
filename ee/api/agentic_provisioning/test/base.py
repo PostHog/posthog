@@ -5,17 +5,23 @@ import base64
 import hashlib
 import secrets
 import dataclasses
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from django.core.cache import cache
+from django.conf import settings
+from django.core.cache import caches
+from django.test import override_settings
 from django.utils import timezone
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
+from django_redis.cache import RedisCache
+from django_redis.exceptions import ConnectionInterrupted
 from rest_framework.test import APIClient
 
 from posthog.api.oauth.client_assertion import (
@@ -24,14 +30,20 @@ from posthog.api.oauth.client_assertion import (
     expected_assertion_audiences,
 )
 from posthog.constants import AvailableFeature
+from posthog.models.oauth import CIMDVerificationToken, normalize_cimd_url
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
+from posthog.models.utils import hash_key_value, mask_key_value
+from posthog.settings.data_stores import provisioning_caches
+from posthog.test.lagging_redis_reader import lagging_reader_caches, unique_key_prefix
 
 from products.access_control.backend.models.access_control import AccessControl
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX
+from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, provisioning_cache
 
 if TYPE_CHECKING:
+    from unittest import TestCase
+
     from rest_framework.response import _MonkeyPatchedResponse
 
     from posthog.models.oauth import OAuthApplication
@@ -41,9 +53,12 @@ TEST_PARTNER_CLIENT_ID = "test_partner_client_id"
 # requests to present it.
 TEST_PARTNER_CLIENT_SECRET = "test_partner_client_secret"
 
-# The test partner can create accounts, so it has to sign its requests with a private key.
+# Every provisioning partner has to sign its requests with a private key.
 TEST_PARTNER_JWKS_URI = "https://partner.example.com/.well-known/jwks.json"
 TEST_PARTNER_KID = "test-partner-key"
+
+# A self-registered partner publishes this in its metadata document to link itself to `self.organization`.
+TEST_CIMD_VERIFICATION_TOKEN = "phvt_test_partner_organization_link"
 # Generated once at import: RSA keygen is slow, and no test mutates the key.
 TEST_PARTNER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 TEST_PARTNER_JWKS = {
@@ -104,6 +119,84 @@ def patched_budget(view_cls, method: str, endpoint: str, budget, *, multipliers=
     return patch.dict(budgets, {endpoint: dataclasses.replace(budgets[endpoint], **changes)})
 
 
+PLANTED_RUNS: list[str] = []
+
+
+def _record_planted_run() -> None:
+    PLANTED_RUNS.append("ran")
+
+
+class RunsCodeWhenLoaded:
+    def __reduce__(self) -> tuple[Any, tuple[()]]:
+        return (_record_planted_run, ())
+
+
+@contextmanager
+def planted_redis_value(key: str, value: object) -> Iterator[list[str]]:
+    # The default cache unpickles anything, as in production, and both provisioning caches refuse classes.
+    redis_cache = {"BACKEND": "django_redis.cache.RedisCache", "LOCATION": settings.REDIS_URL}
+    redis_cache["KEY_PREFIX"] = unique_key_prefix("planted")
+    PLANTED_RUNS.clear()
+    with override_settings(
+        CACHES={**settings.CACHES, "default": redis_cache, **provisioning_caches(redis_cache, settings.REDIS_URL)}
+    ):
+        default = caches["default"]
+        assert isinstance(default, RedisCache)
+        default.set(key, value)
+        try:
+            yield PLANTED_RUNS
+        finally:
+            default.delete_pattern("*")
+
+
+def use_lagging_redis_replica(test: "TestCase", region_proxy_module: str) -> None:
+    # Call this after super().setUp(). APIBaseTest.setUp clears the default cache, and on Redis a clear flushes the
+    # whole database.
+    lagging = lagging_reader_caches(unique_key_prefix("provisioning"))
+    test.enterContext(
+        override_settings(
+            CACHES={**settings.CACHES, **lagging, **provisioning_caches(lagging["default"], settings.REDIS_URL)}
+        )
+    )
+    test.addCleanup(_delete_lagging_replica_keys)
+    test.enterContext(patch(f"{region_proxy_module}.get_instance_region", return_value="US"))
+    test.enterContext(patch(f"{region_proxy_module}.requests.request", side_effect=_other_region))
+
+
+def _other_region(*, url: str, **_kwargs: Any) -> MagicMock:
+    if "/oauth/token" in url:
+        raise AssertionError("forwarded an auth code to the other region")
+    body = {"error": "invalid_token"}
+    response = MagicMock(status_code=401, content=json.dumps(body).encode(), headers={})
+    response.json.return_value = body
+    return response
+
+
+def _delete_lagging_replica_keys() -> None:
+    for alias in ("default", "throttle_history"):
+        redis_cache = caches[alias]
+        assert isinstance(redis_cache, RedisCache)
+        redis_cache.delete_pattern("*")
+
+
+class ConcurrentRedeemAfterRead:
+    def get(self, key: str) -> Any:
+        value = provisioning_cache.get(key)
+        provisioning_cache.delete(key)
+        return value
+
+    def delete(self, key: str) -> bool:
+        return provisioning_cache.delete(key)
+
+
+class UnreachableCache:
+    def get(self, key: str, default: Any = None) -> Any:
+        raise ConnectionInterrupted("redis is down")
+
+    def set(self, key: str, value: Any, timeout: int | None = None) -> None:
+        raise ConnectionInterrupted("redis is down")
+
+
 class ProvisioningTestBase(APIBaseTest):
     def setUp(self):
         super().setUp()
@@ -114,6 +207,16 @@ class ProvisioningTestBase(APIBaseTest):
         jwks_fetch.start()
         self.addCleanup(jwks_fetch.stop)
         self.partner = self._ensure_partner_app()
+
+    def _issue_cimd_verification_token(self, cimd_url: str) -> None:
+        """Issue TEST_CIMD_VERIFICATION_TOKEN for `cimd_url`, so a document that publishes it links to `self.organization`."""
+        CIMDVerificationToken.objects.create(
+            organization=self.organization,
+            label="Test partner",
+            cimd_url=normalize_cimd_url(cimd_url),
+            secure_value=hash_key_value(TEST_CIMD_VERIFICATION_TOKEN),
+            mask_value=mask_key_value(TEST_CIMD_VERIFICATION_TOKEN),
+        )
 
     def _ensure_partner_app(self):
         from posthog.models.oauth import OAuthApplication
@@ -209,7 +312,7 @@ class ProvisioningTestBase(APIBaseTest):
         partner = partner or self.partner
         verifier, challenge = self._pkce_pair()
         code = secrets.token_urlsafe(16)
-        cache.set(
+        provisioning_cache.set(
             f"{AUTH_CODE_CACHE_PREFIX}{code}",
             {
                 "issued_at": timezone.now().isoformat(),

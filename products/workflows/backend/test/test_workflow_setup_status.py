@@ -29,7 +29,14 @@ class TestWorkflowSetupStatusAPI(APIBaseTest):
             config={"email": "hello@example.com", "verified": verified},
         )
 
-    def _add_workflow(self, *, action_type: str, status: str = "draft", origin_product: str | None = None) -> None:
+    def _add_workflow(
+        self,
+        *,
+        action_type: str,
+        status: str = "draft",
+        origin_product: str | None = None,
+        template_id: str | None = None,
+    ) -> None:
         HogFlow.objects.create(
             team=self.team,
             name="Welcome",
@@ -37,7 +44,9 @@ class TestWorkflowSetupStatusAPI(APIBaseTest):
             origin_product=origin_product,
             trigger={"type": "event"},
             edges=[],
-            actions=[{"id": "step", "type": action_type}],
+            actions=[
+                {"id": "step", "type": action_type, "config": {"template_id": template_id} if template_id else {}}
+            ],
         )
 
     def test_a_new_project_starts_at_the_channel(self) -> None:
@@ -68,7 +77,7 @@ class TestWorkflowSetupStatusAPI(APIBaseTest):
     )
     def test_paused_sending_is_not_ready(self, _name, paused_fields) -> None:
         self._add_email_channel(verified=True)
-        TeamWorkflowsConfig.objects.create(team=self.team, **paused_fields)
+        TeamWorkflowsConfig.objects.filter(team=self.team).update(**paused_fields)
 
         body = self._status()
 
@@ -79,8 +88,8 @@ class TestWorkflowSetupStatusAPI(APIBaseTest):
     def test_a_set_up_project_has_every_step_done(self) -> None:
         self._add_email_channel(verified=True)
         create_message_category_for_test(team_id=self.team.id, key="product-updates", name="Product updates")
-        TeamWorkflowsConfig.objects.create(
-            team=self.team, marketing_frequency_cap_max_messages=1, marketing_frequency_cap_window_days=2
+        TeamWorkflowsConfig.objects.filter(team=self.team).update(
+            marketing_frequency_cap_max_messages=1, marketing_frequency_cap_window_days=2
         )
         create_message_template_for_test(
             team_id=self.team.id, name="Welcome", content={"email": {"subject": "Hi", "html": "<p>Hi</p>"}}
@@ -96,7 +105,12 @@ class TestWorkflowSetupStatusAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("an email draft", {"action_type": "function_email"}, True),
-            ("a Slack-only automation", {"action_type": "function"}, False),
+            ("a Slack-only automation", {"action_type": "function", "template_id": "template-slack"}, False),
+            (
+                "a generic step on the email template",
+                {"action_type": "function", "template_id": "template-email"},
+                True,
+            ),
             ("an archived email workflow", {"action_type": "function_email", "status": "archived"}, False),
             ("a broadcast", {"action_type": "function_email", "origin_product": "broadcasts"}, False),
             (

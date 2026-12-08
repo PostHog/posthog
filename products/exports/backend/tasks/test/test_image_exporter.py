@@ -1,5 +1,7 @@
 import json
 from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -34,7 +36,7 @@ from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.dashboards.backend.models.dashboard import Dashboard
-from products.dashboards.backend.models.dashboard_tile import DashboardTile
+from products.dashboards.backend.models.dashboard_tile import DashboardTile, Text
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.exports.backend.tasks import image_exporter
 from products.exports.backend.tasks.failure_handler import BrowserlessUnavailable, InvalidExportContext
@@ -94,6 +96,51 @@ class TestImageExporter(APIBaseTest):
         bucket = s3.Bucket(OBJECT_STORAGE_BUCKET)
         bucket.objects.filter(Prefix=TEST_PREFIX).delete()
 
+    @parameterized.expand([("asked", True, {"site_style": {"text_color": "#123456"}}), ("not_asked", False, {})])
+    def test_replay_export_keeps_the_site_style_only_when_asked(
+        self,
+        _remove: Any,
+        _open: Any,
+        mock_screenshot: Any,
+        _name: str,
+        read_site_style: bool,
+        expected: dict,
+    ) -> None:
+        mock_screenshot.return_value = {"text_color": "#123456"}
+        context = {"session_recording_id": "rec-1", "timestamp": 3, "width": 1440, "height": 900}
+        if read_site_style:
+            context["read_site_style"] = True
+        asset = ExportedAsset.objects.create(
+            team=self.team, export_format=ExportedAsset.ExportFormat.PNG, export_context=context
+        )
+
+        image_exporter._export_rendered_asset(asset)
+
+        asset.refresh_from_db()
+        assert asset.export_context == {**context, **expected}
+        assert mock_screenshot.call_args.args[-1] is read_site_style
+
+    @parameterized.expand(
+        [
+            ("recording", {"session_recording_id": "rec-1"}),
+            ("heatmap", {"heatmap_url": "https://example.com/page"}),
+        ]
+    )
+    def test_oversized_viewport_is_bounded_before_the_browser_opens(
+        self, _remove: Any, _open: Any, mock_screenshot: Any, _name: str, target: dict
+    ) -> None:
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            export_format=ExportedAsset.ExportFormat.PNG,
+            export_context={**target, "width": 10_000_000, "height": 10_000_000},
+        )
+
+        with patch("products.exports.backend.tasks.image_exporter.is_heatmap_url_allowed", return_value=(True, None)):
+            image_exporter._export_rendered_asset(asset)
+
+        viewport = (mock_screenshot.call_args.args[2], mock_screenshot.call_args.args[4])
+        assert viewport == (image_exporter.MAX_WIDTH_PIXELS, 8000)
+
     def test_export_without_renderable_target_raises_invalid_export_context(self, *args: Any) -> None:
         exported_asset = ExportedAsset.objects.create(
             team=self.team,
@@ -102,7 +149,40 @@ class TestImageExporter(APIBaseTest):
         )
 
         with self.assertRaises(InvalidExportContext):
-            image_exporter._export_to_png(exported_asset)
+            image_exporter._export_rendered_asset(exported_asset)
+
+    @parameterized.expand([(100000, 1), (10, 21)])
+    def test_pdf_rejects_oversized_layout_before_querying_or_opening_browser(
+        self, mock_remove: Any, mock_file: Any, mock_screenshot: Any, height: int, tile_count: int
+    ) -> None:
+        source_insight = self.exported_asset.insight
+        assert source_insight is not None
+        dashboard = Dashboard.objects.create(team=self.team)
+        DashboardTile.objects.bulk_create(
+            [
+                DashboardTile(
+                    dashboard=dashboard,
+                    team=self.team,
+                    insight=Insight.objects.create(team=self.team, query=source_insight.query),
+                    layouts={"sm": {"h": height}},
+                )
+                for _ in range(tile_count)
+            ]
+        )
+        asset = ExportedAsset.objects.create(
+            team=self.team, dashboard=dashboard, export_format=ExportedAsset.ExportFormat.PDF
+        )
+
+        with (
+            patch(
+                "products.exports.backend.tasks.image_exporter.calculate_for_query_based_insight",
+                side_effect=RuntimeError("An oversized export must not query insights"),
+            ),
+            self.assertRaises(InvalidExportContext),
+        ):
+            image_exporter.export_image(asset)
+
+        mock_screenshot.assert_not_called()
 
     @patch("products.exports.backend.tasks.image_exporter.process_query_dict")
     def test_adhoc_query_export_renders_without_insight(
@@ -244,11 +324,20 @@ class TestImageExporter(APIBaseTest):
 
             assert self.exported_asset.content == b"image_data"
 
+    @parameterized.expand(
+        [
+            (export_format, selected_filters)
+            for export_format in (ExportedAsset.ExportFormat.PNG, ExportedAsset.ExportFormat.PDF)
+            for selected_filters in (None, {"date_from": "-90d", "date_to": "2026-01-01"})
+        ]
+    )
     @patch("products.exports.backend.tasks.image_exporter.calculate_for_query_based_insight")
-    def test_dashboard_export_calculates_all_insights(self, mock_calculate: Any, *args: Any) -> None:
+    def test_dashboard_export_calculates_all_insights(
+        self, export_format: str, selected_filters: dict | None, mock_calculate: Any, *args: Any
+    ) -> None:
         mock_calculate.return_value = make_insight_result("test_cache_key")
 
-        dashboard = Dashboard.objects.create(team=self.team, name="Test Dashboard")
+        dashboard = Dashboard.objects.create(team=self.team, name="Test Dashboard", filters={"date_from": "-7d"})
         insight_count = 3
 
         insights = []
@@ -266,13 +355,16 @@ class TestImageExporter(APIBaseTest):
 
         dashboard_asset = ExportedAsset.objects.create(
             team=self.team,
-            export_format=ExportedAsset.ExportFormat.PNG,
+            export_format=export_format,
             dashboard=dashboard,
             insight=None,
+            export_context={"filters_override": selected_filters},
         )
 
         with self.settings(OBJECT_STORAGE_ENABLED=False):
             image_exporter.export_image(dashboard_asset)
+
+        assert dashboard_asset.content == b"image_data"
 
         assert mock_calculate.call_count == insight_count, (
             f"Expected cache warming for {insight_count} insights, got {mock_calculate.call_count} calls"
@@ -282,6 +374,7 @@ class TestImageExporter(APIBaseTest):
             call_kwargs = call[1]
 
             assert call_kwargs["dashboard"].id == dashboard.id, f"Call {i + 1} missing dashboard"
+            assert call_kwargs["filters_override"] == (selected_filters or dashboard.filters)
 
             assert call_kwargs["execution_mode"] == ExecutionMode.CALCULATE_BLOCKING_ALWAYS, (
                 f"Call {i + 1} should use CALCULATE_BLOCKING_ALWAYS, got {call_kwargs['execution_mode']}"
@@ -386,6 +479,44 @@ class TestImageExporter(APIBaseTest):
         assert exported_cache_keys == {
             str(insight.id): f"cache_key_for_insight_{insight.id}{cache_key_suffix}" for insight in insights
         }
+
+    @parameterized.expand(
+        [
+            ("no_tiles", None, False),
+            ("only_deleted_insight", "deleted_insight", False),
+            ("only_text", "text", True),
+        ]
+    )
+    def test_dashboard_export_renders_only_when_a_tile_is_shown(
+        self,
+        mock_remove: Any,
+        mock_open: Any,
+        mock_screenshot_asset: Any,
+        _name: str,
+        tile_kind: str | None,
+        renders: bool,
+    ) -> None:
+        dashboard = Dashboard.objects.create(team=self.team, name="Dashboard")
+        if tile_kind == "deleted_insight":
+            insight = Insight.objects.create(team=self.team, deleted=True, query={"kind": "TrendsQuery", "series": []})
+            DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        elif tile_kind == "text":
+            DashboardTile.objects.create(dashboard=dashboard, text=Text.objects.create(team=self.team, body="Notes"))
+        dashboard_asset = ExportedAsset.objects.create(
+            team=self.team, export_format=ExportedAsset.ExportFormat.PNG, dashboard=dashboard
+        )
+
+        with self.settings(OBJECT_STORAGE_ENABLED=False):
+            if renders:
+                image_exporter.export_image(dashboard_asset)
+            else:
+                with self.assertRaisesRegex(InvalidExportContext, "no insights or text cards"):
+                    image_exporter.export_image(dashboard_asset)
+
+        if renders:
+            assert mock_screenshot_asset.call_args[0][3] == ".DashboardTileCard"
+        else:
+            mock_screenshot_asset.assert_not_called()
 
     @patch("products.exports.backend.tasks.image_exporter._screenshot_asset_browserless")
     @patch("products.exports.backend.tasks.image_exporter.open", new_callable=mock_open, read_data=b"image_data")
@@ -980,6 +1111,42 @@ class TestBuildCdpEndpoint(SimpleTestCase):
 
 
 class TestScreenshotAssetBrowserless(SimpleTestCase):
+    def test_pdf_renderer_writes_pdf_bytes(self) -> None:
+        page = MagicMock()
+        page.evaluate.return_value = 2400
+        page.pdf.side_effect = lambda path, **kwargs: Path(path).write_bytes(b"%PDF-rendered")
+        page.screenshot.side_effect = lambda path: Path(path).write_bytes(b"PNG-rendered")
+        playwright_cm = MagicMock()
+        browser = playwright_cm.__enter__.return_value.chromium.connect_over_cdp.return_value
+        browser.new_context.return_value.new_page.return_value = page
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("products.exports.backend.tasks.image_exporter.sync_playwright", return_value=playwright_cm),
+        ):
+            path = Path(directory) / "dashboard.pdf"
+            image_exporter._screenshot_asset_browserless(
+                str(path), "https://example.com/export", 1122, ".react-grid-item", export_pdf=True
+            )
+            assert path.read_bytes() == b"%PDF-rendered"
+            assert page.set_viewport_size.call_args.args[0] == {"width": 1122, "height": 794}
+
+    @parameterized.expand([(100, 800), (500, 100000)])
+    def test_pdf_rejects_oversized_document_before_printing(self, first_tile_space: int, document_height: int) -> None:
+        page = MagicMock()
+        page.evaluate.side_effect = [None, first_tile_space, document_height]
+        playwright_cm = MagicMock()
+        browser = playwright_cm.__enter__.return_value.chromium.connect_over_cdp.return_value
+        browser.new_context.return_value.new_page.return_value = page
+
+        with patch("products.exports.backend.tasks.image_exporter.sync_playwright", return_value=playwright_cm):
+            with self.assertRaises(InvalidExportContext):
+                image_exporter._screenshot_asset_browserless(
+                    "/tmp/oversized.pdf", "https://example.com/export", 1122, ".react-grid-item", export_pdf=True
+                )
+
+        page.pdf.assert_not_called()
+
     def test_connect_error_is_wrapped_as_browserless_unavailable(self) -> None:
         playwright_obj = MagicMock()
         playwright_obj.chromium.connect_over_cdp.side_effect = PlaywrightError("ECONNREFUSED")
@@ -1051,7 +1218,117 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
         assert isinstance(ctx.exception.__cause__, PlaywrightTimeoutError)
         assert "Timeout 30000ms exceeded" in str(ctx.exception.__cause__)
 
-    def test_replay_export_finds_the_player_inside_its_frame_document(self) -> None:
+    def test_a_session_reuses_one_connection_and_reconnects_after_a_disconnect(self) -> None:
+        page = MagicMock()
+        page.evaluate.return_value = 600
+        page.screenshot.side_effect = lambda path: Path(path).write_bytes(b"PNG-rendered")
+        dropped_page = MagicMock()
+        dropped_page.goto.side_effect = PlaywrightError("Target page, context or browser has been closed")
+        first_browser, second_browser = MagicMock(), MagicMock()
+        first_browser.new_context.return_value.new_page.side_effect = [page, page, dropped_page]
+        second_browser.new_context.return_value.new_page.return_value = page
+        playwright_cm = MagicMock()
+        connect = playwright_cm.__enter__.return_value.chromium.connect_over_cdp
+        connect.side_effect = [first_browser, second_browser]
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("products.exports.backend.tasks.image_exporter.sync_playwright", return_value=playwright_cm),
+            patch.object(settings, "BROWSERLESS_CDP_URL", "wss://chrome.browserless.io"),
+        ):
+            with image_exporter.BrowserlessRenderSession() as session:
+                for name in ("first", "second"):
+                    session.render(str(Path(directory) / f"{name}.png"), "u", 800, ".ExportedInsight")
+                assert connect.call_count == 1
+
+                with self.assertRaises(BrowserlessUnavailable):
+                    session.render(str(Path(directory) / "dropped.png"), "u", 800, ".ExportedInsight")
+                session.render(str(Path(directory) / "after.png"), "u", 800, ".ExportedInsight")
+
+            rendered = sorted(path.name for path in Path(directory).iterdir())
+
+        assert connect.call_count == 2
+        assert rendered == ["after.png", "first.png", "second.png"]
+        assert first_browser.new_context.return_value.close.call_count == first_browser.new_context.call_count == 3
+        first_browser.close.assert_called_once()
+        second_browser.close.assert_called_once()
+
+    @parameterized.expand(
+        [
+            ("all_stylesheets_loaded", [], {"text_color": "#123456"}),
+            ("a_stylesheet_failed", ["https://example.com/site.css"], None),
+        ]
+    )
+    def test_site_style_is_empty_when_a_stylesheet_failed(
+        self, _name: str, failed_stylesheets: list[str], expected: dict | None
+    ) -> None:
+        page = MagicMock()
+        page.evaluate.return_value = {"text_color": "#123456"}
+
+        assert image_exporter._read_site_style(page, failed_stylesheets) == expected
+
+    def test_render_stops_checking_new_origins_once_dns_budget_is_spent(self) -> None:
+        clock = iter(range(0, 1000, 6))
+        with (
+            patch(
+                "products.exports.backend.tasks.image_exporter.is_render_request_allowed", return_value=True
+            ) as check,
+            patch("products.exports.backend.tasks.image_exporter.time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            is_allowed = image_exporter._render_request_checker()
+            results = [is_allowed(f"https://{i}.slow.example.com/") for i in range(4)]
+
+        assert results == [True, True, False, False]
+        assert check.call_count == 2
+        assert is_allowed("https://0.slow.example.com/again")
+
+    @parameterized.expand(
+        [
+            ("internal_address", "http://169.254.169.254/latest/meta-data/", "goto", True),
+            ("internal_address_during_screenshot", "http://169.254.169.254/latest/meta-data/", "screenshot", True),
+            ("public_address", "https://1.1.1.1/landing", "goto", False),
+        ]
+    )
+    def test_redirect_target_decides_whether_the_render_is_kept(
+        self, _name: str, redirect_target: str, redirect_during: str, expect_rejected: bool
+    ) -> None:
+        page = MagicMock()
+        context = MagicMock()
+        context.new_page.return_value = page
+        browser = MagicMock()
+        browser.new_context.return_value = context
+        playwright_obj = MagicMock()
+        playwright_obj.chromium.connect_over_cdp.return_value = browser
+        sync_playwright_cm = MagicMock()
+        sync_playwright_cm.__enter__.return_value = playwright_obj
+
+        def load_page_that_redirects(*_args: Any, **_kwargs: Any) -> None:
+            on_request = next(call.args[1] for call in context.on.call_args_list if call.args[0] == "request")
+            on_request(MagicMock(url=redirect_target, redirected_from=MagicMock()))
+
+        getattr(page, redirect_during).side_effect = load_page_that_redirects
+        page.evaluate.return_value = 600
+
+        with (
+            patch(
+                "products.exports.backend.tasks.image_exporter.sync_playwright",
+                return_value=sync_playwright_cm,
+            ),
+            patch.object(settings, "BROWSERLESS_CDP_URL", "wss://chrome.browserless.io"),
+        ):
+            if expect_rejected:
+                with self.assertRaises(InvalidExportContext):
+                    image_exporter._screenshot_asset_browserless("p", "u", 800, ".heatmap-exporter")
+            else:
+                image_exporter._screenshot_asset_browserless("p", "u", 800, ".heatmap-exporter")
+
+        if redirect_during == "goto":
+            assert page.screenshot.called is not expect_rejected
+
+    @parameterized.expand([("automatic", {}, 2), ("custom_size", {"device_scale_factor": 1}, 1)])
+    def test_replay_export_finds_the_player_inside_its_frame_document(
+        self, _name: str, render_options: dict, expected_scale: int
+    ) -> None:
         # The player can mount rrweb inside its own frame document. A selector wait or a document query
         # never looks inside a frame, so the export would time out, or measure the page without the player.
         page = MagicMock()
@@ -1071,8 +1348,9 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
             ),
             patch.object(settings, "BROWSERLESS_CDP_URL", "wss://chrome.browserless.io"),
         ):
-            image_exporter._screenshot_asset_browserless("p", "u", 1400, ".replayer-wrapper")
+            image_exporter._screenshot_asset_browserless("p", "u", 1400, ".replayer-wrapper", **render_options)
 
+        assert browser.new_context.call_args.kwargs["device_scale_factor"] == expected_scale
         assert all(call.args[0] != ".replayer-wrapper" for call in page.wait_for_selector.call_args_list)
         page.wait_for_function.assert_called_once()
         assert "iframe.PlayerFrame__document" in page.wait_for_function.call_args.args[0]
@@ -1094,6 +1372,22 @@ class TestDimensionHelpers(SimpleTestCase):
     )
     def test_resolve_width(self, _name: str, raw_width: Any, screenshot_width: int, expected: int) -> None:
         assert image_exporter._resolve_width(raw_width, screenshot_width, "https://example.com") == expected
+
+    @parameterized.expand(
+        [
+            ("within_bounds", 1440, 1440),
+            ("fraction_rounded", 1023.6, 1024),
+            ("numeric_string", "900", 900),
+            ("above_max_capped", 10_000_000, 3000),
+            ("infinite_uses_default", "1e400", 1400),
+            ("none_uses_default", None, 1400),
+            ("zero_uses_default", 0, 1400),
+            ("bool_uses_default", True, 1400),
+            ("not_a_number_uses_default", "wide", 1400),
+        ]
+    )
+    def test_viewport_dimension(self, _name: str, value: Any, expected: int) -> None:
+        assert image_exporter._viewport_dimension(value, 1400, 3000) == expected
 
     @parameterized.expand(
         [

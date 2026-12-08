@@ -35,8 +35,10 @@ from products.signals.backend.scout_harness.run_gates import (
     ScoutRunRejectionKind,
     check_fleet_gates,
     check_run_in_flight,
+    check_scout_spend_limit,
     check_spend_gates,
     check_workflow_cooldown,
+    organization_can_run_tasks,
 )
 from products.signals.backend.scout_harness.team_limits import withheld_skills_for_team
 from products.signals.backend.scout_harness.workflow_trigger_queue import (
@@ -127,8 +129,14 @@ def start_workflow_scout_run(
             "child_environment",
             "Running a scout from a workflow is only available in the project's main environment.",
         )
+    if not organization_can_run_tasks(team.organization):
+        raise _rejected(
+            ScoutRunRejectionKind.CONFLICT,
+            "organization_cannot_run",
+            "This organization is deactivated or scheduled for deletion, so it can't run scouts.",
+        )
 
-    _check_scout_runnable(team_id, skill_name)
+    config = _check_scout_runnable(team_id, skill_name)
 
     # Deferred: keeps the Signals Temporal workflow/activity graph off this module's import path,
     # which the workflows API imports just to reach this function.
@@ -137,7 +145,7 @@ def start_workflow_scout_run(
         workflow_triggered_run_workflow_id,
     )
 
-    for rejection in (check_fleet_gates(team_id), check_spend_gates(team)):
+    for rejection in (check_fleet_gates(team_id), check_spend_gates(team), check_scout_spend_limit(config)):
         if rejection is not None:
             raise WorkflowScoutRunRejected(rejection)
 
@@ -275,18 +283,35 @@ def drain_pending_workflow_triggers(excluded_lanes: set[tuple[int, str]]) -> Dra
     `excluded_lanes` are the lanes the coordinator dispatches on schedule this tick. Their fires
     ride on that run, or wait for the next tick when it could not take them.
 
-    Each lane passes the same checks a live fire does: the scout must still exist and accept
-    workflow triggers, the fleet and spend gates must allow a run, the cooldown must have passed,
-    and no run may be live. A lane that fails a check keeps its fires, except a scout that no longer
-    exists, whose fires can never run and are dropped.
+    Each lane passes the checks a live fire does, except the cooldown: the scout must still exist
+    and accept workflow triggers, the fleet and spend gates must allow a run, and no run may be live.
+    The cooldown would make a fire that just missed it also wait for the next tick. Skipping it keeps
+    the lane at about one workflow run per tick, because the drain starts at most one run per lane
+    per tick and a live fire still waits a full cooldown, which is one tick, after any workflow run.
+    A drained run can start less than a cooldown after a live run that has already finished. A lane
+    that fails a check keeps its fires, except a scout that no longer exists, whose fires can never
+    run and are dropped. A lane whose organization is deactivated or pending deletion keeps its fires
+    and takes no dispatch slot, because the tasks backend refuses every run there.
     """
     from products.signals.backend.temporal.agentic.scout_scheduler import (  # noqa: PLC0415 — see start_workflow_scout_run
         start_workflow_signals_scout_run,
     )
 
-    lanes = [lane for lane in pending_trigger_lanes() if (lane.team_id, lane.skill_name) not in excluded_lanes][
-        :MAX_DRAIN_DISPATCHES_PER_TICK
-    ]
+    pending = [lane for lane in pending_trigger_lanes() if (lane.team_id, lane.skill_name) not in excluded_lanes]
+    refused_team_ids = {
+        team.id
+        for team in Team.objects.filter(id__in={lane.team_id for lane in pending})
+        .select_related("organization")
+        .only("id", "organization__is_active", "organization__is_pending_deletion")
+        if not organization_can_run_tasks(team.organization)
+    }
+    lanes_in_runnable_orgs = [lane for lane in pending if lane.team_id not in refused_team_ids]
+    if len(lanes_in_runnable_orgs) < len(pending):
+        logger.info(
+            "signals_scout: queued workflow fires wait while their organization cannot run tasks",
+            lane_count=len(pending) - len(lanes_in_runnable_orgs),
+        )
+    lanes = lanes_in_runnable_orgs[:MAX_DRAIN_DISPATCHES_PER_TICK]
     dispatched = deferred = dropped = 0
     client = None
     for lane in lanes:
@@ -344,7 +369,7 @@ def _drain_blocker(lane: PendingTriggerLane) -> str | None:
     if team is None:
         raise _LaneGone("team_deleted")
     try:
-        _check_scout_runnable(lane.team_id, lane.skill_name)
+        config = _check_scout_runnable(lane.team_id, lane.skill_name)
     except WorkflowScoutRunRejected as error:
         if error.rejection.kind == ScoutRunRejectionKind.NOT_FOUND:
             raise _LaneGone(error.rejection.reason)
@@ -352,7 +377,7 @@ def _drain_blocker(lane: PendingTriggerLane) -> str | None:
     for rejection in (
         check_fleet_gates(lane.team_id),
         check_spend_gates(team, capture_analytics=False),
-        check_workflow_cooldown(lane.team_id, lane.skill_name),
+        check_scout_spend_limit(config),
         check_run_in_flight(lane.team_id, lane.skill_name),
     ):
         if rejection is not None:

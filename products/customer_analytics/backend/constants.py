@@ -14,6 +14,7 @@ CUSTOMER_ANALYTICS_CSP_FLAG = "customer-analytics-csp"
 CUSTOMER_ANALYTICS_FEATURE_REQUESTS_FLAG = "customer-analytics-feature-requests"
 CUSTOMER_ANALYTICS_TRACK_RULES_FLAG = "customer-analytics-track-rules"
 CUSTOMER_ANALYTICS_CUSTOMER_TASKS_FLAG = "customer-analytics-customer-tasks"
+CUSTOMER_TASK_MAX_TAGS = 100
 # Mirrors frontend `FEATURE_FLAGS.CUSTOMER_ANALYTICS_PRODUCT_USAGE`. Gates BookActivityMatrixQuery, whose product
 # rules describe PostHog's own app, so v1 is released to project 2 only.
 CUSTOMER_ANALYTICS_PRODUCT_USAGE_FLAG = "customer-analytics-product-usage"
@@ -49,7 +50,7 @@ CUSTOM_PROPERTY_DISPLAY_TYPE_CHOICES = list(CustomPropertyDisplayType.values)
 CUSTOM_PROPERTY_OPTION_COLORS = CustomPropertyOptionColor.values
 
 # Bounds the fan-out so one create can't enqueue an unbounded Slack send loop.
-MAX_ANNOUNCEMENT_CHANNELS = 200
+MAX_ANNOUNCEMENT_CHANNELS = 500
 
 # Base URL for constructed Slack message permalinks (<origin>/<channel_id>/p<ts>) in account
 # channel summaries. Hardcodes PostHog's workspace — pre-GA compromise, see COMPROMISES.md.

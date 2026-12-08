@@ -3,7 +3,6 @@ import { IconBook } from '@posthog/icons'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import type { SceneProductEmptyState } from 'lib/components/ProductEmptyState/types'
-import { FEATURE_FLAGS } from 'lib/constants'
 
 import { ProductKey } from '~/queries/schema/schema-general'
 
@@ -16,8 +15,6 @@ const HedgehogReading = pngHoggie(readingIsMagicPng)
 
 export const businessKnowledgeEmptyState: SceneProductEmptyState = {
     statusLogic: businessKnowledgeSetupLogic,
-    // The scene already shows "not found" when the flag is off, so keep the gate behind it.
-    featureFlag: FEATURE_FLAGS.PRODUCT_BUSINESS_KNOWLEDGE,
     // The gate replaces the scene, so the Libraries / Settings tab bar inside it never mounts.
     // Keep it on the frame so Settings stays reachable with no sources yet.
     SceneNav: function BusinessKnowledgeEmptyStateNav(): JSX.Element {
@@ -32,13 +29,13 @@ export const businessKnowledgeEmptyState: SceneProductEmptyState = {
         hedgehog: HedgehogReading,
         text: {
             'needs-setup': {
-                headline: 'Give your agents the context your team already has',
-                lead: 'PostHog AI, the support agent, and agents connected through the PostHog MCP server search this knowledge before they answer. Add your pricing, policies, and product docs so their answers follow how your business works.',
+                headline: 'Give the agents you build your business knowledge',
+                lead: 'Add your docs, pricing, and policies once. Then connect a support agent, a help desk, or any other agent you build, and it answers from that knowledge. PostHog AI and the PostHog support agent use it too.',
             },
         },
         SetupCard: BusinessKnowledgeSetupCard,
         skippable: false,
-        previewLabel: 'Your agents, once they know your business',
+        previewLabel: 'Example: your agents answering from your knowledge',
         Preview: BusinessKnowledgePreview,
     },
 }

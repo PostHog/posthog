@@ -7,6 +7,8 @@ A provider turns this into its own body shape.
 """
 
 import hashlib
+from dataclasses import field
+from datetime import datetime
 from typing import Any, Final
 
 from posthog.dataclasses import frozen
@@ -23,6 +25,7 @@ from products.alerts_platform.backend.facade.contracts import (
     MessageLink,
     SourceKind,
 )
+from products.alerts_platform.backend.logic.rule_metadata import render_annotations
 
 _HEADLINES: Final[dict[AlertEventKind, str]] = {
     AlertEventKind.FIRING: "{kind} alert '{name}' is firing",
@@ -30,6 +33,7 @@ _HEADLINES: Final[dict[AlertEventKind, str]] = {
     AlertEventKind.ERRORED: "{kind} alert '{name}' could not be checked",
     AlertEventKind.BROKEN: "{kind} alert '{name}' is turned off",
     AlertEventKind.VERDICT_CHANGED: "{kind} alert '{name}' has a new verdict",
+    AlertEventKind.APPEARED: "{kind} alert '{name}' found something new",
 }
 
 # The symbols the legacy messages use, so a pilot team sees the same state at a glance on both paths.
@@ -39,6 +43,7 @@ _SYMBOLS: Final[dict[AlertEventKind, str]] = {
     AlertEventKind.ERRORED: "🟡",
     AlertEventKind.BROKEN: "⚠️",
     AlertEventKind.VERDICT_CHANGED: "🔄",
+    AlertEventKind.APPEARED: "🆕",
 }
 
 UNTRACKED_GROUPS_LABEL: Final = "Untracked groups"
@@ -51,6 +56,7 @@ _SOURCE_LABELS: Final[dict[SourceKind, str]] = {
     SourceKind.WAREHOUSE_DESTINATION: "Warehouse destination",
     SourceKind.METRICS: "Metric",
     SourceKind.TRACES: "Trace",
+    SourceKind.ERROR_TRACKING: "Error tracking",
 }
 
 # What a held row says, when cooldown or mute kept its announcement and only its incident moved.
@@ -87,11 +93,21 @@ class AlertMessage:
     source_incident_key: str | None = None
     # The project the alert belongs to, which a reader with alerts in several projects needs.
     project: MessageLink | None = None
+    # The group's labels with the rule's over them, and the rule's annotations with templates filled in.
+    labels: dict[str, str] = field(default_factory=dict)
+    annotations: dict[str, str] = field(default_factory=dict)
+    # The rule's labels, then its annotations, each by name. Kept apart from `details`, so a rule
+    # entry can never stand in for a fact the platform measured.
+    rule_details: tuple[MessageDetail, ...] = ()
 
     @property
     def title(self) -> str:
         """The headline with its state symbol, for a provider a person reads."""
         return f"{self.symbol} {self.headline}"
+
+    @property
+    def all_details(self) -> tuple[MessageDetail, ...]:
+        return (*self.details, *self.rule_details)
 
     @property
     def links(self) -> tuple[MessageLink, ...]:
@@ -115,6 +131,48 @@ def transition_delivery_key(message: AlertMessage) -> str:
         transition.occurred_at.isoformat(),
     )
     return f"alert-platform-{hashlib.sha256('|'.join(parts).encode()).hexdigest()[:32]}"
+
+
+DELIVERY_TEST_NOTE: Final = "Test alert from PostHog. No action is needed."
+DELIVERY_TEST_LABEL: Final = "posthog_delivery_test"
+
+
+def build_delivery_test_message(
+    *,
+    source: SourceKind,
+    configuration_id: str,
+    alert_name: str,
+    alert_url: str,
+    occurred_at: datetime,
+    project: MessageLink | None = None,
+) -> AlertMessage:
+    """A firing message that says it is a test, worded like the test a source's HogFunctions get."""
+    name = f"[TEST] {alert_name}"
+    return AlertMessage(
+        headline=_HEADLINES[AlertEventKind.FIRING].format(kind=_SOURCE_LABELS[source], name=name),
+        symbol=_SYMBOLS[AlertEventKind.FIRING],
+        details=(),
+        context=(DELIVERY_TEST_NOTE,),
+        configuration_id=configuration_id,
+        alert_name=name,
+        source=source,
+        alert_url=alert_url,
+        # Its own group, so a receiver that keys incidents by group never folds a test into a real firing.
+        labels={DELIVERY_TEST_LABEL: "true"},
+        transition=AnnouncedTransition(
+            grouping_key=f"delivery-test:{occurred_at.isoformat()}",
+            kind=AlertEventKind.FIRING,
+            episode_started_at=occurred_at,
+            value=None,
+            labels={},
+            condition={},
+            source_config={},
+            error_message=None,
+            occurred_at=occurred_at,
+            configuration_id=configuration_id,
+        ),
+        project=project,
+    )
 
 
 def state_symbol(kind: AlertEventKind) -> str:
@@ -209,8 +267,12 @@ def build_message(
                 value=f"{untracked} not tracked because this alert is at its group limit",
             )
         )
+    labels = {**transition.labels, **announcement.rule.labels}
+    annotations = render_annotations(announcement.rule.annotations, labels=labels, value=transition.value)
     return AlertMessage(
-        headline=headline.format(kind=_SOURCE_LABELS[announcement.source], name=announcement.alert_name),
+        headline=description.headline
+        if description.headline and transition.kind not in failure_kinds
+        else headline.format(kind=_SOURCE_LABELS[announcement.source], name=announcement.alert_name),
         symbol=_SYMBOLS[kind],
         details=tuple(details),
         configuration_id=announcement.configuration_id,
@@ -225,4 +287,11 @@ def build_message(
         incident_action=incident_action,
         source_incident_key=source_incident_key,
         project=project,
+        labels=labels,
+        annotations=annotations,
+        rule_details=tuple(
+            MessageDetail(label=name, value=value)
+            for entries in (announcement.rule.labels, annotations)
+            for name, value in sorted(entries.items())
+        ),
     )

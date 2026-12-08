@@ -171,9 +171,41 @@ def normalize_column_name(column_name: str) -> str:
     return NamingConvention.normalize_identifier(column_name)
 
 
+def _strip_arrow_extension_metadata(type_def: Any) -> Any:
+    if isinstance(type_def, dict):
+        kind = type_def.get("type")
+        if kind == "struct":
+            for field in type_def.get("fields", []):
+                field["metadata"] = {
+                    key: value
+                    for key, value in field.get("metadata", {}).items()
+                    if not key.startswith("ARROW:extension")
+                }
+                _strip_arrow_extension_metadata(field.get("type"))
+        elif kind == "array":
+            _strip_arrow_extension_metadata(type_def.get("elementType"))
+        elif kind == "map":
+            _strip_arrow_extension_metadata(type_def.get("keyType"))
+            _strip_arrow_extension_metadata(type_def.get("valueType"))
+    return type_def
+
+
 def pyarrow_schema_from_arrow_exportable(schema: ArrowSchemaExportable) -> pa.Schema:
-    # PyArrow's stubs don't model Arrow C Data Interface inputs here.
-    return pa.schema(cast(Any, schema))
+    try:
+        # PyArrow's stubs don't model Arrow C Data Interface inputs here.
+        return pa.schema(cast(Any, schema))
+    except pa.ArrowInvalid:
+        # delta-rs tags some columns (e.g. a Postgres uuid column) with a canonical Arrow
+        # extension type (ARROW:extension:name=arrow.uuid) but stores them with their plain
+        # Delta primitive type (binary) rather than the extension's required storage
+        # (fixed_size_binary(16)). PyArrow's extension registry then refuses to reconstruct
+        # them from the Arrow C Data Interface. We only need the physical storage type here,
+        # so drop the stale extension tag and reimport.
+        if not isinstance(schema, deltalake.Schema):
+            raise
+        raw_schema = json.loads(schema.to_json())
+        _strip_arrow_extension_metadata(raw_schema)
+        return pa.schema(cast(Any, deltalake.Schema.from_json(json.dumps(raw_schema))))
 
 
 def safe_parse_datetime(date_str: object | None) -> None | pa.TimestampScalar | datetime.datetime:
@@ -259,6 +291,31 @@ def _time_to_seconds(value: datetime.time) -> float:
     return value.hour * 3600 + value.minute * 60 + value.second + value.microsecond / 1_000_000
 
 
+def _format_month_day_nano_interval(value: Any) -> str:
+    """Render a pyarrow MonthDayNano the way BigQuery itself writes an INTERVAL as text.
+
+    pyarrow's Parquet writer has no logical type for month_day_nano_interval (the Arrow type the
+    BigQuery Storage API uses for INTERVAL columns), so the column has to be stored as a string.
+    BigQuery's own `Y-M D H:M:S[.F]` form keeps each of the three parts independently signed,
+    which is also how MonthDayNano already stores them, so no sign needs to carry across parts.
+    """
+    years, remaining_months = divmod(abs(value.months), 12)
+    year_month_sign = "-" if value.months < 0 else ""
+
+    day_sign = "-" if value.days < 0 else ""
+
+    total_seconds, fractional_nanos = divmod(abs(value.nanoseconds), 1_000_000_000)
+    hours, remainder = divmod(total_seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    time_sign = "-" if value.nanoseconds < 0 else ""
+    fraction = f".{fractional_nanos:09d}".rstrip("0").rstrip(".") if fractional_nanos else ""
+
+    return (
+        f"{year_month_sign}{years}-{remaining_months} {day_sign}{abs(value.days)} "
+        f"{time_sign}{hours}:{minutes}:{seconds}{fraction}"
+    )
+
+
 def evolve_pyarrow_schema(
     incoming_table: pa.Table,
     delta_schema: deltalake.Schema | None,
@@ -300,6 +357,18 @@ def evolve_pyarrow_schema(
             )
             incoming_table = incoming_table.set_column(
                 incoming_table.schema.get_field_index(column_name), column_name, seconds_column
+            )
+            incoming_column = incoming_table.column(column_name)
+        # Convert calendar intervals (e.g. BigQuery INTERVAL columns) to text. Parquet has no
+        # logical type for month_day_nano_interval, so writing the batch as-is fails with
+        # ArrowNotImplementedError before the data ever reaches Delta.
+        elif pa.types.is_interval(incoming_column.type):
+            interval_values = incoming_column.to_pylist()
+            string_column = pa.array(
+                [_format_month_day_nano_interval(value) if value is not None else None for value in interval_values]
+            )
+            incoming_table = incoming_table.set_column(
+                incoming_table.schema.get_field_index(column_name), column_name, string_column
             )
             incoming_column = incoming_table.column(column_name)
 
@@ -479,12 +548,17 @@ def _append_debug_column_to_pyarrows_table(table: pa.Table, load_id: int) -> pa.
     return table.append_column("_ph_debug", column)
 
 
+UNNAMED_COLUMN_NAME = "unnamed_column"
+
+
 def normalize_table_column_names(table: pa.Table) -> pa.Table:
     used_names = set()
 
     for column_name in table.column_names:
-        normalized_column_name = normalize_column_name(column_name)
-        temp_name = normalized_column_name
+        # A JSON key or Parquet field can be empty, which the naming convention rejects. A fixed
+        # name, rather than one from the column's position, stays the same when key order changes
+        # between batches.
+        temp_name = normalize_column_name(column_name) if column_name.strip() else UNNAMED_COLUMN_NAME
 
         if temp_name != column_name:
             while temp_name in used_names or temp_name in table.column_names:

@@ -16,6 +16,7 @@
  * * `Databricks` - Databricks
  * * `AzureBlob` - Azure Blob
  * * `S3` - S3
+ * * `MotherDuck` - MotherDuck
  */
 export type ExternalDataDestinationTypeEnumApi =
     (typeof ExternalDataDestinationTypeEnumApi)[keyof typeof ExternalDataDestinationTypeEnumApi]
@@ -29,6 +30,7 @@ export const ExternalDataDestinationTypeEnumApi = {
     Databricks: 'Databricks',
     AzureBlob: 'AzureBlob',
     S3: 'S3',
+    MotherDuck: 'MotherDuck',
 } as const
 
 /**
@@ -70,7 +72,8 @@ export interface ExternalDataDestinationApi {
      * * `Postgres` - Postgres
      * * `Databricks` - Databricks
      * * `AzureBlob` - Azure Blob
-     * * `S3` - S3 */
+     * * `S3` - S3
+     * * `MotherDuck` - MotherDuck */
     type: ExternalDataDestinationTypeEnumApi
     /**
      * Human-readable name shown when picking destinations for a source or table.
@@ -133,7 +136,8 @@ export interface PatchedExternalDataDestinationApi {
      * * `Postgres` - Postgres
      * * `Databricks` - Databricks
      * * `AzureBlob` - Azure Blob
-     * * `S3` - S3 */
+     * * `S3` - S3
+     * * `MotherDuck` - MotherDuck */
     type?: ExternalDataDestinationTypeEnumApi
     /**
      * Human-readable name shown when picking destinations for a source or table.
@@ -211,6 +215,50 @@ export interface AddSourcesResponseApi {
     tables_resyncing: number
     /** Tables whose resync did not start. The sources are still attached. */
     resync_failures: ResyncFailureApi[]
+}
+
+export interface DestinationDeliveryFailureApi {
+    /** ID of the sync run that could not deliver to this destination. */
+    job_id: string
+    /** ID of the source the run belongs to. */
+    source_id: string
+    /** Name of the source: its prefix, if any, and its type. */
+    source_name: string
+    /** Type of the source, for example `Stripe` or `MetaAds`. */
+    source_type: string
+    /**
+     * ID of the table the run synced.
+     * @nullable
+     */
+    schema_id: string | null
+    /**
+     * Name of the table the run synced.
+     * @nullable
+     */
+    schema_name: string | null
+    /** Why the delivery failed, as the destination reported it. Stored credentials of the source and of the destination are masked. */
+    error: string
+    /** Whether the destination's own settings caused the failure, for example a wrong password or a missing permission. Configuration errors do not go away until the settings change. */
+    is_configuration_error: boolean
+    /** When the run started. */
+    created_at: string
+    /**
+     * When the run stopped.
+     * @nullable
+     */
+    finished_at: string | null
+    /**
+     * ID that the run's log lines carry, to find the logs of this run.
+     * @nullable
+     */
+    workflow_run_id: string | null
+}
+
+export interface DestinationDeliveryFailuresResponseApi {
+    /** Sync runs that could not deliver to this destination, newest first. At most 50 runs from the last 14 days, from sources you have access to. */
+    results: DestinationDeliveryFailureApi[]
+    /** How many days back the runs go. */
+    window_days: number
 }
 
 /**
@@ -419,6 +467,14 @@ export const IncrementalSyncBlockedReasonEnumApi = {
     DuplicatePrimaryKey: 'duplicate_primary_key',
 } as const
 
+export type WebhookIssueEnumApi = (typeof WebhookIssueEnumApi)[keyof typeof WebhookIssueEnumApi]
+
+export const WebhookIssueEnumApi = {
+    NotRegistered: 'not_registered',
+    MissingInputs: 'missing_inputs',
+    NotRouted: 'not_routed',
+} as const
+
 export interface RowFilterColumnApi {
     /** Column name to use as `column` in a row filter. */
     name: string
@@ -492,6 +548,7 @@ export type ExternalDataSchemaApiSource = {
     readonly id?: string
     readonly source_type?: string
     readonly access_method?: string
+    readonly direct_query_enabled?: boolean
     readonly supports_column_selection?: boolean
     readonly supports_row_filters?: boolean
     readonly requires_exact_column_metadata?: boolean
@@ -502,6 +559,7 @@ export type ExternalDataSchemaApiSource = {
     readonly supported_api_versions?: string[]
     /** @nullable */
     readonly file_name?: string | null
+    readonly supports_table_discovery?: boolean
 } | null
 
 /**
@@ -520,8 +578,20 @@ export interface ExternalDataSchemaApi {
      */
     readonly table_id: string | null
     should_sync?: boolean
+    /** Whether this table is queryable live on a synced source with live queries on, without syncing it. Synced tables are always queryable live. */
+    live_query_enabled?: boolean
+    /**
+     * Why this table can't be made queryable live without syncing it, or null when it can.
+     * @nullable
+     */
+    readonly live_query_unavailable_reason: string | null
     /** @nullable */
     readonly last_synced_at: string | null
+    /**
+     * When the last successful sync of the source started, including runs that found no new rows. Use this, not `last_synced_at`, to judge whether a table is stale: `last_synced_at` can stay put while every run succeeds because the source has nothing new. Null until the first successful sync.
+     * @nullable
+     */
+    readonly last_checked_at: string | null
     /**
      * The latest error that occurred when syncing this schema.
      * @nullable
@@ -619,6 +689,8 @@ export interface ExternalDataSchemaApi {
     readonly incremental_sync_blocked: IncrementalSyncBlockedReasonEnumApi | null
     /** Whether this table uses webhook sync, but its source has no enabled webhook. Such a table gets no webhook updates. Each sync polls the source API instead, which is slower and can read the whole table. Set up the webhook on the source, or change `sync_type`. */
     readonly webhook_not_registered: boolean
+    /** Why this webhook-sync table gets no webhook rows, or null when nothing stops them. `not_registered`: the source has no enabled webhook. `missing_inputs`: the webhook lacks a required setting such as its signing secret, so it drops every delivery. `not_routed`: the webhook has no route for this table, so it drops the table's events. Fix the last two from the source's webhook setup (`external-data-sources-webhook-info-retrieve` lists the missing inputs; creating the webhook again adds the route). */
+    readonly webhook_issue: WebhookIssueEnumApi | null
     /**
      * Names of source columns to sync. `null` (default) syncs all columns. Primary-key columns and the active incremental field are always retained, even if not listed here.
      * @nullable
@@ -639,6 +711,11 @@ export interface ExternalDataSchemaApi {
      * @nullable
      */
     readonly row_filter_columns: readonly RowFilterColumnApi[] | null
+    /**
+     * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+     * @nullable
+     */
+    readonly resync_history_limit_days: number | null
     /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
     readonly available_columns: readonly ExternalDataSchemaApiAvailableColumnsItem[]
     /** Whether exact source-side column metadata is available for safe source-query projection. */
@@ -736,6 +813,7 @@ export type PatchedExternalDataSchemaApiSource = {
     readonly id?: string
     readonly source_type?: string
     readonly access_method?: string
+    readonly direct_query_enabled?: boolean
     readonly supports_column_selection?: boolean
     readonly supports_row_filters?: boolean
     readonly requires_exact_column_metadata?: boolean
@@ -746,6 +824,7 @@ export type PatchedExternalDataSchemaApiSource = {
     readonly supported_api_versions?: string[]
     /** @nullable */
     readonly file_name?: string | null
+    readonly supports_table_discovery?: boolean
 } | null
 
 /**
@@ -764,8 +843,20 @@ export interface PatchedExternalDataSchemaApi {
      */
     readonly table_id?: string | null
     should_sync?: boolean
+    /** Whether this table is queryable live on a synced source with live queries on, without syncing it. Synced tables are always queryable live. */
+    live_query_enabled?: boolean
+    /**
+     * Why this table can't be made queryable live without syncing it, or null when it can.
+     * @nullable
+     */
+    readonly live_query_unavailable_reason?: string | null
     /** @nullable */
     readonly last_synced_at?: string | null
+    /**
+     * When the last successful sync of the source started, including runs that found no new rows. Use this, not `last_synced_at`, to judge whether a table is stale: `last_synced_at` can stay put while every run succeeds because the source has nothing new. Null until the first successful sync.
+     * @nullable
+     */
+    readonly last_checked_at?: string | null
     /**
      * The latest error that occurred when syncing this schema.
      * @nullable
@@ -863,6 +954,8 @@ export interface PatchedExternalDataSchemaApi {
     readonly incremental_sync_blocked?: IncrementalSyncBlockedReasonEnumApi | null
     /** Whether this table uses webhook sync, but its source has no enabled webhook. Such a table gets no webhook updates. Each sync polls the source API instead, which is slower and can read the whole table. Set up the webhook on the source, or change `sync_type`. */
     readonly webhook_not_registered?: boolean
+    /** Why this webhook-sync table gets no webhook rows, or null when nothing stops them. `not_registered`: the source has no enabled webhook. `missing_inputs`: the webhook lacks a required setting such as its signing secret, so it drops every delivery. `not_routed`: the webhook has no route for this table, so it drops the table's events. Fix the last two from the source's webhook setup (`external-data-sources-webhook-info-retrieve` lists the missing inputs; creating the webhook again adds the route). */
+    readonly webhook_issue?: WebhookIssueEnumApi | null
     /**
      * Names of source columns to sync. `null` (default) syncs all columns. Primary-key columns and the active incremental field are always retained, even if not listed here.
      * @nullable
@@ -883,6 +976,11 @@ export interface PatchedExternalDataSchemaApi {
      * @nullable
      */
     readonly row_filter_columns?: readonly RowFilterColumnApi[] | null
+    /**
+     * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+     * @nullable
+     */
+    readonly resync_history_limit_days?: number | null
     /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
     readonly available_columns?: readonly PatchedExternalDataSchemaApiAvailableColumnsItem[]
     /** Whether exact source-side column metadata is available for safe source-query projection. */
@@ -1015,12 +1113,16 @@ export interface ExternalDataSourceSerializersApi {
      * * `wizard` - wizard
      * * `self_driving` - self_driving */
     created_via?: ExternalDataSourceCreatedViaEnumApi | null
+    /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
     readonly status: string
     client_secret: string
     account_id: string
     /** The source type (e.g. 'Postgres', 'Stripe'). */
     readonly source_type: string
-    /** @nullable */
+    /**
+     * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+     * @nullable
+     */
     readonly latest_error: string | null
     /**
      * @maxLength 100
@@ -1070,6 +1172,15 @@ export interface ExternalDataSourceSerializersApi {
     readonly webhook_not_registered: boolean
     /** Whether this source supports per-column sync selection via `enabled_columns`. */
     readonly supports_column_selection: boolean
+    /** Whether tables can be added to this source by their path with the add_table endpoint. True for object storage sources whose files URL names a folder, not one file or a pattern. */
+    readonly supports_adding_tables: boolean
+    /**
+     * For object storage sources: the folder that add_table resolves relative paths against, as `<bucket>/<folder>/`, such as `my-bucket/exports/`. It is the folder of the source's files URL. Null for other sources, for a files URL that names one file or a pattern, or when the URL can't be read.
+     * @nullable
+     */
+    readonly table_root: string | null
+    /** Whether PostHog can find new tables in this source on its own, with refresh_schemas. False for a source that reads tables from anywhere in its bucket. Add tables to such a source by their path. */
+    readonly supports_table_discovery: boolean
     /**
      * The name of the file a file upload source imports. Null for other sources or when it is unknown.
      * @nullable
@@ -1251,12 +1362,16 @@ export interface PatchedExternalDataSourceSerializersApi {
      * * `wizard` - wizard
      * * `self_driving` - self_driving */
     created_via?: ExternalDataSourceCreatedViaEnumApi | null
+    /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
     readonly status?: string
     client_secret?: string
     account_id?: string
     /** The source type (e.g. 'Postgres', 'Stripe'). */
     readonly source_type?: string
-    /** @nullable */
+    /**
+     * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+     * @nullable
+     */
     readonly latest_error?: string | null
     /**
      * @maxLength 100
@@ -1306,6 +1421,15 @@ export interface PatchedExternalDataSourceSerializersApi {
     readonly webhook_not_registered?: boolean
     /** Whether this source supports per-column sync selection via `enabled_columns`. */
     readonly supports_column_selection?: boolean
+    /** Whether tables can be added to this source by their path with the add_table endpoint. True for object storage sources whose files URL names a folder, not one file or a pattern. */
+    readonly supports_adding_tables?: boolean
+    /**
+     * For object storage sources: the folder that add_table resolves relative paths against, as `<bucket>/<folder>/`, such as `my-bucket/exports/`. It is the folder of the source's files URL. Null for other sources, for a files URL that names one file or a pattern, or when the URL can't be read.
+     * @nullable
+     */
+    readonly table_root?: string | null
+    /** Whether PostHog can find new tables in this source on its own, with refresh_schemas. False for a source that reads tables from anywhere in its bucket. Add tables to such a source by their path. */
+    readonly supports_table_discovery?: boolean
     /**
      * The name of the file a file upload source imports. Null for other sources or when it is unknown.
      * @nullable
@@ -1327,6 +1451,51 @@ export interface PatchedExternalDataSourceSerializersApi {
     payload?: SourceUpdatePayloadApi
 }
 
+/**
+ * * `infer` - Infer from the file names
+ * * `csv` - CSV with a header row
+ * * `csv_no_header` - CSV without a header row
+ * * `jsonl` - JSON Lines
+ * * `parquet` - Parquet
+ * * `delta` - Delta table
+ */
+export type ObjectStorageTableFileFormatEnumApi =
+    (typeof ObjectStorageTableFileFormatEnumApi)[keyof typeof ObjectStorageTableFileFormatEnumApi]
+
+export const ObjectStorageTableFileFormatEnumApi = {
+    Infer: 'infer',
+    Csv: 'csv',
+    CsvNoHeader: 'csv_no_header',
+    Jsonl: 'jsonl',
+    Parquet: 'parquet',
+    Delta: 'delta',
+} as const
+
+export interface AddTableRequestApi {
+    /**
+     * Name of the new table in the source. Starts with a letter or underscore, and contains only letters, numbers and underscores. Must not be the name of another table in the source.
+     * @maxLength 128
+     * @pattern ^[a-zA-Z_][a-zA-Z0-9_]*$
+     */
+    name: string
+    /**
+     * Where the table's files are. Use a path inside the folder of the source's files URL, such as `events/`, `events/2026/*.parquet` or `data/file.csv`, or a full URL inside that folder. A folder reads every file under it. Wildcards use ClickHouse glob syntax. An empty path reads the whole folder. A source whose files URL names one file or a pattern can't add tables.
+     * @maxLength 2048
+     */
+    path: string
+    /** The format of the files. `infer` reads each file by its extension, and reads a folder that holds a `_delta_log` folder as a Delta table. `delta` needs the folder of a Delta table, without wildcards.
+     *
+     * * `infer` - Infer from the file names
+     * * `csv` - CSV with a header row
+     * * `csv_no_header` - CSV without a header row
+     * * `jsonl` - JSON Lines
+     * * `parquet` - Parquet
+     * * `delta` - Delta table */
+    file_format?: ObjectStorageTableFileFormatEnumApi
+    /** For CSV files: whether a double quote encloses a field. When false, it is an ordinary character. */
+    csv_allow_double_quotes?: boolean
+}
+
 export type ExternalDataSourceBulkUpdateSchemaApiRowFiltersItem = {
     column: string
     /** One of: > >= < <= = != IN "NOT IN". */
@@ -1340,6 +1509,8 @@ export interface ExternalDataSourceBulkUpdateSchemaApi {
     id: string
     /** Whether the schema should be queryable/synced. */
     should_sync?: boolean
+    /** Whether the table is queryable live without syncing it. Only for synced sources with live queries on, and not for tables with row filters or masked columns. */
+    live_query_enabled?: boolean
     /** Requested sync mode for the schema (incremental, full_refresh, append, cdc, or xmin).
      *
      * * `full_refresh` - full_refresh
@@ -1846,6 +2017,8 @@ export interface SourceConnectLinkApi {
     auth_method: AuthMethodEnumApi
     /** Full URL to share with the user. It opens the source's connection form in PostHog — credentials never pass through the agent or the chat. */
     connect_url: string
+    /** URL of the project's connect page without a source picked. It lists the sources PostHog found in the project's code and lets the user connect several in a row. Share it instead of one connect_url per source when the user has several to connect. */
+    index_url: string
     /** Next steps for the agent to relay to the user. */
     instructions: string
 }
@@ -2066,8 +2239,8 @@ export interface IncrementalFieldTableApi {
 
 export interface IncrementalFieldRecommendationsRequestApi {
     /**
-     * Tables from database_schema to get a recommended incremental field for.
-     * @maxItems 128
+     * Tables from database_schema to get a recommended incremental field for. One request is one model call: up to 8 tables with up to 32 candidate fields in total, or a single table of any size.
+     * @maxItems 8
      */
     tables: IncrementalFieldTableApi[]
 }
@@ -2144,6 +2317,12 @@ export interface SourceSetupApi {
     description?: string | null
     /** Whether a synced source should also be live-queryable via direct connection. Defaults to false; ignored for pure direct-query sources. */
     direct_query_enabled?: boolean
+    /** Where the request came from: `web`, `api`, or `mcp`. Defaults to `api`.
+     *
+     * * `web` - web
+     * * `api` - api
+     * * `mcp` - mcp */
+    created_via?: ExternalDataSourceCreateCreatedViaEnumApi
 }
 
 export interface SourceSetupWebhookApi {
@@ -2404,6 +2583,8 @@ export interface SourceDocumentedTableApi {
     sync_methods: string[]
     incremental_fields: string[]
     primary_keys: string[]
+    /** Days of history a resync of this table imports again, or null when a resync restores all the history the source has. A resync deletes the table first, so older rows are lost. */
+    resync_history_limit_days?: number | null
 }
 
 /**
@@ -2466,6 +2647,8 @@ export interface SourceConfigResponseApi {
     deprecatedVersions: SourceVersionDeprecationApi[]
     /** Change data capture engine, which picks the CDC setup form and status panel. Null when the source has no CDC. */
     cdcEngine?: CDCEngineApi | null
+    /** Whether the source can sync tables with xmin replication. Each table still needs a primary key and a physical `xmin` column, which the schema API checks per table. */
+    supportsXmin?: boolean
     /** Credential-free documented table catalog, empty for SQL and file sources with user-defined schemas. The public endpoint sets it; the wizard omits it to keep its payload small. */
     tables?: SourceDocumentedTableApi[] | null
 }
@@ -3033,6 +3216,7 @@ export type ExternalDataDestinationsConnectLinkRetrieveParams = {
      * * `Databricks` - Databricks
      * * `AzureBlob` - Azure Blob
      * * `S3` - S3
+     * * `MotherDuck` - MotherDuck
      * @minLength 1
      */
     destination_type: ExternalDataDestinationsConnectLinkRetrieveDestinationType
@@ -3058,6 +3242,7 @@ export const ExternalDataDestinationsConnectLinkRetrieveDestinationType = {
     Databricks: 'Databricks',
     AzureBlob: 'AzureBlob',
     S3: 'S3',
+    MotherDuck: 'MotherDuck',
 } as const
 
 export type ExternalDataDestinationsConnectLinkStatusRetrieveParams = {
@@ -3070,6 +3255,10 @@ export type ExternalDataDestinationsConnectLinkStatusRetrieveParams = {
 }
 
 export type ExternalDataSchemasListParams = {
+    /**
+     * Return one short row per table (id, name, source_id, should_sync, sync_type, status, last_synced_at, last_checked_at and a truncated latest_error) instead of the full sync configuration. Use it to check table health.
+     */
+    compact?: boolean
     /**
      * Number of results to return per page.
      */
@@ -3147,6 +3336,14 @@ export type ExternalDataSchemasResyncCreate400 = {
 
 export type ExternalDataSourcesListParams = {
     /**
+     * Return source health only: id, created_at, source_type, prefix, description, access_method, status, latest_error, last_run_at, and one summary row per table (id, name, should_sync, status, last_synced_at, last_checked_at, latest_error). Errors are cut to 500 characters. Connection settings and sync configuration are left out.
+     */
+    compact?: boolean
+    /**
+     * Include the `schemas` (tables) of each source. Set to false to get source-level fields only.
+     */
+    include_schemas?: boolean
+    /**
      * Number of results to return per page.
      */
     limit?: number
@@ -3160,6 +3357,17 @@ export type ExternalDataSourcesListParams = {
     search?: string
 }
 
+export type ExternalDataSourcesRetrieveParams = {
+    /**
+     * Return source health only: id, created_at, source_type, prefix, description, access_method, status, latest_error, last_run_at, and one summary row per table (id, name, should_sync, status, last_synced_at, last_checked_at, latest_error). Errors are cut to 500 characters. Connection settings and sync configuration are left out.
+     */
+    compact?: boolean
+    /**
+     * Include the `schemas` (tables) of each source. Set to false to get source-level fields only.
+     */
+    include_schemas?: boolean
+}
+
 export type ExternalDataSourcesJobsListParams = {
     /**
      * ISO timestamp — only return jobs created after this date.
@@ -3169,6 +3377,10 @@ export type ExternalDataSourcesJobsListParams = {
      * ISO timestamp — only return jobs created before this date.
      */
     before?: string
+    /**
+     * Maximum number of jobs to return, from 1 to 100 (default 50). Jobs are newest first. To get the next page, pass the `created_at` of the last job as `before`.
+     */
+    limit?: number
     /**
      * Filter jobs by table schema names.
      */
@@ -3190,10 +3402,21 @@ export type ExternalDataSourcesConnectLinkRetrieveParams = {
      */
     migration_item_id?: string
     /**
+     * Optional. 'index' makes the connect page create the source when the user saves, then return them to index_url. Can't be combined with migration_item_id.
+     */
+    return_to?: ExternalDataSourcesConnectLinkRetrieveReturnTo
+    /**
      * The source type to generate a connect link for (e.g. 'Stripe', 'Postgres', 'Hubspot').
      */
     source_type: string
 }
+
+export type ExternalDataSourcesConnectLinkRetrieveReturnTo =
+    (typeof ExternalDataSourcesConnectLinkRetrieveReturnTo)[keyof typeof ExternalDataSourcesConnectLinkRetrieveReturnTo]
+
+export const ExternalDataSourcesConnectLinkRetrieveReturnTo = {
+    Index: 'index',
+} as const
 
 export type ExternalDataSourcesOauthAccountsRetrieveParams = {
     /**

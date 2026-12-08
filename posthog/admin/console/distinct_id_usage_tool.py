@@ -11,6 +11,7 @@ from posthog.admin.console.panels import Owner, Tone
 from posthog.admin.console.registry import console
 from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Row, Table, ToolOperation
 from posthog.models.distinct_id_usage.report import (
+    REPORT_CACHE_SECONDS,
     DistinctIdUsage,
     RestrictionRefused,
     TokenRestriction,
@@ -49,13 +50,13 @@ class DistinctIdUsageForm(forms.Form):
         min_value=1,
         max_value=100,
         label="High usage share (%)",
-        help_text="Share of a team's events that come from one distinct ID.",
+        help_text="Share of a project's events that come from one distinct ID.",
     )
     high_usage_min_events_threshold = forms.IntegerField(
         initial=10_000,
         min_value=1,
-        label="Minimum team events",
-        help_text="Teams with fewer events in the range are left out of high usage.",
+        label="Minimum project events",
+        help_text="Projects with fewer events in the range are left out of high usage.",
     )
     high_usage_distinct_id_min_events = forms.IntegerField(
         initial=100_000,
@@ -67,19 +68,19 @@ class DistinctIdUsageForm(forms.Form):
         initial=1_000_000,
         min_value=1,
         label="High cardinality",
-        help_text="Unique distinct IDs per team.",
+        help_text="Unique distinct IDs per project.",
     )
     burst_distinct_id_threshold = forms.IntegerField(
         initial=100_000,
         min_value=1,
         label="Burst by distinct ID",
-        help_text="Events per minute from one distinct ID of a team.",
+        help_text="Events per minute from one distinct ID of a project.",
     )
     burst_team_threshold = forms.IntegerField(
         initial=500_000,
         min_value=1,
-        label="Burst by team",
-        help_text="Events per minute from one team.",
+        label="Burst by project",
+        help_text="Events per minute from one project.",
     )
 
     def clean(self) -> dict[str, Any]:
@@ -224,8 +225,8 @@ class DistinctIdUsageTool(ConsoleTool):
     key = "distinct-id-usage"
     title = "Distinct ID usage"
     owner = INGESTION
-    group = "Data"
-    description = "Finds distinct IDs and teams that send unusually many events, and restricts their ingestion."
+    group = "Ingestion"
+    description = "Finds distinct IDs and projects that send unusually many events, and restricts their ingestion."
 
     def page(self, request: HttpRequest) -> Page:
         if "datetime_from" not in request.GET:
@@ -233,7 +234,7 @@ class DistinctIdUsageTool(ConsoleTool):
                 blocks=(
                     Notice(
                         text=(
-                            "Run the report to find distinct IDs and teams that send unusually many events. "
+                            "Run the report to find distinct IDs and projects that send unusually many events. "
                             f"The data covers the last {MAX_RANGE_DAYS} days."
                         )
                     ),
@@ -253,12 +254,18 @@ class DistinctIdUsageTool(ConsoleTool):
                 *(Notice(text=error) for error in report.errors),
                 Notice(
                     text=(
+                        f"Event counts were read at {report.computed_at:%Y-%m-%d %H:%M} UTC and are reused for "
+                        f"{REPORT_CACHE_SECONDS // 60} minutes. Restrictions are always current."
+                    )
+                ),
+                Notice(
+                    text=(
                         f"High usage distinct IDs: {len(report.high_usage)}. One distinct ID sends at least "
-                        f"{thresholds.high_usage_percentage}% of its team's events."
+                        f"{thresholds.high_usage_percentage}% of its project's events."
                     )
                 ),
                 Table(
-                    columns=("Team", "Distinct ID", "Restriction", "Events", "Team events", "Share", "Action"),
+                    columns=("Project", "Distinct ID", "Restriction", "Events", "Project events", "Share", "Action"),
                     rows=tuple(
                         Row(
                             cells=(
@@ -277,12 +284,12 @@ class DistinctIdUsageTool(ConsoleTool):
                 ),
                 Notice(
                     text=(
-                        f"High cardinality teams: {len(report.high_cardinality)}. A team has at least "
+                        f"High cardinality projects: {len(report.high_cardinality)}. A project has at least "
                         f"{thresholds.high_cardinality:,} unique distinct IDs."
                     )
                 ),
                 Table(
-                    columns=("Team", "Restriction", "Unique distinct IDs"),
+                    columns=("Project", "Restriction", "Unique distinct IDs"),
                     rows=tuple(
                         Row(
                             cells=(
@@ -293,7 +300,7 @@ class DistinctIdUsageTool(ConsoleTool):
                         )
                         for row in report.high_cardinality
                     ),
-                    empty_text="No team passes this threshold.",
+                    empty_text="No project passes this threshold.",
                 ),
                 Notice(
                     text=(
@@ -302,7 +309,7 @@ class DistinctIdUsageTool(ConsoleTool):
                     )
                 ),
                 Table(
-                    columns=("Team", "Distinct ID", "Restriction", "Minute", "Events per minute", "Action"),
+                    columns=("Project", "Distinct ID", "Restriction", "Minute", "Events per minute", "Action"),
                     rows=tuple(
                         Row(
                             cells=(
@@ -320,12 +327,12 @@ class DistinctIdUsageTool(ConsoleTool):
                 ),
                 Notice(
                     text=(
-                        f"Bursts by team: {len(report.team_bursts)}. One team sends at least "
+                        f"Bursts by project: {len(report.team_bursts)}. One project sends at least "
                         f"{thresholds.team_burst:,} events in a minute."
                     )
                 ),
                 Table(
-                    columns=("Team", "Restriction", "Minute", "Events per minute"),
+                    columns=("Project", "Restriction", "Minute", "Events per minute"),
                     rows=tuple(
                         Row(
                             cells=(
@@ -337,7 +344,7 @@ class DistinctIdUsageTool(ConsoleTool):
                         )
                         for row in report.team_bursts
                     ),
-                    empty_text="No team passes this threshold.",
+                    empty_text="No project passes this threshold.",
                 ),
             )
         )

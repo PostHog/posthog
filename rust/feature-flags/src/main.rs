@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use common_log_redaction::{ScrubbingFields, ScrubbingMakeWriter};
 use envconfig::Envconfig;
 use opentelemetry::{KeyValue, Value};
 use opentelemetry_otlp::WithExportConfig;
@@ -66,6 +67,7 @@ async fn async_main(mut config: Config, rayon_dispatcher: RayonDispatcher) {
         if debug {
             // Development: Pretty colored output (like Django's ConsoleRenderer(colors=DEBUG))
             base_layer
+                .fmt_fields(ScrubbingFields)
                 .with_span_events(
                     FmtSpan::NEW
                         | FmtSpan::CLOSE
@@ -84,6 +86,7 @@ async fn async_main(mut config: Config, rayon_dispatcher: RayonDispatcher) {
         } else {
             // Production: JSON format (like Django's JSONRenderer())
             base_layer
+                .with_writer(ScrubbingMakeWriter::new(std::io::stdout))
                 .json()
                 .with_span_list(false)
                 .with_filter(
@@ -175,6 +178,12 @@ async fn async_main(mut config: Config, rayon_dispatcher: RayonDispatcher) {
 }
 
 fn main() {
+    // The quota limiting Redis uses TLS. If both rustls providers are compiled in and none is
+    // installed, the first handshake panics the task that made it.
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("failed to install rustls CryptoProvider");
+
     let config = Config::init_from_env().expect("Invalid configuration:");
 
     let threads = ThreadCounts::new(config.thread_pool_cores);

@@ -12,7 +12,6 @@ from urllib.parse import urlparse
 from django.conf import settings
 from django.db import close_old_connections
 
-import duckdb
 import deltalake
 from structlog.contextvars import bind_contextvars
 from temporalio import activity, workflow
@@ -22,14 +21,13 @@ from temporalio.exceptions import ApplicationError
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team
-from posthog.ph_client import feature_enabled_or_false
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
 from posthog.temporal.common.logger import get_logger
 from posthog.temporal.common.metrics import Attributes, ExecutionTimeRecorder
 
-from products.managed_warehouse.backend.backfill_trino import data_imports_through_trino
+from products.managed_warehouse.backend.backfill_trino import data_imports_through_trino, trino_backend_for
 from products.managed_warehouse.backend.common import (
     _get_org_id_for_team,
     attach_catalog,
@@ -41,10 +39,12 @@ from products.managed_warehouse.backend.common import (
     is_dev_mode,
 )
 from products.managed_warehouse.backend.facade.contracts import (
+    CPUnavailableError,
     ManagedWarehouseSourceJobStatus,
     ManagedWarehouseSourceJobUpdate,
     ManagedWarehouseSourceJobWorkflow,
 )
+from products.managed_warehouse.backend.logic.ducklake_copy import data_imports_ducklake_copy_enabled
 from products.managed_warehouse.backend.logic.verification import (
     DuckLakeCopyVerificationParameter,
     DuckLakeCopyVerificationQuery,
@@ -63,6 +63,12 @@ from products.managed_warehouse.backend.storage import (
     setup_duckgres_session,
     stage_delta_table_with_workload,
 )
+from products.managed_warehouse.backend.temporal.ducklake_declared_columns import (
+    DeclaredColumn,
+    columns_missing_from_files,
+    declared_columns,
+    duckdb_type_for_clickhouse,
+)
 from products.managed_warehouse.backend.temporal.metrics import (
     get_ducklake_copy_data_imports_bytes_metric,
     get_ducklake_copy_data_imports_duration_metric,
@@ -76,6 +82,9 @@ from products.managed_warehouse.backend.temporal.metrics import (
 )
 from products.managed_warehouse.backend.temporal.source_job_state import record_managed_warehouse_source_job_activity
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
+
+if typing.TYPE_CHECKING:
+    import duckdb
 
 LOGGER = get_logger(__name__)
 DATA_IMPORTS_DUCKLAKE_WORKFLOW_PREFIX = "data_imports"
@@ -240,7 +249,7 @@ class DataImportsDuckLakeCopyInputs:
         }
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=False)
 class DuckLakeCopyDataImportsMetadata:
     """Metadata for a data imports schema to copy into DuckLake."""
 
@@ -266,6 +275,10 @@ class DuckLakeCopyDataImportsMetadata:
     # Verification
     verification_queries: list[DuckLakeCopyVerificationQuery] = dataclasses.field(default_factory=list)
 
+    # The columns of the table record. Histories recorded before this field have none, which copies the Delta
+    # columns only.
+    declared_columns: list[DeclaredColumn] = dataclasses.field(default_factory=list)
+
 
 @dataclasses.dataclass
 class DuckLakeCopyDataImportsActivityInputs:
@@ -290,10 +303,20 @@ class DuckLakeCopyDataImportsVerificationResult:
     error: str | None = None
 
 
-async def _organization_registers_through_trino(organization_id: object) -> bool:
-    # This workflow runs DuckDB statements on duckgres, which an organization whose data imports register through
-    # Trino does not have.
-    return await asyncio.to_thread(data_imports_through_trino, str(organization_id))
+def _registers_without_duckgres(organization_id: str) -> bool:
+    # A hoglake-backed warehouse never has duckgres, whatever the Gigahog flag says. The lookup raises
+    # CPUnavailableError when the control plane gives no answer.
+    try:
+        if trino_backend_for(organization_id, use_cache=True) == "hoglake":
+            return True
+    except CPUnavailableError as error:
+        raise ApplicationError(str(error), non_retryable=False) from error
+    return data_imports_through_trino(organization_id)
+
+
+async def _organization_registers_without_duckgres(organization_id: object) -> bool:
+    # This workflow runs DuckDB statements on duckgres, which a Trino or hoglake-backed organization does not have.
+    return await asyncio.to_thread(_registers_without_duckgres, str(organization_id))
 
 
 @activity.defn
@@ -313,30 +336,17 @@ async def ducklake_copy_data_imports_gate_activity(inputs: DuckLakeCopyWorkflowG
 
         if not await database_sync_to_async(internal_loading_enabled)(team.organization_id):
             return False
-        return not await _organization_registers_through_trino(team.organization_id)
+        return not await _organization_registers_without_duckgres(team.organization_id)
+
+    if not data_imports_ducklake_copy_enabled(
+        team_id=team.id, team_uuid=team.uuid, organization_id=team.organization_id
+    ):
+        return False
 
     try:
-        copy_enabled = feature_enabled_or_false(
-            "ducklake-data-imports-copy-workflow",
-            str(team.uuid),
-            groups={
-                "organization": str(team.organization_id),
-                "project": str(team.id),
-            },
-            group_properties={
-                "organization": {
-                    "id": str(team.organization_id),
-                },
-                "project": {
-                    "id": str(team.id),
-                },
-            },
-            only_evaluate_locally=True,
-            send_feature_flag_events=False,
-        )
-        if not copy_enabled:
-            return False
-        return not await _organization_registers_through_trino(team.organization_id)
+        return not await _organization_registers_without_duckgres(team.organization_id)
+    except ApplicationError:
+        raise
     except Exception as error:
         await logger.awarning(
             "Failed to evaluate DuckLake data imports feature flag",
@@ -400,6 +410,7 @@ async def _prepare_data_imports_ducklake_metadata(
                 verification_queries=list(get_data_imports_verification_queries(normalized_name)),
                 source_partition_column=partition_column,
                 staging_uri=staging_uri,
+                declared_columns=declared_columns(schema.table.columns if schema.table is not None else None),
             )
         )
 
@@ -431,6 +442,8 @@ def _copy_data_imports_via_duckdb(
     inputs: DuckLakeCopyDataImportsActivityInputs, logger: typing.Any
 ) -> DeltaTableSnapshotWorkload:
     """Create the DuckLake table directly from Delta using the local DuckDB client."""
+    import duckdb  # noqa: PLC0415 - importing duckdb starts native threads, so the source import path must not load it
+
     workload = get_delta_table_snapshot_workload(inputs.model.source_table_uri, team_id=inputs.team_id)
     alias = "ducklake"
     with duckdb.connect() as conn:
@@ -449,7 +462,13 @@ def _copy_data_imports_via_duckdb(
         )
         conn.execute(f"CREATE SCHEMA IF NOT EXISTS {qualified_schema}")
         conn.execute(
-            f"CREATE OR REPLACE TABLE {qualified_table} AS SELECT * FROM delta_scan(?)",
+            _create_table_from_delta_statement(
+                conn,
+                qualified_table,
+                inputs.model.source_table_uri,
+                inputs.model.declared_columns,
+                parameter_placeholder="?",
+            ),
             [inputs.model.source_table_uri],
         )
         logger.info("Successfully materialized DuckLake table", ducklake_table=qualified_table)
@@ -464,6 +483,38 @@ def _copy_data_imports_via_duckdb(
 # a consumer outage beyond it fails the copy, and the next sync retries.
 DELTA_REBUILD_WAIT_SECONDS = 600
 DELTA_REBUILD_POLL_SECONDS = 20
+
+
+def _quote_identifier_for_placeholder(identifier: str, parameter_placeholder: str) -> str:
+    # psycopg looks for `%` placeholders in the whole statement text, quoted identifiers included, so a literal `%`
+    # in a column name must be written as `%%` when the statement runs with `%s` parameters.
+    quoted = _quote_identifier(identifier)
+    return quoted.replace("%", "%%") if parameter_placeholder == "%s" else quoted
+
+
+def _create_table_from_delta_statement(
+    conn: _VerificationConnection,
+    qualified_table: str,
+    source_uri: str,
+    declared: typing.Sequence[DeclaredColumn],
+    *,
+    parameter_placeholder: str,
+) -> str:
+    """Copy the Delta table, plus a NULL column for each declared column that the Delta schema lacks."""
+    declared_only_columns = ""
+    if declared:
+        delta_columns = [
+            name for name, _ in _fetch_delta_schema(conn, source_uri, parameter_placeholder=parameter_placeholder)
+        ]
+        declared_only_columns = "".join(
+            f", CAST(NULL AS {duckdb_type_for_clickhouse(column.clickhouse_type)}) AS "
+            f"{_quote_identifier_for_placeholder(column.name, parameter_placeholder)}"
+            for column in columns_missing_from_files(declared, delta_columns)
+        )
+    return (
+        f"CREATE OR REPLACE TABLE {qualified_table} AS "
+        f"SELECT *{declared_only_columns} FROM delta_scan({parameter_placeholder})"
+    )
 
 
 def _is_delta_table_absent_error(error: Exception) -> bool:
@@ -542,7 +593,13 @@ def _copy_data_imports_via_duckgres(
         )
         conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
         conn.execute(
-            f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM delta_scan(%s)",
+            _create_table_from_delta_statement(
+                conn,
+                table,
+                inputs.model.staging_uri,
+                inputs.model.declared_columns,
+                parameter_placeholder="%s",
+            ),
             [inputs.model.staging_uri],
         )
         logger.info("Successfully materialized DuckLake table via duckgres", ducklake_table=table)
@@ -628,6 +685,8 @@ def _fetch_delta_partition_columns(table_uri: str, *, team_id: int) -> list[str]
 
 def _attach_ducklake_catalog(conn: duckdb.DuckDBPyConnection, config: dict[str, str], alias: str) -> None:
     """Attach the DuckLake catalog, swallowing the error if already attached."""
+    import duckdb  # noqa: PLC0415 - importing duckdb starts native threads, so the source import path must not load it
+
     try:
         attach_catalog(conn, config, alias=alias)
     except duckdb.CatalogException as exc:
@@ -679,6 +738,8 @@ def _verify_data_imports_ducklake_copy(
 def _verify_data_imports_ducklake_copy_via_duckdb(
     inputs: DuckLakeCopyDataImportsActivityInputs, logger: typing.Any
 ) -> list[DuckLakeCopyDataImportsVerificationResult]:
+    import duckdb  # noqa: PLC0415 - importing duckdb starts native threads, so the source import path must not load it
+
     alias = "ducklake"
     config = get_config()
 
@@ -927,6 +988,14 @@ def _run_data_imports_schema_verification(
             error=str(exc),
         )
 
+    # The copy adds the declared columns that the Delta schema lacks, so they are not a mismatch.
+    declared_only = {
+        column.name.lower()
+        for column in columns_missing_from_files(inputs.model.declared_columns, (name for name, _ in source_schema))
+    }
+    ducklake_schema = [
+        (name, column_type) for name, column_type in ducklake_schema if name.lower() not in declared_only
+    ]
     mismatches = _diff_schema(source_schema, ducklake_schema)
     passed = not mismatches
     error = None
@@ -1154,7 +1223,11 @@ class DuckLakeCopyDataImportsWorkflow(PostHogWorkflow):
             ducklake_copy_data_imports_gate_activity,
             DuckLakeCopyWorkflowGateInputs(team_id=inputs.team_id, internal_bootstrap=inputs.internal_bootstrap),
             start_to_close_timeout=dt.timedelta(seconds=30),
-            retry_policy=RetryPolicy(maximum_attempts=1),
+            # The gate asks the control plane for the warehouse backend, and raises a retryable error when it gets
+            # no answer.
+            retry_policy=RetryPolicy(
+                maximum_attempts=3, initial_interval=dt.timedelta(seconds=10), backoff_coefficient=2.0
+            ),
         )
 
         if not should_copy:

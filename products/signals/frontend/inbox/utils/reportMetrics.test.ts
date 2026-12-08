@@ -14,6 +14,7 @@ import {
     reportMetricChartType,
     reportNeedsMetricRefresh,
     reportMetricFilterCount,
+    reportMetricGoalUnit,
     reportMetricRowParts,
     reportMetricSeriesPoints,
     reportMetricUnitWord,
@@ -216,6 +217,38 @@ describe('reportMetrics', () => {
     })
 
     test.each([
+        ['an hourly goal per bucket', 'hour', 'per_interval', 'events per hour'],
+        ['a goal per bucket with no interval', undefined, 'per_interval', 'events per day'],
+        ['a goal for the whole window', 'hour', 'whole_window', 'events'],
+    ] as const)('labels %s', (_name, interval, goalGrain, expected) => {
+        const metric = {
+            kind: 'occurrences',
+            unit: null,
+            value_format: 'count',
+            goal_grain: goalGrain,
+            query: { kind: 'InsightVizNode', source: { kind: 'TrendsQuery', series: [], interval } },
+        } as const
+        expect(reportMetricGoalUnit(metric, null)).toBe(expected)
+    })
+
+    test.each([
+        ['a duration in milliseconds', 'ms', 'whole_window', ''],
+        ['a duration in seconds', 's', 'whole_window', ''],
+        ['a duration goal per bucket', 'ms', 'per_interval', 'per day'],
+    ] as const)('adds no unit after the formatted figure of %s', (_name, unit, goalGrain, expected) => {
+        const metric = {
+            kind: 'duration',
+            unit,
+            value_format: 'duration',
+            goal_grain: goalGrain,
+            query: { kind: 'InsightVizNode', source: { kind: 'TrendsQuery', series: [] } },
+        } as const
+        const parts = formatReportMetricParts(metric, 1250)
+        expect(parts?.unit).toBeNull()
+        expect(reportMetricGoalUnit(metric, parts?.unit ?? null)).toBe(expected)
+    })
+
+    test.each([
         [
             'a count',
             { kind: 'occurrences', unit: null, value_format: 'count' } as const,
@@ -244,7 +277,19 @@ describe('reportMetrics', () => {
             'a currency amount',
             { kind: 'revenue', unit: 'USD', value_format: 'currency' } as const,
             1200,
-            { value: '$1,200.00', unit: 'revenue' },
+            { value: '$1,200', unit: 'revenue' },
+        ],
+        [
+            'a large currency amount',
+            { kind: 'revenue', unit: 'USD', value_format: 'currency' } as const,
+            38_082_034.98,
+            { value: '$38.1M', unit: 'revenue' },
+        ],
+        [
+            'a large count',
+            { kind: 'affected_users', unit: null, value_format: 'count' } as const,
+            12_345,
+            { value: '12.3K', unit: 'users' },
         ],
         [
             'a plain number',

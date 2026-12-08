@@ -2,8 +2,8 @@
 classifier, then the discovery agent stop at the right stage with the right outcome?
 
 Each case gets an isolated team with the synthetic `fernhill` catalog and the case's routing
-rules, so no case depends on a real team's connected repositories. The classifier runs its
-production model through the eval AI gateway. The selector runs on the harness's
+rules, so no case depends on a real team's connected repositories. The classifier is Jev, the
+System One decision model the cascade asks in production. The selector runs on the harness's
 `--agent-runtime`/`--agent-model`; compare selector models with `tasks/eval_repo_selection`,
 which holds the classifier out of the measurement.
 
@@ -27,8 +27,8 @@ from products.posthog_ai.eval_harness.runner import EvalCaseResult
 from products.slack_app.backend.services.slack_messages import SlackThreadMessage
 from products.slack_app.backend.task_profiles import REPO_SELECTION
 from products.slack_app.backend.temporal.activities.classifiers import (
-    CLASSIFIER_MODEL,
-    classify_task_needs_repo,
+    NEEDS_REPO_DECISION_MODEL,
+    classify_needs_repo_with_jev,
     team_routing_rule_lines,
 )
 from products.slack_app.backend.temporal.activities.repo_selection import _resolve_explicit_repo
@@ -56,12 +56,13 @@ def _thread(scenario: RepoSelectionScenario) -> list[SlackThreadMessage]:
 
 def _classify(scenario: RepoSelectionScenario, team_id: int) -> bool:
     candidates = {repo.lower() for repo in REPOSITORY_NAMES}
-    return classify_task_needs_repo(
+    return classify_needs_repo_with_jev(
         scenario.mention_text,
         _thread(scenario),
         routing_rules=team_routing_rule_lines(team_id, candidate_repos=candidates),
         team_id=team_id,
-    )
+        distinct_id=None,
+    ).needs_repo
 
 
 async def run_routing_case(
@@ -126,7 +127,7 @@ async def eval_repo_selection_routing(ctx: EvalContext) -> None:
                 expected=routing_expected(case.expected),
                 metadata={
                     "expected_stage": case.expected.stage,
-                    "classifier_model": CLASSIFIER_MODEL,
+                    "classifier_model": NEEDS_REPO_DECISION_MODEL,
                     "fixture_version": FIXTURE_VERSION,
                     "fixture_fingerprint": fixture_fingerprint(),
                     "note": case.note,

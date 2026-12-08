@@ -303,6 +303,8 @@ export interface WidgetFrameColumnApi {
 }
 
 export interface WidgetFrameApi {
+    /** Notebook cell authorized for this version and dataframe slot. */
+    sourceNodeId?: string
     /** Logical dataframe name. */
     name: string
     /** Completed notebook run used for every page in this iframe load. */
@@ -587,6 +589,17 @@ export interface ReusableWidgetVersionPageApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -630,6 +643,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -694,10 +712,215 @@ export interface NotebookVariableApi {
      * @maxLength 200
      */
     name: string
-    /** How to coerce the value: 'string', 'number', 'boolean', or 'date'. Unknown types read as 'string'. */
+    /** Variable type: 'string', 'number', 'boolean', 'date', or 'list' (an array of strings). Unknown types read as 'string'. */
     type: string
     /** The variable's current value. A 'date' is an absolute date or datetime in ISO 8601 form ('2025-01-31', '2025-01-31T09:00:00Z'); relative expressions such as '-7d' are rejected. */
     value?: unknown
+}
+
+export interface NotebookAppTabApi {
+    /**
+     * Stable tab identifier.
+     * @maxLength 80
+     */
+    id: string
+    /**
+     * Tab label.
+     * @maxLength 80
+     */
+    title: string
+}
+
+/**
+ * * `cell` - Notebook cell
+ * * `text` - Text
+ * * `input` - Input
+ * * `divider` - Divider
+ */
+export type NotebookAppBlockKindEnumApi = (typeof NotebookAppBlockKindEnumApi)[keyof typeof NotebookAppBlockKindEnumApi]
+
+export const NotebookAppBlockKindEnumApi = {
+    Cell: 'cell',
+    Text: 'text',
+    Input: 'input',
+    Divider: 'divider',
+} as const
+
+/**
+ * * `auto` - Automatic
+ * * `select` - Dropdown
+ * * `query_select` - Query dropdown
+ * * `date_range` - Date range
+ * * `slider` - Slider
+ * * `table` - Editable table
+ */
+export type NotebookAppInputKindEnumApi = (typeof NotebookAppInputKindEnumApi)[keyof typeof NotebookAppInputKindEnumApi]
+
+export const NotebookAppInputKindEnumApi = {
+    Auto: 'auto',
+    Select: 'select',
+    QuerySelect: 'query_select',
+    DateRange: 'date_range',
+    Slider: 'slider',
+    Table: 'table',
+} as const
+
+export interface NotebookAppSelectionApi {
+    /**
+     * Result column whose selected value sets the input.
+     * @maxLength 256
+     */
+    column: string
+    /**
+     * Published input to update.
+     * @maxLength 80
+     */
+    variable: string
+    /**
+     * Tab to open after selection.
+     * @maxLength 80
+     */
+    tab_id?: string
+    /**
+     * Optional Hog condition over row, value, and inputs.
+     * @maxLength 1200
+     */
+    condition?: string
+    /** Hog bytecode compiled by the server for this selection. */
+    condition_bytecode?: unknown[]
+}
+
+/**
+ * * `output` - Output
+ * * `source` - Source
+ * * `both` - Source and output
+ */
+export type NotebookAppCellDisplayEnumApi =
+    (typeof NotebookAppCellDisplayEnumApi)[keyof typeof NotebookAppCellDisplayEnumApi]
+
+export const NotebookAppCellDisplayEnumApi = {
+    Output: 'output',
+    Source: 'source',
+    Both: 'both',
+} as const
+
+export interface NotebookAppBlockApi {
+    /**
+     * Stable component identifier within the app.
+     * @maxLength 80
+     */
+    id: string
+    /** Type of app component.
+     *
+     * * `cell` - Notebook cell
+     * * `text` - Text
+     * * `input` - Input
+     * * `divider` - Divider */
+    kind: NotebookAppBlockKindEnumApi
+    /**
+     * Tab containing this component.
+     * @maxLength 80
+     */
+    tab_id: string
+    /**
+     * Optional component title.
+     * @maxLength 256
+     */
+    title?: string
+    /**
+     * Width in a twelve-column grid.
+     * @minimum 1
+     * @maximum 12
+     */
+    width?: number
+    /**
+     * Card height in pixels. Omit for automatic height.
+     * @minimum 120
+     * @maximum 1600
+     */
+    height?: number
+    /**
+     * Source notebook cell ID.
+     * @maxLength 160
+     */
+    node_id?: string
+    /**
+     * Markdown for a text component.
+     * @maxLength 20000
+     */
+    text?: string
+    /**
+     * Notebook variable controlled by an input.
+     * @maxLength 80
+     */
+    variable?: string
+    /**
+     * End date variable for a date range.
+     * @maxLength 80
+     */
+    end_variable?: string
+    /** Control used for an input.
+     *
+     * * `auto` - Automatic
+     * * `select` - Dropdown
+     * * `query_select` - Query dropdown
+     * * `date_range` - Date range
+     * * `slider` - Slider
+     * * `table` - Editable table */
+    input_kind?: NotebookAppInputKindEnumApi
+    /**
+     * Additional list variables displayed alongside the first column of a table input.
+     * @maxItems 9
+     * @items.maxLength 80
+     */
+    table_columns?: string[]
+    /**
+     * Column supplying choices for a query dropdown.
+     * @maxLength 256
+     */
+    option_column?: string
+    /**
+     * Allowed values for a dropdown.
+     * @maxItems 100
+     * @items.maxLength 1000
+     */
+    options?: string[]
+    /** Action when a viewer selects a result. */
+    selection?: NotebookAppSelectionApi | null
+    /** Slider minimum. */
+    min?: number
+    /** Slider maximum. */
+    max?: number
+    /**
+     * Slider increment.
+     * @minimum 0.000001
+     */
+    step?: number
+    /** Whether to display cell source, output, or both.
+     *
+     * * `output` - Output
+     * * `source` - Source
+     * * `both` - Source and output */
+    display?: NotebookAppCellDisplayEnumApi
+}
+
+export interface NotebookAppLayoutApi {
+    /**
+     * App title, falling back to the notebook title.
+     * @maxLength 256
+     */
+    title?: string
+    /**
+     * Description displayed below the app title.
+     * @maxLength 2000
+     */
+    description?: string
+    /** Use all available width instead of a centered page. */
+    full_width?: boolean
+    /** Ordered app tabs. */
+    tabs: NotebookAppTabApi[]
+    /** Ordered components, arranged in rows within each tab. */
+    blocks: NotebookAppBlockApi[]
 }
 
 export interface NotebookApi {
@@ -742,6 +965,16 @@ export interface NotebookApi {
     readonly parent_resource: NotebookApiParentResource
     /** Notebook-level variables, in display order. A SQL cell reads one as a `{name}` placeholder and a Python cell as a global. Names must be unique. */
     variables?: NotebookVariableApi[]
+    restore_previous_app_release?: boolean
+    /** Editable app layout. Does not change the published layout. */
+    app_draft?: NotebookAppLayoutApi | null
+    /** Publish this layout with the saved notebook sources and input defaults. Null unpublishes the app. */
+    app_published?: NotebookAppLayoutApi | null
+    /**
+     * Current app revision. Required when saving or publishing a layout; stale revisions return 409.
+     * @minimum 0
+     */
+    app_revision?: number
     _create_in_folder?: string
 }
 
@@ -796,7 +1029,98 @@ export interface PatchedNotebookApi {
     readonly parent_resource?: PatchedNotebookApiParentResource
     /** Notebook-level variables, in display order. A SQL cell reads one as a `{name}` placeholder and a Python cell as a global. Names must be unique. */
     variables?: NotebookVariableApi[]
+    restore_previous_app_release?: boolean
+    /** Editable app layout. Does not change the published layout. */
+    app_draft?: NotebookAppLayoutApi | null
+    /** Publish this layout with the saved notebook sources and input defaults. Null unpublishes the app. */
+    app_published?: NotebookAppLayoutApi | null
+    /**
+     * Current app revision. Required when saving or publishing a layout; stale revisions return 409.
+     * @minimum 0
+     */
+    app_revision?: number
     _create_in_folder?: string
+}
+
+export interface NotebookAppComputeRequestApi {
+    /** @minimum 0 */
+    revision: number
+    variables: NotebookVariableApi[]
+    /** @maxLength 200 */
+    node_id: string
+}
+
+export interface NotebookAppComputeResultApi {
+    text?: string
+    columns?: string[]
+    rows?: unknown[][]
+}
+
+export interface NotebookAppDraftComputeRequestApi {
+    /** @minimum 0 */
+    revision: number
+    variables: NotebookVariableApi[]
+    /** @maxLength 200 */
+    node_id: string
+    layout: NotebookAppLayoutApi
+}
+
+export interface NotebookAppDraftQueryRequestApi {
+    /** @minimum 0 */
+    revision: number
+    variables: NotebookVariableApi[]
+    layout: NotebookAppLayoutApi
+}
+
+export interface NotebookAppWidgetSlotApi {
+    /**
+     * Completed source run approved for this published widget slot.
+     * @nullable
+     */
+    run_id?: string | null
+    node_id: string
+    version_id: string
+    slot: string
+}
+
+export interface NotebookAppViewerQueryApi {
+    node_id: string
+    query: string
+    matches_defaults: boolean
+    widget_slots?: NotebookAppWidgetSlotApi[]
+}
+
+export interface NotebookAppCellDependenciesApi {
+    node_id: string
+    dataframe: string
+    upstream: string[]
+}
+
+export interface NotebookAppReleaseReviewApi {
+    dependencies?: NotebookAppCellDependenciesApi[]
+    has_previous: boolean
+    problems: string[]
+    /** @nullable */
+    results_as_of: string | null
+}
+
+export interface NotebookAppViewerRequestApi {
+    /** @minimum 0 */
+    revision: number
+    variables: NotebookVariableApi[]
+}
+
+export interface NotebookAppReleaseApi {
+    revision: number
+    /** @nullable */
+    published_at: string | null
+    /** @nullable */
+    results_as_of: string | null
+    title: string
+    layout: NotebookAppLayoutApi
+    markdown: string
+    variables: NotebookVariableApi[]
+    has_previous: boolean
 }
 
 export interface NotebookCollabCursorApi {
@@ -1252,6 +1576,8 @@ export interface NotebookSQLV2EnvelopeApi {
      * @nullable
      */
     result_id?: string | null
+    /** How the run returned its rows. */
+    delivery?: string
     /**
      * Error message when status is 'error'.
      * @nullable
@@ -1271,7 +1597,7 @@ export interface NotebookSQLV2RunStatusResponseApi {
      * @nullable
      */
     error?: string | null
-    /** SQL (hogql) runs only: the full capped row set for client-side paging, present while the query manager's transient result is alive (~20 minutes). Absent afterwards and for kernel (python/duckdb) runs, which keep only the envelope's first_page preview. */
+    /** Capped SQL rows for paging, available from the query cache or a retained app release. The result envelope also includes the first saved page. */
     rows?: unknown[][]
 }
 
@@ -1280,6 +1606,17 @@ export interface NotebookSQLV2InterruptResponseApi {
     status: string
     /** Present when the interrupt could not take effect yet, e.g. the run has not reached the kernel. */
     detail?: string
+}
+
+export interface NotebookSQLV2PageResponseApi {
+    /** Column names in result order. */
+    columns: string[]
+    /** Column name and type pairs in result order. */
+    types: string[][]
+    /** Rows of cell values in column order. */
+    rows: unknown[][]
+    /** Whether another page follows these rows. */
+    has_more: boolean
 }
 
 export interface NotebookKernelStateApi {
@@ -1744,6 +2081,27 @@ export type NotebooksListParams = {
     user?: string
 }
 
+export type NotebooksSqlV2RunsRetrieveParams = {
+    /**
+     * Only return the run if it belongs to this cell.
+     */
+    node_id?: string
+}
+
+export type NotebooksSqlV2RunsPageRetrieveParams = {
+    /**
+     * Rows per page.
+     * @minimum 1
+     * @maximum 500
+     */
+    limit?: number
+    /**
+     * Number of rows to skip in the stored result frame.
+     * @minimum 0
+     */
+    offset?: number
+}
+
 export type NotebooksWidgetSnapshotFrameParams = {
     /**
      * Maximum rows in this page.
@@ -1767,9 +2125,24 @@ export type NotebooksWidgetSnapshotFrameParams = {
 }
 
 export type NotebooksWidgetFrameParams = {
+    /**
+     * Maximum rows to return. Use zero to check the binding and schema only.
+     * @minimum 0
+     * @maximum 500
+     */
     limit?: number
+    /**
+     * Zero-based row offset.
+     * @minimum 0
+     */
     offset?: number
+    /**
+     * Completed run selected by the first page request.
+     */
     run_id?: string
+    /**
+     * Version requesting the data.
+     */
     version_id?: string
 }
 

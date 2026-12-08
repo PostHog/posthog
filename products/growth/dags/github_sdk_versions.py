@@ -51,12 +51,14 @@ SDK_FETCH_FUNCTIONS: dict[SdkTypes, Callable[[], dict[str, Any]]] = {
     "posthog-python-mcp": lambda: fetch_python_sdk_data(),
     "posthog-edge": lambda: fetch_node_sdk_data(),
     "posthog-convex": lambda: fetch_sdk_data_from_releases("PostHog/posthog-js", tag_prefixes=["@posthog/convex@"]),
+    "posthog-electron": lambda: fetch_sdk_data_from_releases("PostHog/posthog-js", tag_prefixes=["@posthog/electron@"]),
     "posthog-rails": lambda: fetch_sdk_data_from_releases("PostHog/posthog-ruby", tag_prefixes=["posthog-rails-v"]),
     "posthog-aspnetcore": lambda: fetch_sdk_data_from_releases(
         "PostHog/posthog-dotnet", tag_prefixes=["PostHog.AspNetCore-v"]
     ),
     "posthog-rs": lambda: fetch_rust_sdk_data(),
     "posthog-rs-mcp": lambda: fetch_rust_sdk_data(),
+    "posthog-rs-ffi": lambda: fetch_rust_ffi_sdk_data(),
     "posthog-godot": lambda: fetch_sdk_data_from_releases(
         "PostHog/posthog-godot", tag_prefixes=[UNPREFIXED_SEMVER_TAG]
     ),
@@ -183,11 +185,11 @@ def fetch_releases_from_repo(repo: str, skip_cache: bool = False) -> list[Any]:
 
     while page <= 10:  # Github only permits us to list the first 1000 items, so that's 100 items * 10 pages
         try:
-            url = f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}"
-            logger.info(f"[SDK Health] Fetching releases from {url}")
+            path = f"/repos/{repo}/releases?per_page=100&page={page}"
+            logger.info(f"[SDK Health] Fetching releases from {path}")
 
             # Identity-blind, unauthenticated call — records volume telemetry, no installation budget.
-            response = github_request("GET", url, source="growth", timeout=10, priority=Priority.BATCH)
+            response = github_request("GET", path, source="growth", timeout=10, priority=Priority.BATCH)
 
             if not response.ok:
                 logger.error(f"[SDK Health] Failed to fetch releases for {repo}", status_code=response.status_code)
@@ -209,7 +211,7 @@ def fetch_releases_from_repo(repo: str, skip_cache: bool = False) -> list[Any]:
             page += 1
         except Exception as e:
             logger.exception(f"[SDK Health] Failed to fetch releases for {repo}", repo=repo)
-            capture_exception(e, additional_properties={"repo": repo, "page": page, "url": url})
+            capture_exception(e, additional_properties={"repo": repo, "page": page, "path": path})
             return []
 
     # Only complete fetches are cached; a failed fetch must be retried, not served for 30 minutes
@@ -334,6 +336,11 @@ def fetch_java_server_sdk_data() -> dict[str, Any]:
 
 def fetch_rust_sdk_data() -> dict[str, Any]:
     return fetch_sdk_data_from_releases("PostHog/posthog-rs", tag_prefixes=prefixed_or_unprefixed_semver_tags("v"))
+
+
+def fetch_rust_ffi_sdk_data() -> dict[str, Any]:
+    """Use the C bindings' own release tags, not the Rust SDK's."""
+    return fetch_sdk_data_from_releases("PostHog/posthog-rs", tag_prefixes=["posthog-rs-ffi-v"])
 
 
 def fetch_go_sdk_data() -> dict[str, Any]:

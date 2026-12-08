@@ -1,10 +1,13 @@
-import { type Region, baseUrlForRegion } from '@/lib/constants'
+import { type Region, baseUrlForRegion, clientCallbackUrl } from '@/lib/constants'
 import {
     type ClientMapping,
+    PKCE_ROUTE_TTL,
     getClientMapping,
     putCallbackRedirectUri,
     putPendingCallback,
+    putPkceRoute,
     putRegionSelection,
+    regionalClientIdFor,
 } from '@/lib/kv'
 import { type ValidationError, errorResponse } from '@/lib/validation'
 
@@ -18,6 +21,8 @@ const REGION_PICKER_HEADERS: Record<string, string> = {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
 }
+
+const FLOW_OWNER_COOKIE = '__Host-ph_oauth_flow'
 
 // Prevent open redirects: for clients registered through the proxy (which have
 // stored redirect_uris), the requested redirect_uri must be one of them. Legacy
@@ -46,17 +51,18 @@ function validateRegisteredRedirectUri(
  */
 export async function handleAuthorize(request: Request, kv: KVNamespace): Promise<Response> {
     const url = new URL(request.url)
+    const cookieHeader = request.headers.get('Cookie')
 
     // If region is already selected (via query param from the picker page),
     // redirect to the regional authorize endpoint
     const selectedRegion = url.searchParams.get('_region') as Region | null
     if (selectedRegion === 'us' || selectedRegion === 'eu') {
-        return redirectToRegionalAuthorize(url, selectedRegion, kv)
+        return redirectToRegionalAuthorize(url, selectedRegion, kv, cookieHeader)
     }
 
-    const liveRegion = soleLiveRegion(request.headers.get('Cookie'))
+    const liveRegion = soleLiveRegion(cookieHeader)
     if (liveRegion) {
-        return redirectToRegionalAuthorize(url, liveRegion, kv)
+        return redirectToRegionalAuthorize(url, liveRegion, kv, cookieHeader)
     }
 
     // Show the region picker page (JS reads query params from window.location.search)
@@ -77,20 +83,27 @@ function soleLiveRegion(cookieHeader: string | null): Region | null {
     return sole && !second ? sole : null
 }
 
-async function redirectToRegionalAuthorize(url: URL, region: Region, kv: KVNamespace): Promise<Response> {
+function cookieValue(cookieHeader: string | null, name: string): string | null {
+    for (const cookie of cookieHeader?.split(';') ?? []) {
+        const [key, ...value] = cookie.trim().split('=')
+        if (key === name) {
+            return value.join('=')
+        }
+    }
+    return null
+}
+
+async function redirectToRegionalAuthorize(
+    url: URL,
+    region: Region,
+    kv: KVNamespace,
+    cookieHeader: string | null
+): Promise<Response> {
     const clientId = url.searchParams.get('client_id')
     const state = url.searchParams.get('state')
     const originalRedirectUri = url.searchParams.get('redirect_uri')
-    let regionalClientId = clientId
-    let mapping: ClientMapping | null = null
-
-    // Translate proxy client_id to regional client_id if we have a mapping
-    if (clientId) {
-        mapping = await getClientMapping(kv, clientId)
-        if (mapping) {
-            regionalClientId = region === 'eu' ? mapping.eu_client_id : mapping.us_client_id
-        }
-    }
+    const mapping = clientId ? await getClientMapping(kv, clientId) : null
+    const regionalClientId = mapping ? regionalClientIdFor(mapping, region) : clientId
 
     const redirectUriError = validateRegisteredRedirectUri(originalRedirectUri, mapping)
     if (redirectUriError) {
@@ -102,12 +115,37 @@ async function redirectToRegionalAuthorize(url: URL, region: Region, kv: KVNames
         kvWrites.push(putRegionSelection(kv, clientId, region))
     }
 
+    const codeChallenge = url.searchParams.get('code_challenge')
+    const flowOwner =
+        clientId && codeChallenge && !mapping
+            ? (cookieValue(cookieHeader, FLOW_OWNER_COOKIE) ?? crypto.randomUUID())
+            : null
+    if (clientId && codeChallenge && flowOwner) {
+        kvWrites.push(
+            putPkceRoute(kv, clientId, codeChallenge, region, flowOwner).then((moved) => {
+                if (!moved) {
+                    console.warn(JSON.stringify({ handler: 'authorize', error: 'pkce_route_owned_by_another_browser' }))
+                }
+            })
+        )
+    }
+
     // Only proxy-registered clients have the proxy callback in their registered redirect_uris.
+    const callbackUrl = mapping?.redirect_uris
+        ? clientCallbackUrl(url.origin, regionalClientIdFor(mapping, region))
+        : null
     let nonce: string | null = null
-    if (mapping?.redirect_uris && originalRedirectUri) {
+    if (callbackUrl && originalRedirectUri) {
         // A proxy nonce keys the record so knowing the client's state cannot overwrite it.
         nonce = crypto.randomUUID()
-        kvWrites.push(putPendingCallback(kv, nonce, { redirect_uri: originalRedirectUri, state: state ?? null }))
+        kvWrites.push(
+            putPendingCallback(kv, new URL(callbackUrl).pathname, nonce, {
+                redirect_uri: originalRedirectUri,
+                state: state ?? null,
+                region,
+                client_id: clientId ?? undefined,
+            })
+        )
         if (clientId) {
             kvWrites.push(putCallbackRedirectUri(kv, clientId, originalRedirectUri))
         }
@@ -119,11 +157,6 @@ async function redirectToRegionalAuthorize(url: URL, region: Region, kv: KVNames
     const regionalBase = baseUrlForRegion(region)
     const regionalUrl = new URL('/oauth/authorize/', regionalBase)
 
-    // Replace redirect_uri with proxy's own callback so the client always
-    // talks back to the proxy (not directly to the regional server).
-    // Only for proxy-registered clients where the proxy callback is a registered URI.
-    const proxyCallbackUrl = `${url.protocol}//${url.host}/oauth/callback/`
-
     // Copy all params except our internal _region param
     for (const [key, value] of url.searchParams.entries()) {
         if (key === '_region') {
@@ -134,8 +167,9 @@ async function redirectToRegionalAuthorize(url: URL, region: Region, kv: KVNames
         }
         if (key === 'client_id' && regionalClientId) {
             regionalUrl.searchParams.set(key, regionalClientId)
-        } else if (key === 'redirect_uri' && mapping?.redirect_uris) {
-            regionalUrl.searchParams.set(key, proxyCallbackUrl)
+        } else if (key === 'redirect_uri' && callbackUrl) {
+            // The client always talks back to the proxy, never directly to the regional server.
+            regionalUrl.searchParams.set(key, callbackUrl)
         } else {
             regionalUrl.searchParams.set(key, value)
         }
@@ -144,5 +178,12 @@ async function redirectToRegionalAuthorize(url: URL, region: Region, kv: KVNames
         regionalUrl.searchParams.set('state', nonce)
     }
 
-    return Response.redirect(regionalUrl.toString(), 302)
+    const headers = new Headers({ Location: regionalUrl.toString() })
+    if (flowOwner) {
+        headers.set(
+            'Set-Cookie',
+            `${FLOW_OWNER_COOKIE}=${flowOwner}; Max-Age=${PKCE_ROUTE_TTL}; Path=/; Secure; HttpOnly; SameSite=Lax`
+        )
+    }
+    return new Response(null, { status: 302, headers })
 }

@@ -211,6 +211,31 @@ describe('RateLimiterService', () => {
             expect(await limiter.claimUpTo({ key: AON_KEY, requested: 50, capacity: 50, refillPerSecond: 0 })).toBe(20)
         })
 
+        it.each([
+            ['a raise grants the new allowance minus what was spent', [1000], 970],
+            ['a cut clamps the pool to the smaller allowance', [50], 50],
+            ['switching back after a cut grants no allowance twice', [50, 100], 50],
+            ['a lower capacity after a raise clamps the pool for good', [1000, 100, 1000], 100],
+        ])('%s', async (_case, capacities, expectedGrant) => {
+            const bucket = (capacity: number) => ({ key: AON_KEY, capacity, refillPerSecond: 0 })
+            await limiter.claimAllOrNothing({ ...bucket(100), requested: 30 }, 600_000)
+            for (const capacity of capacities.slice(0, -1)) {
+                await limiter.claimUpTo({ ...bucket(capacity), requested: 0 })
+            }
+            const finalBucket = bucket(capacities[capacities.length - 1])
+
+            expect(
+                await limiter.claimAllOrNothing({ ...finalBucket, requested: expectedGrant + 1 }, 600_000)
+            ).toMatchObject({
+                granted: false,
+            })
+            expect(
+                await limiter.claimAllOrNothing({ ...finalBucket, requested: expectedGrant }, 600_000)
+            ).toMatchObject({
+                granted: true,
+            })
+        })
+
         it('consumes nothing on denial, so retries cannot starve the bucket', async () => {
             // The bucket cannot cover the request, so the claim must leave the pool untouched.
             // Without that, a rescheduled multi-recipient send would burn the refill on every
@@ -278,6 +303,149 @@ describe('RateLimiterService', () => {
                 2_000,
                 10
             )
+        })
+    })
+
+    describe('claimAllOrNothingUnreserved beside the email worker', () => {
+        let key: string
+        let testSends: RateLimiterService
+
+        const answered = <T>(reply: T | null): T => {
+            if (reply === null) {
+                throw new Error('Valkey did not answer')
+            }
+            return reply
+        }
+        const valkeyNowMs = async (): Promise<number> =>
+            answered(
+                await redis.useClient({ name: 'test-time' }, async (client) => {
+                    const [seconds, micros] = await client.time()
+                    return Number(seconds) * 1000 + Math.floor(Number(micros) / 1000)
+                })
+            )
+        const stored = async (): Promise<Record<string, string>> =>
+            answered(await redis.useClient({ name: 'test-read' }, (client) => client.hgetall(key)))
+        const seed = async (fields: {
+            pool: number
+            cap: number
+            lcap?: number
+            lrate?: number
+            msAgo: number
+        }): Promise<number> => {
+            const ts = (await valkeyNowMs()) - fields.msAgo
+            const { msAgo: _, ...rest } = fields
+            await redis.useClient({ name: 'test-seed' }, (client) =>
+                client.hset(key, {
+                    ts: String(ts),
+                    ...Object.fromEntries(Object.entries(rest).map(([field, value]) => [field, String(value)])),
+                })
+            )
+            return ts
+        }
+        const workerClaims = (requested: number, { capacity = 200, refillPerSecond = 400 } = {}): Promise<number> =>
+            limiter.claimUpTo({ key, requested, capacity, refillPerSecond, recordSettings: true })
+        const testSendClaims = (
+            requested: number,
+            { capacity = 50, refillPerSecond = 100 } = {}
+        ): Promise<'granted' | 'denied' | 'exceeds_capacity' | 'unavailable'> =>
+            testSends.claimAllOrNothingUnreserved({ key, requested, capacity, refillPerSecond })
+
+        beforeEach(() => {
+            key = `${KEY}/unreserved/${randomUUID()}`
+            testSends = new RateLimiterService(redis, { name: 'ses-test-sends' })
+        })
+
+        it('keeps the worker refill since its last claim on a drained bucket', async () => {
+            await seed({ pool: 0, cap: 200, lcap: 200, lrate: 400, msAgo: 500 })
+
+            expect(await testSendClaims(3)).toBe('granted')
+
+            expect(await stored()).toMatchObject({ pool: '197' })
+            expect(await workerClaims(200)).toBeGreaterThanOrEqual(197)
+        })
+
+        it('keeps its debit when the worker refills to capacity right after', async () => {
+            const ts = await seed({ pool: 200, cap: 200, lcap: 200, lrate: 400, msAgo: 10_000 })
+
+            expect(await testSendClaims(3)).toBe('granted')
+
+            const { pool, ts: tsAfter } = await stored()
+            expect(pool).toBe('197')
+            expect(Number(tsAfter)).toBeGreaterThan(ts)
+        })
+
+        it('refills at the worker rate and keeps its debit for the next claim', async () => {
+            await seed({ pool: 0, cap: 200, lcap: 200, lrate: 1, msAgo: 60_000 })
+
+            expect(await testSendClaims(60)).toBe('granted')
+            expect(await testSendClaims(10)).toBe('denied')
+        })
+
+        it('refills at its own rate before a worker claim records the worker rate', async () => {
+            await seed({ pool: 0, cap: 200, msAgo: 30_000 })
+
+            expect(await testSendClaims(40, { refillPerSecond: 1 })).toBe('denied')
+            expect(await testSendClaims(30, { refillPerSecond: 1 })).toBe('granted')
+        })
+
+        it('grants more than its own capacity when the worker balance covers it', async () => {
+            expect(await workerClaims(10)).toBe(10)
+
+            expect(await testSendClaims(60)).toBe('granted')
+
+            expect(Number((await stored()).pool)).toBeGreaterThanOrEqual(130)
+        })
+
+        it('takes nothing from the worker when it denies', async () => {
+            expect(await workerClaims(150, { refillPerSecond: 0 })).toBe(150)
+
+            expect(await testSendClaims(60)).toBe('denied')
+
+            expect(await workerClaims(200, { refillPerSecond: 0 })).toBe(50)
+        })
+
+        it('holds no more than a cut worker capacity once the worker claims under it', async () => {
+            expect(await workerClaims(1, { refillPerSecond: 0 })).toBe(1)
+            expect(await workerClaims(1, { capacity: 50, refillPerSecond: 0 })).toBe(1)
+
+            expect(await testSendClaims(51, { capacity: 200 })).toBe('exceeds_capacity')
+            expect(await testSendClaims(49, { capacity: 200 })).toBe('granted')
+            expect(await testSendClaims(1, { capacity: 200 })).toBe('denied')
+        })
+
+        it('keeps the worker capacity when another claimUpTo caller shares the bucket', async () => {
+            expect(await workerClaims(1, { capacity: 50, refillPerSecond: 0 })).toBe(1)
+            expect(await limiter.claimUpTo({ key, requested: 1, capacity: 200, refillPerSecond: 0 })).toBe(1)
+
+            expect(await testSendClaims(51, { capacity: 200 })).toBe('exceeds_capacity')
+        })
+
+        it('never moves the bucket time back when the Valkey clock steps backward', async () => {
+            const ts = await seed({ pool: 10, cap: 200, lcap: 200, lrate: 400, msAgo: -5_000 })
+
+            expect(await testSendClaims(3)).toBe('granted')
+            expect(await testSendClaims(20)).toBe('denied')
+
+            expect(await stored()).toMatchObject({ ts: String(ts), pool: '7' })
+        })
+
+        it('cold-starts at its own capacity, and the worker adds the rest of its own', async () => {
+            expect(await testSendClaims(3, { refillPerSecond: 0 })).toBe('granted')
+
+            expect(await workerClaims(200, { refillPerSecond: 0 })).toBe(197)
+        })
+
+        it('credits its own capacity raise before the worker claims', async () => {
+            expect(await testSendClaims(1, { capacity: 50, refillPerSecond: 0 })).toBe('granted')
+            expect(await testSendClaims(1, { capacity: 100, refillPerSecond: 0 })).toBe('granted')
+
+            expect(await workerClaims(200, { refillPerSecond: 0 })).toBe(198)
+        })
+
+        it('refuses a cold claim above its own capacity without starting the bucket', async () => {
+            expect(await testSendClaims(26, { capacity: 25 })).toBe('exceeds_capacity')
+
+            expect(await stored()).toEqual({})
         })
     })
 

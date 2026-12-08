@@ -86,8 +86,17 @@ def test_prompt_labels_candidate_visibility() -> None:
     assert "1. `acme/a` (private)" in prompt
     assert "2. `acme/b` (public)" in prompt
     assert "3. `acme/c` (visibility unknown)" in prompt
-    assert "**Source privacy.**" in prompt
-    assert "source privacy rule" in prompt
+    # The candidate filter enforces source privacy in code. A prompt rule only widened it to wrong cases.
+    assert "privacy" not in prompt.lower()
+
+
+def test_named_repository_outside_the_candidates_is_a_reason_to_abstain() -> None:
+    prompt = _build_repo_selection_prompt("ctx", ["acme/a", "acme/b"])
+    abstain_rules = prompt[prompt.index("## When to return `null`") : prompt.index("## Examples")]
+
+    assert "**When the request names a repository that is not a candidate.**" in abstain_rules
+    # The domain rule is what led the agent to a name match, so it must yield to the named repository.
+    assert "A domain match does not override a repository the" in abstain_rules
 
 
 def test_prompt_orders_candidates_by_activity_and_marks_same_tree_copies() -> None:
@@ -581,6 +590,33 @@ def test_nonpublic_source_can_keep_its_repository(source_private: bool | None) -
         )
 
     assert selected.repository == "acme/a"
+
+
+def test_select_repository_drops_server_fields_the_model_emitted() -> None:
+    result = RepoSelectionResult(repository="acme/a", reason="Matching code.", blocked_reason="not_connected")
+    session = MagicMock()
+    session.end = AsyncMock()
+    github = MagicMock()
+    github.list_all_cached_repositories.return_value = [{"full_name": "acme/a"}, {"full_name": "acme/b"}]
+
+    with (
+        patch(f"{_AGENT}.GitHubRepositoryFullCache") as cache,
+        patch(f"{_AGENT}._list_eligible_full_names", return_value={"acme/a", "acme/b"}),
+        patch(f"{_AGENT}._routing_rules_block", return_value=None),
+        patch(f"{_AGENT}.MultiTurnSession.start", AsyncMock(return_value=(session, result))),
+    ):
+        cache.return_value.sync_full_cache = AsyncMock()
+        selected = async_to_sync(select_repository)(
+            1,
+            1,
+            "Find the repository for this issue.",
+            profile=SLACK_PROFILE,
+            priority=Priority.NORMAL,
+            github=github,
+            candidate_repos=["acme/a", "acme/b"],
+        )
+
+    assert (selected.repository, selected.blocked_reason) == ("acme/a", None)
 
 
 @pytest.mark.parametrize("selected_repository", ["acme/b", "acme/c"])

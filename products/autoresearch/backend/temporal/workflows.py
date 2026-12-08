@@ -34,7 +34,7 @@ with workflow.unsafe.imports_passed_through():
     from posthog.models.user import User
 
     from products.actions.backend.facade.contracts import ActionNotFound
-    from products.autoresearch.backend.access import has_autoresearch_access
+    from products.autoresearch.backend.access import access_refusal, has_autoresearch_access
     from products.autoresearch.backend.dataset.labeling import build_target_condition
     from products.autoresearch.backend.evaluation.online_validation import run_online_validation_for_pipeline
     from products.autoresearch.backend.inference.failures import (
@@ -53,7 +53,12 @@ with workflow.unsafe.imports_passed_through():
         run_inference_for_pipeline,
         score_shadow_set_for_run,
     )
-    from products.autoresearch.backend.limits import check_training_run_cap, limits_for_team, training_run_usage
+    from products.autoresearch.backend.limits import (
+        check_training_budget,
+        check_training_run_cap,
+        limits_for_team,
+        training_run_usage,
+    )
     from products.autoresearch.backend.models import (
         AutoresearchModel,
         AutoresearchPipeline,
@@ -61,6 +66,8 @@ with workflow.unsafe.imports_passed_through():
         AutoresearchTrainingRun,
     )
     from products.autoresearch.backend.query import BATCH_QUERY, SCORING_QUERY
+    from products.autoresearch.backend.training.promotion import needs_baseline
+    from products.autoresearch.backend.training.research_mode import pending_return_to_search, return_to_search_if_due
     from products.autoresearch.backend.training.runner import check_launchable, run_training
     from products.autoresearch.backend.training.schedule import (
         NO_CHAMPION_PRIORITY,
@@ -74,8 +81,6 @@ with workflow.unsafe.imports_passed_through():
         scheduled_kickoff_reason,
     )
     from products.autoresearch.backend.training.stale import fail_stale_training_runs
-    from products.tasks.backend.facade.access import get_desktop_access_decision
-    from products.tasks.backend.facade.usage import task_run_usage_limited
 
 from posthog.dataclasses import frozen
 from posthog.models.scoping import team_scope
@@ -743,9 +748,9 @@ def evaluate_pipeline_outcome(
 @frozen
 class KickoffTrainingResult:
     kicked_off: bool
-    # "explore" | "scheduled" | "not_due" | "manual_only" | "already_running" | "already_ran_today"
-    # | "not_eligible" | "tasks_gated" | "no_creator" | "not_launchable" | "rescue_unscorable" | "rescue_throttled"
-    # | "team_daily_cap"
+    # "explore" | "scheduled" | "refresh" | "not_due" | "manual_only" | "waiting_for_outcomes" | "needs_attention"
+    # | "already_running" | "already_ran_today" | "not_eligible" | "access_refused" | "no_creator" | "not_launchable"
+    # | "rescue_unscorable" | "rescue_throttled" | "team_daily_cap" | "team_monthly_budget"
     reason: str
     error: Optional[str] = None
     # Why an expected skip happened, without counting it as a failure.
@@ -758,6 +763,8 @@ _COORDINATOR_RETRY = RetryPolicy(maximum_attempts=3, initial_interval=timedelta(
 _KICKOFF_RETRY = RetryPolicy(maximum_attempts=2, initial_interval=timedelta(seconds=10))
 # The iterations of a rescue run, which is shorter than a research run.
 RESCUE_ITERATION_BUDGET = 3
+# The iterations of a refresh run: the champion's own recipe, refitted on fresh data.
+REFRESH_ITERATION_BUDGET = 1
 
 
 @activity.defn(name="autoresearch-coordinator.load_active_pipelines")
@@ -916,13 +923,16 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
 
     When the project has fewer free training runs than due pipelines, the runs go to the pipelines
     that come first in ``kickoff_rank()``, whichever kickoff runs first.
+
+    The pipeline's research mode decides which scheduled run is due, after the backend has checked
+    whether to move it back to search (``return_to_search_if_due()``). A rescue run ignores the mode.
     """
     fail_stale_training_runs(team_id=inp.team_id, pipeline_id=inp.pipeline_id)
-    # The gates can call out to billing and flags, so they run before the row lock is taken.
+    # The access gate can call out to flags, so it runs before the row lock is taken.
     with team_scope(inp.team_id):
         loaded = AutoresearchPipeline.objects.select_related("created_by", "team__organization").get(pk=inp.pipeline_id)
-    if loaded.created_by is not None and (gate := _tasks_gate(loaded)):
-        return KickoffTrainingResult(kicked_off=False, reason="tasks_gated", detail=gate)
+    if loaded.created_by is not None and (blocked := _sweep_access_block(loaded)):
+        return KickoffTrainingResult(kicked_off=False, reason="access_refused", detail=blocked)
     gated_creators = _gated_creators_of_other_pipelines(loaded)
     limits = limits_for_team(inp.team_id)
 
@@ -947,18 +957,26 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
         if AutoresearchTrainingRun.objects.filter(pipeline=pipeline, created_at__gte=today).exists():
             return KickoffTrainingResult(kicked_off=False, reason="already_ran_today")
 
+        champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
+        return_to_search_if_due(pipeline, champion=champion, champion_refittable=needs_baseline(champion), now=now)
         schedule = research_schedule(
             research_interval_days=pipeline.research_interval_days,
             pipeline_created_at=pipeline.created_at,
             runs=schedule_runs_for([pipeline.pk], inp.team_id).get(pipeline.pk, []),
+            research_mode=pipeline.research_mode,
         )
         kickoff_reason = scheduled_kickoff_reason(schedule, now)
-        skip_reason = "manual_only" if pipeline.research_interval_days is None else "not_due"
+        if pipeline.research_mode in (
+            AutoresearchPipeline.ResearchMode.WAITING_FOR_OUTCOMES,
+            AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION,
+        ):
+            skip_reason = pipeline.research_mode
+        else:
+            skip_reason = "manual_only" if pipeline.research_interval_days is None else "not_due"
 
         # A champion that cannot score stops all predictions, and only a training run can replace
         # it. So a pipeline with no research run due still gets a small rescue run.
         if kickoff_reason is None:
-            champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
             if find_unscorable_champion(champion) is None:
                 return KickoffTrainingResult(kicked_off=False, reason=skip_reason)
             # At most one rescue run in each window of UNSCORABLE_AFTER_FAILED_DAYS UTC days, so a
@@ -983,8 +1001,15 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
         if cap := check_training_run_cap(inp.team_id, limits):
             detail = f"The project has used {cap.used} of its daily limit of {cap.limit} training runs"
             return KickoffTrainingResult(kicked_off=False, reason="team_daily_cap", detail=detail)
+        if spent := check_training_budget(inp.team_id, limits):
+            detail = (
+                f"The project has used ${spent.spent_usd:,.2f} of its ${spent.limit_usd:,} monthly training budget, "
+                f"which resets at {spent.resets_at.isoformat()}"
+            )
+            return KickoffTrainingResult(kicked_off=False, reason="team_monthly_budget", detail=detail)
 
         rescue = kickoff_reason == AutoresearchTrainingRun.KickoffReason.RESCUE
+        refresh = kickoff_reason == AutoresearchTrainingRun.KickoffReason.REFRESH
         if pipeline.status == AutoresearchPipeline.Status.BOOTSTRAPPING:
             priority = NO_CHAMPION_PRIORITY
         else:
@@ -999,9 +1024,15 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
                 return KickoffTrainingResult(kicked_off=False, reason="team_daily_cap", detail=detail)
         try:
             with transaction.atomic():
+                if rescue:
+                    iteration_budget = RESCUE_ITERATION_BUDGET
+                elif refresh:
+                    iteration_budget = REFRESH_ITERATION_BUDGET
+                else:
+                    iteration_budget = pipeline.iterations_per_run
                 run_training(
                     pipeline=pipeline,
-                    iteration_budget=RESCUE_ITERATION_BUDGET if rescue else pipeline.iterations_per_run,
+                    iteration_budget=iteration_budget,
                     user_id=pipeline.created_by_id,
                     rescue=rescue,
                     kickoff_reason=kickoff_reason,
@@ -1018,7 +1049,7 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
 
 
 def _gated_creators_of_other_pipelines(pipeline: AutoresearchPipeline) -> set[int]:
-    """The creators of the team's other pipelines whose kickoff ``_tasks_gate()`` refuses now.
+    """The creators of the team's other pipelines whose kickoff ``_sweep_access_block()`` refuses now.
 
     One gate per creator, because the gate reads only the creator and the team. Call before the row
     lock, as for the pipeline's own gate. A gate that cannot be resolved counts as a refusal,
@@ -1038,7 +1069,7 @@ def _gated_creators_of_other_pipelines(pipeline: AutoresearchPipeline) -> set[in
     gated: set[int] = set()
     for other in others:
         try:
-            refused = _tasks_gate(other) is not None
+            refused = _sweep_access_block(other) is not None
         except Exception:
             logger.warning("autoresearch_kickoff_gate_unresolved", pipeline_id=str(other.pk), exc_info=True)
             refused = True
@@ -1083,7 +1114,10 @@ def _pipelines_ranked_ahead(
     for other in candidates:
         runs = runs_by_pipeline.get(other.pk, [])
         schedule = research_schedule(
-            research_interval_days=other.research_interval_days, pipeline_created_at=other.created_at, runs=runs
+            research_interval_days=other.research_interval_days,
+            pipeline_created_at=other.created_at,
+            runs=runs,
+            research_mode=_effective_research_mode(other, now=now),
         )
         if scheduled_kickoff_reason(schedule, now) is not None:
             if other.status == AutoresearchPipeline.Status.BOOTSTRAPPING:
@@ -1109,6 +1143,17 @@ def _pipelines_ranked_ahead(
     return ahead
 
 
+def _effective_research_mode(pipeline: AutoresearchPipeline, *, now: datetime) -> str:
+    """The mode the pipeline's own kickoff follows after ``return_to_search_if_due()``, read without writing it."""
+    if pipeline.research_mode == AutoresearchPipeline.ResearchMode.SEARCH:
+        return pipeline.research_mode
+    champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
+    reason = pending_return_to_search(
+        pipeline, champion=champion, champion_refittable=needs_baseline(champion), now=now
+    )
+    return AutoresearchPipeline.ResearchMode.SEARCH if reason is not None else pipeline.research_mode
+
+
 @frozen
 class FailLostInferenceRunsInput:
     pipeline_id: str
@@ -1132,35 +1177,12 @@ def activity_fail_lost_inference_runs(inp: FailLostInferenceRunsInput) -> int:
 def _sweep_access_block(pipeline: AutoresearchPipeline) -> str | None:
     """Why the sweep may no longer act on this pipeline, or None.
 
-    Each activity checks again, because a child can start hours after discovery checked. Load the
-    pipeline with ``team__organization`` and ``created_by``.
+    The creator gets the gate ``/train`` applies (``access_refusal()``). Each activity checks again,
+    because a child can start hours after discovery checked. Load the pipeline with
+    ``team__organization`` and ``created_by``.
     """
-    organization = pipeline.team.organization
-    if not organization.is_active or organization.is_pending_deletion:
-        return "The organization is deactivated or pending deletion"
-    if pipeline.created_by is None or not has_autoresearch_access(
-        pipeline.created_by, team_id=pipeline.team_id, organization_id=str(organization.id)
-    ):
-        return "Outside the autoresearch rollout"
-    return None
-
-
-def _tasks_gate(pipeline: AutoresearchPipeline) -> str | None:
-    """Why the creator may not launch a paid Tasks sandbox now, or None. Mirrors the `/train` gates.
-
-    An unresolvable Desktop access decision raises, so the activity retries instead of launching.
-    """
-    if blocked := _sweep_access_block(pipeline):
-        return blocked
-    creator = cast(User, pipeline.created_by)
-    organization = pipeline.team.organization
-    team_id = pipeline.team_id
-    decision = get_desktop_access_decision(creator, organization)
-    if not decision.allowed:
-        return f"PostHog Desktop access: {decision.value}"
-    if task_run_usage_limited(creator, team_id):
-        return "The Tasks usage limit is reached"
-    return None
+    refusal = access_refusal(pipeline.created_by, pipeline.team.organization, team_id=pipeline.team_id)
+    return refusal.detail if refusal else None
 
 
 # ── Coordinator workflow ──────────────────────────────────────────────────────

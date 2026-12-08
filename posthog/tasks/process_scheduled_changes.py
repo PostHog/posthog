@@ -16,6 +16,7 @@ from dateutil.relativedelta import relativedelta
 from prometheus_client import Counter
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
+from posthog.exceptions import ApprovedChangeNotApplied
 from posthog.exceptions_capture import capture_exception
 
 from products.approvals.backend.exceptions import ApprovalRequired
@@ -40,6 +41,9 @@ SCHEDULED_CHANGE_MISSED_EXECUTIONS = Counter(
     "Number of scheduled change executions that were skipped due to delayed processing",
     ["interval"],
 )
+
+
+_PERMANENT_DRF_ERROR_CODES = frozenset({"cohort_does_not_exist", "restricted_property"})
 
 
 def _drf_error_codes(codes: object) -> Iterator[str]:
@@ -70,6 +74,7 @@ def is_unrecoverable_error(exception: Exception) -> bool:
     """
     # Exception types that indicate permanent failures
     unrecoverable_types = (
+        ApprovedChangeNotApplied,
         ValidationError,
         ObjectDoesNotExist,
         IntegrityError,
@@ -92,8 +97,11 @@ def is_unrecoverable_error(exception: Exception) -> bool:
     if any(indicator in error_message for indicator in permanent_error_indicators):
         return True
 
-    # The flag API rejects a release condition on a missing or deleted cohort with this code.
-    if isinstance(exception, DRFValidationError) and "cohort_does_not_exist" in _drf_error_codes(exception.get_codes()):
+    # The flag API rejects a release condition on a missing or deleted cohort with cohort_does_not_exist. It rejects
+    # a change that the property access rules of the scheduling member forbid with restricted_property.
+    if isinstance(exception, DRFValidationError) and not _PERMANENT_DRF_ERROR_CODES.isdisjoint(
+        _drf_error_codes(exception.get_codes())
+    ):
         return True
 
     return isinstance(exception, unrecoverable_types)
@@ -192,6 +200,8 @@ def process_scheduled_changes() -> None:
                     executed_at__isnull=True,
                     scheduled_at__lte=timezone.now(),
                 )
+                # Skipped rather than marked executed, so a reactivated organization's schedules resume.
+                .exclude(team__organization__is_active=False)
                 .order_by("scheduled_at")[:10000]
             )
 
@@ -334,6 +344,8 @@ def process_scheduled_changes() -> None:
                             scheduled_change.change_request = new_change_request
                             scheduled_change.scheduled_at = next_run
                             scheduled_change.last_executed_at = now
+                            # A failure of an earlier occurrence does not describe the next one.
+                            scheduled_change.failure_reason = None
                             scheduled_change.save()
                     else:
                         # One-time schedule: mark as completed
@@ -366,11 +378,17 @@ def process_scheduled_changes() -> None:
                     except:
                         failure_context["hostname"] = "unknown"
 
-                    # Increment failure count first
-                    scheduled_change.failure_count += 1
+                    # A failed approved apply ends only this occurrence of a recurring schedule.
+                    # The retry finds the FAILED change request, skips it, and re-gates the next occurrence.
+                    # It does not count against the retry budget. Otherwise a fifth skipped occurrence would end the schedule.
+                    ends_only_this_occurrence = scheduled_change.is_recurring and isinstance(
+                        e, ApprovedChangeNotApplied
+                    )
+                    if not ends_only_this_occurrence:
+                        scheduled_change.failure_count += 1
 
                     # Determine if we will retry based on error type and failure count
-                    is_unrecoverable = is_unrecoverable_error(e)
+                    is_unrecoverable = is_unrecoverable_error(e) and not ends_only_this_occurrence
                     has_exceeded_max_retries = scheduled_change.failure_count >= MAX_RETRY_ATTEMPTS
                     will_retry = not is_unrecoverable and not has_exceeded_max_retries
 

@@ -3,9 +3,10 @@ from typing import Optional, cast
 from products.warehouse_sources.sources.resend._config import ResendSourceConfig
 from products.warehouse_sources.sources.resend.oauth import ResendIntegrationAuth, resolve_resend_oauth_token
 from products.warehouse_sources.sources.resend.resend import (
+    ResendProbeResult,
     ResendResumeConfig,
+    probe_credentials,
     resend_source,
-    validate_credentials as validate_resend_credentials,
 )
 from products.warehouse_sources.sources.resend.settings import ENDPOINTS
 from products.warehouse_sources.sources.sdk import (
@@ -16,6 +17,7 @@ from products.warehouse_sources.sources.sdk import (
     ExternalDataSourceType,
     FieldType,
     OAuthMixin,
+    ProductKey,
     ReleaseStatus,
     ResumableSource,
     ResumableSourceManager,
@@ -30,6 +32,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     SourceSchema,
     detect,
+    unreachable_vendor_message,
 )
 
 
@@ -60,6 +63,7 @@ class ResendSource(ResumableSource[ResendSourceConfig, ResendResumeConfig], OAut
         maven=("com.resend:resend-java", "com.resend.api:sdk"),
         pub=("dart_resend",),
         rubygems=("resend",),
+        alternative_to=(ProductKey.WORKFLOWS,),
     )
 
     lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
@@ -211,11 +215,20 @@ Either way, the connection needs **full access** so the following resources can 
                     return False, friendly
             return False, raw
 
-        if validate_resend_credentials(token):
+        result = probe_credentials(token)
+        if result is ResendProbeResult.OK:
             return True, None
 
         if config.auth_method.selection == "oauth":
             return False, "Your Resend connection is invalid or expired. Please reconnect it."
+        if result is ResendProbeResult.RESTRICTED_KEY:
+            return (
+                False,
+                "Your Resend API key can only send emails. Create a key with full access in your Resend dashboard, "
+                "then enter it here.",
+            )
+        if result is ResendProbeResult.UNREACHABLE:
+            return False, unreachable_vendor_message("Resend")
         return (
             False,
             "Resend rejected the API key. Generate a new API key in your Resend dashboard, then enter it here.",
@@ -233,6 +246,7 @@ Either way, the connection needs **full access** so the following resources can 
             # integration row is gone or unconfigured, so retrying can never succeed. Match on the
             # stable prefix so the volatile integration ID is ignored.
             "Missing Resend integration ID": "Resend integration is not configured. Please reconnect your Resend account.",
+            "Missing Resend API key": "Enter your Resend API key, or switch to OAuth and connect your Resend account.",
             "Integration not found": "The linked Resend integration no longer exists. Please reconnect your Resend account.",
             "Resend access token not found": "Resend OAuth access token is missing. Please reconnect your Resend account.",
             # Resend rejects the well-formed list request with a 400 when the connected account
@@ -274,6 +288,17 @@ Either way, the connection needs **full access** so the following resources can 
                 "Resend rejected the request to sync your sent emails, which usually means the connected "
                 "API key can't list sent emails. Grant the API key full access in Resend, or unselect the "
                 "Emails table to keep syncing your other Resend data."
+            ),
+            # On accounts where the key lacks full access, Resend answers every endpoint with a 400,
+            # so these two paths fail the same way as the ones above. Scope each match to its path so
+            # a 400 from another endpoint stays retryable and visible.
+            "400 Client Error: Bad Request for url: https://api.resend.com/suppressions": (
+                "Resend rejected the request to sync your suppressions. Give the API key full access in Resend, "
+                "or unselect the Suppressions table to keep syncing your other Resend data."
+            ),
+            "400 Client Error: Bad Request for url: https://api.resend.com/usage": (
+                "Resend rejected the request to sync your usage. Give the API key full access in Resend, "
+                "or unselect the Usage table to keep syncing your other Resend data."
             ),
         }
 

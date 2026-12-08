@@ -4,6 +4,8 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
+import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
+import { sidebarPinsLogic } from '~/layout/today/sidebar/sidebarPinsLogic'
 import { useMocks } from '~/mocks/jest'
 import { GroupTab } from '~/models/groupTabs'
 import { initKeaTests } from '~/test/init'
@@ -16,6 +18,7 @@ import {
     peopleSidebarRows,
     todayPeopleLogic,
 } from './todayPeopleLogic'
+import { todayRecentsLogic } from './todayRecentsLogic'
 
 const groupTypes = (...indexes: number[]): Map<GroupTypeIndex, GroupType> =>
     new Map(
@@ -50,7 +53,7 @@ describe('todayPeopleLogic', () => {
             'journeys on',
             JOURNEYS,
             0,
-            ['overview', 'persons', 'accounts', 'cohorts', 'journeys', 'configure', 'support'],
+            ['overview', 'persons', 'groups-0', 'cohorts', 'journeys', 'configure', 'support'],
         ],
         [
             'every tab on',
@@ -92,7 +95,13 @@ describe('todayPeopleLogic', () => {
                 'support',
             ],
         ],
-        ['journeys off', CUSTOMER_ANALYTICS, 0, ['overview', 'persons', 'accounts', 'cohorts', 'configure', 'support']],
+        ['journeys off', CUSTOMER_ANALYTICS, 0, ['overview', 'persons', 'groups-0', 'cohorts', 'configure', 'support']],
+        [
+            'tasks and feature requests on, csp off',
+            { ...EVERY_TAB, [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]: false },
+            0,
+            ['overview', 'persons', 'groups-0', 'cohorts', 'journeys', 'configure', 'support'],
+        ],
         [
             'customer analytics off, tab flags on',
             { ...EVERY_TAB, [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: false },
@@ -110,17 +119,7 @@ describe('todayPeopleLogic', () => {
         ).toEqual(keys)
     })
 
-    test.each([
-        ['off, the group list', {}, urls.groups(0)],
-        ['on, the Accounts tab', { [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]: true }, urls.customerAnalyticsAccounts()],
-    ])('with customer-analytics-csp %s opens from Accounts', (_, flags, href) => {
-        const accounts = peopleSidebarRows({ ...CUSTOMER_ANALYTICS, ...flags }, 0, ONE_TYPE).find(
-            (row) => row.key === 'accounts'
-        )
-        expect(accounts?.href).toBe(href)
-    })
-
-    it('lists every group type by its own name, and the account group type once', () => {
+    it('lists every group type by its own name, and folds the account group type into Accounts only with customer-analytics-csp', () => {
         const tabs = groupTabs([0, 'Accounts'], [1, 'Projects'])
         const rowsFor = (flags: Record<string, boolean>, index: GroupTypeIndex): [string, string, string][] =>
             peopleSidebarRows(flags, index, tabs)
@@ -128,8 +127,8 @@ describe('todayPeopleLogic', () => {
                 .map((row) => [row.key, row.label, row.href])
 
         expect(rowsFor(CUSTOMER_ANALYTICS, 1)).toEqual([
-            ['accounts', 'Accounts', urls.groups(1)],
             ['groups-0', 'Accounts', urls.groups(0)],
+            ['groups-1', 'Projects', urls.groups(1)],
         ])
         expect(rowsFor({ ...CUSTOMER_ANALYTICS, [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]: true }, 0)).toEqual([
             ['accounts', 'Accounts', urls.customerAnalyticsAccounts()],
@@ -153,7 +152,7 @@ describe('todayPeopleLogic', () => {
     })
 
     it('leaves out a section with no rows', () => {
-        const rows = peopleSidebarRows(JOURNEYS, 0, ONE_TYPE)
+        const rows = peopleSidebarRows(JOURNEYS, null, [])
         expect(peopleRowSections(rows).map((section) => section.key)).toEqual(['customer-analytics'])
     })
 
@@ -175,7 +174,7 @@ describe('todayPeopleLogic', () => {
 
     test.each([
         ['/project/1/person/ada%40example.com', JOURNEYS, 'persons'],
-        ['/project/1/groups/0/acme', JOURNEYS, 'accounts'],
+        ['/project/1/groups/0/acme', JOURNEYS, 'groups-0'],
         ['/project/1/groups/0/acme', EVERY_TAB, 'accounts'],
         ['/project/1/customer_analytics/accounts/7', EVERY_TAB, 'accounts'],
         ['/project/1/customer_analytics/feature-requests/3', EVERY_TAB, 'feature_requests'],
@@ -232,5 +231,48 @@ describe('todayPeopleLogic', () => {
 
         logic.actions.setSearchQuery('')
         expect(logic.values.isSectionOpen('customer-analytics')).toBe(false)
+    })
+
+    it('lists a cohort starred in the classic navigation under Pinned, not Recents, and its title pin removes the star', async () => {
+        const requests: string[] = []
+        useMocks({
+            get: {
+                '/api/projects/:team_id/file_system_shortcut/': {
+                    results: [
+                        { id: 'sc-dashboard', type: 'dashboard', path: 'KPIs', ref: '7', href: '/dashboard/7' },
+                        {
+                            id: 'sc-cohort',
+                            type: 'cohort',
+                            path: 'Unfiled/Power users',
+                            ref: '12',
+                            href: '/cohorts/12',
+                        },
+                    ],
+                },
+            },
+            delete: {
+                '/api/projects/:team_id/file_system_shortcut/:id/': ({ params }) => {
+                    requests.push(`delete ${params.id}`)
+                    return [204, null]
+                },
+            },
+        })
+        initKeaTests()
+        const logic = todayPeopleLogic()
+        logic.mount()
+        todayRecentsLogic.actions.addRecent({ type: 'cohort', name: 'Power users', href: '/cohorts/12' })
+        todayRecentsLogic.actions.addRecent({ type: 'person', name: 'Ada', href: '/persons/ada' })
+        await expectLogic(projectTreeDataLogic).toDispatchActions(['loadShortcutsSuccess'])
+
+        expect(logic.values.pinnedRows).toEqual([
+            { key: 'cohort:/cohorts/12', type: 'cohort', name: 'Power users', href: '/cohorts/12' },
+        ])
+        expect(logic.values.matchingRecentRows.map((recent) => recent.name)).toEqual(['Ada'])
+
+        await expectLogic(sidebarPinsLogic, () =>
+            sidebarPinsLogic.actions.togglePinned({ type: 'cohort', name: 'Power users', href: '/cohorts/12' })
+        ).toDispatchActions(projectTreeDataLogic, ['deleteShortcutSuccess'])
+        expect(requests).toEqual(['delete sc-cohort'])
+        expect(logic.values.pinnedRows).toEqual([])
     })
 })

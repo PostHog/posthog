@@ -26,6 +26,7 @@ KINDS: Mapping[str, KindSpec] = {
     "apple-ads": KindSpec(label="Apple Ads", default=_OAUTH, others=frozenset({_CREDENTIALS})),
     "aws-redshift": KindSpec(label="Amazon Redshift", default=_CREDENTIALS),
     "aws-s3": KindSpec(label="Amazon S3", default=_CREDENTIALS),
+    "aws-warehouse-sources": KindSpec(label="AWS role for data warehouse sources", default=_CREDENTIALS),
     "azure-blob": KindSpec(label="Azure Blob Storage", default=_CREDENTIALS),
     "bing-ads": KindSpec(label="Bing Ads", default=_OAUTH),
     "clickup": KindSpec(label="ClickUp", default=_OAUTH, others=frozenset({_TOKEN, _CREDENTIALS})),
@@ -38,6 +39,7 @@ KINDS: Mapping[str, KindSpec] = {
     "firebase": KindSpec(label="Firebase", default=_CREDENTIALS),
     "github": KindSpec(label="GitHub", default=_OAUTH, others=frozenset({_TOKEN})),
     "gitlab": KindSpec(label="GitLab", default=_TOKEN, others=frozenset({_CREDENTIALS})),
+    "google-admob": KindSpec(label="Google AdMob", default=_OAUTH),
     "google-ads": KindSpec(label="Google Ads", default=_OAUTH),
     "google-analytics": KindSpec(label="Google Analytics", default=_OAUTH),
     "google-calendar": KindSpec(label="Google Calendar", default=_OAUTH, others=frozenset({_CREDENTIALS})),
@@ -54,6 +56,10 @@ KINDS: Mapping[str, KindSpec] = {
     "linear": KindSpec(label="Linear", default=_OAUTH),
     "linkedin-ads": KindSpec(label="LinkedIn Ads", default=_OAUTH),
     "meta-ads": KindSpec(label="Meta Ads", default=_OAUTH),
+    "motherduck": KindSpec(label="MotherDuck", default=_CREDENTIALS),
+    # The data warehouse Notion source registered this kind first, with `credentials` as its default.
+    # Its rows store no auth type, so the default must stay `credentials`.
+    "notion": KindSpec(label="Notion", default=_CREDENTIALS, others=frozenset({_TOKEN})),
     "pardot": KindSpec(label="Pardot", default=_OAUTH, others=frozenset({_CREDENTIALS})),
     "pinterest-ads": KindSpec(label="Pinterest Ads", default=_OAUTH),
     "postgresql": KindSpec(label="PostgreSQL", default=_CREDENTIALS),

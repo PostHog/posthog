@@ -144,4 +144,41 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "sections": "GPSR sections, each with a title (e.g. EU representative, Care instructions) and text.",
         },
     },
+    "blueprint_size_guides": {
+        "description": "The size chart of each catalog blueprint that has one, with the measurement ranges per size.",
+        "docs_url": "https://developers.printify.com/#catalog",
+        "columns": {
+            "blueprint_id": "The ID of the catalog blueprint.",
+            "sizes": "The sizes available for the blueprint (e.g. S, M, L).",
+            "types": "Measurement types (e.g. Width), each with its units and one range per size, in the order of sizes.",
+        },
+    },
+    "product_personalization_options": {
+        "description": "The personalization fields configured for each product in a connected shop, such as custom text or an uploaded photo.",
+        "docs_url": "https://developers.printify.com/#personalization",
+        "columns": {
+            "shop_id": "The ID of the shop the product belongs to.",
+            "product_id": "The ID of the product.",
+            "field_id": "The identifier of the personalization field.",
+            "label": "A human-readable label for the field, for a buyer-facing form.",
+            "type": "The kind of input the field accepts: image or textbox.",
+            "text_options": "Text field settings, such as character_limit. Present only for textbox fields.",
+        },
+    },
+    "order_support_requests": {
+        "description": "Support requests raised against each order in a connected shop, such as a reprint, a refund, or a shipping address change.",
+        "docs_url": "https://developers.printify.com/#support-requests",
+        "columns": {
+            "id": "The unique ID of the support request, in UUID format.",
+            "shop_id": "The ID of the shop the order belongs to.",
+            "order_id": "The ID of the order the support request belongs to.",
+            "type": "What the support request is about (e.g. order_refund, order_reprint, order_address_editing).",
+            "status": "The lifecycle status of the support request: pending, in_progress, or resolved.",
+            "status_details": "A free-text elaboration on the status, or null.",
+            "outcome": "The final outcome: positive, negative, or unresolved until the request is resolved.",
+            "line_item_ids": "The order line items the support request applies to.",
+            "created_at": "When the support request was created.",
+            "updated_at": "When the support request was last updated.",
+        },
+    },
 }

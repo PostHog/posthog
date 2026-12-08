@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { PROSE_LANGUAGE, StepDefinition } from '../steps'
 import { getOtelRequestContextStep } from './_snippets/otel-request-context'
@@ -24,7 +27,7 @@ export const getAWSBedrockSteps = (ctx: OnboardingComponentsContext): StepDefini
                                 language: 'bash',
                                 file: 'Python',
                                 code: dedent`
-                                    pip install boto3 opentelemetry-instrumentation-botocore opentelemetry-sdk "posthog[otel]<8"
+                                    pip install boto3 opentelemetry-instrumentation-botocore opentelemetry-sdk "posthog[otel]~=8.0"
                                 `,
                             },
                             {

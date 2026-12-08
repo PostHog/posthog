@@ -68,6 +68,7 @@ class DisplaySpec(_Model):
     min: float | None = Field(default=None, description="Lower end of the axis or gauge.")
     max: float | None = Field(default=None, description="Upper end of the axis or gauge.")
     log_scale: bool = Field(default=False, description="Use a logarithmic y-axis.")
+    sparkline: bool = Field(default=True, description="Draw a graph under the value of a stat panel.")
 
 
 class TargetSpec(_Model):
@@ -77,9 +78,14 @@ class TargetSpec(_Model):
     expr: str
     original_expr: str
     legend: str | None = None
+    series_name: str | None = None
     unresolved_variables: list[str] = Field(default_factory=list)
     # The expression with references to live dashboard variables kept. None when it refers to none.
     templated_expr: str | None = None
+
+    @property
+    def clause(self) -> str:
+        return self.series_name or self.ref_id
 
 
 class PanelSpec(_Model):
@@ -251,3 +257,4 @@ class ImportState(_Model):
     checks: dict[str, PanelCheck] = Field(default_factory=dict)
     layout_check: LayoutCheck | None = None
     result: ImportResult | None = None
+    dismissed: bool = False

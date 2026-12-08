@@ -6,10 +6,12 @@ import { AppMetricsAggregator } from '~/common/services/app-metrics-aggregator'
 import { safeClickhouseString } from '~/common/utils/db/utils'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
+import { scrubLogText } from '~/common/utils/scrub-url-for-logs'
 import type { TeamManager } from '~/common/utils/team-manager'
 import { InternalLogsProducer, InternalLogsProducerConfig } from '~/logs/internal-logs-producer'
 
 import type { CdpConfig } from '../../config'
+import { HIDDEN_OUTPUT_MESSAGE, hidesInvocationOutput } from '../../read-guarded-internal-events'
 import {
     CyclotronJobInvocationHogFlow,
     CyclotronJobInvocationHogFunction,
@@ -165,8 +167,17 @@ export class HogFunctionMonitoringService {
         ]).finally(end)
     }
 
+    /** Drops the logs and app metrics of a batch the consumer reads again, which queues them again. */
+    discardQueued(): void {
+        this.queuedLogMessages = []
+        hogFunctionMonitoringPendingMessages.set(0)
+        this.appMetricsAggregator.discard()
+    }
+
     queueAppMetric(metric: MinimalAppMetric, source: MetricLogSource) {
-        counterHogFunctionMetric.labels(metric.metric_kind, metric.metric_name).inc(metric.count)
+        counterHogFunctionMetric
+            .labels(metric.metric_kind, metric.prometheus_metric_name ?? metric.metric_name)
+            .inc(metric.count)
 
         this.appMetricsAggregator.queue({
             team_id: metric.team_id,
@@ -202,10 +213,7 @@ export class HogFunctionMonitoringService {
 
     /** Set `aboutInternalLogs` for logs about a batch that came from the internal producer, so they never go back to it and loop. */
     queueLogs(logEntries: LogEntry[], source: MetricLogSource, { aboutInternalLogs = false } = {}) {
-        const sourcedLogEntries = logEntries.map((logEntry) => ({
-            ...logEntry,
-            log_source: source,
-        }))
+        const sourcedLogEntries = logEntries.map((logEntry) => ({ ...logEntry, log_source: source }))
         // Sorts its input and moves equal timestamps apart in place, so `sourcedLogEntries` carries the same timestamps as `logs`.
         const logs = fixLogDeduplication(sourcedLogEntries)
 
@@ -219,9 +227,21 @@ export class HogFunctionMonitoringService {
         }
         if (aboutInternalLogs) {
             this.internalLogsProducer?.skipLooping(source, sourcedLogEntries)
-        } else {
-            this.internalLogsProducer?.enqueue(source, sourcedLogEntries)
+            return
         }
+        const producer = this.internalLogsProducer
+        if (!producer) {
+            return
+        }
+        // A team reads its own log_entries in full, including what its functions print. The copy for the logs
+        // product is scrubbed, as every Node service log is. Only entries of a team the producer accepts are
+        // scrubbed, because the producer drops the rest.
+        producer.enqueue(
+            source,
+            sourcedLogEntries
+                .filter((logEntry) => producer.accepts(logEntry.team_id))
+                .map((logEntry) => ({ ...logEntry, message: scrubLogText(logEntry.message) }))
+        )
     }
 
     queueInvocationResults(results: CyclotronJobInvocationResult[]): void {
@@ -237,9 +257,11 @@ export class HogFunctionMonitoringService {
                 ? { id: result.invocation.hogFlow.id, version: result.invocation.hogFlow.version }
                 : undefined
 
+            const hideOutput = hidesInvocationOutput(result.invocation)
             this.queueLogs(
                 result.logs.map((logEntry) => ({
                     ...logEntry,
+                    ...(hideOutput ? { message: HIDDEN_OUTPUT_MESSAGE } : {}),
                     team_id: result.invocation.teamId,
                     log_source: source,
                     log_source_id: logSourceId,

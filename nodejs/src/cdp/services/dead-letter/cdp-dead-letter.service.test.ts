@@ -1,14 +1,18 @@
 import { Message } from 'node-rdkafka'
 
+import { parseJSON } from '~/common/utils/json-parse'
+import { RecordingIngestionOutputs, createRecordingIngestionOutputs } from '~/tests/helpers/recording-ingestion-outputs'
+
 import { CdpOutputs } from '../../cdp-services'
-import { CDP_EVENTS_DLQ_OUTPUT } from '../../outputs/outputs'
+import { CDP_EVENTS_DLQ_OUTPUT, CDP_INTAKE_DLQ_OUTPUT } from '../../outputs/outputs'
 import { DeadLetterStep, HogFunctionInvocationGlobals, InvocationBuildFailure } from '../../types'
-import { CdpDeadLetterService } from './cdp-dead-letter.service'
+import { CdpDeadLetterService, CdpDeadLetterServiceOptions } from './cdp-dead-letter.service'
 
 describe('CdpDeadLetterService', () => {
     let produce: jest.Mock
     let outputs: CdpOutputs
     let messagesByGlobals: Map<HogFunctionInvocationGlobals, Message>
+    let recording: RecordingIngestionOutputs<typeof CDP_EVENTS_DLQ_OUTPUT | typeof CDP_INTAKE_DLQ_OUTPUT>
 
     const message = (uuid: string, offset = 10): Message =>
         ({
@@ -62,9 +66,17 @@ describe('CdpDeadLetterService', () => {
             }
         )
 
+    const intakeOptions = (): CdpDeadLetterServiceOptions => ({
+        outputs,
+        output: CDP_INTAKE_DLQ_OUTPUT,
+        consumerGroup: 'cdp-intake-transactional-email-consumer',
+        parseFailuresStallBatch: true,
+    })
+
     beforeEach(() => {
-        produce = jest.fn().mockResolvedValue(undefined)
-        outputs = { produce } as unknown as CdpOutputs
+        recording = createRecordingIngestionOutputs([CDP_EVENTS_DLQ_OUTPUT, CDP_INTAKE_DLQ_OUTPUT])
+        produce = jest.spyOn(recording.outputs, 'produce') as unknown as jest.Mock
+        outputs = recording.outputs as unknown as CdpOutputs
         messagesByGlobals = new Map()
         messagesByGlobals.set(defaultGlobals, message('event-1'))
     })
@@ -165,6 +177,178 @@ describe('CdpDeadLetterService', () => {
         })
     })
 
+    it('parks an intake message on its own topic with a fixed reason code, without an event lookup', async () => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        service.recordMessageFailure(message('run-1'), { step: 'parse', error: 'schema_invalid' })
+
+        await service.produceForBatch(batchOf(40))
+
+        expect(produce).toHaveBeenCalledWith(CDP_INTAKE_DLQ_OUTPUT, {
+            value: Buffer.from(JSON.stringify({ uuid: 'run-1' })),
+            key: Buffer.from('run-1'),
+            headers: expect.objectContaining({
+                token: 'phc_abc',
+                dlq_step: 'parse',
+                dlq_reason: 'schema_invalid',
+                dlq_topic: 'clickhouse_events_json',
+                dlq_partition: '3',
+                dlq_offset: '10',
+                dlq_consumer_group: 'cdp-intake-transactional-email-consumer',
+            }),
+        })
+    })
+
+    it('fails the batch instead of parking it when most of an intake batch cannot parse', async () => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        const messages = batchOf(4)
+        messages.slice(0, 3).forEach((source) => recordFailure(service, 'parse', source))
+
+        await expect(service.produceForBatch(messages)).rejects.toThrow(
+            'Refusing to dead-letter 3 of 4 messages (0 process, 0 lookup, 3 parse)'
+        )
+        expect(produce).not.toHaveBeenCalled()
+    })
+
+    type IntakeBatch = { size: number; unparseable: number; at?: 'start' | 'end'; topic?: string }
+
+    const repeat = (times: number, batch: IntakeBatch): IntakeBatch[] => Array.from({ length: times }, () => batch)
+
+    const unparseableRuns = (batches: IntakeBatch[]): { messages: Message[]; failing: Message[] }[] => {
+        let offset = 0
+        return batches.map(({ size, unparseable, at = 'start', topic = 'cdp_intake_transactional_email' }) => {
+            const messages = Array.from({ length: size }, () => {
+                offset += 1
+                return { ...message(`run-${offset}`, offset), topic }
+            })
+            return {
+                messages,
+                failing: at === 'start' ? messages.slice(0, unparseable) : messages.slice(size - unparseable),
+            }
+        })
+    }
+
+    const produceIntakeBatch = (
+        service: CdpDeadLetterService,
+        { messages, failing }: { messages: Message[]; failing: Message[] }
+    ) => {
+        failing.forEach((source) => recordFailure(service, 'parse', source))
+        return service.produceForBatch(messages)
+    }
+
+    const on = (topic: string, from: number, size: number): Message[] =>
+        Array.from({ length: size }, (_, index) => ({ ...message(`${topic}-${from + index}`, from + index), topic }))
+
+    const parkedRuns = (output: typeof CDP_EVENTS_DLQ_OUTPUT | typeof CDP_INTAKE_DLQ_OUTPUT): string[] =>
+        recording.produced(output).map((record) => record.uuid)
+
+    const runIds = (messages: Message[]): string[] => messages.map((source) => parseJSON(source.value!.toString()).uuid)
+
+    it.each<{ name: string; batches: IntakeBatch[]; error: string; ratio?: number }>([
+        {
+            name: 'three batches of one in a row',
+            batches: repeat(3, { size: 1, unparseable: 1 }),
+            error: 'Refusing to dead-letter 1 of 1 messages and 3 of the last 3 (0 process, 0 lookup, 1 parse)',
+        },
+        {
+            name: 'three batches of one after a full window of healthy messages',
+            batches: [{ size: 30, unparseable: 0 }, ...repeat(3, { size: 1, unparseable: 1 })],
+            error: 'Refusing to dead-letter 1 of 1 messages and 3 of the last 30 (0 process, 0 lookup, 1 parse)',
+        },
+        {
+            name: 'small batches that each stay under the floor',
+            batches: [
+                { size: 10, unparseable: 1 },
+                { size: 10, unparseable: 1 },
+                { size: 5, unparseable: 2 },
+            ],
+            error: 'Refusing to dead-letter 2 of 5 messages and 4 of the last 25 (0 process, 0 lookup, 2 parse)',
+        },
+        {
+            name: 'a long batch that ends in them and the batch of one after it',
+            batches: [
+                { size: 40, unparseable: 4, at: 'end' },
+                { size: 1, unparseable: 1 },
+            ],
+            error: 'Refusing to dead-letter 1 of 1 messages and 5 of the last 30 (0 process, 0 lookup, 1 parse)',
+        },
+        {
+            name: 'batches of one with healthy dead-letter replays between them',
+            batches: [
+                { size: 1, unparseable: 1 },
+                { size: 30, unparseable: 0, topic: 'cdp_intake_dlq' },
+                ...repeat(2, { size: 1, unparseable: 1 }),
+            ],
+            error: 'Refusing to dead-letter 1 of 1 messages and 3 of the last 3 (0 process, 0 lookup, 1 parse)',
+        },
+        {
+            name: 'batches of one that reach a ratio a float product would overshoot',
+            batches: [{ size: 18, unparseable: 0 }, ...repeat(7, { size: 1, unparseable: 1 })],
+            error: 'Refusing to dead-letter 1 of 1 messages and 7 of the last 25 (0 process, 0 lookup, 1 parse)',
+            ratio: 0.28,
+        },
+    ])('fails the batch when intake messages cannot parse across $name', async ({ batches, error, ratio = 0.1 }) => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: ratio },
+            intakeOptions()
+        )
+        const runs = unparseableRuns(batches)
+        const last = runs.pop()!
+        for (const run of runs) {
+            await produceIntakeBatch(service, run)
+        }
+
+        await expect(produceIntakeBatch(service, last)).rejects.toThrow(error)
+        const parked = runIds(runs.flatMap(({ failing }) => failing))
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(parked)
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
+    })
+
+    it.each<{ name: string; batches: IntakeBatch[]; ratio?: number }>([
+        {
+            name: 'once the earlier failures age out behind healthy batches of one',
+            batches: [
+                ...repeat(2, { size: 1, unparseable: 1 }),
+                ...repeat(28, { size: 1, unparseable: 0 }),
+                { size: 1, unparseable: 1 },
+            ],
+        },
+        {
+            name: 'in a batch of thirty, which the window leaves to the batch check',
+            batches: [{ size: 30, unparseable: 3, at: 'end' }],
+        },
+        {
+            name: 'after a long batch whose failures are older than the last thirty messages',
+            batches: [
+                { size: 40, unparseable: 4 },
+                { size: 1, unparseable: 1 },
+            ],
+        },
+        {
+            name: 'in batches of one when the ratio lets every message fail',
+            batches: repeat(4, { size: 1, unparseable: 1 }),
+            ratio: 1,
+        },
+    ])('parks unparseable intake messages $name', async ({ batches, ratio = 0.1 }) => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: ratio },
+            intakeOptions()
+        )
+        const runs = unparseableRuns(batches)
+
+        for (const run of runs) {
+            await produceIntakeBatch(service, run)
+        }
+
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(runIds(runs.flatMap(({ failing }) => failing)))
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
+    })
+
     it('parks an event that threw outside the handled failures', async () => {
         const service = createService()
         service.recordProcessFailure(defaultGlobals, new Error('Cannot read properties of undefined'), 'hog_function')
@@ -209,6 +393,89 @@ describe('CdpDeadLetterService', () => {
         expect(produce).toHaveBeenCalledTimes(failing)
     })
 
+    it("ages out a topic's failures behind a batch that also carries another topic", async () => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        const [first, second, healthy, third] = [
+            on('a', 0, 1),
+            on('a', 1, 1),
+            [...on('a', 2, 30), ...on('b', 0, 30)],
+            on('a', 32, 1),
+        ]
+
+        for (const [messages, failing] of [
+            [first, first],
+            [second, second],
+            [healthy, []],
+            [third, third],
+        ]) {
+            await produceIntakeBatch(service, { messages, failing })
+        }
+
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(['a-0', 'a-1', 'a-32'])
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
+    })
+
+    it('fails a fetch whose failing topic comes after a healthy one', async () => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        const [first, second, mixed] = [on('b', 0, 1), on('b', 1, 1), [...on('a', 0, 1), ...on('b', 2, 1)]]
+        await produceIntakeBatch(service, { messages: first, failing: first })
+        await produceIntakeBatch(service, { messages: second, failing: second })
+
+        await expect(produceIntakeBatch(service, { messages: mixed, failing: mixed.slice(-1) })).rejects.toThrow(
+            'Refusing to dead-letter 1 of 2 messages and 3 of the last 3 (0 process, 0 lookup, 1 parse)'
+        )
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(['b-0', 'b-1'])
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
+    })
+
+    it('parks a failure on one topic after a long batch that ended in failures on another', async () => {
+        const service = new CdpDeadLetterService(
+            { CDP_DLQ_ENABLED: true, CDP_DLQ_BATCH_FAIL_RATIO: 0.1 },
+            intakeOptions()
+        )
+        const [long, mixed] = [on('a', 0, 40), [...on('a', 40, 1), ...on('b', 0, 1)]]
+
+        await produceIntakeBatch(service, { messages: long, failing: long.slice(-3) })
+        await produceIntakeBatch(service, { messages: mixed, failing: mixed.slice(-1) })
+
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual(['a-37', 'a-38', 'a-39', 'b-0'])
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual([])
+    })
+
+    it('parks a failure the owner caused after a long batch that ended in unexpected ones', async () => {
+        const service = createService()
+        const [long, single] = [batchOf(40), [message('event-40', 40)]]
+        long.slice(-3).forEach((source) => recordFailure(service, 'process', source))
+        await service.produceForBatch(long)
+
+        recordFailure(service, 'inputs', single[0])
+        await service.produceForBatch(single)
+
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual(['event-37', 'event-38', 'event-39', 'event-40'])
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual([])
+    })
+
+    it('fails a small batch when the events that threw at the end of the batch before count toward the ratio', async () => {
+        const service = createService()
+        const [long, single] = [batchOf(40), [message('event-40', 40)]]
+        long.slice(-2).forEach((source) => recordFailure(service, 'process', source))
+        await service.produceForBatch(long)
+
+        recordFailure(service, 'lookup', single[0])
+
+        await expect(service.produceForBatch(single)).rejects.toThrow(
+            'Refusing to dead-letter 1 of 1 messages and 3 of the last 30 (0 process, 1 lookup)'
+        )
+        expect(parkedRuns(CDP_EVENTS_DLQ_OUTPUT)).toEqual(['event-38', 'event-39'])
+        expect(parkedRuns(CDP_INTAKE_DLQ_OUTPUT)).toEqual([])
+    })
+
     it('counts events, not failures, when two pipelines both throw on the same event', async () => {
         // The function and flow pipelines each record against one event, so counting entries let
         // two bad events reach the floor of three and stall a partition early.
@@ -224,6 +491,17 @@ describe('CdpDeadLetterService', () => {
         await service.produceForBatch(messages)
 
         expect(produce).toHaveBeenCalledTimes(2)
+    })
+
+    it('fails the batch when most of it throws on messages that never became events', async () => {
+        const service = createService()
+        const messages = batchOf(4)
+        messages
+            .slice(0, 3)
+            .forEach((source) => service.recordMessageFailure(source, { step: 'process', error: 'boom' }))
+
+        await expect(service.produceForBatch(messages)).rejects.toThrow('Refusing to dead-letter 3 of 4 messages')
+        expect(produce).not.toHaveBeenCalled()
     })
 
     it('reports that a disabled queue retained nothing, so a caller can let the error through', () => {

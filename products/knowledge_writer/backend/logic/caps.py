@@ -1,92 +1,89 @@
 from datetime import timedelta
+from uuid import UUID
 
-from django.db import connection
 from django.utils import timezone
 
 import structlog
 
-from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
 from products.tasks.backend.facade import api as tasks_facade
 
+from ..facade.enums import DocsRequestSource
 from ..settings import WriterSettings
-from .records import JOIN_STATE_KEY, PUBLICATION_CLAIM_STATE_KEY, SECTION_STATE_KEY, is_publication_claim_live
+from .records import HEAD_BRANCH_STATE_KEY, PULL_REQUEST_FAILURE_STATE_KEY, PULL_REQUEST_STATE_KEY
 
 logger = structlog.get_logger(__name__)
 
-DAILY_RUN_CAP = 60
-OPEN_PULL_REQUEST_CAP = 10
+DAILY_RUN_CAP = 120
+OPEN_PULL_REQUEST_CAP = 100
 
 
 class WriterCapReached(Exception):
     pass
 
 
-class WriterSectionBusy(Exception):
-    pass
+def cap_for(source: DocsRequestSource, cap: int) -> int:
+    return cap // 2 if source == DocsRequestSource.DOCS_FEEDBACK else cap
 
 
-class WriterRerunTaken(Exception):
-    pass
-
-
-def daily_run_cap_reached(writer: WriterSettings) -> bool:
+def daily_run_cap_reached(writer: WriterSettings, source: DocsRequestSource) -> bool:
+    daily_run_cap = cap_for(source, DAILY_RUN_CAP)
     recent_run_ids = tasks_facade.owner_origin_recent_run_ids(
+        team_id=writer.team_id,
+        created_by_id=writer.user_id,
+        origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
+        since=timezone.now() - timedelta(days=1),
+        limit=daily_run_cap,
+    )
+    return len(recent_run_ids) >= daily_run_cap
+
+
+def in_flight_task_ids(writer: WriterSettings) -> set[UUID]:
+    running_task_ids = tasks_facade.owner_origin_open_task_ids(
+        team_id=writer.team_id,
+        created_by_id=writer.user_id,
+        origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
+    )
+    return running_task_ids | publishing_task_ids(writer)
+
+
+def in_flight_head_branches(writer: WriterSettings, task_ids: set[UUID]) -> frozenset[str]:
+    head_branches = (
+        tasks_facade.read_task_state_entry(task_id, writer.team_id, HEAD_BRANCH_STATE_KEY) for task_id in task_ids
+    )
+    return frozenset(head_branch for head_branch in head_branches if isinstance(head_branch, str))
+
+
+def publishing_task_ids(writer: WriterSettings) -> set[UUID]:
+    recent_task_ids = tasks_facade.owner_origin_recent_task_ids(
         team_id=writer.team_id,
         created_by_id=writer.user_id,
         origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
         since=timezone.now() - timedelta(days=1),
         limit=DAILY_RUN_CAP,
     )
-    return len(recent_run_ids) >= DAILY_RUN_CAP
+    completed_task_ids = {
+        latest_run.task_id
+        for latest_run in tasks_facade.get_latest_run_by_task(recent_task_ids).values()
+        if latest_run.status == tasks_facade.TaskRunStatus.COMPLETED
+    }
+    if not completed_task_ids:
+        return set()
+    return completed_task_ids - settled_task_ids(writer)
 
 
-@frozen
-class InFlightWriterRuns:
-    unpublished_runs: int
-    busy_sections: frozenset[str]
-
-
-def in_flight_writer_runs(writer: WriterSettings) -> InFlightWriterRuns:
-    running_task_ids = tasks_facade.owner_origin_open_task_ids(
-        team_id=writer.team_id,
-        created_by_id=writer.user_id,
-        origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
-    )
-    claimed_task_ids = tasks_facade.owner_origin_task_ids_with_state_entry(
-        team_id=writer.team_id,
-        created_by_id=writer.user_id,
-        origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
-        key=PUBLICATION_CLAIM_STATE_KEY,
-    )
-    publishing_task_ids = {
+def settled_task_ids(writer: WriterSettings) -> set[UUID]:
+    return {
         task_id
-        for task_id in claimed_task_ids
-        if is_publication_claim_live(
-            tasks_facade.read_task_state_entry(task_id, writer.team_id, PUBLICATION_CLAIM_STATE_KEY)
+        for key in (PULL_REQUEST_STATE_KEY, PULL_REQUEST_FAILURE_STATE_KEY)
+        for task_id in tasks_facade.owner_origin_task_ids_with_state_entry(
+            team_id=writer.team_id,
+            created_by_id=writer.user_id,
+            origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
+            key=key,
         )
     }
-    in_flight_task_ids = running_task_ids | publishing_task_ids
-    unpublished_runs = 0
-    busy_sections: set[str] = set()
-    for task_id in in_flight_task_ids:
-        if tasks_facade.read_task_state_entry(task_id, writer.team_id, JOIN_STATE_KEY) is None:
-            unpublished_runs += 1
-        section = tasks_facade.read_task_state_entry(task_id, writer.team_id, SECTION_STATE_KEY)
-        if isinstance(section, str) and section:
-            busy_sections.add(section)
-    return InFlightWriterRuns(unpublished_runs=unpublished_runs, busy_sections=frozenset(busy_sections))
-
-
-def claim_section(writer: WriterSettings, section: str) -> None:
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-            [f"knowledge-writer-section:{writer.team_id}:{section}"],
-        )
-    if section in in_flight_writer_runs(writer).busy_sections:
-        raise WriterSectionBusy(section)
 
 
 def alert_cap_reached(cap: str, *, team_id: int, dedupe_id: str) -> None:

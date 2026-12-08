@@ -7,7 +7,7 @@ During a run, the sandbox agent has no other write path. It records iterations, 
 ## What lives here
 
 - `tools.yaml`
-  The whole surface: 24 enabled tools, `category: Autoresearch`, `feature: autoresearch`, `url_prefix: /autoresearch`. The family must stay at or below 25 tools: above that the exec tool's compact domain index splits it into sub-domains, and the serialized exec schema crosses the claude.ai registry cap (see `services/mcp/tests/unit/instructions-formatter-snapshot.test.ts`). Duplicative tools (`suggestions-retrieve`, `templates-list`, `validate-online-create`, `artifacts-delete-create`) are disabled rather than removed. `resolve-template-create` names every template key, so it replaces `templates-list` as the template entry point.
+  The whole surface: 25 enabled tools, `category: Autoresearch`, `feature: autoresearch`, `url_prefix: /autoresearch`. The family must stay at or below 25 tools: above that the exec tool's compact domain index splits it into sub-domains, and the serialized exec schema crosses the claude.ai registry cap (see `services/mcp/tests/unit/instructions-formatter-snapshot.test.ts`). Duplicative tools (`suggestions-retrieve`, `templates-list`, `validate-online-create`, `artifacts-delete-create`) are disabled rather than removed. `resolve-template-create` names every template key, so it replaces `templates-list` as the template entry point.
   Each entry names an `operation` (an operation id from the OpenAPI spec), an `enabled` flag, required `scopes` (`autoresearch:read` / `autoresearch:write`, plus every extra scope the endpoint's `required_scopes` names, such as `query:read`: MCP hides a tool whose scopes the key lacks), `annotations` (`readOnly`, `destructive`, `idempotent`), and a `title` + `description`.
 
 Tools are opt-in: `pnpm --filter=@posthog/mcp run scaffold-yaml -- --candidates --product autoresearch` lists the operations without an entry, and `--add <operationId>` adds one. A disabled entry needs a `disabled_reason`, or sync removes it. Everything editorial (description, title, `enrich_url`, `exclude_params`) is yours to write.
@@ -20,12 +20,14 @@ Tools are opt-in: `pnpm --filter=@posthog/mcp run scaffold-yaml -- --candidates 
 
 **Bring-your-own agents** — an agent that trains outside PostHog (for example on a laptop) calls `autoresearch-training-runs-create` to open a run, then the agent-facing tools above except `-materialize-features`, which writes into a PostHog sandbox; it pulls data with `execute-sql` instead. A sandbox request to open a run is refused.
 
-**User-facing** — creating and inspecting pipelines: `autoresearch-resolve-template-create`, `-validate-create`, `-create`, `-train-create`, `-score-create`, `-list`, `-retrieve`, `-training-runs-list`, `-online-performance-retrieve` (realized metrics per model per validated date), `-suggestions-create`, `-suggestions-list` (to read the agent's response).
+**User-facing** — creating and inspecting pipelines: `autoresearch-resolve-template-create`, `-validate-create`, `-create`, `-train-create`, `-score-create`, `-list`, `-retrieve`, `-training-runs-list`, `-online-performance-retrieve` (realized metrics per model per validated date), `-suggestions-create`, `-suggestions-list` (to read the agent's response), `-limits-partial-update` (sets or clears the project's monthly training budget).
+
+`autoresearch-limits-partial-update` returns every limit with its usage, so `autoresearch-limits-retrieve` stays disabled. It is marked destructive, because clearing the budget lets training spend up to the staff ceiling. The endpoint refuses every sandbox request, so the training agent sees the tool and gets a 403 from it.
 
 `autoresearch-score-create` scores today's prediction date on demand, so an MCP caller does not have to wait for the daily run after a champion is promoted. The training sandbox never sees it, because `TRAINING_MCP_SCOPES` has no `person:write`.
 
 Pipeline lifecycle (`archive`, `pause`, `resume`) stays disabled.
-`autoresearch-training-runs-stop-create` is disabled until the `stop` route is deployed, because the MCP server deploys before Django. Enabling it takes the family to 25 tools.
+`autoresearch-training-runs-stop-create` is disabled. The `stop` route is deployed, so the tool can be enabled. The family is at its 25-tool cap, so enabling it means disabling another tool.
 `autoresearch-partial-update` is enabled, needs `person:write`, and is marked destructive, because turning `write_person_property` off removes the property from the people the pipeline scored. The endpoint asks for `person:write` only when the request changes that field. The inference-run list is enabled so callers can check the status of background scoring.
 
 The split matters when you change a description. An agent-facing description is a **contract**: `autoresearch-training-runs-iterations-create` has to tell the agent what a valid `feature_sql` looks like, because the server will reject anything that is not a read-only `SELECT` keyed on `person_id` and the agent has no other way to learn that.
@@ -36,7 +38,7 @@ The descriptions here already do real work, and that is the standard to hold. Ex
 
 - `autoresearch-create` spells out the mutual exclusion — pass `target_event` _or_ `target_definition`, exactly one — and names the next call (`autoresearch-train-create`).
 - It also tells the caller to run `autoresearch-validate-create` first _and_ warns that the endpoint does not block on validation errors, so the model knows the check is advisory.
-- `autoresearch-train-create` says what happens to the existing champion on a retrain and names every refusal (run in progress, paused pipeline, no PostHog Desktop access).
+- `autoresearch-train-create` says what happens to the existing champion on a retrain and names every refusal (run in progress, paused pipeline, deactivated organization, daily limit, monthly budget).
 
 Write for a model that has read nothing else. Name the prerequisite call, the next call, and the failure mode.
 

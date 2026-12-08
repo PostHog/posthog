@@ -30,7 +30,6 @@ class AccessMethod(StrEnum):
     ID_JAG = "id_jag"
     OIDC_WORKLOAD = "oidc_workload"
     PROJECT_SECRET_API_KEY = "project_secret_api_key"
-    TEAM_SECRET_TOKEN = "team_secret_token"
 
 
 # OAuth and sharing-token deliberately excluded: OAuth is user-consented, sharing-token is public read-only.
@@ -38,7 +37,6 @@ _API_KEY_ACCESS_METHODS: frozenset[AccessMethod] = frozenset(
     {
         AccessMethod.PERSONAL_API_KEY,
         AccessMethod.PROJECT_SECRET_API_KEY,
-        AccessMethod.TEAM_SECRET_TOKEN,
     }
 )
 
@@ -121,6 +119,8 @@ class Feature(StrEnum):
     DATA_DELETION = "data_deletion"
     DATA_QUALITY_CHECK = "data_quality_check"  # one data quality check assertion against its subject
     BATCH_RUN_OUTCOME = "batch_run_outcome"  # a workflow batch run checks whether its sends errored
+    AB_TEST_AUTOSHIP = "ab_test_autoship"  # the hourly job that judges workflow A/B tests and ships their winners
+    MESSAGING_FAILURE_NOTICES = "messaging_failure_notices"  # the sweep for workflows whose runs keep failing
     ENRICHMENT = "enrichment"  # background tasks that derive/sync data (not customer-facing)
     EVENT_FILTERS = "event_filters"
     SCHEMA_INTROSPECTION = "schema_introspection"
@@ -280,7 +280,6 @@ def kind_fallback_tags(kind: NodeKind) -> FallbackTags | None:
             NodeKind.TRACE_QUERY
             | NodeKind.TRACES_QUERY
             | NodeKind.SESSION_QUERY
-            | NodeKind.TRACE_NEIGHBORS_QUERY
             | NodeKind.TRACE_SPANS_QUERY
             | NodeKind.TRACE_SPANS_AGGREGATION_QUERY
             | NodeKind.TRACE_SPANS_TREE_QUERY
@@ -432,6 +431,9 @@ class QueryTags(BaseModel):
     api_key_label: Optional[str] = None
     org_id: Optional[uuid.UUID] = None
     product: Optional[Product | ProductKey] = None
+    # True when `product` came from client input: a query's productKey or its scene. Such a product
+    # is attribution only, so sync_execute must not route a ClickHouse user from it.
+    product_from_client: Optional[bool] = None
 
     # at this moment: request for HTTP request, celery, dagster and temporal are used, please don't use others.
     kind: Optional[str] = None
@@ -450,6 +452,7 @@ class QueryTags(BaseModel):
 
     rate_limit_bypass: Optional[int] = None
     rate_limit_wait_ms: Optional[int] = None
+    queue_wait_ms: Optional[int] = None
     kill_switch: Optional[str] = None
 
     route_id: Optional[str] = None
@@ -470,12 +473,15 @@ class QueryTags(BaseModel):
     request_name: Optional[str] = None
     name: Optional[str] = None
     endpoint_version: Optional[int] = None  # Endpoints, the product
+    endpoint_execution_id: Optional[str] = None  # one endpoint run; equals instance_id in its log_entries rows
     endpoint_materialization_behind: Optional[bool] = (
         None  # set when a materialized endpoint is past its data_freshness SLA
     )
 
     http_referer: Optional[str] = None
     http_request_id: Optional[uuid.UUID] = None
+    # The caller's W3C trace context, so a query_log row joins to the trace of the request that sent it.
+    traceparent: Optional[str] = None
     http_user_agent: Optional[str] = None
 
     # frontend UI context (from QueryLogTags)
@@ -508,6 +514,25 @@ class QueryTags(BaseModel):
     # gate refused it with. A live read is otherwise indistinguishable from a precompute miss.
     # Web-only, so it carries the product prefix the shared fields above do not need.
     web_analytics_precompute_ineligible_reason: Optional[str] = None
+    # Why a web analytics read that tried the dimensional tables fell back: a `DimensionalIneligibleReason` value.
+    web_analytics_dimensional_ineligible_reason: Optional[str] = None
+    web_analytics_dimensional_top_k: Optional[str] = None
+    # True when a live web analytics read restricted its sessions side to the sessions the events side matched, and
+    # False when the restriction flag is on but the preflight declined, so query_log can compare the two.
+    web_analytics_sessions_restricted: Optional[bool] = None
+    # The session counts and wall time of the preflight that decided `web_analytics_sessions_restricted`, set on
+    # restricted and declined reads alike, so query_log can relate the speed-up to the share of sessions matched.
+    web_analytics_session_restriction_matching_sessions: Optional[int] = None
+    web_analytics_session_restriction_sessions_in_range: Optional[int] = None
+    web_analytics_session_restriction_preflight_ms: Optional[int] = None
+    # True when the counts came from the cache or from a concurrent read's preflight, so query_log can tell those
+    # reads apart from the ones that ran the preflight query.
+    web_analytics_session_restriction_preflight_cached: Optional[bool] = None
+    # Why a read declined without counting: "small_range" when the team's cached sessions per day put the range
+    # under half of the restriction's minimum, "matching_over_cap" when its cached web sessions per day put an
+    # unfiltered range over one and a half times the cap on matching sessions, "count_in_flight" when another
+    # read was still counting the same key after the wait.
+    web_analytics_session_restriction_preflight_skipped: Optional[str] = None
     entity_math: Optional[list[str]] = None
 
     # replays
@@ -545,6 +570,8 @@ class QueryTags(BaseModel):
     replay_combined_event_query_eligible: Optional[bool] = None
     replay_event_query_operand: Optional[Literal["AND", "OR"]] = None
     replay_event_query_range_days: Optional[float] = None
+    # The sessions table version a recordings-list read used, to compare v2 and v3 in the query log.
+    replay_sessions_table_version: Optional[str] = None
     experiment_metric_events_path: Optional[str] = None  # "direct_scan", "precomputed", or "not_applicable"
     # Why the metric-events side is not precomputable (set on the metric read when metric_events_path is
     # "not_applicable"): "breakdown", "cuped", "data_warehouse", "funnel_order_type", "non_event_source",
@@ -605,6 +632,9 @@ class QueryTags(BaseModel):
     # Structural hash of the HogQL AST with literals stripped (posthog/hogql/cost/fingerprint.py), so
     # query_log can group actual cost by plan shape and join it to the estimate recorded below.
     plan_fingerprint: Optional[str] = None
+    # Hash of the tables, day-rounded events time range and event names a HogQL query reads
+    # (posthog/hogql/cost/read_signature.py), so query_log can show which queries repeat a read.
+    read_signature: Optional[str] = None
     # Set by the HogQL cost planner before execution and compared against read_rows / read_bytes in
     # query_log to calibrate it. None until the estimator runs.
     estimated_rows: Optional[int] = None
@@ -655,7 +685,9 @@ class QueryTags(BaseModel):
 
         return None if value is None else ClickHouseUser(value).value
 
-    def update(self, **kwargs):
+    def update(self, **kwargs) -> None:
+        if "product" in kwargs and "product_from_client" not in kwargs:
+            kwargs["product_from_client"] = None
         for field, value in kwargs.items():
             setattr(self, field, value)
 
@@ -808,9 +840,10 @@ def reset_query_tags():
     query_tags.set(create_base_tags())
 
 
-def _apply_fallback_tags(tags: QueryTags, mapped: FallbackTags) -> None:
+def _apply_fallback_tags(tags: QueryTags, mapped: FallbackTags, *, from_client: bool) -> None:
     if tags.product is None and "product" in mapped:
         tags.product = mapped["product"]
+        tags.product_from_client = True if from_client else None
     if tags.feature is None and "feature" in mapped:
         tags.feature = mapped["feature"]
 
@@ -875,7 +908,7 @@ def _query_structure_fallback_tags(query: object, max_depth: int = 16) -> Fallba
 def add_fallback_query_tags(tags: QueryTags) -> None:
     """Order: scene → kind → query structure → hogql features (HogQLQuery only) → mcp source. Never overrides set values."""
     if tags.scene and (scene_mapped := SCENE_TO_TAGS.get(tags.scene)) is not None:
-        _apply_fallback_tags(tags, scene_mapped)
+        _apply_fallback_tags(tags, scene_mapped, from_client=True)
 
     if tags.product is None and tags.query_type:
         try:
@@ -883,11 +916,11 @@ def add_fallback_query_tags(tags: QueryTags) -> None:
         except ValueError:
             kind = None
         if kind is not None and (kind_mapped := kind_fallback_tags(kind)) is not None:
-            _apply_fallback_tags(tags, kind_mapped)
+            _apply_fallback_tags(tags, kind_mapped, from_client=False)
 
     if tags.product is None and tags.query is not None:
         if (query_mapped := _query_structure_fallback_tags(tags.query)) is not None:
-            _apply_fallback_tags(tags, query_mapped)
+            _apply_fallback_tags(tags, query_mapped, from_client=False)
 
     if (
         tags.product is None
@@ -903,7 +936,9 @@ def add_fallback_query_tags(tags: QueryTags) -> None:
             None,
         )
         if features_mapped is not None:
-            _apply_fallback_tags(tags, features_mapped)
+            # Not marked as client input: in a Temporal job the HogQL is server code, and the
+            # LLM analytics user route depends on this fallback there.
+            _apply_fallback_tags(tags, features_mapped, from_client=False)
 
     from posthog.event_usage import EventSource
 
@@ -991,6 +1026,8 @@ _SOURCE_SKIP_PREFIXES: tuple[str, ...] = (
     os.path.join(_PROJECT_ROOT, "posthog", "clickhouse", "client") + os.sep,
     _THIS_FILE,
     os.path.join(_PROJECT_ROOT, "posthog", "hogql", "query.py"),
+    os.path.join(_PROJECT_ROOT, "posthog", "hogql_client") + os.sep,
+    os.path.join(_PROJECT_ROOT, "posthog", "hogql_service") + os.sep,
     os.path.join(_PROJECT_ROOT, "posthog", "hogql_queries", "insights", "paginators.py"),
     os.path.join(_PROJECT_ROOT, "posthog", "queries", "insight.py"),
     os.path.join(_PROJECT_ROOT, "posthog", "utils.py"),

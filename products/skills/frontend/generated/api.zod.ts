@@ -55,6 +55,8 @@ export const llmSkillsCreateBodyFilesItemPathMax = 500
 export const llmSkillsCreateBodyFilesItemContentTypeDefault = `text/plain`
 export const llmSkillsCreateBodyFilesItemContentTypeMax = 100
 
+export const llmSkillsCreateBodyVersionDescriptionMax = 400
+
 export const LlmSkillsCreateBody = /* @__PURE__ */ zod
     .object({
         name: zod
@@ -111,8 +113,32 @@ export const LlmSkillsCreateBody = /* @__PURE__ */ zod
             )
             .optional()
             .describe('Bundled files to include with the initial version (scripts, references, assets).'),
+        version_description: zod
+            .string()
+            .max(llmSkillsCreateBodyVersionDescriptionMax)
+            .optional()
+            .describe(
+                'Optional note on where this skill came from, such as written from scratch or ported from another skill. Stored on version 1 and shown in the version history.'
+            ),
     })
     .describe('Create serializer — accepts bundled files and owners as write-only input on POST.')
+
+/**
+ * @summary Look up skills by exact name
+ */
+export const llmSkillsByNamesCreateBodyNamesItemMax = 64
+
+export const llmSkillsByNamesCreateBodyNamesMax = 1000
+
+export const LlmSkillsByNamesCreateBody = /* @__PURE__ */ zod.object({
+    names: zod
+        .array(zod.string().max(llmSkillsByNamesCreateBodyNamesItemMax))
+        .min(1)
+        .max(llmSkillsByNamesCreateBodyNamesMax)
+        .describe(
+            'Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.'
+        ),
+})
 
 export const LlmSkillsImportCreateBody = /* @__PURE__ */ zod.object({
     file: zod

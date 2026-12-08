@@ -1,1 +1,1 @@
-0070_squash_2026_11_02_schema_addons
+0076_remove_enterprisepropertydefinition

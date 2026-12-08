@@ -16,6 +16,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from posthog.models import Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 
+from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.logic.node_frequency import (
     get_declared_pin,
     get_declared_target,
@@ -511,7 +512,7 @@ class TestNodeViewSet(APIBaseTest):
         self._suspend(self.view_node)
         before = suspension_state(self.view_node)
 
-        start_node_materialization(self.view_node, resume=False)
+        start_node_materialization(self.view_node, trigger=MaterializationRunTrigger.ENDPOINT, resume=False)
 
         self.view_node.refresh_from_db()
         self.assertEqual(suspension_state(self.view_node), before)
@@ -531,6 +532,10 @@ class TestNodeViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         call_args = mock_client.start_workflow.call_args
         self.assertEqual(call_args[0][0], "data-modeling-execute-dag")
+        workflow_inputs = call_args[0][1]
+        self.assertEqual(workflow_inputs["manually_triggered_by_id"], self.user.pk)
+        self.assertEqual(workflow_inputs["trigger"], "manual")
+        self.assertIsNotNone(workflow_inputs["requested_at"])
 
     @patch("products.data_modeling.backend.logic.node_materialization.sync_connect")
     def test_materialize_starts_the_materialize_view_workflow(self, mock_sync_connect):
@@ -544,10 +549,39 @@ class TestNodeViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         call_args = mock_client.start_workflow.call_args
         self.assertEqual(call_args[0][0], "data-modeling-materialize-view")
+        self.assertEqual(call_args[0][1]["trigger"], "manual")
+        self.assertIsNotNone(call_args[0][1]["requested_at"])
         self.assertEqual(call_args.kwargs["id"], f"materialize-view-{self.view_node.id}")
         self.assertEqual(call_args.kwargs["id_conflict_policy"], WorkflowIDConflictPolicy.USE_EXISTING)
         self.assertEqual(call_args.kwargs["id_reuse_policy"], WorkflowIDReusePolicy.ALLOW_DUPLICATE)
         self.assertEqual(call_args.kwargs["retry_policy"].maximum_attempts, 1)
+
+    @parameterized.expand(
+        [
+            ("materialize", "post", "materialize/", None),
+            ("set_a_cadence", "patch", "", {"sync_frequency": "24hour"}),
+        ]
+    )
+    @patch("products.data_modeling.backend.logic.schedule_reconcile.maybe_reconcile_dag")
+    @patch("products.data_modeling.backend.logic.node_materialization.sync_connect")
+    def test_a_view_that_names_the_window_start_passes_the_read_access_check(
+        self, _name, method, path, payload, mock_sync_connect, _reconcile
+    ):
+        mock_sync_connect.return_value = AsyncMock()
+        self.saved_query.query = {
+            "kind": "HogQLQuery",
+            "query": "SELECT event, timestamp FROM events "
+            "WHERE timestamp >= ifNull({incremental_window_start}, toDateTime('1970-01-01'))",
+        }
+        self.saved_query.save()
+
+        response = getattr(self.client, method)(
+            f"/api/environments/{self.team.id}/data_modeling_nodes/{self.view_node.id}/{path}",
+            data=payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
 
     @parameterized.expand(
         [
@@ -677,6 +711,28 @@ class TestNodeViewSet(APIBaseTest):
         self.assertIn(str(self.view_node.id), node_ids)
         self.assertIn(str(view_b.id), node_ids)
         self.assertIn(str(view_c.id), node_ids)
+
+    def test_lineage_query_count_does_not_grow_with_nodes_or_depth(self):
+        view_b = self._view_node("view_b")
+        Edge.objects.create(team=self.team, dag=self.dag, source=self.view_node, target=view_b)
+        parent = self._view_node("child_0")
+        Edge.objects.create(team=self.team, dag=self.dag, source=view_b, target=parent)
+        url = f"/api/environments/{self.team.id}/data_modeling_nodes/lineage/?node_id={view_b.id}"
+        self.client.get(url)
+        with CaptureQueriesContext(connection) as baseline:
+            self.client.get(url)
+
+        for index in range(1, 4):
+            child = self._view_node(f"child_{index}")
+            Edge.objects.create(team=self.team, dag=self.dag, source=parent, target=child)
+            parent = child
+        with CaptureQueriesContext(connection) as larger:
+            response = self.client.get(url)
+
+        counts = {node["name"]: (node["upstream_count"], node["downstream_count"]) for node in response.json()["nodes"]}
+        self.assertEqual(counts["view_b"], (1, 4))
+        self.assertEqual(counts["child_0"], (2, 3))
+        self.assertEqual(len(larger.captured_queries), len(baseline.captured_queries))
 
     def test_lineage_no_dependencies(self):
         sq_standalone = DataWarehouseSavedQuery.objects.create(
@@ -1398,19 +1454,20 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
             ("node_editor", "node", "editor", status.HTTP_204_NO_CONTENT),
             ("edge_viewer", "edge", "viewer", status.HTTP_403_FORBIDDEN),
             ("edge_editor", "edge", "editor", status.HTTP_204_NO_CONTENT),
+            ("unknown_edge_viewer", "unknown_edge", "viewer", status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_deleting_requires_warehouse_write_access(self, _name, deleted, access_level, expected_status):
-        source = Node.objects.create(team=self.team, dag=self.dag, name="events", type=NodeType.TABLE)
-        edge = Edge.objects.create(team=self.team, dag=self.dag, source=source, target=self.node)
+        edge = self._edge_between_tables()
         user = self.viewer_user if access_level == "viewer" else self.editor_user
         self._create_access_control(user, access_level=access_level)
         self.client.force_login(user)
         target: Node | Edge = self.node if deleted == "node" else edge
+        edge_id = uuid4() if deleted == "unknown_edge" else edge.id
         if deleted == "node":
             url = f"{self._list_url()}{self.node.id}/"
         else:
-            url = f"/api/environments/{self.team.id}/data_modeling_edges/{edge.id}/"
+            url = f"/api/environments/{self.team.id}/data_modeling_edges/{edge_id}/"
 
         response = self.client.delete(url)
 
@@ -1418,6 +1475,26 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
         self.assertEqual(
             type(target).objects.filter(pk=target.pk).exists(), expected_status == status.HTTP_403_FORBIDDEN
         )
+
+    def test_editing_an_edge_requires_warehouse_write_access(self):
+        edge = self._edge_between_tables()
+        self._create_access_control(self.viewer_user, access_level="viewer")
+        self.client.force_login(self.viewer_user)
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/data_modeling_edges/{edge.id}/",
+            {"properties": {"changed": True}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        edge.refresh_from_db()
+        self.assertEqual(edge.properties, {})
+
+    def _edge_between_tables(self) -> Edge:
+        source = Node.objects.create(team=self.team, dag=self.dag, name="events", type=NodeType.TABLE)
+        target = Node.objects.create(team=self.team, dag=self.dag, name="persons", type=NodeType.TABLE)
+        return Edge.objects.create(team=self.team, dag=self.dag, source=source, target=target)
 
     def test_description_is_withheld_from_a_member_denied_the_view(self):
         assert self.node.saved_query is not None
@@ -1565,22 +1642,32 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
 
     @parameterized.expand(
         [
-            ("list_granted", False, "viewer", status.HTTP_200_OK),
-            ("list_denied", False, None, status.HTTP_403_FORBIDDEN),
-            ("retrieve_granted", True, "viewer", status.HTTP_200_OK),
-            ("retrieve_denied", True, None, status.HTTP_403_FORBIDDEN),
+            ("list_granted", "nodes", False, "viewer", status.HTTP_200_OK),
+            ("list_denied", "nodes", False, None, status.HTTP_403_FORBIDDEN),
+            ("retrieve_granted", "nodes", True, "viewer", status.HTTP_200_OK),
+            ("retrieve_denied", "nodes", True, None, status.HTTP_403_FORBIDDEN),
+            ("edge_list_granted", "edges", False, "viewer", status.HTTP_200_OK),
+            ("edge_list_denied", "edges", False, None, status.HTTP_403_FORBIDDEN),
+            ("edge_retrieve_granted", "edges", True, "viewer", status.HTTP_200_OK),
+            ("edge_retrieve_denied", "edges", True, None, status.HTTP_403_FORBIDDEN),
         ]
     )
-    def test_reading_nodes_requires_warehouse_read_access(self, _name, detail, access_level, expected_status):
+    def test_reading_nodes_requires_warehouse_read_access(
+        self, _name, collection, detail, access_level, expected_status
+    ):
         # The serialized `suspended` state carries the raw materialization error, so a project member
         # denied warehouse access must not be able to read nodes at all.
+        source = Node.objects.create(team=self.team, dag=self.dag, name="events", type=NodeType.TABLE)
+        edge = Edge.objects.create(team=self.team, dag=self.dag, source=source, target=self.node)
         if access_level is None:
             self._create_project_default(access_level="none")
         else:
             self._create_access_control(self.viewer_user, access_level=access_level)
         self.client.force_login(self.viewer_user)
+        list_url = f"/api/environments/{self.team.id}/data_modeling_{collection}/"
+        object_id = edge.id if collection == "edges" else self.node.id
 
-        response = self.client.get(f"{self._list_url()}{self.node.id}/" if detail else self._list_url())
+        response = self.client.get(f"{list_url}{object_id}/" if detail else list_url)
 
         self.assertEqual(response.status_code, expected_status)
 

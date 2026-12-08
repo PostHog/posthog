@@ -116,6 +116,27 @@ describe('MetricsPanel', () => {
             expect(screen.getByText('340 ms')).toBeInTheDocument()
         })
 
+        it.each([
+            ['shows the graph by default', undefined, true],
+            ['hides the graph when statSparkline is off', false, false],
+        ])('stat %s', (_name, statSparkline, showsGraph) => {
+            renderPanel([seriesWith({}, [100, 200, 340], 'm', 'ms')], { type: 'stat', statSparkline })
+            expect(screen.getByText('340 ms')).toBeInTheDocument()
+            expect(document.querySelector('[data-attr="metric-sparkline"]') !== null).toBe(showsGraph)
+        })
+
+        it.each([
+            ['colors a rise as good by default', undefined, 'success'],
+            ['colors a rise as bad when lower is better', 'down' as const, 'destructive'],
+            // The backend schema accepts null, so a saved insight can carry it.
+            ['colors a rise as good when the saved direction is null', null as never, 'success'],
+        ])('stat %s', (_name, statGoodDirection, variant) => {
+            renderPanel([seriesWith({}, [100, 200, 340], 'm', 'ms')], { type: 'stat', statGoodDirection })
+            expect(document.querySelector('[data-attr="metric-change-pill"]')).toHaveClass(
+                `quill-badge--variant-${variant}`
+            )
+        })
+
         it('stat maps the deprecated statSummary', () => {
             renderPanel([seriesWith({}, [100, 200, 300], 'm', 'ms')], { type: 'stat', statSummary: 'average' })
             expect(screen.getByText('200 ms')).toBeInTheDocument()

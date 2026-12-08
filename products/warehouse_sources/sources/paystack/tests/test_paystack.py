@@ -32,6 +32,10 @@ _MID_SETTLEMENT_STATE = PaystackResumeConfig(
     fanout_state={"completed": [], "current": "/settlement/11/transactions", "child_state": {"next_page": 2}}
 )
 
+_COUNTRIES = ScriptedResponse(
+    json={"status": True, "data": [{"id": 1, "name": "Testland"}, {"id": 3, "name": "South Testland"}]}
+)
+
 
 class TestPaystackPaginator:
     def test_update_state_stops_on_empty_page_without_meta(self) -> None:
@@ -166,3 +170,69 @@ class TestPaystackSourceResumeBehavior:
         assert result.paths == ["/settlement", "/settlement/11/transactions", "/settlement/12/transactions"]
         assert result.params("page") == ["1", "2", "1"]
         assert result.rows == [{"id": 2, "settlement_id": 11}, {"id": 3, "settlement_id": 12}]
+
+    def test_banks_fan_out_per_country_and_follow_next_cursor(self) -> None:
+        responses = [
+            _COUNTRIES,
+            ScriptedResponse(
+                json={"data": [{"id": 7}], "meta": {"next": "bmV4dA==", "previous": None, "perPage": 100}}
+            ),
+            ScriptedResponse(
+                json={"data": [{"id": 8}], "meta": {"next": None, "previous": "cHJldg==", "perPage": 100}}
+            ),
+            ScriptedResponse(json={"data": [{"id": 9}], "meta": {"next": None, "previous": None, "perPage": 100}}),
+        ]
+        result = self._driver().run("Banks", responses)
+
+        assert result.raised is None
+        assert result.paths == ["/country", "/bank", "/bank", "/bank"]
+        assert result.params("country") == [None, "Testland", "Testland", "South Testland"]
+        assert result.params("next") == [None, None, "bmV4dA==", None]
+        assert result.params("use_cursor") == [None, "true", "true", "true"]
+        assert result.params("perPage") == [None, "100", "100", "100"]
+        assert result.params("page") == [None, None, None, None]
+        assert result.rows == [{"id": 7, "country_id": 1}, {"id": 8, "country_id": 1}, {"id": 9, "country_id": 3}]
+        assert result.response is not None
+        assert result.response.primary_keys == ["country_id", "id"]
+
+    def test_banks_resume_mid_country_from_saved_cursor(self) -> None:
+        state = PaystackResumeConfig(
+            fanout_state={"completed": [], "current": "/bank?country=Testland", "child_state": {"cursor": "bmV4dA=="}}
+        )
+        responses = [
+            _COUNTRIES,
+            ScriptedResponse(json={"data": [{"id": 8}], "meta": {"next": None, "previous": None, "perPage": 100}}),
+            ScriptedResponse(json={"data": [{"id": 9}], "meta": {"next": None, "previous": None, "perPage": 100}}),
+        ]
+        result = self._driver().run("Banks", responses, resume_state=state)
+
+        assert result.raised is None
+        assert result.params("country") == [None, "Testland", "South Testland"]
+        assert result.params("next") == [None, "bmV4dA==", None]
+        assert result.rows == [{"id": 8, "country_id": 1}, {"id": 9, "country_id": 3}]
+
+    def test_bulk_charge_charges_fan_out_per_batch(self) -> None:
+        responses = [
+            ScriptedResponse(
+                json={
+                    "data": [{"id": 1, "batch_code": "BCH_one"}, {"id": 2, "batch_code": "BCH_two"}],
+                    "meta": _meta(1, 1),
+                }
+            ),
+            ScriptedResponse(json={"data": [{"id": 31}], "meta": _meta(page=1, page_count=2)}),
+            ScriptedResponse(json={"data": [{"id": 32}], "meta": _meta(page=2, page_count=2)}),
+            ScriptedResponse(json={"data": [], "meta": _meta(page=1, page_count=0)}),
+        ]
+        result = self._driver().run("BulkChargeCharges", responses)
+
+        assert result.raised is None
+        assert result.paths == [
+            "/bulkcharge",
+            "/bulkcharge/BCH_one/charges",
+            "/bulkcharge/BCH_one/charges",
+            "/bulkcharge/BCH_two/charges",
+        ]
+        assert result.params("page") == ["1", "1", "2", "1"]
+        assert result.rows == [{"id": 31, "batch_code": "BCH_one"}, {"id": 32, "batch_code": "BCH_one"}]
+        assert result.response is not None
+        assert result.response.primary_keys == ["batch_code", "id"]

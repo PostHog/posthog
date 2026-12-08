@@ -32,7 +32,12 @@ from posthog.credentials_service.errors import CredentialsServiceFailure
 from posthog.credentials_service.settings_fallback import get_many_or_settings
 from posthog.dataclasses import frozen
 from posthog.egress.github.limiter import github_installation_pace_seconds, remember_observed_core_limit
-from posthog.egress.github.transport import GitHubRateLimitError, github_request, raise_if_github_rate_limited
+from posthog.egress.github.transport import (
+    GitHubRateLimitError,
+    github_api_path,
+    github_request,
+    raise_if_github_rate_limited,
+)
 from posthog.egress.limiter.policies import Priority
 from posthog.github.merge_queue import MergeQueueState
 from posthog.integrations.backend.patching import changed_fields
@@ -53,6 +58,12 @@ github_cache_access_counter = Counter(
 )
 
 CREDENTIALS_CALLER = CredentialsCaller.INTEGRATIONS
+
+
+@frozen
+class GitHubInstallationToken:
+    token: str = field(repr=False)
+    expires_at: datetime
 
 
 @frozen
@@ -218,6 +229,17 @@ class PullRequestRef:
         return f"{self.owner}/{self.repo}"
 
 
+@frozen
+class PullRequestCiStatus:
+    """The coarse CI rollup of a pull request's head commit, and whether it conflicts with its base."""
+
+    # `passing`, `failing`, `pending`, or `none`, as `_map_ci_status` returns it.
+    ci_status: str
+    # True only when GitHub reports `CONFLICTING`. `UNKNOWN` means GitHub has not computed it yet,
+    # and it reads False so that a caller waits for the next refresh instead of guessing.
+    has_conflict: bool
+
+
 # `owner/repo`, single slash, no traversal. Used to keep repo/ref/sha values out of GitHub API URL
 # paths where a crafted value (e.g. `../../other-repo/contents/x?ref=y`) could redirect the
 # authenticated request to a different endpoint.
@@ -226,6 +248,9 @@ _GITHUB_REPO_PATH_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 def _is_safe_github_repo_path(repo_path: str) -> bool:
     return ".." not in repo_path and bool(_GITHUB_REPO_PATH_RE.fullmatch(repo_path))
+
+
+TOKEN_REFRESH_SERVER_ERROR = "GitHub server error"
 
 
 class GitHubIntegrationError(Exception):
@@ -237,6 +262,15 @@ class GitHubIntegrationError(Exception):
         super().__init__(message)
         # Needed, so retry wrappers can make decisions without reparsing the response.
         self.status_code = status_code
+
+
+class GitHubInstallationUnavailableError(GitHubIntegrationError):
+    """The installation is suspended or uninstalled, so only a reconnect fixes the call (see
+    :meth:`GitHubIntegrationBase.installation_unavailable`). A retry can't."""
+
+
+class GitHubRepositoryRenamedError(GitHubIntegrationError):
+    pass
 
 
 class ReauthorizationRequired(Exception):
@@ -370,7 +404,7 @@ class GitHubIntegrationBase:
         # gating them under an installation budget would be wrong — but volume telemetry still counts.
         return github_request(
             method,
-            f"https://api.github.com/{endpoint.lstrip('/')}",
+            f"/{endpoint.lstrip('/')}",
             source=_OBSERVABILITY_SOURCE,
             headers={"Authorization": f"Bearer {jwt_token}"},
             timeout=timeout,
@@ -547,7 +581,7 @@ class GitHubIntegrationBase:
         # gauges under the installation would consume/clobber a budget the call never draws from.
         response = github_request(
             "GET",
-            f"https://api.github.com/user/installations/{installation_id}/repositories",
+            f"/user/installations/{installation_id}/repositories",
             source=_OBSERVABILITY_SOURCE,
             headers={"Authorization": f"Bearer {user_access_token}"},
             endpoint="/user/installations/{installation_id}/repositories",
@@ -612,8 +646,13 @@ class GitHubIntegrationBase:
 
         if response.status_code != 201 or not data.get("token"):
             self._on_token_refresh_failed(response)
+            # A 5xx names its status in fixed wording, so callers can classify it as transient without
+            # matching GitHub's body, which can arrive pretty-printed.
+            server_error = (
+                f"{TOKEN_REFRESH_SERVER_ERROR} (HTTP {response.status_code}): " if response.status_code >= 500 else ""
+            )
             raise GitHubIntegrationError(
-                f"Failed to refresh installation token: {response.text}",
+                f"Failed to refresh installation token: {server_error}{response.text}",
                 status_code=response.status_code,
             )
 
@@ -682,6 +721,59 @@ class GitHubIntegrationBase:
         mint a new one instead. Requesting a permission the installation doesn't have
         fails the mint (422), which surfaces as ``GitHubIntegrationError``.
         """
+        return self._mint_scoped_installation_token(permissions, repositories)["token"]
+
+    def mint_scoped_installation_credential(
+        self,
+        permissions: Mapping[str, str],
+        repositories: list[str] | None = None,
+        *,
+        repositories_by_id: Mapping[int, str] | None = None,
+    ) -> GitHubInstallationToken:
+        if not repositories and not repositories_by_id:
+            raise GitHubIntegrationError("Scoped installation credential requires at least one repository")
+        if repositories_by_id is not None and (
+            repositories is not None
+            or any(type(repository_id) is not int or repository_id <= 0 for repository_id in repositories_by_id)
+        ):
+            raise GitHubIntegrationError("Invalid scoped installation repository identities")
+        data = self._mint_scoped_installation_token(
+            permissions, repositories, repository_ids=list(repositories_by_id) if repositories_by_id else None
+        )
+        if repositories_by_id is not None:
+            if data.get("permissions") != permissions:
+                raise GitHubIntegrationError("Scoped installation permissions changed")
+            returned = data.get("repositories")
+            if not isinstance(returned, list) or len(returned) != len(repositories_by_id):
+                raise GitHubIntegrationError("Scoped installation repository identities changed")
+            identities = {
+                item["id"]: item["full_name"].lower()
+                for item in returned
+                if isinstance(item, dict)
+                and type(item.get("id")) is int
+                and isinstance(item.get("full_name"), str)
+                and _GITHUB_REPO_PATH_RE.fullmatch(item["full_name"])
+                and all(segment not in {".", ".."} for segment in item["full_name"].split("/"))
+            }
+            if identities.keys() != repositories_by_id.keys():
+                raise GitHubIntegrationError("Scoped installation repository identities changed")
+            if identities != {repository_id: name.lower() for repository_id, name in repositories_by_id.items()}:
+                raise GitHubRepositoryRenamedError("Scoped installation repository names changed")
+        try:
+            expires_at = datetime.fromisoformat(data["expires_at"])
+            if timezone.is_naive(expires_at) or expires_at <= timezone.now():
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise GitHubIntegrationError("Invalid scoped installation token expiry") from None
+        return GitHubInstallationToken(token=data["token"], expires_at=expires_at)
+
+    def _mint_scoped_installation_token(
+        self,
+        permissions: Mapping[str, str] | None,
+        repositories: list[str] | None,
+        *,
+        repository_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
         installation_id = self.github_installation_id
         if not installation_id:
             raise GitHubIntegrationError("No GitHub App installation id on this integration")
@@ -691,6 +783,8 @@ class GitHubIntegrationBase:
             body["permissions"] = dict(permissions)
         if repositories:
             body["repositories"] = repositories
+        if repository_ids:
+            body["repository_ids"] = repository_ids
 
         response = self.client_request(f"installations/{installation_id}/access_tokens", method="POST", json_body=body)
         raise_if_github_rate_limited(response)
@@ -708,7 +802,7 @@ class GitHubIntegrationBase:
                 f"Failed to mint scoped installation token: {response.text[:500]}",
                 status_code=response.status_code,
             )
-        return data["token"]
+        return data
 
     def _mark_if_installation_gone(self, response: requests.Response) -> None:
         """Persist the permanently-gone marker after a failed scoped mint (404 uninstalled /
@@ -887,7 +981,7 @@ class GitHubIntegrationBase:
 
     def _installation_authenticated_get(
         self,
-        url: str,
+        path: str,
         *,
         endpoint: str,
         params: dict[str, str | int] | None = None,
@@ -895,16 +989,15 @@ class GitHubIntegrationBase:
     ) -> requests.Response | None:
         """GET with installation token via :meth:`api_request`; ``None`` instead of raising, for the
         success/error-dict verbs built on top."""
-        path = url.removeprefix("https://api.github.com")
         try:
             return self.api_request("GET", path, endpoint=endpoint, params=params, timeout=timeout)
         except GitHubIntegrationError:
-            logger.warning("GitHubIntegration: installation GET failed", url=url, exc_info=True)
+            logger.warning("GitHubIntegration: installation GET failed", path=path, exc_info=True)
             return None
 
     def _installation_authenticated_get_pages(
         self,
-        url: str,
+        path: str,
         *,
         endpoint: str,
         params: dict[str, str | int] | None = None,
@@ -912,16 +1005,16 @@ class GitHubIntegrationBase:
     ) -> tuple[list[requests.Response], bool]:
         """Follow GitHub's trusted ``next`` links and report whether every page was fetched."""
         responses: list[requests.Response] = []
-        next_url = url
+        next_path = path
         next_params = params
-        seen_urls: set[str] = set()
+        seen_paths: set[str] = set()
 
         while True:
-            if next_url in seen_urls:
+            if next_path in seen_paths:
                 return responses, False
-            seen_urls.add(next_url)
+            seen_paths.add(next_path)
             response = self._installation_authenticated_get(
-                next_url,
+                next_path,
                 endpoint=endpoint,
                 params=next_params,
                 timeout=timeout,
@@ -939,15 +1032,15 @@ class GitHubIntegrationBase:
             next_link_url = next_link.get("url") if isinstance(next_link, dict) else None
             if not isinstance(next_link_url, str):
                 return responses, False
-            parsed_next_url = urlparse(next_link_url)
-            if parsed_next_url.scheme != "https" or parsed_next_url.netloc != "api.github.com":
+            try:
+                next_path = github_api_path(next_link_url)
+            except ValueError:
                 return responses, False
-            next_url = next_link_url
             next_params = None
 
     def _installation_authenticated_patch(
         self,
-        url: str,
+        path: str,
         *,
         endpoint: str,
         json_body: Mapping[str, object],
@@ -955,32 +1048,30 @@ class GitHubIntegrationBase:
     ) -> requests.Response | None:
         """PATCH with installation token via :meth:`api_request`; ``None`` instead of raising, for the
         success/error-dict verbs built on top."""
-        path = url.removeprefix("https://api.github.com")
         try:
             return self.api_request("PATCH", path, endpoint=endpoint, json_body=json_body, timeout=timeout)
         except GitHubIntegrationError:
-            logger.warning("GitHubIntegration: installation PATCH failed", url=url, exc_info=True)
+            logger.warning("GitHubIntegration: installation PATCH failed", path=path, exc_info=True)
             return None
 
     def _installation_authenticated_delete(
         self,
-        url: str,
+        path: str,
         *,
         endpoint: str,
         json_body: Mapping[str, object],
         timeout: int = 10,
     ) -> requests.Response | None:
         """DELETE with installation auth for GitHub endpoints that accept a JSON body."""
-        path = url.removeprefix("https://api.github.com")
         try:
             return self.api_request("DELETE", path, endpoint=endpoint, json_body=json_body, timeout=timeout)
         except GitHubIntegrationError:
-            logger.warning("GitHubIntegration: installation DELETE failed", url=url, exc_info=True)
+            logger.warning("GitHubIntegration: installation DELETE failed", path=path, exc_info=True)
             return None
 
     def _installation_authenticated_post(
         self,
-        url: str,
+        path: str,
         *,
         endpoint: str,
         json_body: Mapping[str, object],
@@ -988,27 +1079,24 @@ class GitHubIntegrationBase:
     ) -> requests.Response | None:
         """POST with installation token via :meth:`api_request`; ``None`` instead of raising, for the
         success/error-dict verbs built on top."""
-        path = url.removeprefix("https://api.github.com")
         try:
             return self.api_request("POST", path, endpoint=endpoint, json_body=json_body, timeout=timeout)
         except GitHubIntegrationError:
-            logger.warning("GitHubIntegration: installation POST failed", url=url, exc_info=True)
+            logger.warning("GitHubIntegration: installation POST failed", path=path, exc_info=True)
             return None
 
     def installation_can_access_repository(self, repository: str, *, raise_on_transient: bool = False) -> bool:
         """Whether this installation token can access the repo (``GET /repos/{owner}/{repo}`` returns 200)."""
-        url = f"https://api.github.com/repos/{repository}"
+        path = f"/repos/{repository}"
         response: requests.Response | None
         if raise_on_transient:
-            response = self.api_request(
-                "GET", url.removeprefix("https://api.github.com"), endpoint="/repos/{owner}/{repo}"
-            )
+            response = self.api_request("GET", path, endpoint="/repos/{owner}/{repo}")
             if response.status_code >= 500:
                 raise GitHubIntegrationError(
                     "GitHub repository access probe failed transiently", status_code=response.status_code
                 )
         else:
-            response = self._installation_authenticated_get(url, endpoint="/repos/{owner}/{repo}")
+            response = self._installation_authenticated_get(path, endpoint="/repos/{owner}/{repo}")
         if response is None:
             return False
         return response.status_code == 200
@@ -1048,7 +1136,7 @@ class GitHubIntegrationBase:
 
         for page in range(first_page, last_page + 1):
             response = self._installation_authenticated_get(
-                f"https://api.github.com/orgs/{organization}/teams?page={page}&per_page={per_page}",
+                f"/orgs/{organization}/teams?page={page}&per_page={per_page}",
                 endpoint="/orgs/{org}/teams",
             )
             if response is None or response.status_code != 200:
@@ -1096,7 +1184,7 @@ class GitHubIntegrationBase:
     def get_commit_author_info(self, repository: str, sha: str) -> GitHubCommitAuthor | None:
         """Resolve a commit SHA to author metadata via the GitHub API."""
         response = self._installation_authenticated_get(
-            f"https://api.github.com/repos/{repository}/commits/{sha}",
+            f"/repos/{repository}/commits/{sha}",
             endpoint="/repos/{owner}/{repo}/commits/{sha}",
         )
         if response is None:
@@ -1147,7 +1235,7 @@ class GitHubIntegrationBase:
         ``GitHubRateLimitError`` (from ``api_request``).
         """
         response = self._installation_authenticated_get(
-            f"https://api.github.com/repos/{repository}/commits",
+            f"/repos/{repository}/commits",
             endpoint="/repos/{owner}/{repo}/commits",
             params={"author": login, "per_page": 1},
         )
@@ -1312,7 +1400,7 @@ class GitHubIntegrationBase:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
 
         response = self._installation_authenticated_get(
-            f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}",
+            f"/repos/{repo_path}/pulls/{pr_number}",
             endpoint="/repos/{owner}/{repo}/pulls/{pull_number}",
         )
         if response is None:
@@ -1374,6 +1462,8 @@ class GitHubIntegrationBase:
             "merged_at": pr.get("merged_at"),
             "merged_by": pr.get("merged_by"),
             "closed_at": pr.get("closed_at"),
+            # REST reports `false` for a conflict and `null` while GitHub still computes it.
+            "mergeable": pr.get("mergeable"),
             "comments": pr.get("comments", 0),
             "review_comments": pr.get("review_comments", 0),
             "commits": pr.get("commits", 0),
@@ -1386,7 +1476,7 @@ class GitHubIntegrationBase:
         if not _is_safe_github_repo_path(repository) or type(pr_number) is not int or pr_number <= 0:
             raise GitHubIntegrationError("Invalid pull request identity")
         responses, complete = self._installation_authenticated_get_pages(
-            f"https://api.github.com/repos/{repository}/pulls/{pr_number}/reviews",
+            f"/repos/{repository}/pulls/{pr_number}/reviews",
             endpoint="/repos/{owner}/{repo}/pulls/{pull_number}/reviews",
             params={"per_page": 100},
         )
@@ -1419,7 +1509,7 @@ class GitHubIntegrationBase:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
 
         response = self._installation_authenticated_patch(
-            f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}",
+            f"/repos/{repo_path}/pulls/{pr_number}",
             endpoint="/repos/{owner}/{repo}/pulls/{pull_number}",
             json_body={"state": "closed"},
         )
@@ -1447,7 +1537,7 @@ class GitHubIntegrationBase:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
 
         response = self._installation_authenticated_patch(
-            f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}",
+            f"/repos/{repo_path}/pulls/{pr_number}",
             endpoint="/repos/{owner}/{repo}/pulls/{pull_number}",
             json_body={"body": body},
         )
@@ -1478,7 +1568,7 @@ class GitHubIntegrationBase:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
 
         response = self._installation_authenticated_post(
-            f"https://api.github.com/repos/{repo_path}/issues/{number}/comments",
+            f"/repos/{repo_path}/issues/{number}/comments",
             endpoint="/repos/{owner}/{repo}/issues/{issue_number}/comments",
             json_body={"body": body},
         )
@@ -1528,7 +1618,7 @@ class GitHubIntegrationBase:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
 
         response = self._installation_authenticated_post(
-            f"https://api.github.com/repos/{repo_path}/issues/{pr_number}/assignees",
+            f"/repos/{repo_path}/issues/{pr_number}/assignees",
             endpoint="/repos/{owner}/{repo}/issues/{issue_number}/assignees",
             json_body={"assignees": wanted},
         )
@@ -1559,7 +1649,7 @@ class GitHubIntegrationBase:
 
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
         response = self._installation_authenticated_delete(
-            f"https://api.github.com/repos/{repo_path}/issues/{pr_number}/assignees",
+            f"/repos/{repo_path}/issues/{pr_number}/assignees",
             endpoint="/repos/{owner}/{repo}/issues/{issue_number}/assignees",
             json_body={"assignees": unwanted},
         )
@@ -1595,7 +1685,7 @@ class GitHubIntegrationBase:
         while batches:
             batch = batches.popleft()
             response = self._installation_authenticated_post(
-                f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}/requested_reviewers",
+                f"/repos/{repo_path}/pulls/{pr_number}/requested_reviewers",
                 endpoint="/repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers",
                 json_body={"reviewers": batch},
             )
@@ -1646,7 +1736,7 @@ class GitHubIntegrationBase:
         """Return removed review recipients, or None when the history is incomplete."""
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
         responses, complete = self._installation_authenticated_get_pages(
-            f"https://api.github.com/repos/{repo_path}/issues/{pr_number}/timeline",
+            f"/repos/{repo_path}/issues/{pr_number}/timeline",
             endpoint="/repos/{owner}/{repo}/issues/{issue_number}/timeline",
             params={"per_page": 100},
         )
@@ -1672,7 +1762,7 @@ class GitHubIntegrationBase:
     def list_submitted_pull_request_reviewers(self, repository: str, pr_number: int) -> dict[str, Any]:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
         responses, complete = self._installation_authenticated_get_pages(
-            f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}/reviews",
+            f"/repos/{repo_path}/pulls/{pr_number}/reviews",
             endpoint="/repos/{owner}/{repo}/pulls/{pull_number}/reviews",
             params={"per_page": 100},
         )
@@ -1715,16 +1805,16 @@ class GitHubIntegrationBase:
             return {"success": True, "labels": []}
 
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
-        url = f"https://api.github.com/repos/{repo_path}/issues/{pr_number}/labels"
+        path = f"/repos/{repo_path}/issues/{pr_number}/labels"
         endpoint = "/repos/{owner}/{repo}/issues/{issue_number}/labels"
 
-        response = self._installation_authenticated_post(url, endpoint=endpoint, json_body={"labels": wanted})
+        response = self._installation_authenticated_post(path, endpoint=endpoint, json_body={"labels": wanted})
         if response is not None and response.status_code == 422:
             # 422 is what an undefined label name reads as, so create the names and try once more.
             # A name that already exists costs one refused create, never a lost label.
             for name in wanted:
                 self._create_repository_label(repo_path, name)
-            response = self._installation_authenticated_post(url, endpoint=endpoint, json_body={"labels": wanted})
+            response = self._installation_authenticated_post(path, endpoint=endpoint, json_body={"labels": wanted})
         if response is None:
             return {"success": False, "error": "Network error labelling pull request"}
         if response.status_code != 200:
@@ -1748,7 +1838,7 @@ class GitHubIntegrationBase:
         counts as existing.
         """
         response = self._installation_authenticated_post(
-            f"https://api.github.com/repos/{repo_path}/labels",
+            f"/repos/{repo_path}/labels",
             endpoint="/repos/{owner}/{repo}/labels",
             json_body={"name": name},
         )
@@ -1767,7 +1857,7 @@ class GitHubIntegrationBase:
             return {"success": False, "error": "Unsafe repository or login for an assignee check"}
 
         response = self._installation_authenticated_get(
-            f"https://api.github.com/repos/{repo_path}/assignees/{login}",
+            f"/repos/{repo_path}/assignees/{login}",
             endpoint="/repos/{owner}/{repo}/assignees/{assignee}",
         )
         if response is None:
@@ -1791,7 +1881,7 @@ class GitHubIntegrationBase:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
 
         response = self._installation_authenticated_get(
-            f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}/files",
+            f"/repos/{repo_path}/pulls/{pr_number}/files",
             endpoint="/repos/{owner}/{repo}/pulls/{pull_number}/files",
             params={"per_page": 100},
         )
@@ -1823,7 +1913,7 @@ class GitHubIntegrationBase:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
 
         responses, complete = self._installation_authenticated_get_pages(
-            f"https://api.github.com/repos/{repo_path}/issues/{issue_number}/events",
+            f"/repos/{repo_path}/issues/{issue_number}/events",
             endpoint="/repos/{owner}/{repo}/issues/{issue_number}/events",
             params={"per_page": 100},
         )
@@ -1852,7 +1942,7 @@ class GitHubIntegrationBase:
         comes back as a failure.
         """
         responses, complete = self._installation_authenticated_get_pages(
-            f"https://api.github.com/orgs/{org}/teams/{team_slug}/members",
+            f"/orgs/{org}/teams/{team_slug}/members",
             endpoint="/orgs/{org}/teams/{team_slug}/members",
             params={"per_page": 100},
         )
@@ -1887,8 +1977,9 @@ class GitHubIntegrationBase:
         """Fetch the CI status for a PR — GitHub Actions check runs plus commit statuses from external
         CI and GitHub Apps, merged into one normalized list (mirrors the checks GitHub shows on the PR page).
 
-        Returns ``{"success": True, "checks": [...]}`` on success, or ``{"success": False, "error": ...}``
-        on a handled failure. Rate limits raise :class:`GitHubRateLimitError`.
+        Returns ``{"success": True, "checks": [...], "has_conflict": bool}`` on success, or
+        ``{"success": False, "error": ...}`` on a handled failure. ``has_conflict`` comes from the pull
+        request this already reads, so it costs no extra call. Rate limits raise :class:`GitHubRateLimitError`.
         """
         pr = self.get_pull_request(repository, pr_number)
         if not pr.get("success"):
@@ -1911,7 +2002,7 @@ class GitHubIntegrationBase:
 
         # GitHub Actions (and any Checks-API app) — the primary source for a modern repo.
         runs_responses, runs_complete = self._installation_authenticated_get_pages(
-            f"https://api.github.com/repos/{repo_path}/commits/{head_sha}/check-runs",
+            f"/repos/{repo_path}/commits/{head_sha}/check-runs",
             endpoint="/repos/{owner}/{repo}/commits/{ref}/check-runs",
             params={"per_page": 100},
         )
@@ -1938,7 +2029,7 @@ class GitHubIntegrationBase:
         # Commit statuses remain the mechanism used by external CI and GitHub Apps, including our Visual
         # Review integration. The Statuses API returns them separately from Checks-API check runs.
         status_responses, statuses_complete = self._installation_authenticated_get_pages(
-            f"https://api.github.com/repos/{repo_path}/commits/{head_sha}/status",
+            f"/repos/{repo_path}/commits/{head_sha}/status",
             endpoint="/repos/{owner}/{repo}/commits/{ref}/status",
             params={"per_page": 100},
         )
@@ -1963,7 +2054,7 @@ class GitHubIntegrationBase:
                     }
                 )
 
-        return {"success": True, "checks": checks}
+        return {"success": True, "checks": checks, "has_conflict": pr.get("mergeable") is False}
 
     @staticmethod
     def _map_commit_status_state(state: str | None) -> tuple[str, str | None]:
@@ -2006,7 +2097,7 @@ class GitHubIntegrationBase:
     def _get_issue_comment_pages(self, repository: str, pr_number: int) -> tuple[list[requests.Response], bool]:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
         return self._installation_authenticated_get_pages(
-            f"https://api.github.com/repos/{repo_path}/issues/{pr_number}/comments",
+            f"/repos/{repo_path}/issues/{pr_number}/comments",
             endpoint="/repos/{owner}/{repo}/issues/{issue_number}/comments",
             params={"per_page": 100},
         )
@@ -2070,7 +2161,7 @@ class GitHubIntegrationBase:
             (f"pulls/{pr_number}/comments", "review", "/repos/{owner}/{repo}/pulls/{pull_number}/comments"),
         ):
             responses, _complete = self._installation_authenticated_get_pages(
-                f"https://api.github.com/repos/{repo_path}/{path}",
+                f"/repos/{repo_path}/{path}",
                 endpoint=endpoint,
                 params={"per_page": 100},
             )
@@ -2110,7 +2201,7 @@ class GitHubIntegrationBase:
         try:
             # One page only: a comment past 100 reactions isn't worth extra round trips here.
             response = self._installation_authenticated_get(
-                f"https://api.github.com/repos/{repo_path}/pulls/comments/{comment_id}/reactions",
+                f"/repos/{repo_path}/pulls/comments/{comment_id}/reactions",
                 endpoint="/repos/{owner}/{repo}/pulls/comments/{comment_id}/reactions",
                 params={"per_page": 100},
             )
@@ -2149,7 +2240,7 @@ class GitHubIntegrationBase:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
         owner = repo_path.split("/", 1)[0]
         response = self._installation_authenticated_get(
-            f"https://api.github.com/repos/{repo_path}/pulls",
+            f"/repos/{repo_path}/pulls",
             endpoint="/repos/{owner}/{repo}/pulls",
             params={"head": f"{owner}:{branch}", "state": "all", "per_page": 10},
         )
@@ -2176,7 +2267,7 @@ class GitHubIntegrationBase:
         if not _is_safe_github_repo_path(repository):
             raise GitHubIntegrationError(f"Unsafe repository path: {repository!r}")
         responses, complete = self._installation_authenticated_get_pages(
-            f"https://api.github.com/repos/{repository}/pulls",
+            f"/repos/{repository}/pulls",
             endpoint="/repos/{owner}/{repo}/pulls",
             params={"base": branch, "state": "open", "per_page": 100},
         )
@@ -2207,7 +2298,7 @@ class GitHubIntegrationBase:
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
         owner = repo_path.split("/", 1)[0]
         response = self._installation_authenticated_get(
-            f"https://api.github.com/repos/{repo_path}/pulls",
+            f"/repos/{repo_path}/pulls",
             endpoint="/repos/{owner}/{repo}/pulls",
             params={"head": f"{owner}:{branch}", "state": "open", "per_page": 1},
         )
@@ -2575,10 +2666,12 @@ class GitHubIntegrationBase:
     # already landed, so a caller that must keep those feeds this method one batch at a time.
     PR_CI_STATUS_BATCH_SIZE = 25
 
-    def get_pull_request_ci_statuses(self, references: Iterable[PullRequestRef]) -> dict[PullRequestRef, str]:
-        """The coarse CI rollup of many pull requests, keyed by reference.
+    def get_pull_request_ci_statuses(
+        self, references: Iterable[PullRequestRef]
+    ) -> dict[PullRequestRef, PullRequestCiStatus]:
+        """The coarse CI rollup and the conflict state of many pull requests, keyed by reference.
 
-        Values use the same vocabulary as :meth:`get_pull_request_snapshot`'s ``ci_status``
+        ``ci_status`` uses the same vocabulary as :meth:`get_pull_request_snapshot`'s ``ci_status``
         (``passing`` / ``failing`` / ``pending`` / ``none``). One GraphQL call covers up to
         ``PR_CI_STATUS_BATCH_SIZE`` pull requests, which is what makes this affordable for a list of
         pull requests rather than a single one.
@@ -2589,7 +2682,7 @@ class GitHubIntegrationBase:
         and other failures raise ``GitHubIntegrationError``. Callers own the back-off for all three.
         """
         unique = list(dict.fromkeys(references))
-        statuses: dict[PullRequestRef, str] = {}
+        statuses: dict[PullRequestRef, PullRequestCiStatus] = {}
         for start in range(0, len(unique), self.PR_CI_STATUS_BATCH_SIZE):
             batch = unique[start : start + self.PR_CI_STATUS_BATCH_SIZE]
             declarations = ", ".join(
@@ -2597,7 +2690,7 @@ class GitHubIntegrationBase:
             )
             selections = "\n".join(
                 f"  pr{i}: repository(owner: $owner{i}, name: $repo{i}) {{"
-                f" pullRequest(number: $number{i}) {{ commits(last: 1) {{ nodes {{ commit {{"
+                f" pullRequest(number: $number{i}) {{ mergeable commits(last: 1) {{ nodes {{ commit {{"
                 f" statusCheckRollup {{ state }} }} }} }} }} }}"
                 for i in range(len(batch))
             )
@@ -2620,7 +2713,10 @@ class GitHubIntegrationBase:
                 rollup_state = None
                 if rollup_nodes:
                     rollup_state = ((rollup_nodes[0].get("commit") or {}).get("statusCheckRollup") or {}).get("state")
-                statuses[reference] = self._map_ci_status(rollup_state)
+                statuses[reference] = PullRequestCiStatus(
+                    ci_status=self._map_ci_status(rollup_state),
+                    has_conflict=self._map_mergeable(pull_request.get("mergeable")) is False,
+                )
         return statuses
 
     _PR_BABYSIT_SNAPSHOT_QUERY = """
@@ -3367,7 +3463,7 @@ class GitHubIntegrationBase:
         priority: Priority | None = None,
         stream: bool = False,
     ) -> requests.Response:
-        """Authenticated request against ``https://api.github.com`` returning the raw response.
+        """Authenticated request to the GitHub API path ``path``, returning the raw response.
 
         Owns the shared token lifecycle — proactive refresh, one refresh-retry on 401, and one retry
         on a transient network error or 5xx where a repeat is safe (``retry_transient`` defaults to
@@ -3383,7 +3479,6 @@ class GitHubIntegrationBase:
         """
         if not path.startswith("/"):
             raise ValueError(f"api_request path must start with '/', got {path!r}")
-        url = f"https://api.github.com{path}"
         transient_status_codes = {502, 503, 504}
         if retry_transient is None:
             retry_transient = method.upper() == "GET"
@@ -3401,7 +3496,7 @@ class GitHubIntegrationBase:
             try:
                 response = github_request(
                     method,
-                    url,
+                    path,
                     source=self.source,
                     # Token last: a caller-supplied Authorization must not bypass the managed lifecycle.
                     headers={**(headers or {}), "Authorization": f"Bearer {token}"},
@@ -3447,7 +3542,7 @@ class GitHubIntegrationBase:
         raise GitHubIntegrationError(f"GitHubIntegration: api_request exhausted retries on {path}")
 
     def _gh_api_get(self, path: str, *, endpoint: str, timeout: int = 10, priority: Priority | None = None) -> dict:
-        """Authenticated GET against ``https://api.github.com`` returning parsed JSON.
+        """Authenticated GET to the GitHub API path ``path``, returning parsed JSON.
 
         Dict-or-raise sugar over :meth:`api_request`: any non-2xx (or non-dict body) becomes a
         :class:`GitHubIntegrationError`; rate limits propagate as :class:`GitHubRateLimitError`.

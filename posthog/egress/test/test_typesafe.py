@@ -74,7 +74,9 @@ class TestTypeSafeEgress(SimpleTestCase):
             with self.assertRaisesRegex(SystemOneNotConfigured, "ai-gateway"):
                 system_one(state="hi", questions=_QUESTIONS, source="test")
             with self.assertRaisesRegex(SystemOneNotConfigured, "ai-gateway"):
-                TypeSafeClient().request("POST", "https://api.typesafe.ai/v1/systemone", source="test")
+                TypeSafeClient().request(
+                    "POST", "https://api.typesafe.ai/v1/systemone", source="test", priority=Priority.NORMAL
+                )
         request.assert_not_called()
 
     def test_sends_the_documented_request_and_records_it_without_the_key(self) -> None:

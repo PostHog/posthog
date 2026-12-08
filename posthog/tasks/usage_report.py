@@ -1,6 +1,7 @@
 import os
 import gzip
 import json
+import time
 import uuid
 import base64
 import logging
@@ -43,7 +44,8 @@ from posthog.models.organization import Organization
 from posthog.models.property.util import get_property_string_expr
 from posthog.models.team.team import Team
 from posthog.models.utils import namedtuplefetchall
-from posthog.ph_client import ph_scoped_capture
+from posthog.ph_client import SYNC_SEND_MAX_RETRIES, SYNC_SEND_TIMEOUT_SECONDS, ph_scoped_capture
+from posthog.redis import get_celery_broker_client
 from posthog.scoping_audit import skip_team_scope_audit
 from posthog.settings import CLICKHOUSE_CLUSTER, INSTANCE_TAG
 from posthog.tasks.ai_observability_usage_report import LLM_PROMPT_FETCHED_EVENT
@@ -63,6 +65,7 @@ from posthog.usage_counters import (
 )
 from posthog.utils import DayRange, get_helm_info_env, get_instance_realm, get_instance_region, get_previous_day
 
+from products.ai_observability.backend.facade.limits import get_ai_event_limits
 from products.ai_observability.backend.offline_evaluation_billing import get_offline_evaluation_usage
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.business_knowledge.backend.facade import api as business_knowledge_api
@@ -75,12 +78,7 @@ from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.feature_flags.backend.flag_analytics import USAGE_EVENT_NAMES, billable_feature_flag_requests
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.replay_vision.backend.billing import (
-    get_replay_vision_credits_by_team,
-    get_replay_vision_observations_by_team,
-)
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
-from products.replay_vision.backend.quota import unreported_spend_by_org
+from products.replay_vision.backend.facade import api as replay_vision_api
 from products.signals.backend.facade.billing import (
     TeamSignalsCredits,
     credited_refund_credits_for_org,
@@ -148,6 +146,8 @@ BILLABLE_EVENT_EXCLUDED_EVENTS = [
     # Written by self-driving anomaly scoring, not sent by the customer.
     "$anomaly_score",
     "$anomaly_score_shadow",
+    # Written by Replay Vision once per observation, which is already billed in vision credits.
+    "$recording_observed",
 ]
 
 
@@ -209,6 +209,44 @@ USAGE_REPORT_PARENT_TASK_KWARGS = {
     "acks_late": False,
     "reject_on_worker_lost": False,
 }
+
+# The parent publishes far faster than the workers consume, so it waits rather than parking the
+# whole run in the broker. The workers set the finish time either way.
+USAGE_REPORT_QUEUE_MAX_DEPTH = 20_000
+USAGE_REPORT_QUEUE_CHECK_INTERVAL = 1_000
+USAGE_REPORT_QUEUE_POLL_SECONDS = 5
+USAGE_REPORT_QUEUE_MAX_WAIT_SECONDS = 600
+# Bounds the whole run, so slow workers can't hold back the billing sends in the same loop.
+USAGE_REPORT_QUEUE_MAX_TOTAL_WAIT_SECONDS = 2 * 60 * 60
+
+
+def _wait_for_usage_reports_queue(max_wait_seconds: float) -> bool:
+    """Wait until the usage_reports queue is at or below USAGE_REPORT_QUEUE_MAX_DEPTH.
+
+    Returns False if the depth can't be read or stays above the limit for max_wait_seconds.
+    The caller then stops waiting and publishes the rest of the run straight away, as it did
+    before pacing.
+    """
+    deadline = time.monotonic() + max_wait_seconds
+    while True:
+        try:
+            depth = get_celery_broker_client().llen(CeleryQueue.USAGE_REPORTS.value)
+        except Exception as err:
+            logger.warning("Could not read the usage_reports queue depth, no longer pacing", error=str(err))
+            return False
+
+        if depth <= USAGE_REPORT_QUEUE_MAX_DEPTH:
+            return True
+
+        if time.monotonic() >= deadline:
+            logger.warning(
+                "usage_reports queue did not drain in time, no longer pacing",
+                depth=depth,
+                max_depth=USAGE_REPORT_QUEUE_MAX_DEPTH,
+            )
+            return False
+
+        time.sleep(USAGE_REPORT_QUEUE_POLL_SECONDS)
 
 
 # Mutable: `_add_team_report_to_org_reports` accumulates each team's counters into the org's
@@ -322,6 +360,9 @@ class UsageReportCounters:
 
     # AI observability
     ai_event_count_in_period: int
+    # The MB is the field to bill, floored per team like logs_mb_in_period. The bytes are report-only.
+    ai_overage_bytes_in_period: int
+    ai_overage_mb_in_period: int
     ai_ingested_event_count_in_period: int = dataclasses.field(default=0, kw_only=True)
     ai_offline_eval_metric_count_in_period: int = dataclasses.field(default=0, kw_only=True)
 
@@ -334,6 +375,8 @@ class UsageReportCounters:
 
     # AI Billing Credits (PostHog AI feature usage)
     ai_credits_used_in_period: int
+    # The sandbox compute share, already inside ai_credits_used_in_period
+    ai_compute_credits_used_in_period: int
 
     # Signals Billing Credits (flat credits per report whose implementation shipped a PR)
     signals_credits_used_in_period: int
@@ -367,8 +410,9 @@ class UsageReportCounters:
     go_mcp_events_count_in_period: int
     ruby_mcp_events_count_in_period: int
 
-    # MCP usage overlaps billable event and per-SDK totals.
+    # Excluded from web_events_count_in_period, like the other per-SDK MCP counts.
     web_mcp_events_count_in_period: int
+    # MCP events by type
     mcp_tool_call_events_count_in_period: int
     mcp_missing_capability_events_count_in_period: int
     mcp_initialize_events_count_in_period: int
@@ -377,6 +421,18 @@ class UsageReportCounters:
     mcp_resources_list_events_count_in_period: int
     mcp_prompt_get_events_count_in_period: int
     mcp_prompts_list_events_count_in_period: int
+    # MCP tool call instrumentation
+    mcp_tool_calls_with_intent_count_in_period: int
+    mcp_tool_calls_with_session_count_in_period: int
+    mcp_identified_tool_calls_count_in_period: int
+    mcp_tool_calls_with_conversation_count_in_period: int
+    mcp_tool_calls_with_client_count_in_period: int
+    mcp_tool_calls_with_parameters_count_in_period: int
+    mcp_errored_tool_calls_count_in_period: int
+    mcp_distinct_tools_count_in_period: int
+    mcp_distinct_servers_count_in_period: int
+    mcp_distinct_tool_callers_count_in_period: int
+    mcp_distinct_sessions_count_in_period: int
 
     # SDK usage (continued)
     openclaw_events_count_in_period: int
@@ -405,6 +461,8 @@ class UsageReportCounters:
     unreal_events_count_in_period: int
     roblox_events_count_in_period: int
     rust_events_count_in_period: int
+    rust_ffi_events_count_in_period: int
+    electron_events_count_in_period: int
     active_hog_destinations_in_period: int
     active_hog_transformations_in_period: int
 
@@ -647,7 +705,9 @@ def send_report_to_billing_service(org_id: str, report: dict[str, Any]) -> None:
         )
         capture_exception(err)
         capture_event(
-            pha_client=get_ph_client(sync_mode=True),
+            pha_client=get_ph_client(
+                sync_mode=True, max_retries=SYNC_SEND_MAX_RETRIES, timeout=SYNC_SEND_TIMEOUT_SECONDS
+            ),
             name=f"organization usage report to billing service failure",
             organization_id=org_id,
             properties={"err": str(err)},
@@ -1009,6 +1069,44 @@ MCP_ANALYTICS_EVENT_METRICS: dict[str, str] = {
 }
 
 
+WEB_MCP_RAW_EVENT_ROWS = "web_mcp_raw_event_rows"
+
+
+def _mcp_tool_call_quality_expressions(prop: Callable[[str], str]) -> dict[str, str]:
+    is_tool_call = "event = '$mcp_tool_call'"
+    is_error = f"{prop('$mcp_is_error')} = 'true'"
+    session = prop("$session_id")
+    server = prop("$mcp_server_name")
+    # Raw-SQL copy of EFFECTIVE_TOOL_SQL in products/mcp_analytics/backend/hogql_queries/base.py, so an exec call
+    # counts its inner tool.
+    tool = f"""coalesce(
+        nullIf({prop("$mcp_exec_tool_call_name")}, ''),
+        if({prop("$mcp_tool_name")} = 'exec' AND {prop("$mcp_exec_verb")} = 'call',
+           nullIf(nullIf({prop("$mcp_exec_target_tool")}, ''), 'unrecognized'), NULL),
+        {prop("$mcp_tool_name")}
+    )"""
+    # Raw rows, unlike the deduplicated event counts: duplicates are rare, and a uniqExact set per metric
+    # would multiply the query's memory.
+    return {
+        "mcp_tool_calls_with_intent": f"countIf({is_tool_call} AND {prop('$mcp_intent')} != '')",
+        "mcp_tool_calls_with_session": f"countIf({is_tool_call} AND {session} != '')",
+        # The MCP SDKs set distinct_id to the identified user, else a session ID, else 'anonymous'.
+        "mcp_identified_tool_calls": f"countIf({is_tool_call} AND distinct_id != 'anonymous' AND distinct_id != {session} AND distinct_id != {prop('$mcp_session_id')})",
+        "mcp_tool_calls_with_conversation": f"countIf({is_tool_call} AND {prop('$mcp_conversation_id')} != '')",
+        "mcp_tool_calls_with_client": f"countIf({is_tool_call} AND {prop('$mcp_client_name')} != '')",
+        "mcp_tool_calls_with_parameters": f"countIf({is_tool_call} AND {prop('$mcp_parameters')} != '')",
+        "mcp_errored_tool_calls": f"countIf({is_tool_call} AND {is_error})",
+        # Distinct counts are per team and split, and the report sums them, so a value seen in two teams counts twice.
+        "mcp_distinct_tools": f"uniqIf({tool}, {is_tool_call} AND {tool} != '')",
+        "mcp_distinct_servers": f"uniqIf({server}, {is_tool_call} AND {server} != '')",
+        "mcp_distinct_tool_callers": f"uniqIf(distinct_id, {is_tool_call})",
+        "mcp_distinct_sessions": f"uniqIf({session}, {is_tool_call} AND {session} != '')",
+    }
+
+
+MCP_TOOL_CALL_QUALITY_METRICS = tuple(_mcp_tool_call_quality_expressions(lambda name: ""))
+
+
 def _get_mcp_analytics_event_metric_counts(begin: datetime, end: datetime) -> dict[str, list[tuple[int, int]]]:
     """Keep MCP metrics on `events`, whose ORDER BY key matches their dedup expression.
 
@@ -1021,25 +1119,37 @@ def _get_mcp_analytics_event_metric_counts(begin: datetime, end: datetime) -> di
     library_expression, _ = get_property_string_expr(
         "events", "$lib", "'$lib'", "properties", use_new_events_schema=False
     )
-    metric_names = (*MCP_ANALYTICS_EVENT_METRICS.values(), "web_mcp_events")
+    quality_expressions = _mcp_tool_call_quality_expressions(
+        lambda name: get_property_string_expr("events", name, f"'{name}'", "properties", use_new_events_schema=False)[0]
+    )
+    metric_names = (
+        *MCP_ANALYTICS_EVENT_METRICS.values(),
+        "web_mcp_events",
+        WEB_MCP_RAW_EVENT_ROWS,
+        *quality_expressions,
+    )
     metric_expressions = ",\n            ".join(
         f"uniqExactIf(event_key, event = %({metric_name})s) AS {metric_name}"
         for metric_name in MCP_ANALYTICS_EVENT_METRICS.values()
     )
+    quality_metric_expressions = ",\n            ".join(
+        f"{expression} AS {metric_name}" for metric_name, expression in quality_expressions.items()
+    )
     # nosemgrep: clickhouse-fstring-param-audit - metric names and property expressions come from internal definitions
     query_template = f"""
-        WITH tuple(toDate(timestamp), event, cityHash64(distinct_id), cityHash64(uuid)) AS event_key
+        WITH
+            tuple(toDate(timestamp), event, cityHash64(distinct_id), cityHash64(uuid)) AS event_key,
+            if(
+                {library_expression} = %(web_mcp_lib)s,
+                {interface_expression} = %(web_mcp_interface)s,
+                0
+            ) AS is_web_mcp
         SELECT
             team_id,
             {metric_expressions},
-            uniqExactIf(
-                event_key,
-                if(
-                    {library_expression} = %(web_mcp_lib)s,
-                    {interface_expression} = %(web_mcp_interface)s,
-                    0
-                )
-            ) AS web_mcp_events
+            uniqExactIf(event_key, is_web_mcp) AS web_mcp_events,
+            countIf(is_web_mcp) AS {WEB_MCP_RAW_EVENT_ROWS},
+            {quality_metric_expressions}
         FROM events
         PREWHERE timestamp >= %(begin)s AND timestamp < %(end)s
             AND startsWith(event, %(mcp_event_prefix)s)
@@ -1071,6 +1181,17 @@ def _get_mcp_analytics_event_metric_counts(begin: datetime, end: datetime) -> di
     )
 
 
+# MCP usage is an SDK's `$mcp_*` events under its base `$lib` or `-mcp` label. A `-mcp` label can also
+# cover app events (@posthog/mcp labels its whole client), so `sdk_metrics` counts those as the plain SDK.
+MCP_SDK_EVENT_METRICS: dict[str, tuple[str, ...]] = {
+    "node_mcp_events": ("posthog-node", "posthog-node-mcp"),
+    "python_mcp_events": ("posthog-python", "posthog-python-mcp"),
+    "rust_mcp_events": ("posthog-rs", "posthog-rs-mcp"),
+    "go_mcp_events": ("posthog-go", "posthog-go-mcp"),
+    "ruby_mcp_events": ("posthog-ruby", "posthog-rails", "posthog-ruby-mcp"),
+}
+
+
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_all_event_metrics_in_period(begin: datetime, end: datetime) -> dict[str, list[tuple[int, int]]]:
@@ -1095,12 +1216,14 @@ def get_all_event_metrics_in_period(begin: datetime, end: datetime) -> dict[str,
         ("posthog-node", "posthog-opencode", "opencode_events"),
         ("posthog-node", "@posthog/pi", "posthog_pi_events"),
         ("posthog-node", "posthog-ai", "posthog_ai_events"),
+        ("posthog-node-mcp", "posthog-ai", "posthog_ai_events"),
         ("posthog-node", None, "node_events"),
-        ("posthog-node-mcp", None, "node_mcp_events"),
-        ("posthog-python-mcp", None, "python_mcp_events"),
-        ("posthog-rs-mcp", None, "rust_mcp_events"),
-        ("posthog-go-mcp", None, "go_mcp_events"),
-        ("posthog-ruby-mcp", None, "ruby_mcp_events"),
+        ("posthog-node-mcp", None, "node_events"),
+        ("posthog-python-mcp", "posthog-ai", "posthog_python_ai_events"),
+        ("posthog-python-mcp", None, "python_events"),
+        ("posthog-rs-mcp", None, "rust_events"),
+        ("posthog-go-mcp", None, "go_events"),
+        ("posthog-ruby-mcp", None, "ruby_events"),
         ("posthog-edge", None, "edge_events"),
         ("posthog-convex", None, "convex_events"),
         ("posthog-android", None, "android_events"),
@@ -1127,8 +1250,17 @@ def get_all_event_metrics_in_period(begin: datetime, end: datetime) -> dict[str,
         ("posthog-unreal", None, "unreal_events"),
         ("posthog-roblox", None, "roblox_events"),
         ("posthog-rs", None, "rust_events"),
+        ("posthog-rs-ffi", None, "rust_ffi_events"),
+        ("posthog-electron", None, "electron_events"),
     )
-    tracked_libs = tuple(dict.fromkeys(lib for lib, _ai_lib, _metric in sdk_metrics))
+    tracked_libs = tuple(
+        dict.fromkeys(
+            [
+                *(lib for lib, _ai_lib, _metric in sdk_metrics),
+                *(lib for libs in MCP_SDK_EVENT_METRICS.values() for lib in libs),
+            ]
+        )
+    )
     quoted_tracked_libs = ", ".join(f"'{lib}'" for lib in tracked_libs)
     metric_filter_conditions = [f"event LIKE '{event_prefix}'" for event_prefix, _metric in event_prefix_metrics]
     metric_filter_conditions.append(f"{lib_expression} IN ({quoted_tracked_libs})")
@@ -1138,6 +1270,12 @@ def get_all_event_metrics_in_period(begin: datetime, end: datetime) -> dict[str,
     # below over only the $ai_* events, where $ai_lib actually lives, and folded back in instead
     # of reading `properties` for every posthog-node event just to check $ai_lib.
     metric_conditions = [f"event LIKE '{event_prefix}', '{metric}'" for event_prefix, metric in event_prefix_metrics]
+    # MCP branches come before the `$lib` branches, so an `$mcp_*` event counts as MCP usage only.
+    for metric, libs in MCP_SDK_EVENT_METRICS.items():
+        quoted_libs = ", ".join(f"'{lib}'" for lib in libs)
+        metric_conditions.append(
+            f"startsWith(event, '{MCP_EVENT_NAME_PREFIX}') AND {lib_expression} IN ({quoted_libs}), '{metric}'"
+        )
     for lib, ai_lib, metric in sdk_metrics:
         if ai_lib is None:
             metric_conditions.append(f"{lib_expression} = '{lib}', '{metric}'")
@@ -1203,6 +1341,8 @@ def get_all_event_metrics_in_period(begin: datetime, end: datetime) -> dict[str,
             "unreal_events": {},
             "roblox_events": {},
             "rust_events": {},
+            "rust_ffi_events": {},
+            "electron_events": {},
         }
 
         # Process each result set
@@ -1240,8 +1380,16 @@ def get_all_event_metrics_in_period(begin: datetime, end: datetime) -> dict[str,
         )
         mcp_analytics_counts_by_metric = _get_mcp_analytics_event_metric_counts(begin=begin, end=end)
 
+    # The base scan can't split out WebMCP events because that needs `$mcp_interface` from `properties`.
+    parent_subtractions = dict(ai_sub_sdk_metric_counts.parent_subtractions)
+    # web_events counts duplicate rows, so subtract raw WebMCP rows rather than the deduplicated metric.
+    # The raw rows always come from `events`. When the base scan reads `events_json`, the two tables can
+    # collapse duplicates differently, so this subtraction is approximate. Keep both scans on one table if
+    # the MCP query moves.
+    if web_mcp_rows := dict(mcp_analytics_counts_by_metric.pop(WEB_MCP_RAW_EVENT_ROWS)):
+        parent_subtractions["web_events"] = web_mcp_rows
     # Remove sub-SDK events from each parent metric. max(0, count) guards against cross-query ingestion jitter.
-    for parent_metric, team_subtractions in ai_sub_sdk_metric_counts.parent_subtractions.items():
+    for parent_metric, team_subtractions in parent_subtractions.items():
         metrics[parent_metric] = [
             (team_id, max(0, count - team_subtractions.get(team_id, 0))) for team_id, count in metrics[parent_metric]
         ]
@@ -1325,20 +1473,20 @@ def get_teams_with_heatmap_count_in_period(begin: datetime, end: datetime) -> li
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_credits_used_in_period(begin: datetime, end: datetime) -> list[tuple[int, int]]:
     # Billed from the ReplayObservationUsage receipt ledger, the same source the in-product quota meter reads.
-    return get_replay_vision_credits_by_team(begin, end)
+    return [(row.team_id, row.total) for row in replay_vision_api.credits_used_by_team(begin, end)]
 
 
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_observation_count_in_period(begin: datetime, end: datetime) -> list[tuple[int, int]]:
     # Counted from the same ReplayObservationUsage receipt ledger the credits sum over, so it stays consistent.
-    return get_replay_vision_observations_by_team(begin, end)
+    return [(row.team_id, row.total) for row in replay_vision_api.observations_billed_by_team(begin, end)]
 
 
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_spend_projection(begin: datetime, end: datetime) -> ReplayVisionSpendProjection:
-    spend_by_org = unreported_spend_by_org(report_cutoff=end)
+    spend_by_org = replay_vision_api.unreported_spend_by_org(report_cutoff=end)
     scanners: TeamUsageRows = []
     backfills: TeamUsageRows = []
     if not spend_by_org:
@@ -1898,6 +2046,58 @@ def get_teams_with_ai_event_count_in_period(
     return [(team_id, max(0, count - sponsored_by_team.get(team_id, 0))) for team_id, count in base_counts]
 
 
+@timed_log()
+def get_teams_with_ai_overage_bytes_in_period(begin: datetime, end: datetime) -> TeamUsageRows:
+    # No billing meter reads AI overage yet, so a failure reports no overage instead of aborting the usage report and
+    # the quota run for every product. Let failures propagate again before billing meters it, or it under-bills.
+    try:
+        return _query_teams_with_ai_overage_bytes_in_period(begin, end)
+    except Exception as err:
+        logger.exception("ai_overage_bytes_query_failed")
+        capture_exception(err)
+        return []
+
+
+@retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
+def _query_teams_with_ai_overage_bytes_in_period(begin: datetime, end: datetime) -> TeamUsageRows:
+    limits = get_ai_event_limits()
+    use_new = use_new_events_schema(None)
+    event_bytes_expr, _ = get_property_string_expr(
+        "events",
+        "$ai_event_bytes",
+        "'$ai_event_bytes'",
+        "properties",
+        use_new_events_schema=use_new,
+    )
+
+    with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.USAGE_REPORT):
+        # nosemgrep: clickhouse-fstring-param-audit - property document/table expressions are internal fragments
+        return sync_execute(
+            f"""
+            SELECT
+                team_id,
+                sum(
+                    greatest(least(toInt64OrZero({event_bytes_expr}), %(max_event_bytes)s), %(included_bytes)s)
+                    - %(included_bytes)s
+                ) AS overage_bytes
+            FROM {events_read_table(use_new)}
+            WHERE startsWith(event, %(ai_event_prefix)s) AND timestamp >= %(begin)s AND timestamp < %(end)s
+            GROUP BY team_id
+            HAVING overage_bytes > 0
+        """,
+            {
+                "begin": begin,
+                "end": end,
+                "ai_event_prefix": AI_EVENT_NAME_PREFIX,
+                "included_bytes": limits.included_bytes_per_event,
+                "max_event_bytes": limits.max_event_bytes_ceiling,
+            },
+            workload=Workload.OFFLINE,
+            settings=CH_BILLING_SETTINGS,
+            ch_user=ClickHouseUser.BILLING,
+        )
+
+
 # PostHog Desktop bills model costs as pure pass-through: no markup
 POSTHOG_CODE_COST_MARKUP_PERCENT = 0.0
 # Tools excluded from AI billing (traces with only these tools are not billed)
@@ -2003,16 +2203,9 @@ def _get_teams_with_ai_credits_for_products(
     trace_id_expr, _ = get_property_string_expr(
         "events", "$ai_trace_id", "'$ai_trace_id'", "properties", use_new_events_schema=use_new
     )
-    output_state_expr, _ = get_property_string_expr("events", "$ai_output_state", "'$ai_output_state'", "properties")
-    trace_events_table = events_table
-    trace_analysis_id_expr = trace_id_expr
-    trace_region_expr = region_expr
-    if use_new:
-        # Native shared events omit the output state needed to identify free tool calls.
-        trace_events_table = AI_EVENTS_TABLE
-        trace_analysis_id_expr = "trace_id"
-        trace_region_expr = "JSONExtractString(properties, %(region_group_property)s)"
-        output_state_expr = "ifNull(output_state, '')"
+    # $ai_output_state is stored on ai_events only, so a trace's tool calls can only be read there.
+    trace_region_expr = "JSONExtractString(properties, %(region_group_property)s)"
+    output_state_expr = "ifNull(output_state, '')"
     customer_team_id_expr, _ = get_property_string_expr(
         "events", "team_id", "'team_id'", "properties", use_new_events_schema=use_new
     )
@@ -2059,7 +2252,7 @@ def _get_teams_with_ai_credits_for_products(
                     ) AS is_billable
                 FROM (
                     SELECT
-                        {trace_analysis_id_expr} AS trace_id,
+                        trace_id,
                         arrayFlatten(
                             arrayMap(
                                 msg -> JSONExtractArrayRaw(msg, 'tool_calls'),
@@ -2075,7 +2268,7 @@ def _get_teams_with_ai_credits_for_products(
                             )
                         ) AS tool_calls,
                         arrayMap(tc -> JSONExtractString(tc, 'name'), tool_calls) AS tool_names
-                    FROM {trace_events_table}
+                    FROM {AI_EVENTS_TABLE}
                     PREWHERE
                         -- data inside PostHog project used as ground truth for billing (depends on region)
                         team_id = %(team_to_query)s
@@ -2289,6 +2482,10 @@ def get_teams_with_billable_sandbox_compute_usage_in_period(
 
 
 def combine_posthog_code_credits(token_credits: int, compute_credits: int) -> int:
+    return token_credits + compute_credits
+
+
+def combine_ai_credits(token_credits: int, compute_credits: int) -> int:
     return token_credits + compute_credits
 
 
@@ -3031,7 +3228,7 @@ def capture_report(
     if not organization_id:
         raise ValueError("Organization_id must be provided")
 
-    pha_client = get_ph_client(sync_mode=True)
+    pha_client = get_ph_client(sync_mode=True, max_retries=SYNC_SEND_MAX_RETRIES, timeout=SYNC_SEND_TIMEOUT_SECONDS)
 
     try:
         capture_event(
@@ -3074,11 +3271,8 @@ def capture_report(
             f"Failed to update organization group properties for {organization_id}: {str(err)}",
         )
 
-    # There are some billing-related flags we wanna set in customer.io
-    # and for that to work properly we need to make sure we include that
-    # for every single person in the organization, otherwise we might end up
-    # with some people having the property and some not,
-    # which makes it harder to filter on in customer.io
+    # Workflows cohorts filter on these billing properties. Set them on every member of the
+    # organization, because a member without the property falls out of the filter.
     per_person_properties = {
         "has_non_zero_usage": full_report_dict.get("has_non_zero_usage"),
     }
@@ -3125,6 +3319,7 @@ def has_non_zero_usage(report: UsageReportCounters) -> bool:
         or report.rows_exported_in_period > 0
         or report.exceptions_captured_in_period > 0
         or report.ai_event_count_in_period > 0
+        or report.ai_overage_bytes_in_period > 0
         or report.mcp_event_count_in_period > 0
         or report.business_knowledge_chunks_in_period > 0
         or report.business_knowledge_queries_in_period > 0
@@ -3260,6 +3455,7 @@ def _get_all_usage_data(period_start: datetime, period_end: datetime) -> dict[st
         "teams_with_mcp_resources_list_events_count_in_period": all_metrics["mcp_resources_list_events"],
         "teams_with_mcp_prompt_get_events_count_in_period": all_metrics["mcp_prompt_get_events"],
         "teams_with_mcp_prompts_list_events_count_in_period": all_metrics["mcp_prompts_list_events"],
+        **{f"teams_with_{metric}_count_in_period": all_metrics[metric] for metric in MCP_TOOL_CALL_QUALITY_METRICS},
         "teams_with_openclaw_events_count_in_period": all_metrics["openclaw_events"],
         "teams_with_opencode_events_count_in_period": all_metrics["opencode_events"],
         "teams_with_posthog_pi_events_count_in_period": all_metrics["posthog_pi_events"],
@@ -3286,6 +3482,8 @@ def _get_all_usage_data(period_start: datetime, period_end: datetime) -> dict[st
         "teams_with_unreal_events_count_in_period": all_metrics["unreal_events"],
         "teams_with_roblox_events_count_in_period": all_metrics["roblox_events"],
         "teams_with_rust_events_count_in_period": all_metrics["rust_events"],
+        "teams_with_rust_ffi_events_count_in_period": all_metrics["rust_ffi_events"],
+        "teams_with_electron_events_count_in_period": all_metrics["electron_events"],
         "teams_with_heatmap_count_in_period": get_teams_with_heatmap_count_in_period(period_start, period_end),
         "teams_with_zero_duration_recording_count_in_period": get_teams_with_zero_duration_recording_count_in_period(
             period_start, period_end
@@ -3313,12 +3511,8 @@ def _get_all_usage_data(period_start: datetime, period_end: datetime) -> dict[st
         "teams_with_ff_active_count": list(
             FeatureFlag.objects.filter(active=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
         ),
-        "teams_with_replay_vision_scanner_count": list(
-            ReplayScanner.objects.values("team_id").annotate(total=Count("id")).order_by("team_id")
-        ),
-        "teams_with_replay_vision_scanner_active_count": list(
-            ReplayScanner.objects.filter(enabled=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
-        ),
+        "teams_with_replay_vision_scanner_count": replay_vision_api.scanner_count_by_team(),
+        "teams_with_replay_vision_scanner_active_count": replay_vision_api.enabled_scanner_count_by_team(),
         **_replay_vision_spend_projection_rows(period_start, period_end),
         "teams_with_issues_created_total": [
             {"team_id": team_id, "total": total} for team_id, total in error_tracking_api.get_issue_counts_by_team()
@@ -3516,8 +3710,11 @@ def _get_team_report(all_data: dict[str, Any], team: Team) -> UsageReportCounter
     local_evaluation_not_modified_requests_count_in_period = all_data[
         "teams_with_local_evaluation_not_modified_requests_count_in_period"
     ].get(team.id, 0)
+    ai_overage_bytes_in_period = all_data["teams_with_ai_overage_bytes_in_period"].get(team.id, 0)
     logs_bytes_in_period = all_data["teams_with_logs_bytes_in_period"].get(team.id, 0)
     apm_tracing_bytes_in_period = all_data["teams_with_apm_tracing_bytes_in_period"].get(team.id, 0)
+    # Absent from counter reports and query results saved before the key existed.
+    ai_compute_credits_used_in_period = all_data.get("teams_with_ai_compute_credits_used_in_period", {}).get(team.id, 0)
     return UsageReportCounters(
         event_count_in_period=all_data["teams_with_event_count_in_period"].get(team.id, 0),
         enhanced_persons_event_count_in_period=all_data["teams_with_enhanced_persons_event_count_in_period"].get(
@@ -3664,6 +3861,10 @@ def _get_team_report(all_data: dict[str, Any], team: Team) -> UsageReportCounter
         mcp_prompts_list_events_count_in_period=all_data["teams_with_mcp_prompts_list_events_count_in_period"].get(
             team.id, 0
         ),
+        **{
+            f"{metric}_count_in_period": all_data[f"teams_with_{metric}_count_in_period"].get(team.id, 0)
+            for metric in MCP_TOOL_CALL_QUALITY_METRICS
+        },
         openclaw_events_count_in_period=all_data["teams_with_openclaw_events_count_in_period"].get(team.id, 0),
         opencode_events_count_in_period=all_data["teams_with_opencode_events_count_in_period"].get(team.id, 0),
         posthog_pi_events_count_in_period=all_data["teams_with_posthog_pi_events_count_in_period"].get(team.id, 0),
@@ -3694,14 +3895,21 @@ def _get_team_report(all_data: dict[str, Any], team: Team) -> UsageReportCounter
         unreal_events_count_in_period=all_data["teams_with_unreal_events_count_in_period"].get(team.id, 0),
         roblox_events_count_in_period=all_data["teams_with_roblox_events_count_in_period"].get(team.id, 0),
         rust_events_count_in_period=all_data["teams_with_rust_events_count_in_period"].get(team.id, 0),
+        rust_ffi_events_count_in_period=all_data["teams_with_rust_ffi_events_count_in_period"].get(team.id, 0),
+        electron_events_count_in_period=all_data["teams_with_electron_events_count_in_period"].get(team.id, 0),
         ai_event_count_in_period=all_data["teams_with_ai_event_count_in_period"].get(team.id, 0),
         ai_ingested_event_count_in_period=all_data["teams_with_ai_event_count_in_period"].get(team.id, 0),
+        ai_overage_bytes_in_period=ai_overage_bytes_in_period,
+        ai_overage_mb_in_period=int(ai_overage_bytes_in_period // 1_000_000),
         mcp_event_count_in_period=all_data["teams_with_mcp_event_count_in_period"].get(team.id, 0),
         business_knowledge_chunks_in_period=all_data["teams_with_business_knowledge_chunks_in_period"].get(team.id, 0),
         business_knowledge_queries_in_period=all_data["teams_with_business_knowledge_queries_in_period"].get(
             team.id, 0
         ),
-        ai_credits_used_in_period=all_data["teams_with_ai_credits_used_in_period"].get(team.id, 0),
+        ai_credits_used_in_period=combine_ai_credits(
+            all_data["teams_with_ai_credits_used_in_period"].get(team.id, 0), ai_compute_credits_used_in_period
+        ),
+        ai_compute_credits_used_in_period=ai_compute_credits_used_in_period,
         signals_credits_used_in_period=all_data["teams_with_signals_credits_used_in_period"].get(team.id, 0),
         signals_spend_credits_used_in_period=all_data["teams_with_signals_spend_credits_used_in_period"].get(
             team.id, 0
@@ -4055,7 +4263,6 @@ def send_all_org_usage_reports(
     skip_capture_event: bool = False,
     organization_ids: Optional[list[str]] = None,
 ) -> None:
-
     are_usage_reports_disabled = posthoganalytics.feature_enabled("disable-usage-reports", "internal_billing_events")
     if are_usage_reports_disabled:
         posthoganalytics.capture_exception(Exception(f"Usage reports are disabled for {at}"))
@@ -4075,7 +4282,7 @@ def send_all_org_usage_reports(
     except Exception:
         pass
 
-    pha_client = get_ph_client(sync_mode=True)
+    pha_client = get_ph_client(sync_mode=True, max_retries=SYNC_SEND_MAX_RETRIES, timeout=SYNC_SEND_TIMEOUT_SECONDS)
 
     if organization_ids:
         logger.info(
@@ -4111,6 +4318,9 @@ def send_all_org_usage_reports(
 
     total_orgs = len(org_reports)
     total_orgs_sent = 0
+    capture_tasks_queued = 0
+    pace_capture_tasks = True
+    queue_wait_seconds = 0.0
 
     logger.info("Sending usage reports to billing")
     queue_time_start = datetime.now()
@@ -4140,12 +4350,23 @@ def send_all_org_usage_reports(
             # First capture the events to PostHog
             if not skip_capture_event:
                 try:
+                    if pace_capture_tasks and capture_tasks_queued % USAGE_REPORT_QUEUE_CHECK_INTERVAL == 0:
+                        wait_start = time.monotonic()
+                        pace_capture_tasks = _wait_for_usage_reports_queue(
+                            max_wait_seconds=min(
+                                USAGE_REPORT_QUEUE_MAX_WAIT_SECONDS,
+                                USAGE_REPORT_QUEUE_MAX_TOTAL_WAIT_SECONDS - queue_wait_seconds,
+                            )
+                        )
+                        queue_wait_seconds += time.monotonic() - wait_start
+
                     at_date_str = at_date.isoformat() if at_date else None
                     capture_report.delay(
                         organization_id=organization_id,
                         full_report_dict=full_report_dict,
                         at_date=at_date_str,
                     )
+                    capture_tasks_queued += 1
                 except Exception as capture_err:
                     logger.exception(
                         f"Failed to capture report for organization {organization_id}",
@@ -4177,6 +4398,7 @@ def send_all_org_usage_reports(
             "total_orgs_sent": total_orgs_sent,
             "query_time": query_time_duration,
             "queue_time": queue_time_duration,
+            "queue_wait_time": queue_wait_seconds,
             "total_time": query_time_duration + queue_time_duration,
             "region": get_instance_region(),
             **filtering_properties,

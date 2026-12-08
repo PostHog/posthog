@@ -28,19 +28,48 @@ export const personalAPIKeyActivityDescriber: Describer = (logItem: ActivityLogI
         return logItem.detail.name || 'Unknown key'
     }
 
+    // An admin manages the keys of a service account, so the actor is not the key owner and the row
+    // must name the account.
+    const context = logItem.detail.context
+    const serviceAccountName =
+        context?.user_type === 'service_account' ? context.user_name || 'Unknown service account' : null
+    const keyNoun = serviceAccountName ? 'service account API key' : 'personal API key'
+    const key = serviceAccountName ? (
+        <>
+            API key <strong>{getKeyTitle()}</strong> of service account{' '}
+            <strong className="ph-no-capture">{serviceAccountName}</strong>
+        </>
+    ) : (
+        <>
+            personal API key <strong>{getKeyTitle()}</strong>
+        </>
+    )
+    const summaryTarget = (
+        <>
+            {getKeyTitle()} ·{' '}
+            {serviceAccountName && (
+                <>
+                    <span className="ph-no-capture">{serviceAccountName}</span> ·{' '}
+                </>
+            )}
+            {getScopeDescription()}
+        </>
+    )
+
+    // A row that an admin of another organization wrote carries no user, so name where the actor
+    // came from instead of the generic "A user".
+    const actor = logItem.detail.context?.acted_by_user_outside_organization ? (
+        <>An admin in another organization</>
+    ) : (
+        <ActivityLogUserName logItem={logItem} />
+    )
+
     if (logItem.activity === 'created') {
         return {
-            summary: activityLogSummary(
-                logItem,
-                'Created the personal API key',
-                <>
-                    {getKeyTitle()} · {getScopeDescription()}
-                </>
-            ),
+            summary: activityLogSummary(logItem, `Created the ${keyNoun}`, summaryTarget, undefined, actor),
             description: (
                 <>
-                    <ActivityLogUserName logItem={logItem} /> created personal API key <strong>{getKeyTitle()}</strong>{' '}
-                    for <strong>{getScopeDescription()}</strong>
+                    {actor} created {key} for <strong>{getScopeDescription()}</strong>
                 </>
             ),
         }
@@ -48,17 +77,10 @@ export const personalAPIKeyActivityDescriber: Describer = (logItem: ActivityLogI
 
     if (logItem.activity === 'revoked') {
         return {
-            summary: activityLogSummary(
-                logItem,
-                'Revoked the personal API key',
-                <>
-                    {getKeyTitle()} · {getScopeDescription()}
-                </>
-            ),
+            summary: activityLogSummary(logItem, `Revoked the ${keyNoun}`, summaryTarget, undefined, actor),
             description: (
                 <>
-                    <ActivityLogUserName logItem={logItem} /> revoked access for personal API key{' '}
-                    <strong>{getKeyTitle()}</strong> to <strong>{getScopeDescription()}</strong>
+                    {actor} revoked access for {key} to <strong>{getScopeDescription()}</strong>
                 </>
             ),
         }
@@ -69,34 +91,20 @@ export const personalAPIKeyActivityDescriber: Describer = (logItem: ActivityLogI
 
         if (rolledChangeDescription) {
             return {
-                summary: activityLogSummary(
-                    logItem,
-                    'Rolled the personal API key',
-                    <>
-                        {getKeyTitle()} · {getScopeDescription()}
-                    </>
-                ),
+                summary: activityLogSummary(logItem, `Rolled the ${keyNoun}`, summaryTarget, undefined, actor),
                 description: (
                     <>
-                        <ActivityLogUserName logItem={logItem} /> rolled personal API key{' '}
-                        <strong>{getKeyTitle()}</strong> for <strong>{getScopeDescription()}</strong>
+                        {actor} rolled {key} for <strong>{getScopeDescription()}</strong>
                     </>
                 ),
             }
         }
 
         return {
-            summary: activityLogSummary(
-                logItem,
-                'Updated the personal API key',
-                <>
-                    {getKeyTitle()} · {getScopeDescription()}
-                </>
-            ),
+            summary: activityLogSummary(logItem, `Updated the ${keyNoun}`, summaryTarget, undefined, actor),
             description: (
                 <>
-                    <ActivityLogUserName logItem={logItem} /> updated personal API key <strong>{getKeyTitle()}</strong>{' '}
-                    for <strong>{getScopeDescription()}</strong>
+                    {actor} updated {key} for <strong>{getScopeDescription()}</strong>
                 </>
             ),
         }
@@ -104,17 +112,10 @@ export const personalAPIKeyActivityDescriber: Describer = (logItem: ActivityLogI
 
     if (logItem.activity === 'deleted') {
         return {
-            summary: activityLogSummary(
-                logItem,
-                'Deleted the personal API key',
-                <>
-                    {getKeyTitle()} · {getScopeDescription()}
-                </>
-            ),
+            summary: activityLogSummary(logItem, `Deleted the ${keyNoun}`, summaryTarget, undefined, actor),
             description: (
                 <>
-                    <ActivityLogUserName logItem={logItem} /> deleted personal API key <strong>{getKeyTitle()}</strong>{' '}
-                    for access to <strong>{getScopeDescription()}</strong>
+                    {actor} deleted {key} for access to <strong>{getScopeDescription()}</strong>
                 </>
             ),
         }

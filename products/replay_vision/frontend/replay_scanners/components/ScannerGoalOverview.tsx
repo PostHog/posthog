@@ -25,6 +25,8 @@ import { freeCreditsCoverage } from '../../utils/quotaProjection'
 import { scannerExperimentScope, scopeVariantsLabel } from '../experimentTargeting'
 import { replayScannerLogic } from '../replayScannerLogic'
 import { ScannerEditorStep, scannerEditorSceneLogic, scannerStepUrlWithParams } from '../scannerEditorSceneLogic'
+import { scannerEstimateLogic } from '../scannerEstimateLogic'
+import { scannerWizardLogic } from '../scannerWizardLogic'
 import {
     OBSERVATION_CREDITS_BY_MODEL,
     SCANNER_TYPE_TAG_TYPE,
@@ -32,6 +34,7 @@ import {
     type ReplayScanner,
     scannerTypeLabel,
 } from '../types'
+import { useModelNaming } from '../useModelNaming'
 
 /** Why the draft chose this model, doubling as the guidance on when each tier fits. Keyed by the
  * concrete model id so a retired model just falls through to the generic line. */
@@ -46,18 +49,6 @@ function modelRoleLabel(model: string, configureStepLabel: string): string {
         return 'Balanced tier. A good default for everyday scanners.'
     }
     return `Change the model on the ${configureStepLabel} step to trade cost for capability.`
-}
-
-/** The activity-filter badge label for each quality mode: how much of the eligible pool it keeps by
- * how eventful each recording is. */
-function activityFilterLabel(mode: string): string {
-    if (mode === 'balanced') {
-        return 'Skip least active'
-    }
-    if (mode === 'focused') {
-        return 'Only most active'
-    }
-    return 'All recordings'
 }
 
 const HedgehogResearch = pngHoggie(researchPng)
@@ -283,14 +274,10 @@ function topLevelPropertyGroups(scanner: ReplayScanner): EligibleFilterGroup[] {
  */
 export function eligibleFilterGroups(
     scanner: ReplayScanner,
-    {
-        experimentName,
-        cohortNames,
-        recordingsFirst,
-    }: { experimentName?: string; cohortNames?: Record<string, string>; recordingsFirst?: boolean } = {}
+    { experimentName, cohortNames }: { experimentName?: string; cohortNames?: Record<string, string> } = {}
 ): EligibleFilterGroup[] {
-    // The recordings-first experiment arm uses the filter's own name from the recordings filter.
-    const [pageSingular, pagePlural] = recordingsFirst ? ['Visited page', 'Visited pages'] : ['Page', 'Pages']
+    // The filter's own name from the recordings filter.
+    const [pageSingular, pagePlural] = ['Visited page', 'Visited pages']
     const kinds: [key: string, singular: string, plural: string, values: string[]][] = [
         ['experiment', 'Experiment', 'Experiments', experimentValues(scanner, experimentName)],
         ...pageValueLists(scanner).map((values, index): [string, string, string, string[]] => [
@@ -319,22 +306,17 @@ export function eligibleFilterGroups(
  * with each section deep-linking into the wizard step that edits it. */
 export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.Element {
     const logic = replayScannerLogic({ id: scannerId })
-    const {
-        scanner,
-        goalDraft,
-        goalDraftLoading,
-        goalBudgetInput,
-        scannerEstimate,
-        scannerEstimateLoading,
-        isScannerSubmitting,
-        experimentContext,
-    } = useValues(logic)
+    const { scanner, isScannerSubmitting, experimentContext } = useValues(logic)
+    const { goalDraft, goalDraftLoading, goalBudgetInput } = useValues(scannerWizardLogic({ id: scannerId }))
+    const { scannerEstimate, scannerEstimateLoading } = useValues(scannerEstimateLogic({ id: scannerId }))
     const { freeCreditsAllowance } = useValues(visionQuotaLogic)
-    const { recordingsFirst, stepLabels } = useValues(scannerEditorSceneLogic)
-    const sectionLabels = goalOverviewSectionTitles(recordingsFirst)
+    const { stepLabels } = useValues(scannerEditorSceneLogic)
+    const { fieldLabel, naming } = useModelNaming()
+    const sectionLabels = goalOverviewSectionTitles()
     // Names the drafted cohort, which the query carries only by id.
     const { cohortsById } = useValues(cohortsModel)
-    const { submitScanner, loadScannerEstimate } = useActions(logic)
+    const { submitScanner } = useActions(logic)
+    const { loadScannerEstimate } = useActions(scannerEstimateLogic({ id: scannerId }))
 
     useEffect(() => {
         // On a reload the in-memory draft is gone but the form was restored, so count what it holds.
@@ -351,7 +333,6 @@ export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.E
     const filterGroups = eligibleFilterGroups(scanner, {
         experimentName: experimentContext?.experiment.name,
         cohortNames,
-        recordingsFirst,
     })
     // Read against the form, so an addition the person removed by hand is not credited to the AI.
     const currentFilterValues = new Set(filterGroups.flatMap((group) => group.values))
@@ -363,7 +344,7 @@ export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.E
 
     // The draft is still generating: show the page's shape so the wait reads as progress.
     if (goalDraftLoading) {
-        return <ScannerGoalOverviewSkeleton recordingsFirst={recordingsFirst} />
+        return <ScannerGoalOverviewSkeleton />
     }
 
     const zeroMatches = scannerEstimate !== null && scannerEstimate.matched_sessions_in_window === 0
@@ -400,9 +381,9 @@ export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.E
                 </LemonTag>
                 <div className="text-sm whitespace-pre-wrap">{scanner.scanner_config.prompt}</div>
                 <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 text-sm border-t pt-3">
-                    <StatRow label="Model">
+                    <StatRow label={fieldLabel}>
                         <span className="inline-flex items-center gap-2">
-                            <LemonTag type="muted">{modelName(scanner.model)}</LemonTag>
+                            <LemonTag type="muted">{modelName(scanner.model, naming)}</LemonTag>
                             {creditsPerObservation != null ? (
                                 <span className="text-muted">
                                     {formatCreditCount(creditsPerObservation)} / observation
@@ -420,23 +401,13 @@ export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.E
 
     return (
         <div className="flex flex-col gap-3">
-            {recordingsFirst ? (
-                <>
-                    <DraftReviewHeader />
-                    {rationale ? <RationaleSection rationale={rationale} /> : null}
-                </>
-            ) : (
-                <OverviewSection label="What it understood" scannerId={scannerId}>
-                    <div className="text-sm">{rationale || scanner.description}</div>
-                </OverviewSection>
-            )}
+            <DraftReviewHeader />
+            {rationale ? <RationaleSection rationale={rationale} /> : null}
 
             <OverviewSection label="Name" editStep="details" scannerId={scannerId}>
                 <div className="text-sm font-medium">{scanner.name}</div>
                 {scanner.description ? <div className="text-sm text-muted">{scanner.description}</div> : null}
             </OverviewSection>
-
-            {recordingsFirst ? null : askSection}
 
             <OverviewSection label={sectionLabels.triggers} editStep="triggers" scannerId={scannerId}>
                 {filterGroups.length > 0 ? (
@@ -486,7 +457,7 @@ export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.E
                 ) : null}
             </OverviewSection>
 
-            {recordingsFirst ? askSection : null}
+            {askSection}
 
             <OverviewSection
                 label={sectionLabels.budget}
@@ -509,9 +480,6 @@ export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.E
                     <StatRow label="Sampling">
                         {/* Two decimals, because a high-traffic project on a small budget lands near the 0.0001 floor. */}
                         <LemonTag type="muted">{percentage(scanner.sampling_rate, 2)}</LemonTag>
-                    </StatRow>
-                    <StatRow label="Activity filter">
-                        <LemonTag type="muted">{activityFilterLabel(scanner.sampling_mode)}</LemonTag>
                     </StatRow>
                     <StatRow label={freeCreditsOnly ? 'Free credits' : 'Cost estimate'}>
                         {monthlyCredits != null ? (
@@ -634,29 +602,23 @@ function DraftLoadingBar(): JSX.Element {
     )
 }
 
-/** Each overview section's title. The recordings-first experiment arm uses its wizard step names. */
-export function goalOverviewSectionTitles(
-    recordingsFirst: boolean
-): Record<'configure' | 'triggers' | 'budget', string> {
-    return recordingsFirst
-        ? { triggers: 'Target recordings', configure: 'Prompt & output', budget: 'Sampling & limits' }
-        : { triggers: 'Eligible recordings', configure: 'What it will ask', budget: 'Sampling and budget' }
+/** Each overview section's title, which follows its wizard step name. */
+export function goalOverviewSectionTitles(): Record<'configure' | 'triggers' | 'budget', string> {
+    return { triggers: 'Target recordings', configure: 'Prompt & output', budget: 'Sampling & limits' }
 }
 
-/** The overview's section titles in render order, which the recordings-first experiment arm changes. */
-export function goalOverviewSectionLabels(recordingsFirst: boolean): string[] {
-    const titles = goalOverviewSectionTitles(recordingsFirst)
-    return recordingsFirst
-        ? ['Name', titles.triggers, titles.configure, titles.budget]
-        : ['What it understood', 'Name', titles.configure, titles.triggers, titles.budget]
+/** The overview's section titles in render order. */
+export function goalOverviewSectionLabels(): string[] {
+    const titles = goalOverviewSectionTitles()
+    return ['Name', titles.triggers, titles.configure, titles.budget]
 }
 
 /** The overview's shape while the draft is still generating, so navigating there reads as progress. */
-function ScannerGoalOverviewSkeleton({ recordingsFirst }: { recordingsFirst: boolean }): JSX.Element {
+function ScannerGoalOverviewSkeleton(): JSX.Element {
     return (
         <div className="flex flex-col gap-3">
             <DraftLoadingBar />
-            {goalOverviewSectionLabels(recordingsFirst).map((label) => (
+            {goalOverviewSectionLabels().map((label) => (
                 <div key={label} className="bg-bg-light border rounded-lg p-4 space-y-2">
                     <div className="text-xs text-tertiary uppercase tracking-wide">{label}</div>
                     <LemonSkeleton className="h-4 w-3/4" />

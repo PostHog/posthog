@@ -9,6 +9,7 @@ measurement.
 """
 
 import re
+from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Optional
@@ -20,13 +21,14 @@ from django.utils import timezone
 
 from rest_framework.exceptions import ValidationError
 
-from posthog.hogql.database.database import Database, system_table_denials
+from posthog.hogql.database.database import denied_table_names, system_table_denials
 from posthog.hogql.database.schema.information_schema import references_denied_table
 
 from posthog.dataclasses import frozen
 from posthog.event_usage import AnalyticsProps
 from posthog.models import Team, User
 from posthog.models.scoping import team_scope
+from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.product_analytics.backend.facade.models import Insight
@@ -65,7 +67,7 @@ class _Unset:
 _UNSET = _Unset()
 
 # The columns _reset_to_proposed touches, so a lifecycle reset can be scoped into update_fields.
-_APPROVAL_FIELDS = frozenset({"status", "approved_by", "approved_at"})
+_APPROVAL_FIELDS = frozenset({"status", "approved_by", "approved_at", "proposed_at"})
 _LINEAGE_FIELDS = frozenset({"definition", "referenced_table_names"})
 
 # Fields that carry the metric's reviewed meaning: editing any of them invalidates a prior approval.
@@ -93,11 +95,11 @@ class MetricBulkSkip:
 
 
 def _canonical_definition(
-    definition: Optional[dict], team: Team, user: Optional[User]
+    definition: Optional[dict], team: Team, user: Optional[User], *, from_insight: bool = False
 ) -> tuple[Optional[dict], list[str]]:
     if definition is None:
         return None, []
-    return validate_metric_definition(definition, team, user)
+    return validate_metric_definition(definition, team, user, from_insight=from_insight)
 
 
 def _require_insight_viewer_access(insight: Insight, team: Team, user: Optional[User]) -> None:
@@ -144,7 +146,7 @@ def _resolve_definition_fields(
         if not isinstance(definition, _Unset) and definition is not None:
             raise ValidationError({"definition": "Provide a definition or a source insight, not both."})
         snapshot_def, snapshot_hash = _snapshot_from_insight(team, source_insight_short_id, user)
-        canonical_def, referenced = _canonical_definition(snapshot_def, team, user)
+        canonical_def, referenced = _canonical_definition(snapshot_def, team, user, from_insight=True)
         return {
             "definition": canonical_def,
             "referenced_table_names": referenced,
@@ -215,7 +217,37 @@ def _refine(metric: Metric, fields: dict) -> None:
 def _denied_tables(team: Team, user: User, user_access_control: UserAccessControl) -> set[str]:
     if user_access_control.is_organization_admin:
         return {f"system.{name}" for name in system_table_denials(team, user, user_access_control)}
-    return Database.create_for(team=team, user=user, user_access_control=user_access_control)._denied_tables
+    return denied_table_names(team, user, user_access_control)
+
+
+DENIED_TABLES_CACHE_TTL_SECONDS = 10 * 60
+
+DeniedTablesLoader = Callable[[Team, User, UserAccessControl], set[str]]
+
+
+def cached_denied_tables(
+    team: Team,
+    user: User,
+    user_access_control: UserAccessControl,
+    *,
+    referenced_tables_by_metric: dict[str, list[str]],
+) -> set[str]:
+    level = "admin" if user_access_control.is_organization_admin else "member"
+    key = f"data_catalog:denied_tables_for_metrics:{team.id}:{user.id}:{level}"
+    cached = get_safe_cache(key)
+    if cached is not None and _already_judged(cached["referenced_tables_by_metric"], referenced_tables_by_metric):
+        return set(cached["denied"])
+    denied = sorted(_denied_tables(team, user, user_access_control))
+    safe_cache_set(
+        key,
+        {"denied": denied, "referenced_tables_by_metric": referenced_tables_by_metric},
+        DENIED_TABLES_CACHE_TTL_SECONDS,
+    )
+    return set(denied)
+
+
+def _already_judged(judged_tables_by_metric: dict[str, list[str]], tables_by_metric: dict[str, list[str]]) -> bool:
+    return all(judged_tables_by_metric.get(metric_id) == tables for metric_id, tables in tables_by_metric.items())
 
 
 def _live_metric_reads_tables(team: Team, name: str) -> bool:
@@ -263,8 +295,7 @@ def _schedule_lineage_sync(metric: Metric) -> None:
 def _schedule_embedding_refresh(metric: Metric) -> None:
     """Clear the stale vector, then refresh it after the write commits, for organizations that allow embedding.
 
-    `robust=True` for the same reason as the lineage sync. The embedding backfill sweep repairs a
-    message that never went.
+    `robust=True` for the same reason as the lineage sync.
     """
     clear_stale_embedding(metric)
     if not can_embed(metric.team):
@@ -500,7 +531,7 @@ def refresh_metric_from_insight(metric: Metric, user: Optional[User], request: "
         if not query:
             raise SourceInsightUnavailable("The source insight has no query. Edit the definition or unlink.")
 
-        canonical_def, referenced = _canonical_definition(query, metric.team, user)
+        canonical_def, referenced = _canonical_definition(query, metric.team, user, from_insight=True)
         new_hash = canonical_query_hash(query)
         changed = new_hash != metric.source_insight_query_hash
 
@@ -704,6 +735,8 @@ def bulk_change_metric_owner(
 
 
 def _reset_to_proposed(metric: Metric) -> None:
+    if metric.status != MetricStatus.PROPOSED:
+        metric.proposed_at = timezone.now()
     metric.status = MetricStatus.PROPOSED
     metric.approved_by = None
     metric.approved_at = None
@@ -721,11 +754,12 @@ def metrics_visible_to_user(
     filters: MetricListFilters | None = None,
     *,
     denied_tables: set[str] | None = None,
+    load_denied_tables: DeniedTablesLoader = _denied_tables,
 ) -> QuerySet[Metric]:
     """Live metrics whose definitions do not disclose a warehouse table the caller cannot read.
 
     With ``filters``, only the metrics the list shows. The plain list and the ranked search both pass them here.
-    Building the denied-table set loads the team's whole HogQL catalog, so a caller that already has it passes it in.
+    Loading the denied-table set queries every warehouse table and view of the team, so a caller that already has it passes it in.
     """
     metrics = metrics_for_team(team)
     if filters is not None and filters.status:
@@ -733,9 +767,9 @@ def metrics_visible_to_user(
     if filters is not None and filters.definition_kind:
         metrics = metrics.filter(definition__kind=filters.definition_kind)
     if denied_tables is None:
-        if not metrics.exists():
-            return metrics.none()
-        denied_tables = _denied_tables(team, user, user_access_control)
+        if not metrics.exclude(referenced_table_names=[]).exists():
+            return metrics.filter(referenced_table_names=[])
+        denied_tables = load_denied_tables(team, user, user_access_control)
     if not denied_tables:
         return metrics
     visible_metric_ids = [

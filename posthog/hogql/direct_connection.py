@@ -16,7 +16,11 @@ from posthog.shared_link_user import SharedLinkUser
 from posthog.synthetic_user import SyntheticUser
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
+from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseTable,
+    ExternalDataSource,
+    source_has_column_restricted_schemas,
+)
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceAccessMethod, ManagedWarehouseSQLMode
 
 if TYPE_CHECKING:
@@ -31,6 +35,11 @@ INVALID_CONNECTION_ID_ERROR = (
 RAW_QUERY_TABLE_DENIED_ERROR = (
     "You don't have access to every table on this connection, so raw SQL is not allowed here. "
     "Drop sendRawQuery to run the query as HogQL, which enforces access per table."
+)
+
+RAW_QUERY_COLUMN_RESTRICTED_ERROR = (
+    "Some tables on this connection hide columns, so raw SQL is not allowed here. "
+    "Drop sendRawQuery to run the query as HogQL, which only reads the columns you selected."
 )
 
 RAW_QUERY_BROWSER_SESSION_ERROR = (
@@ -52,6 +61,11 @@ def require_browser_session_for_organization_grant() -> None:
     tags = get_query_tags()
     if tags.access_method is not None or not tags.browser_session:
         raise ExposedHogQLError(RAW_QUERY_BROWSER_SESSION_ERROR)
+
+
+def raw_query_denied_by_column_restriction(source: ExternalDataSource) -> bool:
+    # Raw SQL is never parsed, so it could read a column the column picker hides on any table.
+    return source_has_column_restricted_schemas(source.id, source.team_id)
 
 
 def raw_query_denied_by_table_access(
@@ -134,10 +148,10 @@ def get_direct_connection_source(
         if managed_warehouse_mode == ManagedWarehouseSQLMode.UNAVAILABLE:
             return None
 
-    # Synced (warehouse) sources only expose their `should_sync` catalog — raw SQL bypasses that
-    # boundary and reads any upstream table, so raw queries are pure-direct only. Pure-direct
-    # sources have no restricted catalog to bypass; the whole external database is the intended
-    # surface.
+    # Synced (warehouse) sources only expose their selected catalog (synced tables plus tables with
+    # `live_query_enabled`) — raw SQL bypasses that boundary and reads any upstream table, so raw
+    # queries are pure-direct only. Pure-direct sources have no restricted catalog to bypass; the
+    # whole external database is the intended surface.
     if require_pure_direct and source.access_method != ExternalDataSourceAccessMethod.DIRECT:
         return None
 

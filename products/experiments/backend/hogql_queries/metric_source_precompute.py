@@ -19,6 +19,7 @@ from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.models.team.team import Team
 
 from products.experiments.backend.hogql_queries.base_query_utils import event_or_action_to_filter
+from products.experiments.backend.hogql_queries.experiment_cuped_query_builder import extend_date_from_for_cuped
 from products.experiments.backend.hogql_queries.experiment_metric_values import build_value_expr
 
 METRIC_EVENTS_TABLE = "experiment_metric_events_preaggregated"
@@ -32,6 +33,7 @@ def build_metric_events_precompute_query(
     date_range_query: QueryDateRange,
     conversion_window_seconds: int,
     distinct_id_column_sql: str,
+    cuped_lookback_days: int | None = None,
 ) -> tuple[str, dict[str, ast.Expr]]:
     """
     Returns the SELECT query that the lazy computation system wraps in an
@@ -55,6 +57,11 @@ def build_metric_events_precompute_query(
     distinct_id_column_sql comes from
     ExperimentQueryContext.precompute_distinct_id_column_sql(). It is empty, or
     it is the column that stores the distinct_id of the event.
+
+    With cuped_lookback_days the scan starts that many days before the experiment,
+    so the stored rows also cover the CUPED pre-exposure window. The rolled-back
+    date is part of the job hash, so a CUPED metric builds its own jobs and a
+    metric without CUPED keeps the jobs it has.
     """
     # The job hash includes the parser source position of each node, so a change to
     # this template's whitespace invalidates every cached job. Keep it byte for byte.
@@ -92,7 +99,7 @@ def build_metric_events_precompute_query(
     placeholders: dict[str, ast.Expr] = {
         "entity_key": parse_expr(entity_key),
         "value_expr": value_expr,
-        "experiment_date_from": date_range_query.date_from_as_hogql(),
+        "experiment_date_from": extend_date_from_for_cuped(date_range_query.date_from_as_hogql(), cuped_lookback_days),
         "experiment_date_to": date_range_query.date_to_as_hogql(),
         "conversion_window_seconds": ast.Constant(value=conversion_window_seconds),
         "metric_event_filter": event_or_action_to_filter(team, source),
@@ -107,12 +114,17 @@ def build_precomputed_metric_events_cte(
     source: EventsNode | ActionsNode,
     entity_id_sql: str,
     job_ids_placeholder: str,
+    aggregate_in_order: bool,
 ) -> str:
     """
     A CTE that reads one source's metric events from the precomputed table instead
     of scanning events, with the same (entity_id, timestamp, value) columns as the
     direct-scan CTE it replaces. Uses the placeholders from
     build_precomputed_metric_events_placeholders() plus {job_ids_placeholder}.
+
+    With aggregate_in_order the dedup groups by the sort columns of the table, for
+    the setting that aggregate_metric_events_dedup_in_order puts on the query.
+    entity_id_sql must then be a function of entity_id; the query context decides.
 
     cte_name and job_ids_placeholder are internal identifiers, never user input, so
     interpolating them into the query string is safe.
@@ -125,6 +137,10 @@ def build_precomputed_metric_events_cte(
     # dedups at merge time and this read doesn't use FINAL, so a re-applied build
     # INSERT would otherwise double-count sums. Same defense as the exposures read;
     # the funnel read skips it because funnel evaluation tolerates duplicate events.
+    # With aggregate_in_order the key is the sort columns after team_id, which the WHERE
+    # fixes, so ClickHouse finishes each group as the sorted rows stream past instead of
+    # holding every event of the metric in a hash table. The job id leads the sort order, so
+    # it joins the key; the executor never serves two jobs that overlap in time.
     # For ID-valued math the value is the ID itself: the entity
     # is the person (dau) and session_id is the unique_session value,
     # so the downstream count(distinct) matches the direct path.
@@ -135,6 +151,10 @@ def build_precomputed_metric_events_cte(
         value_select = "any(t.session_id)"
     else:
         value_select = "any(t.numeric_value)"
+    if aggregate_in_order:
+        group_by = "t.job_id, t.entity_id, t.timestamp, t.event_uuid"
+    else:
+        group_by = f"{entity_id_sql}, t.timestamp, t.event_uuid"
     return f"""
         {cte_name} AS (
             SELECT
@@ -146,7 +166,7 @@ def build_precomputed_metric_events_cte(
                 AND t.team_id = {{metric_events_team_id}}
                 AND t.timestamp >= {{metric_events_date_from}}
                 AND t.timestamp < {{metric_events_date_to}} + toIntervalSecond({{metric_events_conversion_window_seconds}})
-            GROUP BY {entity_id_sql}, t.timestamp, t.event_uuid
+            GROUP BY {group_by}
         )"""
 
 
@@ -155,11 +175,18 @@ def build_precomputed_metric_events_placeholders(
     team: Team,
     date_range_query: QueryDateRange,
     conversion_window_seconds: int,
+    cuped_lookback_days: int | None = None,
 ) -> dict[str, ast.Expr]:
-    """The placeholders every build_precomputed_metric_events_cte() CTE of one query shares."""
+    """
+    The placeholders every build_precomputed_metric_events_cte() CTE of one query shares.
+    With cuped_lookback_days the read starts that many days before the experiment, matching
+    the build, so the CUPED pre-exposure window comes from the precomputed rows.
+    """
     return {
         "metric_events_team_id": ast.Constant(value=team.id),
-        "metric_events_date_from": date_range_query.date_from_as_hogql(),
+        "metric_events_date_from": extend_date_from_for_cuped(
+            date_range_query.date_from_as_hogql(), cuped_lookback_days
+        ),
         "metric_events_date_to": date_range_query.date_to_as_hogql(),
         "metric_events_conversion_window_seconds": ast.Constant(value=conversion_window_seconds),
     }
@@ -179,6 +206,35 @@ class _MetricEventsReadBalancer(TraversingVisitor):
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         if _reads_metric_events_table(node):
             node.settings = HogQLQuerySettings(load_balancing="random")
+        super().visit_select_query(node)
+
+
+def aggregate_metric_events_dedup_in_order(query: ast.SelectQuery) -> ast.SelectQuery:
+    """
+    Sets optimize_aggregation_in_order on the top-level query when a metric-events read in it
+    groups rows, so the dedup that build_precomputed_metric_events_cte keyed on the sort columns
+    runs in order. The setting has to sit on the top-level query: on the subquery itself ClickHouse
+    reads the table in order but still aggregates through a hash table. It reaches every GROUP BY
+    in the query, where it only takes effect on a key that follows the sort order of its table.
+    """
+    finder = _MetricEventsGroupByFinder()
+    finder.visit(query)
+    if not finder.found:
+        return query
+    settings = query.settings or HogQLQuerySettings()
+    settings.optimize_aggregation_in_order = True
+    query.settings = settings
+    return query
+
+
+class _MetricEventsGroupByFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        if _reads_metric_events_table(node) and node.group_by:
+            self.found = True
         super().visit_select_query(node)
 
 

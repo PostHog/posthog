@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import time_machine
 from posthog.test.base import (
@@ -10,19 +10,49 @@ from posthog.test.base import (
     snapshot_clickhouse_queries,
 )
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
-from posthog.schema import CachedEventTaxonomyQueryResponse, EventTaxonomyQuery
+from parameterized import parameterized
+
+from posthog.schema import CachedEventTaxonomyQueryResponse, EventTaxonomyItem, EventTaxonomyQuery
 
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.printer import prepare_and_print_ast
 
-from posthog.hogql_queries.ai.event_taxonomy_query_runner import EventTaxonomyQueryRunner
+from posthog.hogql_queries.ai.event_taxonomy_query_runner import EventTaxonomyQueryRunner, _sampled_taxonomy
 
 from products.actions.backend.facade.testing import create_action
 from products.event_definitions.backend.models import PropertyDefinition
 from products.event_definitions.backend.models.property_definition import PropertyType
+
+
+class TestSampledTaxonomyValues(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("string", '"Chrome"', ["Chrome"]),
+            ("integer", "10", ["10"]),
+            ("float with a zero fraction", "2.0", ["2"]),
+            ("small float", "1.5e-7", ["1.5e-7"]),
+            ("large float", "1e21", ["1e21"]),
+            ("boolean", "true", ["true"]),
+            ("object", '{"plan": "pro", "seats": 3.0, "path": "a/b"}', ['{"plan":"pro","seats":3,"path":"a/b"}']),
+            ("array", '[1, "a\\u2028b", null]', ['[1,"a\\u2028b",null]']),
+            ("integer beyond 64 bits in an array", "[18446744073709551616, 1]", ['["18446744073709551616",1]']),
+            ("lone surrogate escape", '"Hello \\ud83d"', None),
+            ("null", "null", None),
+            ("empty string", '""', None),
+        ]
+    )
+    def test_values_are_the_text_clickhouse_returns(
+        self, _name: str, value: str, sample_values: list[str] | None
+    ) -> None:
+        taxonomy = _sampled_taxonomy([(f'{{"prop": {value}}}', datetime(2026, 1, 1, tzinfo=UTC))], 5)
+
+        expected = (
+            [EventTaxonomyItem(property="prop", sample_values=sample_values, sample_count=1)] if sample_values else []
+        )
+        self.assertEqual(taxonomy, expected)
 
 
 @override_settings(IN_UNIT_TESTING=True)
@@ -278,6 +308,42 @@ class TestEventTaxonomyQueryRunner(ClickhouseTestMixin, APIBaseTest):
         response = EventTaxonomyQueryRunner(team=self.team, query=EventTaxonomyQuery(event="event1")).calculate()
         self.assertEqual(len(response.results), 500)
         self.assertTrue(response.hasMore)
+
+    def test_samples_the_newest_100_events_of_the_event(self):
+        now = timezone.now()
+        _create_event(
+            event="event1",
+            distinct_id="person1",
+            properties={"outside_sample": "value"},
+            timestamp=now - timedelta(minutes=101),
+            team=self.team,
+        )
+        _create_event(
+            event="event1",
+            distinct_id="person1",
+            properties={"oldest_in_sample": "value"},
+            timestamp=now - timedelta(minutes=100),
+            team=self.team,
+        )
+        for minutes_ago in range(1, 100):
+            _create_event(
+                event="event1",
+                distinct_id="person1",
+                properties={"in_sample": "value"},
+                timestamp=now - timedelta(minutes=minutes_ago),
+                team=self.team,
+            )
+        for _ in range(5):
+            _create_event(
+                event="event2",
+                distinct_id="person1",
+                properties={"other_event": "value"},
+                timestamp=now,
+                team=self.team,
+            )
+
+        response = EventTaxonomyQueryRunner(team=self.team, query=EventTaxonomyQuery(event="event1")).calculate()
+        self.assertEqual({item.property for item in response.results}, {"in_sample", "oldest_in_sample"})
 
     def test_property_taxonomy_returns_unique_values_for_specified_property(self):
         _create_person(

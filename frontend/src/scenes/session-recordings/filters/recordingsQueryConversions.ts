@@ -37,7 +37,7 @@ export const DURATION_KEYS = new Set(['duration', 'active_seconds', 'inactive_se
  * outer group would then silently drop the user's "match any" intent. Treat the query as OR when any
  * group in the tree is OR so that intent survives the flattening.
  *
- * Mirror: keep in sync with `_derive_operand` in posthog/session_recordings/playlist_filters.py.
+ * Mirror: keep in sync with `_derive_operand` in products/session_replay/backend/playlist_filters.py.
  */
 export function deriveOperand(group: UniversalFiltersGroup): FilterLogicalOperator {
     if (group.type === FilterLogicalOperator.Or) {
@@ -156,7 +156,6 @@ export function convertUniversalFiltersToRecordingsQuery(universalFilters: Recor
         having_predicates,
         comment_text,
         filter_test_accounts: universalFilters.filter_test_accounts,
-        recommended_only: universalFilters.recommended_only,
         event_match_scope: universalFilters.event_match_scope,
         operand: deriveOperand(universalFilters.filter_group),
         limit: universalFilters.limit,
@@ -199,7 +198,6 @@ export function recordingsQueryToUniversalFilters(
         // Not editable in the universal-filters UI, but a stored scanner query can carry it;
         // dropping it on the round-trip would silently widen the scanner to every recording.
         experiment_exposure: query?.experiment_exposure,
-        recommended_only: query?.recommended_only,
         event_match_scope: query?.event_match_scope,
         person_uuid: query?.person_uuid,
     }

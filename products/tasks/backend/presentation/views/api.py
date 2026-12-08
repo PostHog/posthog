@@ -3,12 +3,12 @@ import re
 import json
 import asyncio
 import dataclasses
-from collections.abc import AsyncGenerator, Iterable
-from datetime import datetime
+from collections.abc import AsyncGenerator, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import parse_qs, quote, urlparse
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.db import IntegrityError
@@ -30,6 +30,7 @@ from rest_framework.exceptions import (
     NotFound,
     ParseError,
     PermissionDenied,
+    Throttled,
     ValidationError,
 )
 from rest_framework.parsers import BaseParser
@@ -41,7 +42,7 @@ from rest_framework.views import APIView
 
 from posthog.schema import QuerySchemaRoot
 
-from posthog.api.mixins import validated_request
+from posthog.api.mixins import ResponseDeclaration, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import sse_streaming_response
@@ -49,14 +50,16 @@ from posthog.api.utils import ServerTimingsGathered
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.clickhouse.query_tagging import tag_queries
 from posthog.event_usage import groups
+from posthog.exceptions import InsufficientScope
 from posthog.middleware import is_read_only_impersonation
-from posthog.models import User
+from posthog.models import Team, User
 from posthog.models.integration.codex import CodexAuthError, CodexReauthRequired
 from posthog.permissions import (
     APIScopePermission,
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_mcp_built_in_agent_oauth_request,
+    scopes_missing_after_legacy_fallback,
 )
 from posthog.rate_limit import TaskRunChartRenderThrottle
 from posthog.renderers import ServerSentEventRenderer
@@ -76,6 +79,7 @@ from products.exports.backend.facade.api import render_png_export
 
 if TYPE_CHECKING:
     from products.exports.backend.facade.api import ExportedAsset
+
 from products.tasks.backend.facade import (
     access as tasks_access,
     agent_run_starts as tasks_agent_run_starts,
@@ -89,7 +93,7 @@ from products.tasks.backend.facade.access import (
     usage_limit_response,
 )
 from products.tasks.backend.facade.api import asks_for_run, idempotent_request, uses_public_create
-from products.tasks.backend.facade.billing import TaskTokenUsageUnavailable, get_task_usage
+from products.tasks.backend.facade.billing import TaskTokenUsageUnavailable, get_task_compute_cost, get_task_usage
 from products.tasks.backend.facade.client_provenance import (
     TASK_CLIENT_PROVENANCE_HEADER,
     get_oauth_access_token,
@@ -100,6 +104,7 @@ from products.tasks.backend.facade.client_provenance import (
 )
 from products.tasks.backend.facade.compute_quota import ComputeBillingLimitExceeded
 from products.tasks.backend.facade.contracts import TaskAnalysisError, TaskRunLogAppendUnserialized
+from products.tasks.backend.facade.desktop_gateway import posthog_code_plan
 from products.tasks.backend.facade.metrics import (
     StreamConnectionOutcome,
     StreamTokenRoute,
@@ -114,13 +119,19 @@ from products.tasks.backend.facade.metrics import (
     observe_stream_resume_gap,
     observe_stream_token_routed,
 )
-from products.tasks.backend.facade.model_catalogue import TASK_RUN_GATEWAY_PRODUCT, available_model_choices
+from products.tasks.backend.facade.model_catalogue import (
+    FREE_TIER_PIN_KEY,
+    TASK_RUN_GATEWAY_PRODUCT,
+    plan_model_choices,
+)
+from products.tasks.backend.facade.model_override import RunModelSelection, with_prompt_model_switch
 from products.tasks.backend.facade.profiles import find_task_profile, public_profile_for_origin
 from products.tasks.backend.facade.run_config import (
     WARMABLE_ORIGIN_PRODUCTS,
     RunSource,
     TaskArtifactAdapter,
     TaskArtifactType,
+    get_model_access_error,
 )
 from products.tasks.backend.facade.streams import (
     MAX_IDENTIFIER_CHARS,
@@ -141,6 +152,7 @@ from products.tasks.backend.facade.streams import (
 )
 from products.tasks.backend.presentation import run_context
 from products.tasks.backend.presentation.serializers import (
+    TASK_RUN_LOG_PAGE_FIELDS,
     ConnectionTokenResponseSerializer,
     LegacyDesktopAccessResponseSerializer,
     ModelCatalogueResponseSerializer,
@@ -195,6 +207,7 @@ from products.tasks.backend.presentation.serializers import (
     TaskRunCancelRequestSerializer,
     TaskRunCommandRequestSerializer,
     TaskRunCommandResponseSerializer,
+    TaskRunComputeUsageResponseSerializer,
     TaskRunCreateRequestSchemaSerializer,
     TaskRunCreateRequestSerializer,
     TaskRunDetailSerializer,
@@ -206,7 +219,10 @@ from products.tasks.backend.presentation.serializers import (
     TaskRunLivingArtifactOpenResponseSerializer,
     TaskRunLivingArtifactResponseSerializer,
     TaskRunLivingArtifactsResponseSerializer,
+    TaskRunLogPageResponseSerializer,
+    TaskRunLogsOutput,
     TaskRunLogsQuerySerializer,
+    TaskRunLogsScope,
     TaskRunLogsView,
     TaskRunPostHogReferencesRequestSerializer,
     TaskRunPostHogReferencesResponseSerializer,
@@ -272,13 +288,6 @@ logger = structlog.get_logger(__name__)
 
 def _log_field(value: object) -> str | None:
     return None if value is None else str(value)[:MAX_IDENTIFIER_CHARS]
-
-
-def _pi_cloud_runtime_disabled_response() -> Response:
-    return Response(
-        TaskRunErrorResponseSerializer({"error": "Pi cloud runtime is disabled"}).data,
-        status=status.HTTP_403_FORBIDDEN,
-    )
 
 
 def _agent_run_disabled_response() -> Response:
@@ -376,15 +385,93 @@ def _parse_backlog(log_content: str) -> tuple[list[dict], TaskRunStreamBacklogIn
     return entries, TaskRunStreamBacklogIndex(entries)
 
 
-TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS = 60 * 60
-
-
 TASK_RUN_ARTIFACT_UPLOAD_FORM_OVERHEAD_BYTES = 64 * 1024
 TASKS_MCP_AGENT_RUN_START_FLAG = "tasks-mcp-agent-run-start"
 
 
 SESSION_LOG_PAGE_MAX_BYTES = 16 * 1024 * 1024
-SESSION_LOG_PAGE_ENVELOPE_BYTES = 2
+
+TASK_RUN_LOGS_DESCRIPTION = (
+    "Fetch the logs for a task run as JSONL. If the run resumes from "
+    "another (state.resume_from_run_id), each ancestor's log is "
+    "concatenated first (oldest ancestor → ... → this run) so resume "
+    "consumers see a single continuous history. A resumed Pi run "
+    "includes the earlier runs of its task session the same way, each "
+    "preceded by a pi_run_started entry that names its run. For a live "
+    "presence-gated run, the request marks the stream as watched before "
+    "it reads the log, so events after the snapshot reach the live stream. A read with limit, after, "
+    "event_types, exclude_types or output=json does not mark it. Pass tail_bytes to read only "
+    "the latest turns first, add before to page back through older turns, or add start to read every "
+    "entry after the ones a client holds. X-Log-Origin names the first run of the chain: indexes from responses "
+    "with different origins do not match. With tail_bytes, a Pi run returns its full log without the X-Log "
+    "headers. Without tail_bytes, pass start and limit to read the log in pages of entries, and after, "
+    "event_types or exclude_types to read only the matching entries. The type of an entry is the sessionUpdate "
+    "of a session/update notification, or else its notification method. Pass output=json to read a page as a "
+    "JSON object. Pass view=thread to drop the duplicate tool response copy that a rendered conversation does "
+    "not use. Pass scope=run to read only this run's own log."
+)
+TASK_RUN_LOGS_RESPONSES: dict[int, ResponseDeclaration] = {
+    200: OpenApiResponse(
+        response=TaskRunLogPageResponseSerializer,
+        description="Log content as JSONL, or with output=json a JSON object with entries, offset and count",
+    ),
+    404: OpenApiResponse(description="Task run not found"),
+}
+
+
+def _log_types(types: str | None) -> frozenset[str]:
+    if not types:
+        return frozenset()
+    return frozenset(name.strip() for name in types.split(",") if name.strip())
+
+
+def _log_entry_objects(content: str) -> list[object]:
+    entries: list[object] = []
+    for line in content.split("\n"):
+        if line.strip():
+            try:
+                entries.append(json.loads(line))
+            except ValueError:
+                entries.append({"unparseable_line": line})
+    return entries
+
+
+@contextmanager
+def _run_context_denied() -> Iterator[None]:
+    try:
+        yield
+    except tasks_contracts.TaskRunContextUnreadable:
+        raise PermissionDenied("The analytics data in this task run is not available to you.")
+
+
+def _log_filter(query: dict) -> tasks_contracts.TaskRunLogFilter:
+    return tasks_contracts.TaskRunLogFilter(
+        after=query.get("after"),
+        event_types=_log_types(query.get("event_types")),
+        exclude_types=_log_types(query.get("exclude_types")),
+    )
+
+
+def _task_done_response() -> Response:
+    return Response(
+        TaskRunErrorResponseSerializer({"error": str(tasks_facade.TaskDoneError())}).data,
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _run_in_progress_response() -> Response:
+    return Response(
+        TaskRunErrorResponseSerializer({"error": str(tasks_facade.TaskRunAlreadyLiveError())}).data,
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _wake_refusal_response(code: str | None) -> Response | None:
+    if code == "task_done":
+        return _task_done_response()
+    if code == "run_in_progress":
+        return _run_in_progress_response()
+    return None
 
 
 def _is_internal_debug_team(team_id: int | None) -> bool:
@@ -476,6 +563,17 @@ def _requests_signal_report_origin(data: dict) -> bool:
     return profile is not None and profile.origin_product == "signal_report"
 
 
+_REPORT_RUN_REFUSING_THROTTLE_ATTR = "report_task_run_refusing_throttle"
+
+
+class TaskRunComputeUsageThrottle(UserRateThrottle):
+    """Bounds reads of a run's compute cost per user, session and OAuth callers included, which
+    the default personal-API-key throttles skip. Each read prices the run's sandbox sessions again."""
+
+    scope = "task_run_compute_usage"
+    rate = "120/minute"
+
+
 class _SignalReportTaskThrottle(UserRateThrottle):
     """Rate-limits only signal-report task creation and sandbox warming on the shared endpoints.
 
@@ -488,17 +586,58 @@ class _SignalReportTaskThrottle(UserRateThrottle):
         data = request.data
         if not isinstance(data, dict) or not _requests_signal_report_origin(data):
             return True
+        self.num_requests = self.limit_for(request, view)
         return super().allow_request(request, view)
 
+    def limit_for(self, request: Request, view: APIView) -> int | None:
+        return self.num_requests
 
-class SignalReportTaskCreateBurstThrottle(_SignalReportTaskThrottle):
+
+class _SignalReportTaskCreateThrottle(_SignalReportTaskThrottle):
+    """Shares its scopes and its limit with the signals report actions run throttle.
+
+    A run started from the inbox and one started from the API spend one per-user budget. The rate sets only
+    the window; the number comes from the `signal-report-task-limits` flag payload on each request.
+    """
+
+    window: str
+
+    def allow_request(self, request: Request, view: APIView) -> bool:
+        if super().allow_request(request, view):
+            return True
+        # DRF checks every window before it refuses, so the view can name the one with the longest wait.
+        refusing = getattr(request, _REPORT_RUN_REFUSING_THROTTLE_ATTR, None)
+        if refusing is None or (self.wait() or 0) > (refusing.wait() or 0):
+            setattr(request, _REPORT_RUN_REFUSING_THROTTLE_ATTR, self)
+        return False
+
+    def limit_for(self, request: Request, view: APIView) -> int | None:
+        from products.signals.backend.facade.report_task_limits import (  # noqa: PLC0415 — cross-product read kept off the api import path
+            ReportTaskRunWindow,
+            resolve_report_task_run_limits,
+        )
+
+        team = getattr(view, "team", None)
+        user_uuid = getattr(request.user, "uuid", None)
+        limits = resolve_report_task_run_limits(
+            user_uuid=str(user_uuid) if user_uuid else None,
+            team_id=getattr(team, "id", None),
+            parent_team_id=getattr(team, "parent_team_id", None),
+            organization_id=str(team.organization_id) if team is not None else None,
+        )
+        return limits.for_window(ReportTaskRunWindow(self.window))
+
+
+class SignalReportTaskCreateBurstThrottle(_SignalReportTaskCreateThrottle):
     scope = "signal_report_task_create_burst"
     rate = "20/hour"
+    window = "hour"
 
 
-class SignalReportTaskCreateSustainedThrottle(_SignalReportTaskThrottle):
+class SignalReportTaskCreateSustainedThrottle(_SignalReportTaskCreateThrottle):
     scope = "signal_report_task_create_day"
     rate = "50/day"
+    window = "day"
 
 
 class SignalReportTaskWarmBurstThrottle(_SignalReportTaskThrottle):
@@ -518,6 +657,25 @@ SANDBOX_AGENT_RUN_START_BUDGETS: tuple[tuple[str, Budget], ...] = (
 
 
 @extend_schema(tags=["tasks"])
+def _with_first_message_model(data: Mapping[str, Any], *, team: Team, user: User) -> dict[str, Any]:
+    """A copy of a new run's request data, on the model its first message asks for."""
+    message = data.get("pending_user_message")
+    if not isinstance(message, str):
+        return dict(data)
+    selection = RunModelSelection(
+        runtime_adapter=data.get("runtime_adapter"),
+        model=data.get("model"),
+        reasoning_effort=data.get("reasoning_effort"),
+        initial_permission_mode=data.get("initial_permission_mode"),
+    )
+    switched = with_prompt_model_switch(message, selection, team=team, user=user)
+    # Only the changed fields go back, so a field the request left out stays out.
+    changes = {
+        field: value for field, value in dataclasses.asdict(switched).items() if getattr(selection, field) != value
+    }
+    return {**data, **changes}
+
+
 class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     """
     API for managing tasks within a project. Tasks represent units of work to be performed by an agent.
@@ -536,6 +694,15 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     # request/response schema via @validated_request / @extend_schema.
     serializer_class = TaskSerializer
 
+    def handle_exception(self, exc: Exception) -> Response:
+        if isinstance(exc, tasks_facade.GitHubApiResumeUnavailable):
+            return Response(
+                TaskRunErrorResponseSerializer({"error": str(exc)}).data,
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={"Retry-After": "1"},
+            )
+        return super().handle_exception(exc)
+
     def initial(self, request: Request, *args: object, **kwargs: object) -> None:
         super().initial(request, *args, **kwargs)
         task_id = self.kwargs.get("pk")
@@ -550,6 +717,18 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         elif action == "warm":
             throttles += [SignalReportTaskWarmBurstThrottle(), SignalReportTaskWarmSustainedThrottle()]
         return throttles
+
+    def throttled(self, request: Request, wait: float) -> NoReturn:
+        refusing = getattr(request, _REPORT_RUN_REFUSING_THROTTLE_ATTR, None)
+        if refusing is not None:
+            from products.signals.backend.facade.report_task_limits import (  # noqa: PLC0415 — cross-product read kept off the api import path
+                ReportTaskRunWindow,
+                report_task_run_refused,
+            )
+
+            detail = report_task_run_refused(ReportTaskRunWindow(refusing.window), refusing.num_requests)
+            raise Throttled(wait=wait, detail=detail)
+        super().throttled(request, wait)
 
     def _user_id(self) -> int | None:
         return getattr(self.request.user, "id", None)
@@ -835,7 +1014,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     "Agent-started runs are limited to the internal project. A task sandbox can start a run only "
                     "for the person who created its task (code `no_actor`), and a run that a sandbox started "
                     "cannot start more runs (code `nested`). "
-                    "Immediate runs also require PostHog Desktop access and an enabled Pi cloud runtime."
+                    "Immediate runs also require PostHog Desktop access."
                 ),
             ),
             429: OpenApiResponse(
@@ -885,13 +1064,6 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             sandbox_starter = sandbox_starter_or_response
         if start_run and not self._agent_run_enabled(request):
             return _agent_run_disabled_response()
-
-        if (
-            start_run
-            and validated_data.get("runtime") == tasks_facade.TaskRuntime.PI
-            and not tasks_facade.pi_cloud_runtime_enabled(self.team, request.user)
-        ):
-            return _pi_cloud_runtime_disabled_response()
 
         # A create that carries warm-reuse hints can activate an idling sandbox in place, which starts
         # the agent without the client ever calling the run endpoint — so the gates that endpoint puts
@@ -976,6 +1148,14 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 run_error = create_result.run_error
                 run_started = not run_error
             else:
+                if (
+                    origin_product == tasks_facade.TaskOriginProduct.POSTHOG_AI
+                    and validated_data.get("runtime") != tasks_facade.TaskRuntime.PI
+                ):
+                    # Before warm matching, so a sandbox booted on the picked model is not reused for another.
+                    validated_data = _with_first_message_model(
+                        validated_data, team=self.team, user=cast(User, request.user)
+                    )
                 task = tasks_facade.create_task(
                     self.team_id,
                     self._user_id(),
@@ -1223,12 +1403,14 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             "Return the models a task run may use, with the reasoning efforts each one supports. "
             "Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. "
             "An empty list means the gateway is unreachable — clients should fall back to their own default rather "
-            "than treating it as 'no models exist'."
+            "than treating it as 'no models exist'. "
+            "Each model is marked with whether the project's plan allows it."
         ),
     )
     @action(detail=False, methods=["get"], url_path="models", required_scopes=["task:read"])
     def models(self, request, **kwargs):
-        choices = available_model_choices(TASK_RUN_GATEWAY_PRODUCT)
+        plan_pin = FREE_TIER_PIN_KEY if posthog_code_plan(self.team) == "free" else TASK_RUN_GATEWAY_PRODUCT
+        choices = plan_model_choices(TASK_RUN_GATEWAY_PRODUCT, plan_pin)
         return Response(ModelCatalogueResponseSerializer({"models": choices}).data)
 
     @extend_schema(request=TaskPinRequestSerializer, responses={200: TaskPinResponseSerializer})
@@ -1273,6 +1455,50 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             task = tasks_facade.handoff_task(pk, self.team_id, user_id, target_user_id=request.validated_data["user"])
         except tasks_facade.TaskHandoffError as e:
             raise ValidationError({"user": str(e)}) from e
+        if task is None:
+            raise NotFound()
+        return Response(TaskSerializer(task).data)
+
+    @extend_schema(
+        request=None,
+        responses={
+            200: TaskSerializer,
+            400: OpenApiResponse(
+                response=TaskRunErrorResponseSerializer, description="Closing is not available for this task yet."
+            ),
+            403: OpenApiResponse(response=TaskRunErrorResponseSerializer, description="Only a user may close a task."),
+            404: OpenApiResponse(description="Task not found"),
+            409: OpenApiResponse(response=TaskRunErrorResponseSerializer, description="The task is not idle."),
+        },
+        summary="Close a task",
+        description=(
+            "Mark an idle task as done. A done task refuses new runs and follow-up messages, so start a new task "
+            "to keep working on it."
+        ),
+    )
+    @action(detail=True, methods=["post"], url_path="close", required_scopes=["task:write"])
+    def close(self, request, pk=None, **kwargs):
+        if is_sandbox_oauth_request(request) or is_mcp_built_in_agent_oauth_request(request):
+            raise PermissionDenied("Only a user can close a task. Sign in to continue.")
+        user_id = self._user_id()
+        if user_id is None:
+            raise NotFound()
+        outcome = tasks_facade.close_task(pk, self.team_id, user_id)
+        if outcome == "not_found":
+            raise NotFound()
+        if outcome == "not_enabled":
+            return Response(
+                TaskRunErrorResponseSerializer({"error": "Closing isn't available for this task yet."}).data,
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if outcome == "not_idle":
+            return Response(
+                TaskRunErrorResponseSerializer(
+                    {"error": "Only an idle task can be closed. Wait for the current run to finish."}
+                ).data,
+                status=status.HTTP_409_CONFLICT,
+            )
+        task = tasks_facade.get_task_detail(pk, self.team_id, user_id)
         if task is None:
             raise NotFound()
         return Response(TaskSerializer(task).data)
@@ -1425,7 +1651,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="Resolve a Slack thread to its task, runs, and Temporal workflows",
         description=(
             "PostHog-internal debug tool. Resolves a Slack permalink to the linked task, its runs, "
-            "the task-processing and mention-dispatch Temporal workflow ids/URLs, and presigned log URLs."
+            "the task-processing and mention-dispatch Temporal workflow ids/URLs, and run log API URLs."
         ),
     )
     @action(
@@ -1492,7 +1718,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             self.team_id,
             self._user_id(),
             artifacts=request.validated_data["artifacts"],
-            upload_expiration_seconds=TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS,
+            upload_expiration_seconds=tasks_facade.TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS,
         )
         if result is None:
             raise NotFound()
@@ -1567,13 +1793,17 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
                 description=(
-                    "PostHog Desktop access is required, Pi cloud runtime is disabled, or agent-started runs are "
+                    "PostHog Desktop access is required, or agent-started runs are "
                     "not enabled for this project. A task sandbox can start a run only for the person who created "
                     "its task (code `no_actor`), and a run that a sandbox started cannot start more runs "
                     "(code `nested`)."
                 ),
             ),
             404: OpenApiResponse(description="Task not found"),
+            409: OpenApiResponse(
+                response=TaskRunErrorResponseSerializer,
+                description="The task is done, or it already has a run in progress",
+            ),
             503: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
                 description=(
@@ -1629,10 +1859,6 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise PermissionDenied("The analytics data in this task run is not available to you.")
         if one_shot_response := self._one_shot_analysis_response(str(pk)):
             return one_shot_response
-        if tasks_facade.task_runtime(
-            pk, self.team_id, self._user_id(), for_control=True
-        ) == tasks_facade.TaskRuntime.PI and not tasks_facade.pi_cloud_runtime_enabled(self.team, request.user):
-            return _pi_cloud_runtime_disabled_response()
 
         # The generally-available Inbox runs tasks through this endpoint too (report "Create PR" /
         # "Discuss", scout chat), so the Desktop policy applies only to tasks whose Inbox
@@ -1653,6 +1879,14 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ReportTaskCapExceeded,
         )
 
+        validated_data = request.validated_data
+        if validated_data.get("pending_user_message") and (
+            (visible := tasks_facade.task_control_runtime_and_origin(pk, self.team_id, self._user_id())) is not None
+            and visible.origin_product == tasks_facade.TaskOriginProduct.POSTHOG_AI
+            and visible.runtime != tasks_facade.TaskRuntime.PI
+        ):
+            validated_data = _with_first_message_model(validated_data, team=self.team, user=cast(User, request.user))
+
         run_started = False
         try:
             result = tasks_facade.run_task(
@@ -1660,7 +1894,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 self.team_id,
                 self._user_id(),
                 validated_data={
-                    **request.validated_data,
+                    **validated_data,
                     **sandbox_run_data,
                     "client_platform": "mobile"
                     if request.headers.get("X-PostHog-Client-Platform") == "mobile"
@@ -1912,7 +2146,19 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         )
         if result is None:
             return Response(status=status.HTTP_200_OK)
-        return Response(WarmTaskResponseSerializer({"task_id": result.task_id, "run_id": result.run_id}).data)
+        return Response(
+            WarmTaskResponseSerializer(
+                {
+                    "task_id": result.task_id,
+                    "run_id": result.run_id,
+                    "permission_mode_mutable": origin_product
+                    in (
+                        tasks_facade.TaskOriginProduct.USER_CREATED,
+                        tasks_facade.TaskOriginProduct.POSTHOG_AI,
+                    ),
+                }
+            ).data
+        )
 
     @extend_schema(operation_id="tasks_warm_resume_create")
     @validated_request(
@@ -1995,6 +2241,8 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             if error.missing_artifact_ids is not None:
                 body["missing_artifact_ids"] = error.missing_artifact_ids
             return Response(body, status=status.HTTP_400_BAD_REQUEST)
+        if (refusal := _wake_refusal_response(error.code)) is not None:
+            return refusal
         return Response(
             {"type": "validation_error", "code": error.code, "detail": error.detail, "attr": error.attr},
             status=status.HTTP_400_BAD_REQUEST,
@@ -2081,6 +2329,16 @@ def is_sandbox_agent_request(request, task_id: str) -> bool:
 
 # Command methods that inject caller-authored content and drive a new model turn.
 _HUMAN_STEERING_COMMAND_METHODS = frozenset({"user_message", "side_question"})
+_PI_TURN_COMMAND_TYPES = frozenset({"prompt", "steer", "follow_up"})
+
+
+def _command_starts_a_turn(method: str, params: object) -> bool:
+    if method == "side_question":
+        return True
+    if method != "pi/rpc" or not isinstance(params, dict):
+        return False
+    command = params.get("command")
+    return isinstance(command, dict) and command.get("type") in _PI_TURN_COMMAND_TYPES
 
 
 @extend_schema(tags=["task-runs", "tasks"])
@@ -2102,6 +2360,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     # request/response schema via @validated_request / @extend_schema.
     serializer_class = TaskRunDetailSerializer
     _authorized_task_id: str | None = None
+    _sent_by_run_sandbox: bool = False
 
     def initial(self, request: Request, *args: object, **kwargs: object) -> None:
         super().initial(request, *args, **kwargs)
@@ -2132,6 +2391,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 "budget_guard",
                 "benjamin_version",
                 "agent_version",
+                "upstream_turn_retry",
             }:
                 return False
         return True
@@ -2214,6 +2474,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         "log_entries",
         "session_logs",
         "task_session",
+        "compute_usage",
         "stream",
         "stream_token",
         "artifacts_presign",
@@ -2234,10 +2495,6 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     def _cloud_run_access_response(self, task_id: str) -> Response | None:
         user = cast(User, self.request.user)
-        if tasks_facade.task_runtime(
-            task_id, self.team_id, self._user_id(), for_control=True
-        ) == tasks_facade.TaskRuntime.PI and not tasks_facade.pi_cloud_runtime_enabled(self.team, user):
-            return _pi_cloud_runtime_disabled_response()
         if not tasks_facade.task_exempt_from_code_access(task_id, self.team_id) and (
             access_response := code_access_required_response(self.request, self.organization, task_id=task_id)
         ):
@@ -2270,13 +2527,14 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 UUID(run_id)
             except (ValueError, TypeError):
                 raise NotFound("Task run not found")
-        if not run_context.is_sandbox_run_request(
+        self._sent_by_run_sandbox = run_context.is_sandbox_run_request(
             request=self.request,
             team_id=self.team_id,
             task_id=task_id,
             run_id=run_id,
             include_resume_sources=is_read_only,
-        ) and not run_context.may_read_task_run_context(
+        )
+        if not self._sent_by_run_sandbox and not run_context.may_read_task_run_context(
             request=self.request, team_id=self.team_id, task_id=task_id, run_id=run_id
         ):
             raise PermissionDenied("The analytics data in this task run is not available to you.")
@@ -2287,6 +2545,11 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         ):
             raise NotFound("Task run not found")
         return task_id
+
+    def _log_context_viewer(self) -> tasks_contracts.TaskRunContextViewer | None:
+        if self._sent_by_run_sandbox:
+            return None
+        return run_context.context_viewer(request=self.request)
 
     def _get_run_or_404(self, pk) -> tasks_contracts.TaskRunDetailDTO:
         task_id = self._ensure_task_accessible()
@@ -2348,6 +2611,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def _validation_error_response(self, error: tasks_contracts.TaskRunValidationError) -> Response:
         if error.kind == "detail":
             return Response({"detail": error.detail}, status=status.HTTP_400_BAD_REQUEST)
+        if (refusal := _wake_refusal_response(error.code)) is not None:
+            return refusal
         return Response(
             {"type": "validation_error", "code": error.code, "detail": error.detail, "attr": error.attr},
             status=status.HTTP_400_BAD_REQUEST,
@@ -2360,7 +2625,11 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             400: OpenApiResponse(response=TaskRunErrorResponseSerializer, description="Invalid task run payload"),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required, or Pi cloud runtime is disabled",
+                description="PostHog Desktop access is required",
+            ),
+            409: OpenApiResponse(
+                response=TaskRunErrorResponseSerializer,
+                description="The task is done, or it already has a run in progress",
             ),
             429: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer, description="Team is over its posthog_code usage limit"
@@ -2402,9 +2671,10 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             400: OpenApiResponse(response=TaskRunErrorResponseSerializer, description="Invalid start payload"),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required, or Pi cloud runtime is disabled",
+                description="PostHog Desktop access is required",
             ),
             404: OpenApiResponse(description="Task run not found"),
+            409: OpenApiResponse(response=TaskRunErrorResponseSerializer, description="The task is done"),
             429: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer, description="Team is over its posthog_code usage limit"
             ),
@@ -2426,11 +2696,6 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return _sandbox_run_disabled_response()
         if run_source == RunSource.AGENT and not _agent_run_enabled(request, self.team):
             return _agent_run_disabled_response()
-
-        if tasks_facade.task_runtime(
-            task_id, self.team_id, self._user_id(), for_control=True
-        ) == tasks_facade.TaskRuntime.PI and not tasks_facade.pi_cloud_runtime_enabled(self.team, request.user):
-            return _pi_cloud_runtime_disabled_response()
 
         if startable == "not_cloud":
             return Response(
@@ -2487,8 +2752,6 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if outcome == "gitlab_unsupported":
-            raise ValidationError("GitLab task runs are not available yet.")
         if outcome == "ownership_changed":
             return Response(
                 TaskRunErrorResponseSerializer(
@@ -2496,6 +2759,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 ).data,
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if outcome == "task_done":
+            return _task_done_response()
 
         if started_task_id is None:
             raise NotFound()
@@ -2695,13 +2960,54 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         entries = request.validated_data["entries"]
         with timer("s3_append"):
-            run = tasks_facade.append_task_run_log(pk, task_id, self.team_id, entries=entries)
+            run = tasks_facade.append_task_run_log(
+                pk,
+                task_id,
+                self.team_id,
+                entries=entries,
+                sent_by_run_sandbox=self._sent_by_run_sandbox,
+            )
         if run is None:
             raise NotFound()
 
         response = Response(TaskRunDetailSerializer(run).data)
         response["Server-Timing"] = timer.to_header_string()
         return response
+
+    @extend_schema(
+        request=None,
+        responses={
+            204: OpenApiResponse(description="Heartbeat recorded"),
+            404: OpenApiResponse(description="Run not found"),
+            409: OpenApiResponse(response=TaskRunErrorResponseSerializer, description="The run cannot take heartbeats"),
+        },
+        summary="Record a local run heartbeat",
+        description=(
+            "Tell the server that a local run is still alive. The client that drives a local run calls "
+            "this about every 5 minutes while it holds the run open. A heartbeat reopens a local run that "
+            "the server had completed. Cloud runs report their own heartbeats, so this endpoint refuses "
+            "them, along with failed and cancelled runs and runs of a finished task."
+        ),
+    )
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="heartbeat",
+        required_scopes=["task:write"],
+    )
+    def heartbeat(self, request, pk=None, **kwargs):
+        task_id = self._ensure_task_accessible()
+        outcome = tasks_facade.record_local_task_run_heartbeat(pk, task_id, self.team_id)
+        if outcome == "not_found":
+            raise NotFound()
+        if outcome == "not_live_local":
+            return Response(
+                TaskRunErrorResponseSerializer(
+                    {"error": "This run can no longer take heartbeats. Start a new run to keep working."}
+                ).data,
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @extend_schema(
         request=None,
@@ -2763,6 +3069,34 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     "id": session_id,
                     "download_url": download_url,
                     "content_sha256": content_sha256,
+                }
+            ).data
+        )
+
+    @extend_schema(
+        responses={
+            200: TaskRunComputeUsageResponseSerializer,
+            404: OpenApiResponse(description="Task run not found"),
+        },
+        summary="Get task run compute usage",
+        description="Return the estimated sandbox compute cost of a task run and the credits meter that bills it. "
+        "Unlike the task usage endpoint, it does not read model spend.",
+    )
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="compute_usage",
+        required_scopes=["task:read"],
+        throttle_classes=[TaskRunComputeUsageThrottle],
+    )
+    def compute_usage(self, request: Request, pk: str | None = None, **kwargs: Any) -> Response:
+        run = self._get_run_or_404(pk)
+        compute = get_task_compute_cost(team_id=self.team_id, task_id=run.task, run_id=run.id)
+        return Response(
+            TaskRunComputeUsageResponseSerializer(
+                {
+                    "compute_cost_usd": compute.cost_usd,
+                    "billing_meter": compute.billing_meter,
                 }
             ).data
         )
@@ -3067,7 +3401,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             task_id,
             self.team_id,
             artifacts=request.validated_data["artifacts"],
-            upload_expiration_seconds=TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS,
+            upload_expiration_seconds=tasks_facade.TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS,
             form_overhead_bytes=TASK_RUN_ARTIFACT_UPLOAD_FORM_OVERHEAD_BYTES,
         )
         if prepared is None and ok:
@@ -3548,31 +3882,21 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @validated_request(
         query_serializer=TaskRunLogsQuerySerializer,
         extensions={"x-product": "logs"},
-        responses={
-            200: OpenApiResponse(description="Log content in JSONL format"),
-            404: OpenApiResponse(description="Task run not found"),
-        },
+        responses=TASK_RUN_LOGS_RESPONSES,
         summary="Get task run logs",
-        description=(
-            "Fetch the logs for a task run as JSONL. If the run resumes from "
-            "another (state.resume_from_run_id), each ancestor's log is "
-            "concatenated first (oldest ancestor → ... → this run) so resume "
-            "consumers see a single continuous history. A resumed Pi run "
-            "includes the earlier runs of its task session the same way, each "
-            "preceded by a pi_run_started entry that names its run. For a live "
-            "presence-gated run, the request marks the stream as watched before "
-            "it reads the log, so events after the snapshot reach the live stream. Pass tail_bytes to read only "
-            "the latest turns first, add before to page back through older turns, or add start to read every "
-            "entry after the ones a client holds. X-Log-Origin names the first run of the chain: indexes from responses "
-            "with different origins do not match. A Pi run returns its full log without the X-Log headers. Pass "
-            "view=thread to drop the duplicate tool response copy that a rendered conversation does not use."
-        ),
+        description=TASK_RUN_LOGS_DESCRIPTION,
+        deprecated=True,
     )
     @action(detail=True, methods=["get"], url_path="logs", required_scopes=["task:read"])
     def logs(self, request, pk=None, **kwargs):
         return self._logs_response(request, pk)
 
-    @validated_request(query_serializer=TaskRunLogsQuerySerializer, exclude=True)
+    @validated_request(
+        query_serializer=TaskRunLogsQuerySerializer,
+        responses=TASK_RUN_LOGS_RESPONSES,
+        summary="Get task run log entries",
+        description=TASK_RUN_LOGS_DESCRIPTION,
+    )
     @action(detail=True, methods=["get"], url_path="log_entries", required_scopes=["task:read"])
     def log_entries(self, request, pk=None, **kwargs):
         return self._logs_response(request, pk)
@@ -3580,14 +3904,15 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def _logs_response(self, request, pk) -> HttpResponse:
         task_id = self._ensure_task_accessible()
         query = request.validated_query_data
+        json_output = query["output"] == TaskRunLogsOutput.JSON
+        page_read = json_output or not query.keys().isdisjoint(TASK_RUN_LOG_PAGE_FIELDS)
         timer = ServerTimingsGathered()
-        with timer("mark_watched"):
-            tasks_facade.mark_task_run_stream_watched(pk, task_id, self.team_id)
-        log_slice = None
-        with timer("s3_read"):
-            if "tail_bytes" not in query:
-                log_content = tasks_facade.read_task_run_conversation_logs(pk, task_id, self.team_id)
-            else:
+        log_headers: dict[str, str] = {}
+        log_page: tasks_contracts.TaskRunLogPageDTO | None = None
+        viewer = self._log_context_viewer()
+        include_history = query["scope"] == TaskRunLogsScope.CHAIN
+        with timer("s3_read"), _run_context_denied():
+            if "tail_bytes" in query:
                 log_slice = tasks_facade.read_task_run_conversation_log_slice(
                     pk,
                     task_id,
@@ -3595,25 +3920,61 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     tail_bytes=query["tail_bytes"],
                     before=query.get("before"),
                     start=query.get("start"),
+                    viewer=viewer,
+                    include_history=include_history,
                 )
                 log_content = log_slice.content if log_slice else None
+                if log_slice is not None and log_slice.sliced:
+                    log_headers = {
+                        "X-Log-Offset": str(log_slice.offset),
+                        "X-Log-Count": str(log_slice.count),
+                        "X-Log-Preamble": str(log_slice.preamble),
+                        "X-Log-Turns-Before": str(log_slice.turns_before),
+                        "X-Log-Origin": log_slice.origin,
+                    }
+            elif page_read or "start" in query:
+                log_page = tasks_facade.read_task_run_conversation_log_page(
+                    pk,
+                    task_id,
+                    self.team_id,
+                    start=query.get("start", 0),
+                    limit=query.get("limit"),
+                    log_filter=_log_filter(query),
+                    viewer=viewer,
+                    include_history=include_history,
+                )
+                log_content = log_page.content if log_page else None
+                if log_page is not None:
+                    log_headers = {
+                        "X-Log-Offset": str(log_page.offset),
+                        "X-Log-Count": str(log_page.count),
+                        "X-Log-Origin": log_page.origin,
+                    }
+            else:
+                log_content = tasks_facade.read_task_run_conversation_logs(
+                    pk, task_id, self.team_id, viewer=viewer, include_history=include_history
+                )
+        if not page_read:
+            with timer("mark_watched"):
+                tasks_facade.mark_task_run_stream_watched(pk, task_id, self.team_id)
         if log_content is None:
             raise NotFound()
         if query["view"] == TaskRunLogsView.THREAD:
             with timer("thread_view"):
                 log_content = tasks_facade.thread_view_of_log_content(log_content)
-        response = HttpResponse(log_content, content_type="application/jsonl")
-        if log_slice is not None and log_slice.sliced:
-            response["X-Log-Offset"] = str(log_slice.offset)
-            response["X-Log-Count"] = str(log_slice.count)
-            response["X-Log-Preamble"] = str(log_slice.preamble)
-            response["X-Log-Turns-Before"] = str(log_slice.turns_before)
-            response["X-Log-Origin"] = log_slice.origin
+        if json_output:
+            assert log_page is not None
+            response: HttpResponse = JsonResponse(
+                {"entries": _log_entry_objects(log_content), "offset": log_page.offset, "count": log_page.count}
+            )
+        else:
+            response = HttpResponse(log_content, content_type="application/jsonl")
+        for name, value in log_headers.items():
+            response[name] = value
+        if log_headers:
             # A cross-origin frontend (standalone OAuth mode) can read only exposed headers, and a page whose
             # headers it cannot read looks like the whole log.
-            response["Access-Control-Expose-Headers"] = (
-                "X-Log-Offset, X-Log-Count, X-Log-Preamble, X-Log-Turns-Before, X-Log-Origin"
-            )
+            response["Access-Control-Expose-Headers"] = ", ".join(log_headers)
 
         response["Cache-Control"] = "no-cache"
         response["Server-Timing"] = timer.to_header_string()
@@ -3688,6 +4049,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     def stream_token(self, request, pk=None, **kwargs):
         task_id = self._ensure_task_accessible()
+        with _run_context_denied():
+            tasks_facade.check_task_run_history_context(pk, task_id, self.team_id, viewer=self._log_context_viewer())
         stream_info = tasks_facade.get_task_run_stream_info(pk, task_id, self.team_id)
         token = tasks_facade.create_task_run_stream_read_token(pk, task_id, self.team_id)
         if stream_info is None or token is None:
@@ -3717,7 +4080,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required to message this run's agent",
+                description="PostHog Desktop access is required to message this run's agent, or a "
+                "`permission_response` with `confirmPersistentApproval` came from a token without `project:write`",
             ),
             404: OpenApiResponse(description="Task run not found"),
             409: OpenApiResponse(
@@ -3804,6 +4168,17 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         request_id = request.validated_data.get("id")
         params = request.validated_data.get("params")
 
+        if method == "permission_response" and params.get("confirmPersistentApproval") is True:
+            # The sandbox saves this MCP tool approval with the run's own token, so the caller's
+            # token must be able to change tool approvals itself.
+            held_scopes = get_authenticator_scopes(request.successful_authenticator)
+            if (
+                held_scopes is not None
+                and "*" not in held_scopes
+                and scopes_missing_after_legacy_fallback(request, self, held_scopes, ["project:write"])
+            ):
+                raise InsufficientScope(["project:write"])
+
         if method in _HUMAN_STEERING_COMMAND_METHODS and tasks_facade.task_run_awaits_report_activation(
             pk, task_id, self.team_id
         ):
@@ -3811,6 +4186,12 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 TaskRunErrorResponseSerializer({"error": tasks_facade.REPORT_WARM_RUN_NOT_ACTIVATED}).data,
                 status=status.HTTP_409_CONFLICT,
             )
+
+        if _command_starts_a_turn(method, params):
+            try:
+                tasks_facade.check_wake_by_task_id(task_id, source="command")
+            except tasks_facade.TaskDoneError:
+                return _task_done_response()
 
         # A side question drives the agent and spends model tokens on the caller's behalf. Unlike
         # user_message below, it has no Inbox surface to exempt, so every caller takes both gates.
@@ -3834,6 +4215,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 return access_response
 
         if method == "user_message":
+            if request_id is None:
+                request_id = str(uuid4())
             command_params = dict(params or {})
             artifact_ids = command_params.pop("artifact_ids", [])
             if artifact_ids:
@@ -3864,10 +4247,16 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 )
             except ComputeBillingLimitExceeded as error:
                 return compute_quota_limit_response(error.reason)
+            except tasks_facade.TaskDoneError:
+                return _task_done_response()
+            except tasks_facade.TaskRunAlreadyLiveError:
+                return _run_in_progress_response()
             except Exception:
                 logger.warning("Failed to queue user message for task run %s", pk)
                 return Response(
-                    TaskRunErrorResponseSerializer({"error": "Failed to queue user message for task run"}).data,
+                    TaskRunErrorResponseSerializer(
+                        {"error": "Failed to queue user message for task run", "id": request_id}
+                    ).data,
                     status=status.HTTP_502_BAD_GATEWAY,
                 )
             if signal_result is None:
@@ -3923,15 +4312,18 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ):
                 return access_response
 
-        if (
-            method == "set_config_option"
-            and params.get("configId") == "model"
-            and tasks_facade.task_run_model_outside_gateway_pin(pk, task_id, self.team_id, params.get("value"))
-        ):
-            return Response(
-                TaskRunErrorResponseSerializer({"error": "This run's gateway token does not allow that model."}).data,
-                status=status.HTTP_400_BAD_REQUEST,
+        if method == "set_config_option" and params.get("configId") == "model":
+            model = params.get("value")
+            model_error = (
+                "This run's gateway token does not allow that model."
+                if tasks_facade.task_run_model_outside_gateway_pin(pk, task_id, self.team_id, model)
+                else get_model_access_error(model, distinct_id=request.user.distinct_id)
             )
+            if model_error:
+                return Response(
+                    TaskRunErrorResponseSerializer({"error": model_error}).data,
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         connection = tasks_facade.get_task_run_sandbox_connection(
             pk, task_id, self.team_id, user_id=request.user.id, distinct_id=request.user.distinct_id
@@ -4197,6 +4589,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         },
         summary="Get filtered task run session logs",
         description="Fetch session log entries for a task run with optional filtering by timestamp, event type, and limit.",
+        deprecated=True,
     )
     @action(
         detail=True,
@@ -4208,87 +4601,27 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         task_id = self._ensure_task_accessible()
         timer = ServerTimingsGathered()
 
-        with timer("s3_read"):
-            log_content = tasks_facade.read_task_run_logs(pk, task_id, self.team_id)
+        with timer("s3_read"), _run_context_denied():
+            log_content = tasks_facade.read_task_run_logs(pk, task_id, self.team_id, viewer=self._log_context_viewer())
         if log_content is None:
             raise NotFound()
 
-        if not log_content.strip():
-            response = JsonResponse([], safe=False)
-            response["X-Total-Count"] = "0"
-            response["X-Filtered-Count"] = "0"
-            response["X-Matching-Count"] = "0"
-            response["X-Has-More"] = "false"
-            response["Cache-Control"] = "no-cache"
-            response["Server-Timing"] = timer.to_header_string()
-            return response
-
-        # Parse all JSONL entries
-        all_entries = []
-        for line in log_content.strip().split("\n"):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                all_entries.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-
-        total_count = len(all_entries)
-
-        # Apply filters from validated query params
         params = request.validated_query_data
-        after = params.get("after")
-        event_types_str = params.get("event_types")
-        exclude_types_str = params.get("exclude_types")
-        limit = params.get("limit", 1000)
-        offset = params.get("offset", 0)
-
-        event_types = {t.strip() for t in event_types_str.split(",") if t.strip()} if event_types_str else None
-        exclude_types = {t.strip() for t in exclude_types_str.split(",") if t.strip()} if exclude_types_str else None
-
         with timer("filter"):
-            filtered = []
-            for entry in all_entries:
-                # Filter by timestamp (parse to avoid Z vs +00:00 and fractional second mismatches)
-                if after:
-                    entry_ts = entry.get("timestamp", "")
-                    if not entry_ts:
-                        continue  # Skip entries without timestamps
-                    try:
-                        entry_dt = datetime.fromisoformat(entry_ts.replace("Z", "+00:00"))
-                        if entry_dt <= after:
-                            continue
-                    except (ValueError, TypeError):
-                        continue  # Skip entries with unparseable timestamps
+            page = tasks_facade.page_log_objects(
+                log_content,
+                offset=params["offset"],
+                limit=params["limit"],
+                log_filter=_log_filter(params),
+                max_bytes=SESSION_LOG_PAGE_MAX_BYTES,
+            )
 
-                # Determine the event type for filtering
-                event_type = self._get_event_type(entry)
+        has_more = params["offset"] + len(page.entries) < page.matching_count
 
-                if event_types and event_type not in event_types:
-                    continue
-                if exclude_types and event_type in exclude_types:
-                    continue
-
-                filtered.append(entry)
-
-        matching_count = len(filtered)
-
-        page: list = []
-        page_bytes = SESSION_LOG_PAGE_ENVELOPE_BYTES
-        for entry in filtered[offset : offset + limit]:
-            entry_bytes = len(json.dumps(entry)) + SESSION_LOG_PAGE_ENVELOPE_BYTES
-            if page and page_bytes + entry_bytes > SESSION_LOG_PAGE_MAX_BYTES:
-                break
-            page.append(entry)
-            page_bytes += entry_bytes
-
-        has_more = offset + len(page) < matching_count
-
-        response = JsonResponse(page, safe=False)
-        response["X-Total-Count"] = str(total_count)
-        response["X-Filtered-Count"] = str(matching_count)
-        response["X-Matching-Count"] = str(matching_count)
+        response = JsonResponse(page.entries, safe=False)
+        response["X-Total-Count"] = str(page.total_count)
+        response["X-Filtered-Count"] = str(page.matching_count)
+        response["X-Matching-Count"] = str(page.matching_count)
         response["X-Has-More"] = "true" if has_more else "false"
         response["Cache-Control"] = "no-cache"
         response["Server-Timing"] = timer.to_header_string()
@@ -4302,7 +4635,11 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required, or Pi cloud runtime is disabled",
+                description="PostHog Desktop access is required",
+            ),
+            409: OpenApiResponse(
+                response=TaskRunErrorResponseSerializer,
+                description="The task is done, or it already has a run in progress",
             ),
             429: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer, description="Team is over its posthog_code usage limit"
@@ -4340,6 +4677,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         outcome, run, _ = tasks_facade.resume_task_run_in_cloud(pk, task_id, self.team_id, self._user_id())
         if outcome == "not_found":
             raise NotFound()
+        if (refusal := _wake_refusal_response(outcome)) is not None:
+            return refusal
         if outcome == "already_active":
             return Response(
                 TaskRunErrorResponseSerializer({"error": "Run is already active in cloud"}).data,
@@ -4479,13 +4818,18 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         # the generator, after SSE admission, off the event loop.
         thin_tail = run_stream_thin_tail(stream_info.state) and not start_latest
         backlog_serve_after: int | None = None
-        backlog_log_urls: list[str] = []
+        backlog_logs: list[tasks_facade.TaskRunLog] = []
+        viewer = self._log_context_viewer()
         if thin_tail:
             if not last_event_id:
                 backlog_serve_after = -1
             else:
                 backlog_serve_after = parse_log_cursor(last_event_id)
-            backlog_log_urls = tasks_facade.get_task_run_log_urls(pk, task_id, self.team_id) or []
+            with _run_context_denied():
+                backlog_logs = tasks_facade.get_task_run_logs(pk, task_id, self.team_id, viewer=viewer) or []
+        else:
+            with _run_context_denied():
+                tasks_facade.check_task_run_history_context(pk, task_id, self.team_id, viewer=viewer)
 
         async def async_stream() -> AsyncGenerator[bytes]:
             redis_stream = TaskRunRedisStream(stream_key, use_dedicated_stream)
@@ -4535,9 +4879,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     backlog_reserved = 0
                     try:
                         try:
-                            backlog_bytes = await asyncio.to_thread(
-                                tasks_facade.get_task_run_log_size, backlog_log_urls
-                            )
+                            backlog_bytes = await asyncio.to_thread(tasks_facade.get_task_run_log_size, backlog_logs)
                             observe_stream_backlog_bytes(origin_product, backlog_bytes)
                             backlog_oversized = backlog_bytes > settings.TASK_RUN_STREAM_BACKLOG_MAX_BYTES
                             if backlog_oversized:
@@ -4566,7 +4908,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                             else:
                                 backlog_reserved = backlog_bytes
                                 log_content = await asyncio.to_thread(
-                                    tasks_facade.read_task_run_log_content, backlog_log_urls
+                                    tasks_facade.read_task_run_log_content, backlog_logs
                                 )
                             backlog_entries, backlog_index = await asyncio.to_thread(_parse_backlog, log_content)
                             del log_content
@@ -4723,25 +5065,6 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             async_stream() if settings.SERVER_GATEWAY_INTERFACE == "ASGI" else async_to_sync(lambda: async_stream()),
             endpoint="task_run_log",
         )
-
-    @staticmethod
-    def _get_event_type(entry: dict) -> str:
-        """Extract the event type from a log entry for filtering purposes.
-
-        For _posthog/* events, returns the notification method (e.g., '_posthog/console').
-        For session/update events, returns the sessionUpdate value (e.g., 'agent_message_chunk').
-        """
-        notification = entry.get("notification", {})
-        if not isinstance(notification, dict):
-            return ""
-        method = notification.get("method", "")
-
-        if method == "session/update":
-            params = notification.get("params", {})
-            update = params.get("update", {}) if isinstance(params, dict) else {}
-            return str(update.get("sessionUpdate", method)) if isinstance(update, dict) else method
-
-        return method
 
 
 class TaskRunLivingArtifactViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):

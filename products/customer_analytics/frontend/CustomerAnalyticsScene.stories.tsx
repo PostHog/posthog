@@ -129,6 +129,7 @@ const customerTaskStoryItems: CustomerTaskApi[] = [
         updated_at: '2024-01-14T14:30:00Z',
         can_edit: true,
         can_restore: false,
+        tags: [],
     },
     {
         id: '018f47de-7e12-7000-8000-000000000042',
@@ -151,6 +152,7 @@ const customerTaskStoryItems: CustomerTaskApi[] = [
         updated_at: '2024-01-13T16:15:00Z',
         can_edit: true,
         can_restore: false,
+        tags: [],
     },
     {
         id: '018f47de-7e12-7000-8000-000000000043',
@@ -168,6 +170,7 @@ const customerTaskStoryItems: CustomerTaskApi[] = [
         updated_at: '2024-01-12T09:45:00Z',
         can_edit: true,
         can_restore: false,
+        tags: [],
     },
 ]
 
@@ -186,7 +189,11 @@ export const CustomerTasks: Story = {
         return <App />
     },
     parameters: {
-        featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS, FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS],
+        featureFlags: [
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS,
+        ],
         pageUrl: urls.customerAnalyticsTasks(),
         testOptions: {
             waitForSelector: '[data-attr="customer-task-name"]',
@@ -241,7 +248,11 @@ export const CustomerTasksAssigneeRoles: Story = {
         return <App />
     },
     parameters: {
-        featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS, FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS],
+        featureFlags: [
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS,
+        ],
         pageUrl: urls.customerAnalyticsTasks(),
         testOptions: {
             waitForSelector: '[data-attr="customer-task-name"]',
@@ -417,7 +428,11 @@ export const FeatureRequests: Story = {
         return <App />
     },
     parameters: {
-        featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS, FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS],
+        featureFlags: [
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS,
+        ],
         pageUrl: urls.customerAnalyticsFeatureRequests(),
         testOptions: {
             waitForSelector: '[data-attr="new-feature-request"]',
@@ -428,7 +443,11 @@ export const FeatureRequests: Story = {
 export const FeatureRequestDetails: Story = {
     ...FeatureRequests,
     parameters: {
-        featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS, FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS],
+        featureFlags: [
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS,
+        ],
         pageUrl: urls.customerAnalyticsFeatureRequests(featureRequestStoryItem.id),
         testOptions: {
             waitForSelector: '[data-attr="edit-feature-request"]',

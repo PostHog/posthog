@@ -29,7 +29,7 @@ jobs:
         steps:
             - name: Checkout code
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
 
             - name: Install Flox
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -61,7 +61,6 @@ jobs:
 
                     echo "--- Node packages ---"
                     pnpm --filter=@posthog/frontend exec tsc --version
-                    pnpm --filter=@posthog/frontend exec tsgo --version
                   '
 
             - name: Check lockfile consistency

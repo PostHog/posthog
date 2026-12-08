@@ -1,7 +1,8 @@
 import * as Clipboard from 'expo-clipboard'
 import { useRouter } from 'expo-router'
-import type { ReactElement } from 'react'
-import { Linking, Text, View } from 'react-native'
+import { type ReactElement, useMemo } from 'react'
+import { Linking, ScrollView, Text, View } from 'react-native'
+import { Gesture, GestureDetector } from 'react-native-gesture-handler'
 
 import type { ProjectScope } from '@/api/reports'
 import { sessionWebUrl } from '@/features/replay/replayLinks'
@@ -19,11 +20,14 @@ import { MonoText } from '@/ui/MonoText'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
+import { useSceneDimensions } from '@/ui/useSceneDimensions'
 
 import { trackLiveEventActionTaken } from './analytics'
+import { LiveEventProperties } from './LiveEventProperties'
 import { agoText } from './liveFormat'
 
 interface LiveEventSheetProps {
+    recentEvents?: LiveEventRow[] | null
     visible: boolean
     screenActive: boolean
     /** Stays set while the sheet closes, so its content does not vanish mid-animation. */
@@ -36,6 +40,7 @@ interface LiveEventSheetProps {
 
 export function LiveEventSheet({
     visible,
+    recentEvents,
     screenActive,
     event,
     scope,
@@ -43,9 +48,11 @@ export function LiveEventSheet({
     onNotice,
 }: LiveEventSheetProps): ReactElement {
     const colors = useColors()
+    const scrollGesture = useMemo(() => Gesture.Native(), [])
     return (
         <BottomSheet
             visible={visible && event !== null}
+            scrollGesture={scrollGesture}
             onClose={onClose}
             backgroundColor={colors.background}
             accessibilityLabel="Event details"
@@ -54,6 +61,8 @@ export function LiveEventSheet({
             {event ? (
                 <EventDetails
                     event={event}
+                    recentEvents={recentEvents}
+                    scrollGesture={scrollGesture}
                     scope={scope}
                     onClose={onClose}
                     onNotice={onNotice}
@@ -64,14 +73,20 @@ export function LiveEventSheet({
     )
 }
 
-function EventDetails({
+export function EventDetails({
     event,
+    scrollGesture,
+    expanded = false,
+    recentEvents,
     scope,
     active,
     onClose,
     onNotice,
 }: {
     event: LiveEventRow
+    expanded?: boolean
+    recentEvents?: LiveEventRow[] | null
+    scrollGesture?: ReturnType<typeof Gesture.Native>
     active: boolean
     scope: ProjectScope | null
     onClose: () => void
@@ -79,6 +94,7 @@ function EventDetails({
 }): ReactElement {
     const colors = useColors()
     const styles = useStyles()
+    const { height } = useSceneDimensions()
     const router = useRouter()
     const now = useNow(active ? 10_000 : null).getTime()
     const replayInApp = useFeatureFlag(FEATURE_FLAGS.sessionReplay)
@@ -124,77 +140,106 @@ function EventDetails({
         onClose()
     }
 
+    const nativeGesture = useMemo(() => Gesture.Native(), [])
+    const sessionEvents = sessionId ? recentEvents?.filter((row) => row.sessionId === sessionId) : null
     const demo = scope === null
     return (
-        <View>
+        <View style={[styles.body, expanded ? styles.scroll : { height: Math.min(400, height * 0.5) }]}>
             <SheetTitle title={event.label} subtitle={subtitle} onDone={onClose} />
-            <View style={styles.card}>
-                <View style={styles.row}>
-                    <Text style={styles.key}>Person</Text>
-                    <MonoText style={styles.value} numberOfLines={1} ellipsizeMode="middle">
-                        {event.distinctId || '–'}
-                    </MonoText>
-                    {event.distinctId ? (
-                        <Pressable44
-                            onPress={copyDistinctId}
-                            accessibilityLabel="Copy distinct ID"
-                            pressedBackground={colors.pressed}
-                            style={styles.action}
-                            testID="live-event-copy"
-                        >
-                            <Text style={styles.actionText}>Copy</Text>
-                        </Pressable44>
+            <GestureDetector gesture={scrollGesture ?? nativeGesture}>
+                <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+                    <View style={styles.card}>
+                        <View style={styles.row}>
+                            <Text style={styles.key}>Person</Text>
+                            <MonoText style={styles.value} numberOfLines={1} ellipsizeMode="middle">
+                                {event.distinctId || '–'}
+                            </MonoText>
+                            {event.distinctId ? (
+                                <Pressable44
+                                    onPress={copyDistinctId}
+                                    accessibilityLabel="Copy distinct ID"
+                                    pressedBackground={colors.pressed}
+                                    style={styles.action}
+                                    testID="live-event-copy"
+                                >
+                                    <Text style={styles.actionText}>Copy</Text>
+                                </Pressable44>
+                            ) : null}
+                        </View>
+                        {event.url || event.place ? (
+                            <View style={[styles.row, styles.divided]}>
+                                <Text style={styles.key}>{event.kind === 'screen' ? 'Screen' : 'URL'}</Text>
+                                <Text style={styles.text} numberOfLines={2} selectable>
+                                    {event.url ?? event.place}
+                                </Text>
+                            </View>
+                        ) : null}
+                        {sessionId ? (
+                            <View style={[styles.row, styles.divided]}>
+                                <Text style={styles.key}>Session</Text>
+                                <MonoText style={styles.value} numberOfLines={1} ellipsizeMode="middle">
+                                    {sessionId}
+                                </MonoText>
+                                <Pressable44
+                                    onPress={watchRecording}
+                                    disabled={demo}
+                                    accessibilityLabel="Watch recording"
+                                    accessibilityState={{ disabled: demo }}
+                                    pressedBackground={colors.pressed}
+                                    style={styles.action}
+                                    testID="live-event-recording"
+                                >
+                                    <PlayIcon size={10} color={demo ? colors.disabled : colors.blue} />
+                                    <Text style={[styles.actionText, demo && styles.disabled]}>Watch recording</Text>
+                                </Pressable44>
+                            </View>
+                        ) : null}
+                    </View>
+                    <Pressable44
+                        onPress={viewPerson}
+                        disabled={!safePersonUrl}
+                        accessibilityLabel="View person on web"
+                        accessibilityState={{ disabled: !safePersonUrl }}
+                        pressedBackground={colors.pressed}
+                        style={[styles.card, styles.link]}
+                        testID="live-event-person"
+                    >
+                        <View style={styles.linkText}>
+                            <Text style={[styles.linkLabel, !safePersonUrl && styles.disabled]}>
+                                View person on web
+                            </Text>
+                            {demo ? <Text style={styles.sub}>Not available in the demo</Text> : null}
+                        </View>
+                        <ExternalLinkIcon size={18} color={safePersonUrl ? colors.secondary : colors.disabled} />
+                    </Pressable44>
+                    <LiveEventProperties event={event} scope={scope} active={active} />
+                    {sessionEvents?.length ? (
+                        <View style={styles.card}>
+                            <Text style={styles.sessionHeading}>Recent events in this session</Text>
+                            {sessionEvents.map((row) => (
+                                <View key={row.id} style={[styles.row, styles.divided]}>
+                                    <Text style={styles.text}>
+                                        {row.label}
+                                        {row.place ? ` · ${row.place}` : ''}
+                                    </Text>
+                                    <Text style={styles.sub}>
+                                        {Number.isFinite(row.at) ? formatClock(new Date(row.at)) : ''}
+                                    </Text>
+                                </View>
+                            ))}
+                        </View>
                     ) : null}
-                </View>
-                {event.url || event.place ? (
-                    <View style={[styles.row, styles.divided]}>
-                        <Text style={styles.key}>{event.kind === 'screen' ? 'Screen' : 'URL'}</Text>
-                        <Text style={styles.text} numberOfLines={2} selectable>
-                            {event.url ?? event.place}
-                        </Text>
-                    </View>
-                ) : null}
-                {sessionId ? (
-                    <View style={[styles.row, styles.divided]}>
-                        <Text style={styles.key}>Session</Text>
-                        <MonoText style={styles.value} numberOfLines={1} ellipsizeMode="middle">
-                            {sessionId}
-                        </MonoText>
-                        <Pressable44
-                            onPress={watchRecording}
-                            disabled={demo}
-                            accessibilityLabel="Watch recording"
-                            accessibilityState={{ disabled: demo }}
-                            pressedBackground={colors.pressed}
-                            style={styles.action}
-                            testID="live-event-recording"
-                        >
-                            <PlayIcon size={10} color={demo ? colors.disabled : colors.blue} />
-                            <Text style={[styles.actionText, demo && styles.disabled]}>Watch recording</Text>
-                        </Pressable44>
-                    </View>
-                ) : null}
-            </View>
-            <Pressable44
-                onPress={viewPerson}
-                disabled={!safePersonUrl}
-                accessibilityLabel="View person on web"
-                accessibilityState={{ disabled: !safePersonUrl }}
-                pressedBackground={colors.pressed}
-                style={[styles.card, styles.link]}
-                testID="live-event-person"
-            >
-                <View style={styles.linkText}>
-                    <Text style={[styles.linkLabel, !safePersonUrl && styles.disabled]}>View person on web</Text>
-                    {demo ? <Text style={styles.sub}>Not available in the demo</Text> : null}
-                </View>
-                <ExternalLinkIcon size={18} color={safePersonUrl ? colors.secondary : colors.disabled} />
-            </Pressable44>
+                </ScrollView>
+            </GestureDetector>
         </View>
     )
 }
 
 const useStyles = createStyles(({ colors }) => ({
+    sessionHeading: { ...type.label, color: colors.ink, paddingVertical: 12 },
+    body: { flexShrink: 1 },
+    scroll: { flex: 1 },
+    content: { paddingBottom: 8 },
     card: {
         marginTop: 8,
         paddingHorizontal: 14,

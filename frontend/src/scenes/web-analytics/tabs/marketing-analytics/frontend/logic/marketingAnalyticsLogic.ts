@@ -38,7 +38,11 @@ import {
     MarketingAnalyticsAggregatedQuery,
     MarketingAnalyticsColumnsSchemaNames,
     MarketingAnalyticsDrillDownLevel,
+    MarketingAnalyticsRecommendationLevel,
+    MarketingAnalyticsRecommendationResolutionState,
     MarketingAnalyticsRecommendationRule,
+    MarketingAnalyticsRecommendationsConversionSourceKind,
+    MarketingAnalyticsRecommendationsDataGapKind,
     NativeMarketingSource,
     NodeKind,
     ProductIntentContext,
@@ -54,6 +58,7 @@ import { mapUrlToProvider } from 'products/data_warehouse/frontend/shared/compon
 import { sourceManagementLogic } from 'products/data_warehouse/frontend/shared/logics/sourceManagementLogic'
 import { marketingAnalyticsSourceValidationRetrieve } from 'products/marketing_analytics/frontend/generated/api'
 import type { SourceValidationApi } from 'products/marketing_analytics/frontend/generated/api.schemas'
+import type { SourceValidationApiErrorsBySource } from 'products/marketing_analytics/frontend/generated/api.schemas'
 
 import type { PaginatedResponse } from '../../../../../../lib/api'
 import type { FeatureFlagsSet } from '../../../../../../lib/logic/featureFlagLogic'
@@ -139,12 +144,25 @@ export interface RecommendationsShownProperties {
     has_invest_impact: boolean
     source_types: string[]
     data_gap_count: number
+    server_data_gap_kinds: MarketingAnalyticsRecommendationsDataGapKind[]
+    conversion_source: MarketingAnalyticsRecommendationsConversionSourceKind | null
+    resolved_count: number
+    detected_applied_count: number
     intro_shown: boolean
 }
 
 export type RecommendationsEntryPoint = 'button' | 'intro'
 
-export type RecommendationsAction = 'connect_google_ads' | 'manage_source' | 'view_instructions' | 'open_step_link'
+export type RecommendationsAction =
+    | 'connect_google_ads'
+    | 'connect_search_console'
+    | 'manage_source'
+    | 'view_instructions'
+    | 'open_step_link'
+    | 'show_resolved'
+    | 'undo'
+    | 'edit_conversion_goals'
+    | 'open_utm_audit'
 
 export type RecommendationsActionLocation =
     | 'section_empty'
@@ -153,6 +171,8 @@ export type RecommendationsActionLocation =
     | 'modal_data_gaps'
     | 'rule_banner'
     | 'instructions'
+    | 'modal'
+    | 'toast'
 
 /** Where a tab key lands once Setup absorbs it. Applied by the scene, which is what
  * knows whether Setup is rendering — with its flag off `integration-health` is still a
@@ -160,14 +180,6 @@ export type RecommendationsActionLocation =
 export const SETUP_ABSORBED_TABS: Partial<Record<MarketingAnalyticsTab, SetupSection>> = {
     [MarketingAnalyticsTab.INTEGRATION_HEALTH]: SetupSection.INTEGRATION_HEALTH,
 }
-
-const EXTENDED_DRILL_DOWN_LEVELS = new Set<MarketingAnalyticsDrillDownLevel>([
-    MarketingAnalyticsDrillDownLevel.Medium,
-    MarketingAnalyticsDrillDownLevel.Content,
-    MarketingAnalyticsDrillDownLevel.Term,
-    MarketingAnalyticsDrillDownLevel.AdGroup,
-    MarketingAnalyticsDrillDownLevel.Ad,
-])
 
 export enum MarketingSourceStatus {
     Warning = 'Warning',
@@ -343,13 +355,12 @@ export interface marketingAnalyticsLogicValues {
     dataWarehouseTables: DatabaseSchemaDataWarehouseTable[] // sourceManagementLogic
     database: Required<DatabaseSchemaQueryResponse> | null // sourceManagementLogic
     baseCurrency: CurrencyCode // teamLogic
-    _drillDownLevel: MarketingAnalyticsDrillDownLevel
     _integrationFilter: IntegrationFilter
     activeTab: MarketingAnalyticsTab
     allAvailableSources: {
         id: string
         name: string
-        prefix?: string | undefined
+        prefix?: string
         source_type: string
         type: string
     }[]
@@ -372,7 +383,7 @@ export interface marketingAnalyticsLogicValues {
         id: string
         name: string
         schema_name: string
-        schema_status?: string | undefined
+        schema_status?: string
         source_map: SourceMap | null
         source_map_id: string
         source_prefix: string
@@ -550,6 +561,24 @@ export interface marketingAnalyticsLogicActions {
         configured: DashboardGoalsConfigured
         section: string
     }
+    reportRecommendationResolved: (
+        rule: MarketingAnalyticsRecommendationRule,
+        level: MarketingAnalyticsRecommendationLevel,
+        resolution: MarketingAnalyticsRecommendationResolutionState
+    ) => {
+        level: MarketingAnalyticsRecommendationLevel
+        resolution: MarketingAnalyticsRecommendationResolutionState
+        rule: MarketingAnalyticsRecommendationRule
+    }
+    reportRecommendationRestored: (
+        rule: MarketingAnalyticsRecommendationRule,
+        level: MarketingAnalyticsRecommendationLevel,
+        resolution: MarketingAnalyticsRecommendationResolutionState
+    ) => {
+        level: MarketingAnalyticsRecommendationLevel
+        resolution: MarketingAnalyticsRecommendationResolutionState
+        rule: MarketingAnalyticsRecommendationRule
+    }
     reportRecommendationsActionClicked: (
         action: RecommendationsAction,
         location: RecommendationsActionLocation,
@@ -674,16 +703,16 @@ export interface marketingAnalyticsLogicActions {
         tileColumnSelection?: string
     }) => {
         params: {
-            chartDisplayType?: ChartDisplayType | undefined
-            compare?: boolean | undefined
-            compare_to?: string | undefined
-            dateFrom?: string | null | undefined
-            dateTo?: string | null | undefined
-            drillDownLevel?: MarketingAnalyticsDrillDownLevel | undefined
-            includeNonIntegrated?: boolean | undefined
-            integrationSourceIds?: string[] | undefined
-            interval?: IntervalType | undefined
-            tileColumnSelection?: string | undefined
+            chartDisplayType?: ChartDisplayType
+            compare?: boolean
+            compare_to?: string
+            dateFrom?: string | null
+            dateTo?: string | null
+            drillDownLevel?: MarketingAnalyticsDrillDownLevel
+            includeNonIntegrated?: boolean
+            integrationSourceIds?: string[]
+            interval?: IntervalType
+            tileColumnSelection?: string
         }
     }
 }
@@ -714,10 +743,6 @@ export interface marketingAnalyticsLogicMeta {
         ) => number
         includeConversionGoals: (canToggleConversionGoals: boolean, showConversionGoals: boolean) => boolean
         integrationFilter: (_integrationFilter: IntegrationFilter) => IntegrationFilter
-        drillDownLevel: (
-            _drillDownLevel: MarketingAnalyticsDrillDownLevel,
-            featureFlags: FeatureFlagsSet
-        ) => MarketingAnalyticsDrillDownLevel
         validSourcesMap: (sources_map: Record<string, SourceMap>) => {
             [x: string]: SourceMap
         } | null
@@ -764,7 +789,7 @@ export interface marketingAnalyticsLogicMeta {
         ) => {
             id: string
             name: string
-            prefix?: string | undefined
+            prefix?: string
             source_type: string
             type: string
         }[]
@@ -780,7 +805,7 @@ export interface marketingAnalyticsLogicMeta {
                 id: string
                 name: string
                 schema_name: string
-                schema_status?: string | undefined
+                schema_status?: string
                 source_map: SourceMap | null
                 source_map_id: string
                 source_prefix: string
@@ -810,7 +835,7 @@ export interface marketingAnalyticsLogicMeta {
         allExternalTablesWithStatus: (
             externalTables: ExternalTable[],
             nativeSources: ExternalDataSource[],
-            sourceValidationErrors: import('products/marketing_analytics/frontend/generated/api.schemas').SourceValidationApiErrorsBySource
+            sourceValidationErrors: SourceValidationApiErrorsBySource
         ) => {
             columns: {
                 name: string
@@ -821,7 +846,7 @@ export interface marketingAnalyticsLogicMeta {
             id: string
             name: string
             schema_name: string
-            schema_status?: string | undefined
+            schema_status?: string
             source_map: SourceMap | null
             source_map_id: string
             source_prefix: string
@@ -941,6 +966,16 @@ export const marketingAnalyticsLogic = kea<marketingAnalyticsLogicType>([
             ruleRecommendationCount: number
         ) => ({ rule, ruleRecommendationCount }),
         reportRecommendationsClosed: (rule: MarketingAnalyticsRecommendationRule | null) => ({ rule }),
+        reportRecommendationResolved: (
+            rule: MarketingAnalyticsRecommendationRule,
+            level: MarketingAnalyticsRecommendationLevel,
+            resolution: MarketingAnalyticsRecommendationResolutionState
+        ) => ({ rule, level, resolution }),
+        reportRecommendationRestored: (
+            rule: MarketingAnalyticsRecommendationRule,
+            level: MarketingAnalyticsRecommendationLevel,
+            resolution: MarketingAnalyticsRecommendationResolutionState
+        ) => ({ rule, level, resolution }),
         reportRecommendationsActionClicked: (
             action: RecommendationsAction,
             location: RecommendationsActionLocation,
@@ -1181,9 +1216,10 @@ export const marketingAnalyticsLogic = kea<marketingAnalyticsLogicType>([
                             : state,
                 },
             ],
-            _drillDownLevel: [
+            drillDownLevel: [
                 MarketingAnalyticsDrillDownLevel.Campaign as MarketingAnalyticsDrillDownLevel,
-                persistConfig,
+                // pinned: localStorage key from when this reducer was named `_drillDownLevel`.
+                { ...persistConfig, storageKey: 'scenes.webAnalytics.marketingAnalyticsLogic._drillDownLevel' },
                 {
                     setDrillDownLevel: (_, { level }) => level,
                     syncFromUrl: (state, { params }) =>
@@ -1231,18 +1267,6 @@ export const marketingAnalyticsLogic = kea<marketingAnalyticsLogicType>([
         integrationFilter: [
             (s) => [s._integrationFilter],
             (stored: IntegrationFilter): IntegrationFilter => sanitizeIntegrationFilter(stored),
-        ],
-        drillDownLevel: [
-            (s) => [s._drillDownLevel, s.featureFlags],
-            (level: MarketingAnalyticsDrillDownLevel, featureFlags: Record<string, boolean | string>) => {
-                if (
-                    EXTENDED_DRILL_DOWN_LEVELS.has(level) &&
-                    !featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_EXTENDED_DRILL_DOWN]
-                ) {
-                    return MarketingAnalyticsDrillDownLevel.Campaign
-                }
-                return level
-            },
         ],
         validSourcesMap: [
             (s) => [s.sources_map],
@@ -1851,6 +1875,12 @@ export const marketingAnalyticsLogic = kea<marketingAnalyticsLogicType>([
             },
             reportRecommendationsClosed: ({ rule }) => {
                 posthog.capture('marketing analytics recommendations closed', { rule })
+            },
+            reportRecommendationResolved: ({ rule, level, resolution }) => {
+                posthog.capture('marketing analytics recommendation resolved', { rule, level, resolution })
+            },
+            reportRecommendationRestored: ({ rule, level, resolution }) => {
+                posthog.capture('marketing analytics recommendation restored', { rule, level, resolution })
             },
             reportRecommendationsActionClicked: ({ action, location, rule }) => {
                 posthog.capture('marketing analytics recommendations action clicked', { action, location, rule })

@@ -551,6 +551,8 @@ class TestBillingExemptions(BaseTest):
             ("health_checks", "signals-scout-health-checks", SignalReport.BillingExemptReason.POSTHOG_HEALTH_CHECK),
             # Runs are free, but its follow-up reports are about the team's product and stay billable.
             ("inbox_validation", "signals-scout-inbox-validation", None),
+            # Free by its operational role alone, with no entry in the hand-kept list.
+            ("memory_upkeep", "signals-scout-dreaming", None),
         ]
     )
     def test_system_policy_exempts_canonical_scout_runs_and_their_reports_per_skill(
@@ -898,8 +900,7 @@ class TestSpendBasedBilling(BaseTest):
             self._generation(signal_id, 100_000)
             complete_signal_pipeline(team_id=self.team.id, signal_id=signal_id)
         with time_machine.travel(_at(11), tick=False):
-            with self.assertRaises(ValueError):
-                self._generation(signal_id, 90_000)
+            self._generation(signal_id, 90_000)
             complete_signal_pipeline(team_id=self.team.id, signal_id=signal_id)
         spend = SignalSpend.objects.for_team(self.team.id).get(signal_id=signal_id)
         assert not spend.accounting_failed

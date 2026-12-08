@@ -1,4 +1,5 @@
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -12,6 +13,7 @@ import structlog
 
 from posthog.egress.github.transport import github_request, raise_if_github_rate_limited
 from posthog.egress.limiter.policies import Priority
+from posthog.egress.slack.client import SlackWebClient
 from posthog.helpers.encrypted_fields import EncryptedJSONField
 from posthog.models.github_integration_base import (
     _GITHUB_REPO_PATH_RE,
@@ -354,6 +356,11 @@ class UserGitHubIntegration(GitHubIntegrationBase):
             headers={"Accept": "application/json"},
             timeout=10,
         )
+        if response.status_code >= 500:
+            raise GitHubIntegrationError(
+                f"GitHub failed to refresh the user token: HTTP {response.status_code}",
+                status_code=response.status_code,
+            )
         try:
             payload = response.json()
         except ValueError:
@@ -431,7 +438,7 @@ class UserGitHubIntegration(GitHubIntegrationBase):
 
     def _user_repository_response(self, repo_path: str, user_access_token: str) -> requests.Response:
         return self._github_get(
-            f"https://api.github.com/repos/{repo_path}",
+            f"/repos/{repo_path}",
             token=user_access_token,
             endpoint="/repos/{owner}/{repo}",
             params={},
@@ -516,13 +523,13 @@ class UserGitHubIntegration(GitHubIntegrationBase):
         return self.get_usable_user_access_token()
 
     def _github_get(
-        self, url: str, *, token: str, endpoint: str, params: dict[str, int], installation_id: str | None = None
+        self, path: str, *, token: str, endpoint: str, params: dict[str, int], installation_id: str | None = None
     ) -> requests.Response:
         for attempt in range(2):
             try:
                 response = github_request(
                     "GET",
-                    url,
+                    path,
                     source=self.source,
                     headers={"Authorization": f"Bearer {token}"},
                     installation_id=installation_id,
@@ -546,7 +553,7 @@ class UserGitHubIntegration(GitHubIntegrationBase):
         total_count = 0
         for page in range(1, MAX_SCOPED_TOKEN_REPOSITORIES // _USER_REPOSITORIES_PAGE_SIZE + 2):
             response = self._github_get(
-                f"https://api.github.com/user/installations/{self.github_installation_id}/repositories",
+                f"/user/installations/{self.github_installation_id}/repositories",
                 token=user_access_token,
                 endpoint="/user/installations/{installation_id}/repositories",
                 params={"per_page": _USER_REPOSITORIES_PAGE_SIZE, "page": page},
@@ -573,7 +580,7 @@ class UserGitHubIntegration(GitHubIntegrationBase):
     def _installation_token_if_user_sees_every_repository(self, user_repository_count: int) -> str:
         token = super().get_access_token()
         response = self._github_get(
-            "https://api.github.com/installation/repositories",
+            "/installation/repositories",
             token=token,
             installation_id=self.github_installation_id,
             endpoint="/installation/repositories",
@@ -619,19 +626,19 @@ class UserGitHubIntegration(GitHubIntegrationBase):
 
         payload: dict[str, Any]
         if in_reply_to is not None:
-            url = f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}/comments/{in_reply_to}/replies"
+            request_path = f"/repos/{repo_path}/pulls/{pr_number}/comments/{in_reply_to}/replies"
             endpoint = "/repos/{owner}/{repo}/pulls/{pull_number}/comments/{comment_id}/replies"
             payload = {"body": body}
         else:
             if not (commit_id and path and line):
                 return {"success": False, "error": "New comment threads need commit_id, path, and line"}
-            url = f"https://api.github.com/repos/{repo_path}/pulls/{pr_number}/comments"
+            request_path = f"/repos/{repo_path}/pulls/{pr_number}/comments"
             endpoint = "/repos/{owner}/{repo}/pulls/{pull_number}/comments"
             payload = {"body": body, "commit_id": commit_id, "path": path, "line": line, "side": side or "RIGHT"}
 
         response = github_request(
             "POST",
-            url,
+            request_path,
             source="signals_pr_review_comment",
             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
             installation_id=self.github_installation_id,
@@ -674,7 +681,7 @@ class UserGitHubIntegration(GitHubIntegrationBase):
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
         response = github_request(
             method,
-            f"https://api.github.com/repos/{repo_path}/pulls/comments{path_suffix}",
+            f"/repos/{repo_path}/pulls/comments{path_suffix}",
             source=source,
             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
             installation_id=self.github_installation_id,
@@ -1065,3 +1072,48 @@ def user_slack_integration_from_identity(
         },
     )
     return integration
+
+
+# The Slack app manifest lists these under `user_optional`, so each person chooses them on the consent screen.
+SLACK_OPTIONAL_USER_SCOPES = frozenset({"search:read.private", "search:read.im", "search:read.mpim"})
+
+
+def slack_link_scopes(integration: UserIntegration) -> frozenset[str]:
+    """The user scopes Slack granted the link. Stored space-delimited, as OIDC returns them."""
+    return frozenset(str((integration.config or {}).get("scope") or "").replace(",", " ").split())
+
+
+def slack_link_for(integration_id: str, *, user_id: int) -> UserIntegration | None:
+    """The person's Slack link with this id. None when the id belongs to another person or another kind."""
+    return UserIntegration.objects.filter(
+        id=integration_id, user_id=user_id, kind=UserIntegration.IntegrationKind.SLACK
+    ).first()
+
+
+def slack_link_fits(integration: UserIntegration, allowlist: Iterable[str]) -> bool:
+    """The link grants nothing outside ``allowlist`` and every scope in it that the person cannot clear on the
+    consent screen. The MCP store sends the link's token upstream, so the allowlist is a ceiling: a link that can
+    read more than the server may read does not connect it. A link without an optional search scope still connects,
+    because Slack's MCP server then only leaves out the matching search."""
+    allowed = set(allowlist)
+    required = allowed - SLACK_OPTIONAL_USER_SCOPES
+    return bool(required) and required <= slack_link_scopes(integration) <= allowed
+
+
+def revoke_slack_user_token(integration: UserIntegration) -> None:
+    """Revoke the link's token at Slack before the link is deleted. Never raises, so a person can always unlink."""
+    token = (integration.sensitive_config or {}).get("user_access_token")
+    if not token:
+        return
+    client = SlackWebClient(
+        token,
+        source="user_slack_unlink",
+        workspace_id=(integration.config or {}).get("slack_team_id"),
+        app_id="posthog",
+        # Slack's App Home unlink runs this before it answers Slack, which allows three seconds.
+        timeout=2,
+    )
+    try:
+        client.auth_revoke()
+    except Exception:
+        logger.warning("user_slack_integration_revoke_failed", integration_id=str(integration.id), exc_info=True)

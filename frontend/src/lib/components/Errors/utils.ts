@@ -22,7 +22,10 @@ export function getRuntimeFromLib(lib?: string | null): ErrorTrackingRuntime {
         case 'posthog-node':
         case 'analytics-node':
         case 'posthog-edge':
+        case 'posthog-electron':
             return 'node'
+        case 'posthog-convex':
+            return 'convex'
         case 'posthog-js':
         case 'web':
         case 'js':
@@ -238,6 +241,12 @@ export function getTraceId(properties: ErrorEventProperties): string | undefined
 
 export function getSpanId(properties: ErrorEventProperties): string | undefined {
     return getStringProperty(properties, '$span_id')
+}
+
+// SDKs that predate $trace_sampled leave it unset, so unknown stays undefined rather than reading as unsampled.
+export function getTraceSampled(properties: ErrorEventProperties): boolean | undefined {
+    const value = properties['$trace_sampled']
+    return typeof value === 'boolean' ? value : undefined
 }
 
 export function getRecordingStatus(properties: ErrorEventProperties): string | undefined {

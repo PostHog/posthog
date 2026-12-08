@@ -2,7 +2,9 @@ from typing import Optional, cast
 
 from products.warehouse_sources.sources.openalex._config import OpenalexSourceConfig
 from products.warehouse_sources.sources.openalex.openalex import (
+    PERSONAL_KEY_REQUIRED_MESSAGE,
     OpenAlexResumeConfig,
+    collections_access_error,
     openalex_source,
     validate_credentials as validate_openalex_credentials,
 )
@@ -34,6 +36,8 @@ FILTERABLE_ENDPOINTS: dict[str, str] = {
     if endpoint.filter_config_field is not None
 }
 
+PERSONAL_KEY_ENDPOINTS = frozenset(name for name, endpoint in OPENALEX_ENDPOINTS.items() if endpoint.needs_personal_key)
+
 
 @SourceRegistry.register
 class OpenalexSource(ResumableSource[OpenalexSourceConfig, OpenAlexResumeConfig]):
@@ -50,6 +54,8 @@ class OpenalexSource(ResumableSource[OpenalexSourceConfig, OpenAlexResumeConfig]
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
+            # Listed before the general 401, because the first matching entry gives the message.
+            "401 Client Error: Unauthorized for url: https://api.openalex.org/collections": PERSONAL_KEY_REQUIRED_MESSAGE,
             "401 Client Error: Unauthorized for url: https://api.openalex.org": "Your OpenAlex API key is invalid or expired. Create a new key at openalex.org/settings/api and reconnect.",
             "403 Client Error: Forbidden for url: https://api.openalex.org": "OpenAlex rejected this request as needing a paid plan. Check that your filters only use fields your OpenAlex plan includes.",
             "400 Client Error: Bad Request for url: https://api.openalex.org": "OpenAlex rejected the request. Check that your filter expressions use valid OpenAlex filter fields.",
@@ -69,7 +75,20 @@ class OpenalexSource(ResumableSource[OpenalexSourceConfig, OpenAlexResumeConfig]
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            should_sync_default=dict.fromkeys(PERSONAL_KEY_ENDPOINTS, False),
+        )
+
+    def get_endpoint_permissions(
+        self, config: OpenalexSourceConfig, team_id: int, endpoints: list[str], api_version: str | None = None
+    ) -> dict[str, str | None]:
+        # An organization key reads every other table, so only the collection tables are probed.
+        checked = [endpoint for endpoint in endpoints if endpoint in PERSONAL_KEY_ENDPOINTS]
+        reason = collections_access_error(config.api_key) if checked else None
+        return {endpoint: reason if endpoint in checked else None for endpoint in endpoints}
 
     def validate_credentials(
         self,

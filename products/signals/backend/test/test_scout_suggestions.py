@@ -1,6 +1,7 @@
 import random
 import asyncio
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
@@ -24,18 +25,29 @@ from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.integration import Integration
 from posthog.models.scoping import team_scope
 from posthog.sync import database_sync_to_async
+from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.signals.backend.models import SignalScoutConfig, SignalScoutSuggestionSet, SignalSourceConfig
+from products.signals.backend.facade.constants import MAX_SCOUT_SUGGESTION_GOAL_CHARS
+from products.signals.backend.models import (
+    SignalScoutConfig,
+    SignalScoutSuggestionSet,
+    SignalSourceConfig,
+    SignalTeamConfig,
+)
+from products.signals.backend.scout_chat import SCOUT_CHAT_TEMPLATES, SCOUT_REFINE_SUGGESTION_PROMPT
+from products.signals.backend.scout_harness.lazy_seed import HARNESS_SEEDED_BY
 from products.signals.backend.scout_harness.suggestions import (
     ACTIVITY_READ_MAX_ROWS,
     ACTIVITY_READ_MAX_ROWS_READ,
     MAX_DESCRIPTION_CHARS,
+    FleetContext,
     PlannedSuggestionRun,
     ScoutSuggestionBatch,
     ScoutSuggestionItem,
     SuggestionSettings,
     TeamActivity,
+    build_suggestions_prompt,
     dismiss_suggestion,
     fleet_context,
     mark_generation_failed,
@@ -120,6 +132,27 @@ class TestSuggestionSettings(SimpleTestCase):
         self.assertEqual(settings.team_allowlist, frozenset({2, 4}))
 
 
+class TestBuiltinSkillReads(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "suggestions",
+                build_suggestions_prompt(FleetContext(enabled_skill_names=(), available_canonical=())),
+                "authoring-scouts",
+            ),
+            ("author_scout", SCOUT_CHAT_TEMPLATES["author_scout"][1], "authoring-scouts"),
+            ("fleet_overview", SCOUT_CHAT_TEMPLATES["fleet_overview"][1], "exploring-scouts"),
+            ("recent_signals", SCOUT_CHAT_TEMPLATES["recent_signals"][1], "exploring-scouts"),
+            ("refine", SCOUT_REFINE_SUGGESTION_PROMPT.format(suggestion="draft"), "authoring-scouts"),
+        ]
+    )
+    def test_prompt_reads_the_builtin_skill_locally(self, _name, prompt, skill_name):
+        self.assertIn(f"{skill_name} is a built-in PostHog skill installed in this sandbox", prompt)
+        self.assertIn("do not fetch it with `skill-get`", prompt)
+        self.assertNotIn("from the PostHog MCP", prompt)
+        self.assertNotIn("If the skill is unavailable", prompt)
+
+
 class TestValidateSuggestionItems(SimpleTestCase):
     @parameterized.expand(
         [
@@ -164,6 +197,16 @@ class TestValidateSuggestionItems(SimpleTestCase):
             reserved_names={"signals-scout-disabled-custom"},
         )
         self.assertEqual(kept, [])
+
+    @parameterized.expand(
+        [
+            ("trimmed", "  Checks each day whether errors are rising.  ", "Checks each day whether errors are rising."),
+            ("overlong_is_cleared", "x" * (MAX_SCOUT_SUGGESTION_GOAL_CHARS + 1), ""),
+        ]
+    )
+    def test_keeps_the_item_whatever_its_goal(self, _name, goal, expected):
+        kept = validate_suggestion_items([_item(goal=goal)], enabled_skill_names=set(), canonical_names=CANONICAL)
+        self.assertEqual([item.goal for item in kept], [expected])
 
     def test_blank_cron_normalizes_to_none(self):
         kept = validate_suggestion_items(
@@ -364,10 +407,20 @@ class TestPlanSuggestionRuns(BaseTest):
                 [("signals-scout-apm", False), ("signals-scout-inbox-validation", False)],
                 True,
             ),
+            ("team_skill_under_operational_name", [("signals-scout-inbox-validation", False)], True, False),
         ]
     )
-    def test_set_up_ignores_background_and_operational_scouts(self, _name, scouts, expected_set_up):
+    def test_set_up_ignores_background_and_operational_scouts(
+        self, _name, scouts, expected_set_up, operational_seeded=True
+    ):
         team = self._team("candidate")
+        LLMSkill.objects.create(
+            team=team,
+            name="signals-scout-inbox-validation",
+            description="d",
+            body="b",
+            metadata={"seeded_by": HARNESS_SEEDED_BY} if operational_seeded else {},
+        )
         for skill_name, background in scouts:
             SignalScoutConfig.objects.create(
                 team=team,
@@ -847,8 +900,8 @@ async def asuggestion_team():
     )
     with team_scope(team.id, canonical=True):
         yield team
-    await sync_to_async(team.delete)()
-    await sync_to_async(organization.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(team)
+    await sync_to_async(delete_skipping_empty_tables)(organization)
 
 
 def _fake_session() -> MagicMock:
@@ -902,6 +955,45 @@ async def test_runner_records_a_failure_anywhere_after_the_gates(asuggestion_tea
     assert result.status == "failed"
     row = await database_sync_to_async(SignalScoutSuggestionSet.all_teams.get)(team=asuggestion_team)
     assert (row.status, row.consecutive_failures) == (SignalScoutSuggestionSet.Status.FAILED, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+@pytest.mark.parametrize("retry_returns_json", [True, False], ids=["corrected", "still_prose"])
+async def test_runner_asks_once_for_json_after_a_prose_close_out(asuggestion_team, retry_returns_json):
+    # Only the sandbox turns are stubbed, so the real session parser decides whether the retry recovers.
+    session = _fake_session()
+    retry_reply = (
+        ScoutSuggestionBatch(suggestions=[_custom()]).model_dump_json()
+        if retry_returns_json
+        else "I would suggest a checkout drop scout for this project."
+    )
+    session.send_followup_raw = AsyncMock(return_value=retry_reply)
+    with (
+        patch(
+            f"{_RUNNER}.MultiTurnSession.start_raw",
+            new_callable=AsyncMock,
+            return_value=(session, "The checkout funnel looks like the strongest gap here."),
+        ),
+        patch(f"{_RUNNER}.get_or_create_signals_sandbox_env", return_value="env"),
+        patch(f"{_RUNNER}.resolve_acting_user_id_for_team", return_value=42),
+        patch("products.signals.backend.scout_harness.suggestions.discover_canonical_skills", return_value=()),
+    ):
+        result = await arun_scout_suggestions(asuggestion_team.id)
+
+    session.send_followup_raw.assert_awaited_once()
+    row = await database_sync_to_async(SignalScoutSuggestionSet.all_teams.get)(team=asuggestion_team)
+    if retry_returns_json:
+        assert (result.status, result.suggestion_count) == ("completed", 1)
+        assert [record["skill_name"] for record in visible_items(row)] == ["signals-scout-checkout-drop"]
+        session.end.assert_awaited_once_with()
+    else:
+        # Prose is never stored as a batch: a failed correction is a failed generation.
+        assert result.status == "failed"
+        assert (row.status, row.consecutive_failures) == (SignalScoutSuggestionSet.Status.FAILED, 1)
+        assert visible_items(row) == []
+        session.end.assert_awaited_once()
+        assert session.end.await_args.kwargs["status"] == "failed"
 
 
 @pytest.mark.asyncio
@@ -970,14 +1062,20 @@ async def test_runner_scans_a_project_that_is_over_its_pr_quota(asuggestion_team
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-async def test_runner_skips_unapproved_org_before_any_spend(asuggestion_team):
-    organization = asuggestion_team.organization
-    organization.is_ai_data_processing_approved = False
-    await sync_to_async(organization.save)()
+@pytest.mark.parametrize("skip_reason", ["ai_data_processing_not_approved", "github_disconnect_pending"])
+async def test_runner_skips_a_gated_team_before_any_spend(asuggestion_team, skip_reason):
+    if skip_reason == "ai_data_processing_not_approved":
+        organization = asuggestion_team.organization
+        organization.is_ai_data_processing_approved = False
+        await sync_to_async(organization.save)()
+    else:
+        await sync_to_async(SignalTeamConfig.objects.update_or_create)(
+            team=asuggestion_team, defaults={"github_disconnect_id": uuid4()}
+        )
     with patch(f"{_RUNNER}.MultiTurnSession.start", new_callable=AsyncMock) as start:
         result = await arun_scout_suggestions(asuggestion_team.id)
 
-    assert (result.status, result.skip_reason) == ("skipped", "ai_data_processing_not_approved")
+    assert (result.status, result.skip_reason) == ("skipped", skip_reason)
     start.assert_not_called()
     assert not await database_sync_to_async(SignalScoutSuggestionSet.all_teams.filter(team=asuggestion_team).exists)()
 
@@ -1025,6 +1123,17 @@ class TestScoutSuggestionsAPI(APIBaseTest):
 
         response = self.client.post(f"/api/projects/{self.team.id}/signals/scout/suggestions/nope/dismiss/")
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_list_reads_a_batch_stored_before_the_goal_field(self):
+        row = persist_suggestion_batch(
+            self.team.id, [_item(goal="Checks errors daily.")], task_run_id=None, model="m", fleet_snapshot=[]
+        )
+        legacy_items = [{key: value for key, value in record.items() if key != "goal"} for record in row.items]
+        SignalScoutSuggestionSet.all_teams.filter(pk=row.pk).update(items=legacy_items)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/signals/scout/suggestions/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["items"][0]["goal"], "")
 
     def test_creating_a_scout_from_a_suggestion_stops_it_being_offered(self):
         row = persist_suggestion_batch(

@@ -13,11 +13,13 @@ import { REPORT_AI_PANEL } from '~/layout/ai/aiPanelIds'
 import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
+import { todaySpacesLogic } from '~/layout/today/todaySpacesLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { SidePanelTab } from '~/types'
 
-import { runStreamLogic, taskRunDefaultsLogic } from 'products/posthog_ai/frontend/api/logics'
+import { taskRunDefaultsLogic } from 'products/posthog_ai/frontend/api/launch'
+import { runStreamLogic } from 'products/posthog_ai/frontend/api/logics'
 import type { SignalReportCheckApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { makeReport } from './__mocks__/inboxMocks'
@@ -27,6 +29,7 @@ import {
     FIX_CI_REQUEST,
     MERGE_PR_REQUEST,
     REPORT_AI_PANEL_ID,
+    RESOLVE_CONFLICTS_REQUEST,
     buildCreatePrReportPrompt,
     buildDiscussReportPrompt,
     inboxTaskKickoffLogic,
@@ -181,27 +184,32 @@ describe('inboxTaskKickoffLogic', () => {
             expect(logic.values.reportDiscussionIntent).toBeNull()
         })
 
-        it.each([false, true])('shows the repository error without a picker (access mounted: %s)', async (mounted) => {
+        it.each([false, true])('asks for a repository before the request (access mounted: %s)', async (mounted) => {
             const toast = jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast-id')
             const reportWithoutRepository = { ...report, repo_slug: null }
             const access = reportGithubAccessLogic({ report: reportWithoutRepository })
             const unmount = mounted ? access.mount() : undefined
+            let taskRequests = 0
             useMocks({
                 post: {
-                    '/api/projects/:team/tasks/': () => [
-                        400,
-                        {
-                            code: 'report_implementation_repository_unresolved',
-                            detail: 'Select a repository to continue.',
-                        },
-                    ],
+                    '/api/projects/:team/tasks/': () => {
+                        taskRequests += 1
+                        return [
+                            400,
+                            {
+                                code: 'report_implementation_repository_unresolved',
+                                detail: 'Select a repository to continue.',
+                            },
+                        ]
+                    },
                 },
             })
             try {
                 await expectLogic(logic, () =>
                     logic.actions.createPrFromReport(reportWithoutRepository)
                 ).toFinishAllListeners()
-                expect(toast).toHaveBeenCalledWith('Select a repository to continue.')
+                expect(taskRequests).toBe(mounted ? 0 : 1)
+                expect(toast.mock.calls).toEqual(mounted ? [] : [['Select a repository to continue.']])
                 expect(startedRuns).toHaveLength(0)
             } finally {
                 unmount?.()
@@ -312,6 +320,53 @@ describe('inboxTaskKickoffLogic', () => {
             expect(humanTexts()).toEqual(['Explain the recommendation'])
         })
 
+        it.each(['create', 'run'] as const)('treats leaving the report mid-kickoff as a cancel (%s)', async (phase) => {
+            const toastError = jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast-id')
+            const capture = jest.spyOn(posthog, 'capture')
+            capture.mockClear()
+            let requestStarted = (): void => {}
+            const started = new Promise<void>((resolve) => {
+                requestStarted = resolve
+            })
+            let releaseCreate = (): void => {}
+            const createGate = new Promise<void>((resolve) => {
+                releaseCreate = resolve
+            })
+            useMocks({
+                post: {
+                    '/api/projects/:team/tasks/': async ({ request }) => {
+                        createdTasks.push((await request.json()) as Record<string, unknown>)
+                        requestStarted()
+                        if (phase === 'create') {
+                            await createGate
+                        }
+                        return [201, { id: 'report-task' }]
+                    },
+                },
+            })
+            onRunRequest = () => logic.unmount()
+            try {
+                const kickoff = logic.asyncActions.discussReport(
+                    report,
+                    'https://example.com/report',
+                    'Explain the recommendation'
+                )
+                if (phase === 'create') {
+                    await started
+                    logic.unmount()
+                    releaseCreate()
+                }
+                await kickoff
+
+                expect(toastError).not.toHaveBeenCalled()
+                const completed = capture.mock.calls.filter(([event]) => event === INBOX_EVENTS.REPORT_ACTION_COMPLETED)
+                expect(completed).toEqual([])
+            } finally {
+                toastError.mockRestore()
+                capture.mockRestore()
+            }
+        })
+
         it('warms a repo-less sandbox for the report when Ask AI opens, and only once per report', async () => {
             warmResponse = { task_id: 'warm-task', run_id: 'warm-run' }
 
@@ -335,6 +390,25 @@ describe('inboxTaskKickoffLogic', () => {
                 runId: 'warm-run',
             })
             expect(cancelledRuns).toHaveLength(0)
+        })
+
+        it.each([
+            [
+                'a billing-limit 429',
+                0,
+                429,
+                { type: 'billing_limit', code: 'fake_limit_code', error: 'Limit reached.' },
+            ],
+            ['a 500', 1, 500, { detail: 'Server error.' }],
+        ])('captures a report warm that failed with %s %i times', async (_, expectedReports, status, body) => {
+            useMocks({ post: { '/api/projects/:team/tasks/warm/': () => [status, body] } })
+
+            await expectLogic(logic, () => {
+                logic.actions.openReportDiscussion(report, 'https://example.com/report')
+            }).toFinishAllListeners()
+
+            expect(posthog.captureException).toHaveBeenCalledTimes(expectedReports)
+            expect(logic.values.reportWarmLease).toBeNull()
         })
 
         it.each(['implementation', 'discussion'] as const)(
@@ -408,43 +482,64 @@ describe('inboxTaskKickoffLogic', () => {
         })
 
         it.each([
-            ['report_implementation_repository_unresolved', true],
-            ['invalid_input', false],
-            ['permission_denied', false],
-        ])('offers repository recovery only for an unresolved repository (%s)', async (code, expected) => {
-            useMocks({
-                get: {
-                    '/api/projects/:team/integrations/': {
-                        results: [{ id: 1, kind: 'github', installation_status: 'connected' }],
-                        next: null,
-                    },
-                },
-            })
-            const reportWithoutRepository = { ...report, repo_slug: null }
-            const access = reportGithubAccessLogic({ report: reportWithoutRepository })
-            const unmount = access.mount()
-            try {
-                await waitFor(() => expect(access.values.loading).toBe(false))
+            ['report_implementation_repository_unresolved', false, true],
+            ['report_implementation_repository_unresolved', true, false],
+            ['invalid_input', false, false],
+            ['permission_denied', false, false],
+        ])(
+            'offers repository recovery only for an unresolved repository (%s, left report: %s)',
+            async (code, leavesReport, expected) => {
+                const toast = jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast-id')
                 useMocks({
-                    post: {
-                        '/api/projects/:team/tasks/': () => [
-                            400,
-                            { type: 'validation_error', code, attr: 'repository', detail: 'The request failed.' },
-                        ],
+                    get: {
+                        '/api/projects/:team/integrations/': {
+                            results: [{ id: 1, kind: 'github', installation_status: 'connected' }],
+                            next: null,
+                        },
                     },
                 })
-                await expectLogic(logic, () =>
-                    logic.actions.createPrFromReport(reportWithoutRepository)
-                ).toFinishAllListeners()
+                const reportWithRepository = { ...report, repo_slug: 'example/app' }
+                const access = reportGithubAccessLogic({ report: reportWithRepository })
+                let unmount: (() => void) | null = access.mount()
+                const unmountAccess = (): void => {
+                    unmount?.()
+                    unmount = null
+                }
+                try {
+                    await waitFor(() => expect(access.values.loading).toBe(false))
+                    expect(access.values.repositoryRequired).toBe(false)
+                    useMocks({
+                        post: {
+                            '/api/projects/:team/tasks/': () => {
+                                if (leavesReport) {
+                                    unmountAccess()
+                                }
+                                return [
+                                    400,
+                                    {
+                                        type: 'validation_error',
+                                        code,
+                                        attr: 'repository',
+                                        detail: 'The request failed.',
+                                    },
+                                ]
+                            },
+                        },
+                    })
+                    await expectLogic(logic, () =>
+                        logic.actions.createPrFromReport(reportWithRepository)
+                    ).toFinishAllListeners()
 
-                expect(access.values.repositoryRequired).toBe(expected)
-                expect(startedRuns).toHaveLength(0)
-                expect(logic.values.isCreatingPr).toBe(false)
-                expect(logic.values.activeCreation).toBeNull()
-            } finally {
-                unmount()
+                    expect(toast.mock.calls).toEqual(expected ? [] : [['The request failed.']])
+                    expect(access.isMounted() && access.values.repositoryRequired).toBe(expected)
+                    expect(startedRuns).toHaveLength(0)
+                    expect(logic.values.isCreatingPr).toBe(false)
+                    expect(logic.values.activeCreation).toBeNull()
+                } finally {
+                    unmountAccess()
+                }
             }
-        })
+        )
 
         it.each([201, 503])('saves the repository before task creation (status %i)', async (status) => {
             const selections: Record<string, unknown>[] = []
@@ -790,6 +885,28 @@ describe('inboxTaskKickoffLogic', () => {
             })
         })
 
+        it('refreshes Recent so the AI panel header shows the new task title', async () => {
+            // Recent lists whatever tasks the server has; the new one exists only once the kickoff created it.
+            useMocks({
+                get: {
+                    '/api/projects/:team/tasks/': () => [
+                        200,
+                        { results: createdTasks.map((task) => ({ id: 'report-task', title: task.title })), count: 0 },
+                    ],
+                },
+            })
+            const recent = todaySpacesLogic()
+            recent.mount()
+            await expectLogic(recent).toDispatchActions(['loadRecentTasksSuccess']).toFinishAllListeners()
+            expect(recent.values.allRecentItems).toEqual([])
+
+            await expectLogic(logic, () => logic.actions.createPrFromReport(report)).toFinishAllListeners()
+            await expectLogic(recent).toFinishAllListeners()
+
+            expect(recent.values.allRecentItems).toMatchObject([{ id: 'report-task', title: report.title }])
+            recent.unmount()
+        })
+
         it('keeps the optimistic stream when View task opens the run already shown in the panel', () => {
             const panel = runnerPanelLogic({ panelId: REPORT_AI_PANEL_ID })
             panel.actions.setActiveCreation({
@@ -911,10 +1028,19 @@ describe('inboxTaskKickoffLogic', () => {
         })
 
         it.each([
-            ['an open PR that needs review', 'open', true],
-            ['a draft PR', 'draft', true],
-            ['a PR that merged meanwhile', 'merged', false],
-        ] as const)('frames a fix CI request on a report with %s', (_name, state, fixes) => {
+            ['fix CI', 'an open PR that needs review', 'open', FIX_CI_REQUEST, 'fix_ci', true],
+            ['fix CI', 'a draft PR', 'draft', FIX_CI_REQUEST, 'fix_ci', true],
+            ['fix CI', 'a PR that merged meanwhile', 'merged', FIX_CI_REQUEST, 'fix_ci', false],
+            ['resolve conflicts', 'an open PR', 'open', RESOLVE_CONFLICTS_REQUEST, 'resolve_conflicts', true],
+            [
+                'resolve conflicts',
+                'a PR that merged meanwhile',
+                'merged',
+                RESOLVE_CONFLICTS_REQUEST,
+                'resolve_conflicts',
+                false,
+            ],
+        ] as const)('frames a %s request on a report with %s', (_kind, _name, state, request, intent, fixes) => {
             const prompt = buildDiscussReportPrompt(
                 makeReport({
                     status: SignalReportStatus.IN_PROGRESS,
@@ -933,10 +1059,10 @@ describe('inboxTaskKickoffLogic', () => {
                     ],
                 }),
                 url,
-                FIX_CI_REQUEST,
-                'fix_ci'
+                request,
+                intent
             )
-            expect(prompt).toContain(FIX_CI_REQUEST)
+            expect(prompt).toContain(request)
             expect(prompt.includes('Do not merge the pull request, do not add it to a merge queue')).toBe(fixes)
             expect(prompt.includes('Answer this question')).toBe(!fixes)
             expect(prompt).not.toContain('inbox-reports-set-state')
@@ -1089,8 +1215,8 @@ describe('inboxTaskKickoffLogic', () => {
             expect(prompt).toContain('inbox-reports-set-state')
             expect(prompt).toContain('fixed_outside_posthog')
             expect(prompt).toContain('suppressed')
-            // Suppressing leaves the claim standing, so the run has to drop it itself.
-            expect(prompt).toContain('then release your claim')
+            // Suppressing releases the claim, so the run must not try to release it again.
+            expect(prompt).toContain('Suppressing the report also releases its claim')
             // The claim is taken once, at task creation, so a rerun starts unclaimed.
             expect(prompt).toContain('claim it again first')
             // Resolving through the state API closes the report's open PR, so the run must not report

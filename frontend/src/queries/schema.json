@@ -1837,7 +1837,6 @@
                 "flags",
                 "llm_analytics",
                 "sandbox",
-                "user_interview",
                 "customer_analytics"
             ],
             "type": "string"
@@ -1851,6 +1850,10 @@
                 },
                 "count": {
                     "$ref": "#/definitions/integer"
+                },
+                "entry_span_count": {
+                    "$ref": "#/definitions/integer",
+                    "description": "Spans a traces alert measures: root spans, and server or consumer spans. Absent from older cached results."
                 },
                 "error_count": {
                     "$ref": "#/definitions/integer"
@@ -2267,9 +2270,6 @@
                 },
                 {
                     "$ref": "#/definitions/SessionQuery"
-                },
-                {
-                    "$ref": "#/definitions/TraceNeighborsQuery"
                 },
                 {
                     "$ref": "#/definitions/VectorSearchQuery"
@@ -3034,6 +3034,10 @@
                 "boxPlot": {
                     "$ref": "#/definitions/AssistantDataVisualizationBoxPlotSettings",
                     "description": "Column mappings for `BoxPlot`. The SQL must return one pre-aggregated row per X-axis and series pair."
+                },
+                "colorBarsByCategory": {
+                    "description": "Color each X-axis category in single-series `ActionsBar` and `ActionsBarValue` charts.",
+                    "type": "boolean"
                 },
                 "goalLines": {
                     "description": "Horizontal goal lines drawn across the chart.",
@@ -5776,6 +5780,7 @@
                 "estimate_replay_vision_scanner",
                 "label_replay_vision_observation",
                 "analyze_replay_vision_impact",
+                "get_replay_vision_observation_stats",
                 "upsert_account",
                 "upsert_account_notebook",
                 "open_account"
@@ -6582,8 +6587,8 @@
                     "description": "Date range for the query. Defaults to the last 7 days when omitted — a good window for a stable percentile."
                 },
                 "doPathCleaning": {
-                    "default": false,
-                    "description": "Apply the team's path-cleaning rules to the returned paths.",
+                    "default": true,
+                    "description": "Apply the team's path-cleaning rules to the returned paths, so `/project/123/settings` and `/project/456/settings` roll up into one row. On by default, like the Web vitals tab; a team with no rules sees raw paths either way.",
                     "type": "boolean"
                 },
                 "filterTestAccounts": {
@@ -6598,6 +6603,10 @@
                 "metric": {
                     "$ref": "#/definitions/WebVitalsMetric",
                     "description": "Required. Which Core Web Vital to break down by: `LCP` (load, ms), `INP` (interactivity, ms), `CLS` (layout stability, unitless score), or `FCP` (first paint, ms)."
+                },
+                "minSamples": {
+                    "$ref": "#/definitions/positive_integer",
+                    "description": "Drop pages with fewer than this many samples in the period. Each row carries its `count`; set this (e.g. 50 or 100 on a busy site) so one-off slow loads on rarely visited pages do not fill the `poor` band ahead of real problems."
                 },
                 "percentile": {
                     "$ref": "#/definitions/WebVitalsPercentile",
@@ -6921,6 +6930,11 @@
                 "panes": {
                     "$ref": "#/definitions/BIPaneSettings",
                     "description": "Split the returned groups into charts using these ordered dimension IDs."
+                },
+                "pivotInitialState": {
+                    "description": "Initial state of row and column groups, including on dashboard tiles. Unset means expanded.",
+                    "enum": ["expanded", "collapsed"],
+                    "type": "string"
                 },
                 "querySnapshot": {
                     "$ref": "#/definitions/HogQLQuery",
@@ -7679,6 +7693,10 @@
         "BookActivityMatrixCell": {
             "additionalProperties": false,
             "properties": {
+                "agentUsers": {
+                    "$ref": "#/definitions/integer",
+                    "description": "People active in this product through AI agents, such as MCP tool calls."
+                },
                 "column": {
                     "type": "string"
                 },
@@ -7688,8 +7706,13 @@
                 "series": {
                     "type": "string"
                 },
+                "uiUsers": {
+                    "$ref": "#/definitions/integer",
+                    "description": "People active in this product in the app."
+                },
                 "users": {
-                    "$ref": "#/definitions/integer"
+                    "$ref": "#/definitions/integer",
+                    "description": "People active in this product through any channel. Each person counts once."
                 }
             },
             "required": ["row", "column", "series", "users"],
@@ -8157,6 +8180,10 @@
                         "$ref": "#/definitions/BookActivityPersonAction"
                     },
                     "type": "array"
+                },
+                "agentCalls": {
+                    "$ref": "#/definitions/integer",
+                    "description": "AI agent calls, such as MCP tool calls, that qualified this person for the product."
                 },
                 "column": {
                     "description": "Bucket start, the same as `AccountActivityMatrixColumn.key`.",
@@ -11470,6 +11497,10 @@
                     "$ref": "#/definitions/QueryStatus",
                     "description": "Query status indicates whether next to the provided data, a query is still running."
                 },
+                "rows_left_out": {
+                    "$ref": "#/definitions/ExperimentWarehouseNativeRowsLeftOut",
+                    "description": "Rows of the warehouse-native exposure query that the run left out, by reason. Set by a warehouse-native run only."
+                },
                 "sample_ratio_mismatch": {
                     "$ref": "#/definitions/SampleRatioMismatch"
                 },
@@ -11568,6 +11599,10 @@
                 "query_status": {
                     "$ref": "#/definitions/QueryStatus",
                     "description": "Query status indicates whether next to the provided data, a query is still running."
+                },
+                "rows_left_out": {
+                    "$ref": "#/definitions/ExperimentWarehouseNativeRowsLeftOut",
+                    "description": "Rows of the warehouse-native metric query that the run left out, by reason. Set by a warehouse-native run only."
                 },
                 "timezone": {
                     "type": "string"
@@ -11898,6 +11933,7 @@
                     "type": "array"
                 },
                 "hasMore": {
+                    "description": "Set when the default row limit applied, because the query is a single SELECT with no LIMIT of its own. True means more rows exist beyond `limit`: add an explicit LIMIT, or page with `offset`. Not set when the query has its own LIMIT, uses UNION, or runs with `sendRawQuery`.",
                     "type": "boolean"
                 },
                 "hogql": {
@@ -11912,7 +11948,8 @@
                     "type": "string"
                 },
                 "limit": {
-                    "$ref": "#/definitions/integer"
+                    "$ref": "#/definitions/integer",
+                    "description": "The default row limit that applied (100 for API queries). Not set when the query has its own LIMIT."
                 },
                 "metadata": {
                     "$ref": "#/definitions/HogQLMetadataResponse",
@@ -11927,7 +11964,8 @@
                     "type": "string"
                 },
                 "offset": {
-                    "$ref": "#/definitions/integer"
+                    "$ref": "#/definitions/integer",
+                    "description": "Rows skipped before the default row limit applied."
                 },
                 "query": {
                     "description": "Input query string",
@@ -14315,6 +14353,10 @@
                     },
                     "type": "array"
                 },
+                "totals": {
+                    "$ref": "#/definitions/MCPToolQualityTotals",
+                    "description": "Window totals and the previous period's, set only when the query asks for them."
+                },
                 "used_data_warehouse_sources": {
                     "description": "Connector-synced data warehouse sources referenced by this query, if any.",
                     "items": {
@@ -15271,6 +15313,17 @@
                     "description": "What triggered the calculation of the query, leave empty if user/immediate",
                     "type": "string"
                 },
+                "conversionSource": {
+                    "anyOf": [
+                        {
+                            "$ref": "#/definitions/MarketingAnalyticsRecommendationsConversionSource"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "The conversions CPAs count. Null when no Google Ads account was read."
+                },
                 "dataGaps": {
                     "description": "Data the rules needed but could not read, so some figures use a fallback.",
                     "items": {
@@ -16000,6 +16053,9 @@
                 "next_allowed_client_refresh": {
                     "format": "date-time",
                     "type": "string"
+                },
+                "provenance": {
+                    "$ref": "#/definitions/MetricsQueryProvenance"
                 },
                 "query_metadata": {
                     "type": "object"
@@ -17712,79 +17768,6 @@
                 "results",
                 "timezone"
             ],
-            "type": "object"
-        },
-        "CachedTraceNeighborsQueryResponse": {
-            "additionalProperties": false,
-            "properties": {
-                "cache_key": {
-                    "type": "string"
-                },
-                "cache_target_age": {
-                    "format": "date-time",
-                    "type": "string"
-                },
-                "calculation_trigger": {
-                    "description": "What triggered the calculation of the query, leave empty if user/immediate",
-                    "type": "string"
-                },
-                "is_cached": {
-                    "type": "boolean"
-                },
-                "last_refresh": {
-                    "format": "date-time",
-                    "type": "string"
-                },
-                "newerTimestamp": {
-                    "description": "Timestamp of the newer trace",
-                    "type": "string"
-                },
-                "newerTraceId": {
-                    "description": "ID of the newer trace (chronologically after current)",
-                    "type": "string"
-                },
-                "next_allowed_client_refresh": {
-                    "format": "date-time",
-                    "type": "string"
-                },
-                "olderTimestamp": {
-                    "description": "Timestamp of the older trace",
-                    "type": "string"
-                },
-                "olderTraceId": {
-                    "description": "ID of the older trace (chronologically before current)",
-                    "type": "string"
-                },
-                "query_metadata": {
-                    "type": "object"
-                },
-                "query_scan": {
-                    "$ref": "#/definitions/QueryScanSummary",
-                    "description": "The rows and time of the run that produced these results, with its analysis once it is stored."
-                },
-                "query_status": {
-                    "$ref": "#/definitions/QueryStatus",
-                    "description": "Query status indicates whether next to the provided data, a query is still running."
-                },
-                "timezone": {
-                    "type": "string"
-                },
-                "timings": {
-                    "description": "Measured timings for different parts of the query generation process",
-                    "items": {
-                        "$ref": "#/definitions/QueryTiming"
-                    },
-                    "type": "array"
-                },
-                "warnings": {
-                    "description": "Data warehouse sync warnings — see AnalyticsQueryResponseBase.warnings for semantics.",
-                    "items": {
-                        "$ref": "#/definitions/DataWarehouseSyncWarning"
-                    },
-                    "type": "array"
-                }
-            },
-            "required": ["cache_key", "is_cached", "last_refresh", "next_allowed_client_refresh", "timezone"],
             "type": "object"
         },
         "CachedTraceQueryResponse": {
@@ -19848,6 +19831,12 @@
                 "offset": {
                     "$ref": "#/definitions/integer"
                 },
+                "preComputeStale": {
+                    "type": "boolean"
+                },
+                "preComputedAt": {
+                    "type": "string"
+                },
                 "query_metadata": {
                     "type": "object"
                 },
@@ -20733,6 +20722,10 @@
                     "$ref": "#/definitions/ChartStyle",
                     "description": "Chart rendering style overrides (line shape). Only applies to line and area charts."
                 },
+                "colorBarsByCategory": {
+                    "description": "Color each X-axis category in single-series bar charts.",
+                    "type": "boolean"
+                },
                 "goalLines": {
                     "items": {
                         "$ref": "#/definitions/GoalLine"
@@ -20752,6 +20745,9 @@
                 },
                 "metric": {
                     "$ref": "#/definitions/MetricChartSettings"
+                },
+                "movingAverageIntervals": {
+                    "type": "number"
                 },
                 "pie": {
                     "$ref": "#/definitions/PieChartSettings"
@@ -20775,7 +20771,14 @@
                 "showAnnotations": {
                     "type": "boolean"
                 },
+                "showLastPointAsIncomplete": {
+                    "description": "Dashes each line and area series into its last point, for a last row whose period is still in progress.",
+                    "type": "boolean"
+                },
                 "showLegend": {
+                    "type": "boolean"
+                },
+                "showMovingAverage": {
                     "type": "boolean"
                 },
                 "showNullsAsZero": {
@@ -20805,6 +20808,12 @@
                 },
                 "valueLabelBackground": {
                     "type": "boolean"
+                },
+                "valueLabelBackgroundColor": {
+                    "type": "string"
+                },
+                "valueLabelColor": {
+                    "type": "string"
                 },
                 "valueLabelFontSize": {
                     "type": "number"
@@ -21157,6 +21166,10 @@
                         "schema_map": {
                             "$ref": "#/definitions/SchemaMap"
                         },
+                        "use_in_recommendations": {
+                            "description": "When true, Google Ads recommendations judge campaigns by this goal's conversions instead of the conversions Google Ads reports. Conversions from every marked goal are added together, so marking two goals the same person completes counts that person twice. Defaults to false.",
+                            "type": "boolean"
+                        },
                         "version": {
                             "description": "version of the node, used for schema migrations",
                             "type": "number"
@@ -21239,6 +21252,10 @@
                         },
                         "schema_map": {
                             "$ref": "#/definitions/SchemaMap"
+                        },
+                        "use_in_recommendations": {
+                            "description": "When true, Google Ads recommendations judge campaigns by this goal's conversions instead of the conversions Google Ads reports. Conversions from every marked goal are added together, so marking two goals the same person completes counts that person twice. Defaults to false.",
+                            "type": "boolean"
                         },
                         "version": {
                             "description": "version of the node, used for schema migrations",
@@ -21337,6 +21354,10 @@
                         },
                         "timestamp_field": {
                             "type": "string"
+                        },
+                        "use_in_recommendations": {
+                            "description": "When true, Google Ads recommendations judge campaigns by this goal's conversions instead of the conversions Google Ads reports. Conversions from every marked goal are added together, so marking two goals the same person completes counts that person twice. Defaults to false.",
+                            "type": "boolean"
                         },
                         "version": {
                             "description": "version of the node, used for schema migrations",
@@ -21766,6 +21787,12 @@
                         }
                     ]
                 },
+                "role_default_pinned_properties": {
+                    "items": {
+                        "$ref": "#/definitions/CustomerAnalyticsRoleDefaultPinnedProperties"
+                    },
+                    "type": "array"
+                },
                 "signup_event": {
                     "anyOf": [
                         {
@@ -21818,6 +21845,22 @@
                 }
             },
             "required": ["kind", "id"],
+            "type": "object"
+        },
+        "CustomerAnalyticsRoleDefaultPinnedProperties": {
+            "additionalProperties": false,
+            "properties": {
+                "pinned_properties": {
+                    "items": {
+                        "$ref": "#/definitions/CustomerAnalyticsPinnedProperty"
+                    },
+                    "type": "array"
+                },
+                "role_id": {
+                    "type": "string"
+                }
+            },
+            "required": ["role_id", "pinned_properties"],
             "type": "object"
         },
         "DangerousOperationResponse": {
@@ -22356,6 +22399,7 @@
                                     "type": "array"
                                 },
                                 "hasMore": {
+                                    "description": "Set when the default row limit applied, because the query is a single SELECT with no LIMIT of its own. True means more rows exist beyond `limit`: add an explicit LIMIT, or page with `offset`. Not set when the query has its own LIMIT, uses UNION, or runs with `sendRawQuery`.",
                                     "type": "boolean"
                                 },
                                 "hogql": {
@@ -22363,7 +22407,8 @@
                                     "type": "string"
                                 },
                                 "limit": {
-                                    "$ref": "#/definitions/integer"
+                                    "$ref": "#/definitions/integer",
+                                    "description": "The default row limit that applied (100 for API queries). Not set when the query has its own LIMIT."
                                 },
                                 "metadata": {
                                     "$ref": "#/definitions/HogQLMetadataResponse",
@@ -22374,7 +22419,8 @@
                                     "description": "Modifiers used when performing the query"
                                 },
                                 "offset": {
-                                    "$ref": "#/definitions/integer"
+                                    "$ref": "#/definitions/integer",
+                                    "description": "Rows skipped before the default row limit applied."
                                 },
                                 "query": {
                                     "description": "Input query string",
@@ -25323,7 +25369,8 @@
                 "lof",
                 "ocsvm",
                 "pca",
-                "llm"
+                "llm",
+                "forecast"
             ],
             "type": "string"
         },
@@ -26661,6 +26708,20 @@
                 },
                 "status": {
                     "$ref": "#/definitions/ErrorTrackingIssueStatus"
+                },
+                "tags": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "$ref": "#/definitions/ErrorTrackingIssueTag"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "The enabled tags that are applied to the issue, on issue list results and issue detail. Null or absent when the project has no enabled tag."
                 }
             },
             "required": [
@@ -26945,6 +27006,20 @@
                 },
                 "status": {
                     "$ref": "#/definitions/ErrorTrackingIssueStatus"
+                },
+                "tags": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "$ref": "#/definitions/ErrorTrackingIssueTag"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "The enabled tags that are applied to the issue, on issue list results and issue detail. Null or absent when the project has no enabled tag."
                 }
             },
             "required": ["assignee", "description", "first_seen", "id", "last_seen", "library", "name", "status"],
@@ -27391,6 +27466,81 @@
             "title": "ErrorTrackingIssueStatus",
             "type": "string"
         },
+        "ErrorTrackingIssueTag": {
+            "additionalProperties": false,
+            "properties": {
+                "color": {
+                    "anyOf": [
+                        {
+                            "$ref": "#/definitions/ErrorTrackingIssueTagColor"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Named color of the tag, or null for a color picked from the label."
+                },
+                "description": {
+                    "description": "What the tag means, for a tooltip.",
+                    "type": "string"
+                },
+                "key": {
+                    "description": "Key of the tag definition.",
+                    "type": "string"
+                },
+                "label": {
+                    "description": "Short name of the tag.",
+                    "type": "string"
+                },
+                "source": {
+                    "description": "The tagger that applied the tag: `jev` for AI, `manual` for a person. Issue detail sets it, list results send null.",
+                    "type": ["string", "null"]
+                }
+            },
+            "required": ["key", "label", "description"],
+            "type": "object"
+        },
+        "ErrorTrackingIssueTagColor": {
+            "enum": ["blue", "teal", "green", "yellow", "orange", "red", "pink", "purple"],
+            "title": "ErrorTrackingIssueTagColor",
+            "type": "string"
+        },
+        "ErrorTrackingIssueTagFilter": {
+            "additionalProperties": false,
+            "deprecated": "Use `ErrorTrackingIssueTagsFilter`.",
+            "properties": {
+                "applied": {
+                    "description": "True matches the issues the tag is applied to. False matches every other issue.",
+                    "type": "boolean"
+                },
+                "key": {
+                    "description": "Key of the tag definition.",
+                    "type": "string"
+                }
+            },
+            "required": ["key", "applied"],
+            "type": "object"
+        },
+        "ErrorTrackingIssueTagsFilter": {
+            "additionalProperties": false,
+            "properties": {
+                "has": {
+                    "description": "Keys of tag definitions. Keeps the issues that have all of these tags.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
+                "hasNot": {
+                    "description": "Keys of tag definitions. Keeps the issues that have none of these tags.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                }
+            },
+            "type": "object"
+        },
         "ErrorTrackingOrderBy": {
             "enum": ["last_seen", "first_seen", "occurrences", "users", "sessions", "severity"],
             "title": "ErrorTrackingOrderBy",
@@ -27499,6 +27649,28 @@
                     "description": "Filter to a specific error tracking issue by ID.",
                     "type": "string"
                 },
+                "issueTag": {
+                    "anyOf": [
+                        {
+                            "$ref": "#/definitions/ErrorTrackingIssueTagFilter"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "deprecated": "Use `issueTags`. The query adds this tag to `has` when `applied` is true, else to `hasNot`."
+                },
+                "issueTags": {
+                    "anyOf": [
+                        {
+                            "$ref": "#/definitions/ErrorTrackingIssueTagsFilter"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Filter by issue tags. Get the keys from the issue tag definitions. The query ignores a key whose tag is off for the project."
+                },
                 "kind": {
                     "const": "ErrorTrackingQuery",
                     "type": "string"
@@ -27570,7 +27742,9 @@
                     "type": "number"
                 },
                 "volumeResolution": {
-                    "$ref": "#/definitions/integer"
+                    "maximum": 200,
+                    "minimum": 0,
+                    "type": "integer"
                 },
                 "withAggregations": {
                     "type": "boolean"
@@ -27739,6 +27913,20 @@
                 },
                 "status": {
                     "$ref": "#/definitions/ErrorTrackingIssueStatus"
+                },
+                "tags": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "$ref": "#/definitions/ErrorTrackingIssueTag"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "The enabled tags that are applied to the issue, on issue list results and issue detail. Null or absent when the project has no enabled tag."
                 }
             },
             "required": ["id", "name", "description", "assignee", "status", "first_seen"],
@@ -29416,6 +29604,11 @@
             "additionalProperties": false,
             "description": "What one health check concluded on the exposure answer. Same shape as the experiment's `health.checks`.",
             "properties": {
+                "as_of": {
+                    "description": "The end of the data that the check read, in UTC: the end of the exposures that the answer counts, or the time of the check for a check that reads only settings. Precomputed exposures of the current day end at the time of their last build. A cached answer keeps the time of its calculation. Null on an answer cached before the field existed.",
+                    "format": "date-time",
+                    "type": ["string", "null"]
+                },
                 "description": {
                     "description": "What the check looks for and why it matters. Missing on an answer cached before the field existed.",
                     "type": "string"
@@ -29465,7 +29658,10 @@
                 "bias_risk_multiple_excluded",
                 "multiple_variants_share",
                 "test_account_filter_removes_exposures",
-                "unserved_variant_exposures"
+                "unserved_variant_exposures",
+                "events_billing_limit",
+                "feature_flags_billing_limit",
+                "exposure_rows_left_out"
             ],
             "type": "string"
         },
@@ -29580,7 +29776,14 @@
             "type": "object"
         },
         "ExperimentExposureHealthFindingActionKind": {
-            "enum": ["open_feature_flag", "edit_exposure_criteria", "adjust_distribution", "use_first_seen_variant"],
+            "enum": [
+                "open_feature_flag",
+                "edit_exposure_criteria",
+                "adjust_distribution",
+                "use_first_seen_variant",
+                "move_start_date",
+                "show_setup_code"
+            ],
             "type": "string"
         },
         "ExperimentExposureHealthFindingCode": {
@@ -29590,7 +29793,10 @@
                 "bias_risk_multiple_excluded",
                 "multiple_variants_share",
                 "test_account_filter_removes_exposures",
-                "unserved_variant_exposures"
+                "unserved_variant_exposures",
+                "events_billing_limit",
+                "feature_flags_billing_limit",
+                "exposure_rows_left_out"
             ],
             "type": "string"
         },
@@ -29635,7 +29841,10 @@
                 "exposed_without_test_account_filter_count",
                 "kept_by_test_account_filter_percentage",
                 "unserved_exposed_count",
-                "unserved_exposed_percentage"
+                "unserved_exposed_percentage",
+                "left_out_row_count",
+                "unknown_variant_row_count",
+                "empty_id_row_count"
             ],
             "type": "string"
         },
@@ -29741,6 +29950,10 @@
                 "kind": {
                     "const": "ExperimentExposureQuery",
                     "type": "string"
+                },
+                "rows_left_out": {
+                    "$ref": "#/definitions/ExperimentWarehouseNativeRowsLeftOut",
+                    "description": "Rows of the warehouse-native exposure query that the run left out, by reason. Set by a warehouse-native run only."
                 },
                 "sample_ratio_mismatch": {
                     "$ref": "#/definitions/SampleRatioMismatch"
@@ -30523,6 +30736,10 @@
                     "const": "ExperimentQuery",
                     "type": "string"
                 },
+                "rows_left_out": {
+                    "$ref": "#/definitions/ExperimentWarehouseNativeRowsLeftOut",
+                    "description": "Rows of the warehouse-native metric query that the run left out, by reason. Set by a warehouse-native run only."
+                },
                 "variant_results": {
                     "anyOf": [
                         {
@@ -31235,6 +31452,35 @@
             "required": ["connection_id", "kind", "query", "unit"],
             "type": "object"
         },
+        "ExperimentWarehouseNativeRowsLeftOut": {
+            "additionalProperties": false,
+            "description": "Rows of a warehouse-native query that a run left out, counted by reason. The exposure counts cover the rows in the experiment's window. A warehouse-native run fills the fields its statements can count; every other run leaves the object out.",
+            "properties": {
+                "empty_id": {
+                    "$ref": "#/definitions/integer",
+                    "description": "Exposure rows with an empty entity_id."
+                },
+                "exposed_without_rows": {
+                    "additionalProperties": {
+                        "$ref": "#/definitions/integer"
+                    },
+                    "description": "Exposed entities with no row of the metric query that counted, by variant.",
+                    "type": "object"
+                },
+                "unknown_variant_rows": {
+                    "$ref": "#/definitions/integer",
+                    "description": "Exposure rows whose variant is not one the flag serves, in total, including the values that `unknown_variants` leaves out."
+                },
+                "unknown_variants": {
+                    "additionalProperties": {
+                        "$ref": "#/definitions/integer"
+                    },
+                    "description": "Exposure rows whose variant is not one the flag serves, counted by the value seen. At most the 50 most common values.",
+                    "type": "object"
+                }
+            },
+            "type": "object"
+        },
         "ExperimentWarehouseNativeUnitBinding": {
             "additionalProperties": false,
             "description": "What the `entity_id` column of a warehouse-native query identifies. Exposures and outcomes join on `entity_id` inside the warehouse, and the same connection does not make two queries compatible: one can return account ids and another customer ids. Every warehouse-native source stores its binding so a saved metric keeps it when it is attached to another experiment, and so attachment can compare bindings instead of guessing from SQL. Equal labels are required for compatibility but cannot prove the SQL returns the same identities; the author confirms that.",
@@ -31480,6 +31726,7 @@
                 "sql_editor",
                 "business_intelligence",
                 "web_analytics",
+                "ai_visibility",
                 "error_tracking",
                 "heatmap",
                 "session_replay",
@@ -31543,6 +31790,7 @@
                 "pipeline_status",
                 "llm_evaluations",
                 "llm_tags",
+                "tag",
                 "llm_datasets",
                 "llm_playground",
                 "llm_prompts",
@@ -31646,6 +31894,9 @@
                 "ref": {
                     "description": "Object's ID or other unique reference",
                     "type": "string"
+                },
+                "requiresOrganizationAdmin": {
+                    "type": "boolean"
                 },
                 "sceneKey": {
                     "description": "Match this with the a base scene key or a specific one",
@@ -31775,6 +32026,45 @@
                 }
             },
             "required": ["key", "operator", "type", "value"],
+            "type": "object"
+        },
+        "ForecastDetectorConfig": {
+            "additionalProperties": false,
+            "description": "Forecasts the next point from the points before it, then compares the actual value with the forecast. Carries no preprocessing block: the forecast reads the series as it is. With neither side set, it fires outside the 0.01 to 0.99 forecast range on either side.",
+            "properties": {
+                "above": {
+                    "$ref": "#/definitions/ForecastSideRule",
+                    "description": "Rule for a value higher than expected. Omit to ignore that side."
+                },
+                "below": {
+                    "$ref": "#/definitions/ForecastSideRule",
+                    "description": "Rule for a value lower than expected. Omit to ignore that side."
+                },
+                "type": {
+                    "const": "forecast",
+                    "type": "string"
+                }
+            },
+            "required": ["type"],
+            "type": "object"
+        },
+        "ForecastSideRule": {
+            "additionalProperties": false,
+            "description": "One side of a forecast detector. The side fires when every condition it sets is true.",
+            "properties": {
+                "min_absolute_change": {
+                    "description": "The value is at least this far from the expected value, in the series' units",
+                    "type": "number"
+                },
+                "min_relative_change": {
+                    "description": "The value is at least this fraction away from the expected value. 1 = 100%",
+                    "type": "number"
+                },
+                "quantile": {
+                    "description": "The value is beyond this forecast quantile. Above: 0.55 to 0.95 in steps of 0.05, or 0.99. Below: 0.01, or 0.05 to 0.45 in steps of 0.05.",
+                    "type": "number"
+                }
+            },
             "type": "object"
         },
         "FormDismissPayload": {
@@ -32346,6 +32636,10 @@
                 "showLegend": {
                     "default": false,
                     "description": "Whether to show a legend describing the series. The legend only renders when the funnel has multiple series. Only applies to historical-trends funnels.",
+                    "type": "boolean"
+                },
+                "showSummaryOnDashboards": {
+                    "default": false,
                     "type": "boolean"
                 },
                 "showTrendLines": {
@@ -33019,6 +33313,9 @@
                 "xAxisLabel": {
                     "type": "string"
                 },
+                "xAxisSortOrder": {
+                    "$ref": "#/definitions/HeatmapSortOrder"
+                },
                 "yAxisColumn": {
                     "type": "string"
                 },
@@ -33446,6 +33743,10 @@
                     "const": "HogQLQuery",
                     "type": "string"
                 },
+                "limit": {
+                    "$ref": "#/definitions/positive_integer",
+                    "description": "Rows to return in place of the default row limit, capped at the maximum for the query's context. Ignored when the query sets its own LIMIT, uses UNION, or runs as raw SQL."
+                },
                 "modifiers": {
                     "$ref": "#/definitions/HogQLQueryModifiers",
                     "description": "Modifiers used when performing the query"
@@ -33459,6 +33760,7 @@
                     "description": "Rows to skip before the default row limit applies. Rejected when the query sets its own LIMIT, uses UNION, or runs as raw SQL."
                 },
                 "query": {
+                    "description": "The HogQL SQL to run. A SELECT without a LIMIT returns at most 100 rows; check `hasMore` in the response, or set an explicit LIMIT. Each SELECT in a UNION gets the same default limit. With `sendRawQuery`, no default limit applies and `hasMore` is not set.",
                     "type": "string"
                 },
                 "response": {
@@ -33539,6 +33841,10 @@
                 "formatCsvAllowDoubleQuotes": {
                     "type": "boolean"
                 },
+                "ignoreUnreadColumnSkipIndexes": {
+                    "description": "On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.",
+                    "type": "boolean"
+                },
                 "inCohortVia": {
                     "enum": ["auto", "leftjoin", "subquery", "leftjoin_conjoined"],
                     "type": "string"
@@ -33546,6 +33852,10 @@
                 "inlineCohortCalculation": {
                     "enum": ["off", "auto", "always"],
                     "type": "string"
+                },
+                "keepBotClassificationOutOfPrewhere": {
+                    "description": "Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep.",
+                    "type": "boolean"
                 },
                 "materializationMode": {
                     "enum": ["auto", "legacy_null_as_string", "legacy_null_as_null", "disabled"],
@@ -33565,6 +33875,10 @@
                 },
                 "negatedPersonFiltersNotIn": {
                     "description": "Replace negated person-property filters in the WHERE of an `events` query (such as `email not_icontains`) with `person_id NOT IN (SELECT id FROM persons WHERE <the filters fail>)`, so the query no longer joins every person. Applies only when every filtered person property has a materialized column, nothing else in the query reads that persons join, and the join would be a LEFT JOIN.",
+                    "type": "boolean"
+                },
+                "optimizeCrossJoins": {
+                    "description": "Move eligible non-nullable equality filters from CROSS JOIN queries into ALL INNER JOIN constraints",
                     "type": "boolean"
                 },
                 "optimizeJoinedFilters": {
@@ -33587,7 +33901,7 @@
                     "type": "string"
                 },
                 "personIdPushdown": {
-                    "description": "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table.",
+                    "description": "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table. Unset, it applies to a persons join from `posthog.flag_evaluations` or from the union of events and flag_evaluations, and to no other join.",
                     "type": "boolean"
                 },
                 "personsArgMaxVersion": {
@@ -33615,6 +33929,10 @@
                     "type": "boolean"
                 },
                 "s3TableUseInvalidColumns": {
+                    "type": "boolean"
+                },
+                "sessionFilterGlobalJoin": {
+                    "description": "Filter the sessions join of an events query by its session property filters and run it as a `GLOBAL LEFT JOIN`, so the sessions are read once instead of once per events shard. Applies only when every session filter is an equality or `IN` against non-empty strings, which are false for an event with no matching session.",
                     "type": "boolean"
                 },
                 "sessionIdPushdown": {
@@ -33648,7 +33966,7 @@
                     "type": "boolean"
                 },
                 "useNewEventsSchema": {
-                    "description": "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's `ph_new_events_schema` cookie applies, then the project's listing in the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS` instance setting, then the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA` instance setting. This is an internal rollout switch, and the project settings API ignores it.",
+                    "description": "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's tab switch or `ph_new_events_schema` cookie applies, then the project. A project reads the native table once PostHog has moved it there. Before that, it can opt in early by storing `true` here in its project settings. A stored `false` is ignored.",
                     "type": "boolean"
                 },
                 "usePreaggregatedIntermediateResults": {
@@ -33699,6 +34017,7 @@
                     "type": "array"
                 },
                 "hasMore": {
+                    "description": "Set when the default row limit applied, because the query is a single SELECT with no LIMIT of its own. True means more rows exist beyond `limit`: add an explicit LIMIT, or page with `offset`. Not set when the query has its own LIMIT, uses UNION, or runs with `sendRawQuery`.",
                     "type": "boolean"
                 },
                 "hogql": {
@@ -33706,7 +34025,8 @@
                     "type": "string"
                 },
                 "limit": {
-                    "$ref": "#/definitions/integer"
+                    "$ref": "#/definitions/integer",
+                    "description": "The default row limit that applied (100 for API queries). Not set when the query has its own LIMIT."
                 },
                 "metadata": {
                     "$ref": "#/definitions/HogQLMetadataResponse",
@@ -33717,7 +34037,8 @@
                     "description": "Modifiers used when performing the query"
                 },
                 "offset": {
-                    "$ref": "#/definitions/integer"
+                    "$ref": "#/definitions/integer",
+                    "description": "Rows skipped before the default row limit applied."
                 },
                 "query": {
                     "description": "Input query string",
@@ -35107,6 +35428,7 @@
                 "google-pubsub",
                 "google-cloud-service-account",
                 "google-cloud-storage",
+                "google-admob",
                 "google-ads",
                 "google-analytics",
                 "google-calendar",
@@ -35143,9 +35465,12 @@
                 "apple-ads",
                 "postgresql",
                 "aws-s3",
+                "aws-warehouse-sources",
                 "aws-redshift",
                 "s3-compatible",
                 "snowflake",
+                "motherduck",
+                "notion",
                 "youtube-analytics",
                 "twitter-ads"
             ],
@@ -35216,12 +35541,15 @@
         },
         "LLMDetectorConfig": {
             "additionalProperties": false,
-            "description": "Hands the series to a model instead of a statistical test. Carries no preprocessing block: differencing or smoothing would hide from the model exactly what it is meant to read.",
             "properties": {
                 "instructions": {
                     "description": "What counts as unusual or interesting for this metric, in your own words. Optional.",
                     "maxLength": 2000,
                     "type": "string"
+                },
+                "model": {
+                    "$ref": "#/definitions/LLMDetectorModel",
+                    "description": "The model that judges each check: claude-haiku-5-5 or gpt-6-luna. Optional. When it is not set, the alert uses claude-haiku-5-5."
                 },
                 "type": {
                     "const": "llm",
@@ -35230,6 +35558,11 @@
             },
             "required": ["type"],
             "type": "object"
+        },
+        "LLMDetectorModel": {
+            "description": "Hands the series to a model instead of a statistical test. Carries no preprocessing block: differencing or smoothing would hide from the model exactly what it is meant to read.",
+            "enum": ["claude-haiku-5-5", "gpt-6-luna"],
+            "type": "string"
         },
         "LLMSentimentMessage": {
             "additionalProperties": false,
@@ -36602,6 +36935,10 @@
                 "protocolVersion",
                 "tool",
                 "errorType",
+                "toolShare",
+                "harness",
+                "errorTypeShare",
+                "user",
                 "labUsers",
                 "namedModelUsers",
                 "reliability"
@@ -36779,6 +37116,14 @@
                     "description": "The agent's own words for the capability it wanted, from $mcp_intent.",
                     "type": "string"
                 },
+                "model": {
+                    "description": "The model the agent self-reported, from $mcp_llm_model; empty when the report did not say.",
+                    "type": "string"
+                },
+                "outcome": {
+                    "description": "Whether the agent says it still finished the user's task, from $mcp_feedback_task_completed (or an in-app report's blocked flag): \"blocked\", \"completed\", or \"not_reported\" when the report did not say.",
+                    "type": "string"
+                },
                 "person_properties": {
                     "description": "JSON-encoded person email/name for display; \"{}\" when neither resolved.",
                     "type": "string"
@@ -36787,11 +37132,25 @@
                     "description": "Conversation id: $mcp_session_id, falling back to $session_id; empty when neither is set.",
                     "type": "string"
                 },
+                "suggested_improvement": {
+                    "description": "The change the agent suggested, from $mcp_feedback_suggested_improvement; empty when it gave none.",
+                    "type": "string"
+                },
                 "timestamp": {
                     "type": "string"
                 }
             },
-            "required": ["timestamp", "intent", "harness", "session_id", "distinct_id", "person_properties"],
+            "required": [
+                "timestamp",
+                "intent",
+                "harness",
+                "session_id",
+                "distinct_id",
+                "person_properties",
+                "model",
+                "suggested_improvement",
+                "outcome"
+            ],
             "type": "object"
         },
         "MCPMissingCapabilitiesQuery": {
@@ -36820,6 +37179,20 @@
                 "offset": {
                     "$ref": "#/definitions/integer",
                     "description": "Reports to skip before returning results. Combine with limit to page through them; the response's has_next flag indicates whether more remain."
+                },
+                "outcomes": {
+                    "description": "Only reports with one of these outcomes: \"blocked\", \"completed\" or \"not_reported\".",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
+                "properties": {
+                    "description": "Property filters applied to the report events, such as the shared harness and model filters.",
+                    "items": {
+                        "$ref": "#/definitions/MCPAnalyticsPropertyFilter"
+                    },
+                    "type": "array"
                 },
                 "response": {
                     "$ref": "#/definitions/MCPMissingCapabilitiesQueryResponse"
@@ -38648,6 +39021,10 @@
                 "filterTestAccounts": {
                     "type": "boolean"
                 },
+                "includeTotals": {
+                    "description": "Also return window totals and the previous period's, for the Tool quality tiles.",
+                    "type": "boolean"
+                },
                 "interval": {
                     "$ref": "#/definitions/IntervalType",
                     "description": "Bucket granularity; the frontend passes getDefaultInterval. Defaults to day."
@@ -38668,6 +39045,10 @@
                 },
                 "response": {
                     "$ref": "#/definitions/MCPToolQualityDailyStatsQueryResponse"
+                },
+                "search": {
+                    "description": "Case-insensitive substring search on the effective tool name, so the tiles match the searched table.",
+                    "type": "string"
                 },
                 "tags": {
                     "$ref": "#/definitions/QueryLogTags"
@@ -38724,6 +39105,10 @@
                     },
                     "type": "array"
                 },
+                "totals": {
+                    "$ref": "#/definitions/MCPToolQualityTotals",
+                    "description": "Window totals and the previous period's, set only when the query asks for them."
+                },
                 "used_data_warehouse_sources": {
                     "description": "Connector-synced data warehouse sources referenced by this query, if any.",
                     "items": {
@@ -38759,10 +39144,46 @@
             "required": ["results"],
             "type": "object"
         },
+        "MCPToolQualityRowBucket": {
+            "additionalProperties": false,
+            "properties": {
+                "bucket": {
+                    "description": "Bucket start as a project-timezone wall clock (\"YYYY-MM-DD HH:mm:ss\").",
+                    "type": "string"
+                },
+                "calls": {
+                    "$ref": "#/definitions/integer"
+                },
+                "errors": {
+                    "$ref": "#/definitions/integer"
+                },
+                "p95_duration_ms": {
+                    "description": "0 when no call in the bucket carried a duration.",
+                    "type": "number"
+                }
+            },
+            "required": ["bucket", "calls", "errors", "p95_duration_ms"],
+            "type": "object"
+        },
         "MCPToolQualityRowItem": {
             "additionalProperties": false,
             "description": "Per-tool quality metrics for the Tool quality tab table.",
             "properties": {
+                "buckets": {
+                    "description": "Calls, errors and p95 per interval in the current window, for the row's volume chart.",
+                    "items": {
+                        "$ref": "#/definitions/MCPToolQualityRowBucket"
+                    },
+                    "type": "array"
+                },
+                "category": {
+                    "description": "The $mcp_tool_category from the tool's latest call that sent one.",
+                    "type": ["string", "null"]
+                },
+                "description": {
+                    "description": "The description from the tool's latest call that sent one.",
+                    "type": ["string", "null"]
+                },
                 "error_rate_pct": {
                     "type": "number"
                 },
@@ -38853,6 +39274,14 @@
                 },
                 "filterTestAccounts": {
                     "type": "boolean"
+                },
+                "includeBuckets": {
+                    "description": "Also return each row's volume chart buckets, which costs one more query.",
+                    "type": "boolean"
+                },
+                "interval": {
+                    "$ref": "#/definitions/IntervalType",
+                    "description": "Bucket granularity of each row's volume chart. Defaults to day."
                 },
                 "kind": {
                     "const": "MCPToolQualityRowsQuery",
@@ -39006,6 +39435,47 @@
         "MCPToolQualitySortDirection": {
             "enum": ["ASC", "DESC"],
             "type": "string"
+        },
+        "MCPToolQualityTotals": {
+            "additionalProperties": false,
+            "properties": {
+                "calls": {
+                    "$ref": "#/definitions/integer"
+                },
+                "errors": {
+                    "$ref": "#/definitions/integer"
+                },
+                "p50": {
+                    "type": "number"
+                },
+                "p95": {
+                    "type": "number"
+                },
+                "previous_calls": {
+                    "$ref": "#/definitions/integer"
+                },
+                "previous_errors": {
+                    "$ref": "#/definitions/integer"
+                },
+                "previous_p50": {
+                    "description": "null when no call in the previous period carried a duration.",
+                    "type": ["number", "null"]
+                },
+                "previous_p95": {
+                    "type": ["number", "null"]
+                }
+            },
+            "required": [
+                "calls",
+                "errors",
+                "p50",
+                "p95",
+                "previous_calls",
+                "previous_errors",
+                "previous_p50",
+                "previous_p95"
+            ],
+            "type": "object"
         },
         "MCPToolSampleIntentItem": {
             "additionalProperties": false,
@@ -40440,6 +40910,20 @@
                 "currency": {
                     "type": ["string", "null"]
                 },
+                "detectedChange": {
+                    "anyOf": [
+                        {
+                            "$ref": "#/definitions/MarketingAnalyticsRecommendationDetectedChange"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "The change in Google Ads that applied this recommendation, when the synced data shows one. A detected recommendation counts as applied, so it follows the same rules as a resolved one."
+                },
+                "identity": {
+                    "$ref": "#/definitions/MarketingAnalyticsRecommendationIdentity"
+                },
                 "impact": {
                     "description": "Monthly money impact in the account currency. Null when the rule has no money impact.",
                     "type": ["number", "null"]
@@ -40450,11 +40934,30 @@
                 "impactType": {
                     "$ref": "#/definitions/MarketingAnalyticsRecommendationImpactType"
                 },
+                "key": {
+                    "description": "Opaque id of `identity`, the same as the `key` of its resolution in the resolutions API. Compare it as is.",
+                    "type": "string"
+                },
                 "level": {
                     "$ref": "#/definitions/MarketingAnalyticsRecommendationLevel"
                 },
+                "minor": {
+                    "description": "True when the monthly impact is under 1% of the ad account's monthly spend.",
+                    "type": "boolean"
+                },
                 "reason": {
                     "type": "string"
+                },
+                "resolution": {
+                    "anyOf": [
+                        {
+                            "$ref": "#/definitions/MarketingAnalyticsRecommendationResolution"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Set only when the query includes resolved recommendations and someone dismissed this one or marked it as applied."
                 },
                 "rule": {
                     "$ref": "#/definitions/MarketingAnalyticsRecommendationRule"
@@ -40471,7 +40974,17 @@
                     "type": "string"
                 }
             },
-            "required": ["rule", "level", "subject", "action", "reason", "impactDirection", "impactType"],
+            "required": [
+                "rule",
+                "level",
+                "subject",
+                "identity",
+                "key",
+                "action",
+                "reason",
+                "impactDirection",
+                "impactType"
+            ],
             "type": "object"
         },
         "MarketingAnalyticsRecommendationCpa": {
@@ -40513,6 +41026,42 @@
             "enum": ["target_cpa", "campaign", "account"],
             "type": "string"
         },
+        "MarketingAnalyticsRecommendationDetectedChange": {
+            "description": "`negative_keyword`: the search is now excluded by a negative keyword. `brand_negative`: the brand searches of the campaigns are now excluded by negative keywords. `keyword_added`: the search is now a keyword in an active Search campaign.",
+            "enum": ["negative_keyword", "brand_negative", "keyword_added"],
+            "type": "string"
+        },
+        "MarketingAnalyticsRecommendationIdentity": {
+            "additionalProperties": false,
+            "description": "What a dismissal or an applied mark keys on. A client sends this object as is as the `identity` of a resolution in the recommendation resolutions API.",
+            "properties": {
+                "campaign_id": {
+                    "description": "The Google Ads campaign id. Empty when the recommendation is not about one campaign.",
+                    "type": "string"
+                },
+                "customer_id": {
+                    "description": "The Google Ads account id. Empty when the recommendation is not tied to one account.",
+                    "type": "string"
+                },
+                "rule": {
+                    "$ref": "#/definitions/MarketingAnalyticsRecommendationRule"
+                },
+                "source_type": {
+                    "$ref": "#/definitions/MarketingAnalyticsRecommendationIdentitySourceType",
+                    "description": "The ad platform the ids belong to."
+                },
+                "subject": {
+                    "description": "The search term, or the budget id for a budget recommendation. Empty when the campaign id names the subject.",
+                    "type": "string"
+                }
+            },
+            "required": ["rule", "source_type", "customer_id", "campaign_id", "subject"],
+            "type": "object"
+        },
+        "MarketingAnalyticsRecommendationIdentitySourceType": {
+            "enum": ["google_ads"],
+            "type": "string"
+        },
         "MarketingAnalyticsRecommendationImpactDirection": {
             "enum": ["save", "gain", "invest", "keep"],
             "type": "string"
@@ -40522,7 +41071,29 @@
             "type": "string"
         },
         "MarketingAnalyticsRecommendationLevel": {
-            "enum": ["account", "campaign", "search_term"],
+            "enum": ["account", "campaign", "search_term", "ad_group"],
+            "type": "string"
+        },
+        "MarketingAnalyticsRecommendationResolution": {
+            "additionalProperties": false,
+            "properties": {
+                "id": {
+                    "description": "The resolution id. Delete it through the resolutions API to show the recommendation again.",
+                    "type": "string"
+                },
+                "resolution": {
+                    "$ref": "#/definitions/MarketingAnalyticsRecommendationResolutionState"
+                },
+                "resolved_at": {
+                    "description": "When someone last dismissed the recommendation or marked it as applied, as an ISO 8601 timestamp.",
+                    "type": "string"
+                }
+            },
+            "required": ["id", "resolution", "resolved_at"],
+            "type": "object"
+        },
+        "MarketingAnalyticsRecommendationResolutionState": {
+            "enum": ["dismissed", "applied"],
             "type": "string"
         },
         "MarketingAnalyticsRecommendationRule": {
@@ -40537,7 +41108,10 @@
                 "keyword_gap",
                 "spend_without_conversions",
                 "striking_distance",
-                "keyword_tracking"
+                "keyword_tracking",
+                "conversion_mismatch",
+                "search_settings",
+                "ad_copy"
             ],
             "type": "string"
         },
@@ -40563,6 +41137,28 @@
             "required": ["text"],
             "type": "object"
         },
+        "MarketingAnalyticsRecommendationsConversionSource": {
+            "additionalProperties": false,
+            "properties": {
+                "goalNames": {
+                    "description": "Names of the conversion goals CPAs count. Empty for `google_ads`.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
+                "kind": {
+                    "$ref": "#/definitions/MarketingAnalyticsRecommendationsConversionSourceKind"
+                }
+            },
+            "required": ["kind", "goalNames"],
+            "type": "object"
+        },
+        "MarketingAnalyticsRecommendationsConversionSourceKind": {
+            "description": "`posthog` counts the conversion goals marked for recommendations. `google_ads` counts the conversions Google Ads reports.",
+            "enum": ["posthog", "google_ads"],
+            "type": "string"
+        },
         "MarketingAnalyticsRecommendationsDataGap": {
             "additionalProperties": false,
             "properties": {
@@ -40581,7 +41177,15 @@
             "type": "object"
         },
         "MarketingAnalyticsRecommendationsDataGapKind": {
-            "enum": ["conversion_action_tables_not_synced", "performance_max_search_terms_count_primary_conversions"],
+            "enum": [
+                "conversion_action_tables_not_synced",
+                "performance_max_search_terms_count_primary_conversions",
+                "posthog_conversions_not_ready",
+                "posthog_conversion_goals_unusable",
+                "posthog_campaigns_unmatched",
+                "posthog_conversions_failed",
+                "hidden_search_spend"
+            ],
             "type": "string"
         },
         "MarketingAnalyticsRecommendationsQuery": {
@@ -40596,6 +41200,11 @@
                 },
                 "dateRange": {
                     "$ref": "#/definitions/DateRange"
+                },
+                "includeResolved": {
+                    "default": false,
+                    "description": "Also return recommendations that someone in the project dismissed or marked as applied, with their `resolution`.",
+                    "type": "boolean"
                 },
                 "kind": {
                     "const": "MarketingAnalyticsRecommendationsQuery",
@@ -40629,6 +41238,17 @@
         "MarketingAnalyticsRecommendationsQueryResponse": {
             "additionalProperties": false,
             "properties": {
+                "conversionSource": {
+                    "anyOf": [
+                        {
+                            "$ref": "#/definitions/MarketingAnalyticsRecommendationsConversionSource"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "The conversions CPAs count. Null when no Google Ads account was read."
+                },
                 "dataGaps": {
                     "description": "Data the rules needed but could not read, so some figures use a fallback.",
                     "items": {
@@ -40715,6 +41335,18 @@
         "MarketingAnalyticsRecommendationsSource": {
             "additionalProperties": false,
             "properties": {
+                "adGroupStatsTable": {
+                    "description": "Google Ads daily ad group stats table, used for the spend of each ad group.",
+                    "type": "string"
+                },
+                "adGroupTable": {
+                    "description": "Google Ads ad group table, used for the name and status of each ad group.",
+                    "type": "string"
+                },
+                "adTable": {
+                    "description": "Google Ads ad table, used to read the ad copy and landing pages of each ad group.",
+                    "type": "string"
+                },
                 "campaignConversionActionTable": {
                     "description": "Google Ads daily campaign conversions split by conversion action.",
                     "type": "string"
@@ -40733,6 +41365,10 @@
                 },
                 "customerTable": {
                     "description": "Google Ads customer table, used for the account currency.",
+                    "type": "string"
+                },
+                "keywordTable": {
+                    "description": "Google Ads keyword table, used to tell which searches are already keywords.",
                     "type": "string"
                 },
                 "performanceMaxSearchTermTable": {
@@ -43953,7 +44589,19 @@
             "type": "object"
         },
         "MetricsAggregation": {
-            "enum": ["sum", "avg", "count", "min", "max", "quantile", "rate", "increase", "histogram_quantile"],
+            "enum": [
+                "sum",
+                "avg",
+                "count",
+                "min",
+                "max",
+                "quantile",
+                "rate",
+                "increase",
+                "histogram_quantile",
+                "count_rate",
+                "count_increase"
+            ],
             "type": "string"
         },
         "MetricsAlertConfig": {
@@ -44098,6 +44746,16 @@
                     "$ref": "#/definitions/MetricsReducer",
                     "default": "last",
                     "description": "How scalar panels and legend calcs collapse a series to one number."
+                },
+                "statGoodDirection": {
+                    "$ref": "#/definitions/MetricsStatGoodDirection",
+                    "default": "up",
+                    "description": "`stat` display only: which direction of change counts as good, which sets the change pill's color."
+                },
+                "statSparkline": {
+                    "default": true,
+                    "description": "`stat` display only: whether a graph of the series shows under the value.",
+                    "type": "boolean"
                 },
                 "statSummary": {
                     "$ref": "#/definitions/MetricsStatSummary",
@@ -44371,6 +45029,10 @@
                     "$ref": "#/definitions/MetricsAggregation",
                     "description": "Omit to get one line per series (at most 100), without combining them"
                 },
+                "apdexThresholdMs": {
+                    "description": "Apdex threshold T in milliseconds for `posthog.derived.spans.apdex`: a request is satisfied at or under T and tolerating up to 4T. Defaults to 500.",
+                    "type": "number"
+                },
                 "filters": {
                     "items": {
                         "$ref": "#/definitions/MetricsQueryFilter"
@@ -44458,6 +45120,33 @@
             "required": ["time", "value"],
             "type": "object"
         },
+        "MetricsQueryProvenance": {
+            "additionalProperties": false,
+            "description": "Where a metrics tile's buckets came from. Set only on dashboard-v2 tiles.",
+            "properties": {
+                "mode": {
+                    "$ref": "#/definitions/MetricsQueryProvenanceMode"
+                },
+                "precomputedUntil": {
+                    "description": "Buckets before this time came from precomputed metrics. Absent when no clause read them.",
+                    "type": "string"
+                },
+                "reasons": {
+                    "description": "Why clauses ran raw, one per clause.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                }
+            },
+            "required": ["mode"],
+            "type": "object"
+        },
+        "MetricsQueryProvenanceMode": {
+            "description": "`precomputed`: every bucket from precomputed metrics. `mixed`: stored buckets for the history and raw samples for the rest. `raw`: every bucket from raw samples.",
+            "enum": ["precomputed", "mixed", "raw"],
+            "type": "string"
+        },
         "MetricsQueryResponse": {
             "additionalProperties": false,
             "properties": {
@@ -44472,6 +45161,9 @@
                 "modifiers": {
                     "$ref": "#/definitions/HogQLQueryModifiers",
                     "description": "Modifiers used when performing the query"
+                },
+                "provenance": {
+                    "$ref": "#/definitions/MetricsQueryProvenance"
                 },
                 "query_status": {
                     "$ref": "#/definitions/QueryStatus",
@@ -44579,6 +45271,10 @@
         "MetricsReducer": {
             "description": "How a series collapses to one number for the scalar panels and legend calcs.",
             "enum": ["last", "mean", "min", "max", "sum", "delta"],
+            "type": "string"
+        },
+        "MetricsStatGoodDirection": {
+            "enum": ["up", "down"],
             "type": "string"
         },
         "MetricsStatSummary": {
@@ -45069,7 +45765,6 @@
                 "TracesQuery",
                 "TraceQuery",
                 "SessionQuery",
-                "TraceNeighborsQuery",
                 "VectorSearchQuery",
                 "DocumentSimilarityQuery",
                 "UsageMetricsQuery",
@@ -46434,6 +47129,9 @@
                 "nav_panel_advertisement_clicked",
                 "feature_preview_enabled",
                 "workflow_created",
+                "workflow_email_impact_turn_on_replay",
+                "workflow_survey_trigger_create_survey",
+                "workflow_warehouse_table_trigger_set_up_source",
                 "data_pipeline_created",
                 "batch_export_created",
                 "batch_export_updated",
@@ -47620,6 +48318,7 @@
                             "type": "array"
                         },
                         "hasMore": {
+                            "description": "Set when the default row limit applied, because the query is a single SELECT with no LIMIT of its own. True means more rows exist beyond `limit`: add an explicit LIMIT, or page with `offset`. Not set when the query has its own LIMIT, uses UNION, or runs with `sendRawQuery`.",
                             "type": "boolean"
                         },
                         "hogql": {
@@ -47627,7 +48326,8 @@
                             "type": "string"
                         },
                         "limit": {
-                            "$ref": "#/definitions/integer"
+                            "$ref": "#/definitions/integer",
+                            "description": "The default row limit that applied (100 for API queries). Not set when the query has its own LIMIT."
                         },
                         "metadata": {
                             "$ref": "#/definitions/HogQLMetadataResponse",
@@ -47638,7 +48338,8 @@
                             "description": "Modifiers used when performing the query"
                         },
                         "offset": {
-                            "$ref": "#/definitions/integer"
+                            "$ref": "#/definitions/integer",
+                            "description": "Rows skipped before the default row limit applied."
                         },
                         "query": {
                             "description": "Input query string",
@@ -48577,6 +49278,10 @@
                             "const": "ExperimentQuery",
                             "type": "string"
                         },
+                        "rows_left_out": {
+                            "$ref": "#/definitions/ExperimentWarehouseNativeRowsLeftOut",
+                            "description": "Rows of the warehouse-native metric query that the run left out, by reason. Set by a warehouse-native run only."
+                        },
                         "variant_results": {
                             "anyOf": [
                                 {
@@ -48636,6 +49341,10 @@
                         "kind": {
                             "const": "ExperimentExposureQuery",
                             "type": "string"
+                        },
+                        "rows_left_out": {
+                            "$ref": "#/definitions/ExperimentWarehouseNativeRowsLeftOut",
+                            "description": "Rows of the warehouse-native exposure query that the run left out, by reason. Set by a warehouse-native run only."
                         },
                         "sample_ratio_mismatch": {
                             "$ref": "#/definitions/SampleRatioMismatch"
@@ -49250,6 +49959,12 @@
                         },
                         "offset": {
                             "$ref": "#/definitions/integer"
+                        },
+                        "preComputeStale": {
+                            "type": "boolean"
+                        },
+                        "preComputedAt": {
+                            "type": "string"
                         },
                         "query_status": {
                             "$ref": "#/definitions/QueryStatus",
@@ -50343,6 +51058,17 @@
                 {
                     "additionalProperties": false,
                     "properties": {
+                        "conversionSource": {
+                            "anyOf": [
+                                {
+                                    "$ref": "#/definitions/MarketingAnalyticsRecommendationsConversionSource"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "description": "The conversions CPAs count. Null when no Google Ads account was read."
+                        },
                         "dataGaps": {
                             "description": "Data the rules needed but could not read, so some figures use a fallback.",
                             "items": {
@@ -50760,6 +51486,7 @@
                             "type": "array"
                         },
                         "hasMore": {
+                            "description": "Set when the default row limit applied, because the query is a single SELECT with no LIMIT of its own. True means more rows exist beyond `limit`: add an explicit LIMIT, or page with `offset`. Not set when the query has its own LIMIT, uses UNION, or runs with `sendRawQuery`.",
                             "type": "boolean"
                         },
                         "hogql": {
@@ -50767,7 +51494,8 @@
                             "type": "string"
                         },
                         "limit": {
-                            "$ref": "#/definitions/integer"
+                            "$ref": "#/definitions/integer",
+                            "description": "The default row limit that applied (100 for API queries). Not set when the query has its own LIMIT."
                         },
                         "metadata": {
                             "$ref": "#/definitions/HogQLMetadataResponse",
@@ -50778,7 +51506,8 @@
                             "description": "Modifiers used when performing the query"
                         },
                         "offset": {
-                            "$ref": "#/definitions/integer"
+                            "$ref": "#/definitions/integer",
+                            "description": "Rows skipped before the default row limit applied."
                         },
                         "query": {
                             "description": "Input query string",
@@ -53396,6 +54125,9 @@
                             "$ref": "#/definitions/HogQLQueryModifiers",
                             "description": "Modifiers used when performing the query"
                         },
+                        "provenance": {
+                            "$ref": "#/definitions/MetricsQueryProvenance"
+                        },
                         "query_status": {
                             "$ref": "#/definitions/QueryStatus",
                             "description": "Query status indicates whether next to the provided data, a query is still running."
@@ -54411,42 +55143,6 @@
                         }
                     },
                     "required": ["results"],
-                    "type": "object"
-                },
-                {
-                    "additionalProperties": false,
-                    "properties": {
-                        "newerTimestamp": {
-                            "description": "Timestamp of the newer trace",
-                            "type": "string"
-                        },
-                        "newerTraceId": {
-                            "description": "ID of the newer trace (chronologically after current)",
-                            "type": "string"
-                        },
-                        "olderTimestamp": {
-                            "description": "Timestamp of the older trace",
-                            "type": "string"
-                        },
-                        "olderTraceId": {
-                            "description": "ID of the older trace (chronologically before current)",
-                            "type": "string"
-                        },
-                        "timings": {
-                            "description": "Measured timings for different parts of the query generation process",
-                            "items": {
-                                "$ref": "#/definitions/QueryTiming"
-                            },
-                            "type": "array"
-                        },
-                        "warnings": {
-                            "description": "Data warehouse sync warnings — see AnalyticsQueryResponseBase.warnings for semantics.",
-                            "items": {
-                                "$ref": "#/definitions/DataWarehouseSyncWarning"
-                            },
-                            "type": "array"
-                        }
-                    },
                     "type": "object"
                 },
                 {
@@ -56297,6 +56993,10 @@
                             },
                             "type": "array"
                         },
+                        "totals": {
+                            "$ref": "#/definitions/MCPToolQualityTotals",
+                            "description": "Window totals and the previous period's, set only when the query asks for them."
+                        },
                         "used_data_warehouse_sources": {
                             "description": "Connector-synced data warehouse sources referenced by this query, if any.",
                             "items": {
@@ -57043,7 +57743,14 @@
         },
         "QueryScanFindingKind": {
             "description": "`no_event_filter`: nothing narrows the query to particular events. `no_start_date`: nothing bounds where it starts reading. `persons_join`: the join to the persons tables reads as much as the events do.",
-            "enum": ["no_event_filter", "no_start_date", "persons_join"],
+            "enum": [
+                "no_event_filter",
+                "no_start_date",
+                "persons_join",
+                "repeated_cte_expansion",
+                "cross_join_equality",
+                "date_arrays_before_breakdown_limit"
+            ],
             "type": "string"
         },
         "QueryScanFixLocation": {
@@ -57365,9 +58072,6 @@
                     "$ref": "#/definitions/SessionQuery"
                 },
                 {
-                    "$ref": "#/definitions/TraceNeighborsQuery"
-                },
-                {
                     "$ref": "#/definitions/VectorSearchQuery"
                 },
                 {
@@ -57677,8 +58381,7 @@
                 "keypress_count",
                 "mouse_activity_count",
                 "activity_score",
-                "recording_ttl",
-                "surfacing_score"
+                "recording_ttl"
             ],
             "type": "string"
         },
@@ -57837,10 +58540,6 @@
                         "$ref": "#/definitions/AnyPropertyFilter"
                     },
                     "type": "array"
-                },
-                "recommended_only": {
-                    "description": "Restrict results to recordings above the replay relevance threshold.",
-                    "type": "boolean"
                 },
                 "response": {
                     "$ref": "#/definitions/RecordingsQueryResponse"
@@ -58053,6 +58752,10 @@
                 },
                 "hidden": {
                     "type": "boolean"
+                },
+                "yAxisPosition": {
+                    "enum": ["auto", "left", "right"],
+                    "type": "string"
                 }
             },
             "type": "object"
@@ -58073,6 +58776,10 @@
                 },
                 "hidden": {
                     "type": "boolean"
+                },
+                "yAxisPosition": {
+                    "enum": ["auto", "left", "right"],
+                    "type": "string"
                 }
             },
             "required": ["assignmentBy"],
@@ -58093,6 +58800,13 @@
                 },
                 "hidden": {
                     "type": "boolean"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "yAxisPosition": {
+                    "enum": ["auto", "left", "right"],
+                    "type": "string"
                 }
             },
             "required": ["assignmentBy"],
@@ -60075,6 +60789,9 @@
                 },
                 {
                     "$ref": "#/definitions/LLMDetectorConfig"
+                },
+                {
+                    "$ref": "#/definitions/ForecastDetectorConfig"
                 }
             ],
             "required": ["type"],
@@ -60084,8 +60801,10 @@
             "enum": [
                 "app_mentions:read",
                 "assistant:write",
+                "canvases:read",
                 "canvases:write",
                 "channels:history",
+                "channels:join",
                 "channels:manage",
                 "channels:read",
                 "chat:write",
@@ -60109,7 +60828,7 @@
             "type": "string"
         },
         "SlackIntegrationScopeInReview": {
-            "enum": ["canvases:read", "channels:join"],
+            "enum": ["usergroups:read", "emoji:read"],
             "type": "string"
         },
         "SlashCommandName": {
@@ -60805,6 +61524,9 @@
                 },
                 "shuffleQuestions": {
                     "type": "boolean"
+                },
+                "skipButtonText": {
+                    "type": "string"
                 },
                 "surveyPopupDelaySeconds": {
                     "type": "number"
@@ -61860,91 +62582,6 @@
             "required": ["events"],
             "type": "object"
         },
-        "TraceNeighborsQuery": {
-            "additionalProperties": false,
-            "properties": {
-                "dateRange": {
-                    "$ref": "#/definitions/DateRange"
-                },
-                "filterSupportTraces": {
-                    "type": "boolean"
-                },
-                "filterTestAccounts": {
-                    "type": "boolean"
-                },
-                "kind": {
-                    "const": "TraceNeighborsQuery",
-                    "type": "string"
-                },
-                "modifiers": {
-                    "$ref": "#/definitions/HogQLQueryModifiers",
-                    "description": "Modifiers used when performing the query"
-                },
-                "properties": {
-                    "description": "Properties configurable in the interface",
-                    "items": {
-                        "$ref": "#/definitions/AnyPropertyFilter"
-                    },
-                    "type": "array"
-                },
-                "response": {
-                    "$ref": "#/definitions/TraceNeighborsQueryResponse"
-                },
-                "tags": {
-                    "$ref": "#/definitions/QueryLogTags"
-                },
-                "timestamp": {
-                    "description": "Timestamp of the current trace to find neighbors for",
-                    "type": "string"
-                },
-                "traceId": {
-                    "description": "ID of the current trace to find neighbors for",
-                    "type": "string"
-                },
-                "version": {
-                    "description": "version of the node, used for schema migrations",
-                    "type": "number"
-                }
-            },
-            "required": ["kind", "timestamp", "traceId"],
-            "type": "object"
-        },
-        "TraceNeighborsQueryResponse": {
-            "additionalProperties": false,
-            "properties": {
-                "newerTimestamp": {
-                    "description": "Timestamp of the newer trace",
-                    "type": "string"
-                },
-                "newerTraceId": {
-                    "description": "ID of the newer trace (chronologically after current)",
-                    "type": "string"
-                },
-                "olderTimestamp": {
-                    "description": "Timestamp of the older trace",
-                    "type": "string"
-                },
-                "olderTraceId": {
-                    "description": "ID of the older trace (chronologically before current)",
-                    "type": "string"
-                },
-                "timings": {
-                    "description": "Measured timings for different parts of the query generation process",
-                    "items": {
-                        "$ref": "#/definitions/QueryTiming"
-                    },
-                    "type": "array"
-                },
-                "warnings": {
-                    "description": "Data warehouse sync warnings — see AnalyticsQueryResponseBase.warnings for semantics.",
-                    "items": {
-                        "$ref": "#/definitions/DataWarehouseSyncWarning"
-                    },
-                    "type": "array"
-                }
-            },
-            "type": "object"
-        },
         "TraceOrderColumn": {
             "description": "Columns the trace list can be ordered by (allowlisted — fed straight into `ORDER BY`).",
             "enum": ["timestamp", "duration"],
@@ -61955,6 +62592,12 @@
             "properties": {
                 "dateRange": {
                     "$ref": "#/definitions/DateRange"
+                },
+                "eventsLimit": {
+                    "description": "Return only the earliest events of the trace by timestamp. The latency, token and cost totals still cover every matching event. Leave unset to return every event.",
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "type": "integer"
                 },
                 "includeSentiment": {
                     "description": "Include stored sentiment evaluation results for the trace and its generations.",
@@ -62132,6 +62775,11 @@
                     },
                     "type": "array"
                 },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
+                    "type": "string"
+                },
                 "tags": {
                     "$ref": "#/definitions/QueryLogTags"
                 },
@@ -62275,6 +62923,11 @@
                     },
                     "type": "array"
                 },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
+                    "type": "string"
+                },
                 "tags": {
                     "$ref": "#/definitions/QueryLogTags"
                 },
@@ -62389,6 +63042,10 @@
                     "description": "Return the matching spans themselves, one row per span (root and child), instead of the whole-trace grouping. Streams the matches under `ORDER BY … LIMIT` rather than grouping every matching span by trace, so a filter on a hot child attribute (e.g. `code.filepath`) stays bounded. Distinct from `rootSpans`, which scopes whole-trace selection. The single-trace waterfall never sets this.",
                     "type": "boolean"
                 },
+                "includeEvents": {
+                    "description": "Include each span's OpenTelemetry events. The column is large, so only set this on small lists",
+                    "type": "boolean"
+                },
                 "kind": {
                     "const": "TraceSpansQuery",
                     "type": "string"
@@ -62427,6 +63084,11 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
+                    "type": "string"
                 },
                 "statusCodes": {
                     "items": {
@@ -62683,6 +63345,11 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
+                    "type": "string"
                 },
                 "spanName": {
                     "description": "Span name to scope the matched trace set. Required because the `(trace_id, parent_span_id)` self-join is prohibitive without bounding the matched traces — at high name cardinality the query becomes unsafe to run.",
@@ -62980,6 +63647,12 @@
                 "annotationsScope": {
                     "$ref": "#/definitions/AnnotationScope",
                     "description": "Render only annotations with this scope. Unset renders every scope."
+                },
+                "annotationsStyle": {
+                    "default": "markers",
+                    "description": "How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered.",
+                    "enum": ["markers", "lines", "hover"],
+                    "type": "string"
                 },
                 "breakdown_histogram_bin_count": {
                     "type": "number"
@@ -63634,12 +64307,20 @@
                 "role_at_organization": {
                     "type": ["string", "null"]
                 },
+                "type": {
+                    "$ref": "#/definitions/UserTypeEnumApi"
+                },
                 "uuid": {
                     "type": "string"
                 }
             },
             "required": ["distinct_id", "email", "first_name", "id", "uuid"],
             "type": "object"
+        },
+        "UserTypeEnumApi": {
+            "description": "* `human` - Human\n* `service_account` - Service account",
+            "enum": ["human", "service_account"],
+            "type": "string"
         },
         "UserUIConfiguration": {
             "additionalProperties": {},
@@ -64491,6 +65172,10 @@
             "properties": {
                 "useDimensionalTables": {
                     "description": "Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise.",
+                    "type": "boolean"
+                },
+                "useDimensionalTopKPaths": {
+                    "description": "Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides.",
                     "type": "boolean"
                 }
             },
@@ -65743,6 +66428,12 @@
                 "offset": {
                     "$ref": "#/definitions/integer"
                 },
+                "preComputeStale": {
+                    "type": "boolean"
+                },
+                "preComputedAt": {
+                    "type": "string"
+                },
                 "query_status": {
                     "$ref": "#/definitions/QueryStatus",
                     "description": "Query status indicates whether next to the provided data, a query is still running."
@@ -65911,7 +66602,6 @@
                     "$ref": "#/definitions/WebPageDirectoryValue"
                 }
             },
-            "required": ["serverLogs"],
             "type": "object"
         },
         "WebPageDirectorySortBy": {
@@ -66495,6 +67185,10 @@
                 "metric": {
                     "$ref": "#/definitions/WebVitalsMetric"
                 },
+                "minSamples": {
+                    "$ref": "#/definitions/positive_integer",
+                    "description": "Drop pages with fewer samples than this in the period, so a page with a handful of slow loads does not outrank a busy page with a real problem. No floor when omitted."
+                },
                 "modifiers": {
                     "$ref": "#/definitions/HogQLQueryModifiers",
                     "description": "Modifiers used when performing the query"
@@ -66670,6 +67364,10 @@
         "WebVitalsPathBreakdownResultItem": {
             "additionalProperties": false,
             "properties": {
+                "count": {
+                    "$ref": "#/definitions/integer",
+                    "description": "Number of `$web_vitals` samples for this metric and page in the period. Unset when served from precomputed buckets."
+                },
                 "path": {
                     "type": "string"
                 },

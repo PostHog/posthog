@@ -19,13 +19,12 @@ import posthog from 'posthog-js'
 import api from 'lib/api'
 import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { withBackLink } from 'scenes/analytics/analyticsBackLink'
 import { MathAvailability } from 'scenes/insights/filters/ActionFilter/ActionFilterRow/types'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { dashboardsModel } from '~/models/dashboardsModel'
 import { isInsightVizNode } from '~/queries/schema/node-guards'
 import { NodeKind } from '~/queries/schema/schema-general'
@@ -36,7 +35,6 @@ import {
     DashboardTile,
     DashboardType,
     JsonType,
-    SidePanelTab,
 } from '~/types'
 
 import { legacyEntityToNode, sanitizeRetentionEntity } from 'products/dashboards/frontend/dashboardTemplateEntities'
@@ -270,11 +268,8 @@ export type newDashboardLogicType = MakeLogicType<
 >
 
 export function openHomeDashboardAIChat(dashboardId: number): void {
-    sidePanelStateLogic.actions.openSidePanel(
-        SidePanelTab.Max,
-        autoRunMaxPrompt(
-            `Help me build my product analytics dashboard (dashboard ID ${dashboardId}). Ask me what I want to track, then add relevant insights to this dashboard.`
-        )
+    void openAiPrompt(
+        `Help me build my product analytics dashboard (dashboard ID ${dashboardId}). Ask me what I want to track, then add relevant insights to this dashboard.`
     )
 }
 

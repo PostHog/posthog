@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -18,7 +21,7 @@ export const getPythonInstallSteps = (ctx: OnboardingComponentsContext): StepDef
                                 language: 'bash',
                                 file: 'Terminal',
                                 code: dedent`
-                                    pip install "posthog<8"
+                                    pip install posthog~=8.0
                                 `,
                             },
                         ]}

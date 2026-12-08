@@ -1,4 +1,4 @@
-import { MOCK_DEFAULT_USER, MOCK_TEAM_ID } from 'lib/api.mock'
+import { MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER, MOCK_TEAM_ID } from 'lib/api.mock'
 
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
@@ -179,6 +179,35 @@ describe('sessionRecordingsPlaylistLogic', () => {
         localStorage.clear()
     })
 
+    it.each([
+        { enabled: true, ids: ['s1'], expected: '1' },
+        { enabled: false, ids: ['s1'], expected: null },
+        { enabled: true, ids: [], expected: null },
+    ])('sends the session ID date flag for enabled=$enabled and ids=$ids', async ({ enabled, ids, expected }) => {
+        let requestParams: URLSearchParams | undefined
+        useMocks({
+            get: {
+                '/api/environments/:team_id/session_recordings': ({ request }) => {
+                    requestParams = new URL(request.url).searchParams
+                    return [200, { results: [], has_next: false }]
+                },
+            },
+        })
+        const playlist = sessionRecordingsPlaylistLogic({
+            logicKey: 'notebook-date-bound',
+            filters: { ...DEFAULT_RECORDING_FILTERS, session_ids: ids },
+            filterSessionIdsByDate: enabled,
+            updateSearchParams: false,
+        })
+        const unmount = playlist.mount()
+        try {
+            await expectLogic(playlist).toDispatchActions(['loadSessionRecordingsSuccess'])
+            expect(requestParams?.get('filter_session_ids_by_date')).toBe(expected)
+        } finally {
+            unmount()
+        }
+    })
+
     describe('watch next', () => {
         it('selects the first unwatched recording when the URL asks for it', async () => {
             useMocks({
@@ -198,6 +227,25 @@ describe('sessionRecordingsPlaylistLogic', () => {
                 .toMatchValues({ selectedRecordingId: bRecording.id, watchNextRequested: false })
             expect(router.values.searchParams).not.toHaveProperty('watchNext')
         })
+    })
+
+    it.each([
+        ['a recording is selected', (): void => logic.actions.setSelectedRecordingId(aRecording.id)],
+        ['the list scrolls to its top', (): void => logic.actions.maybeLoadSessionRecordings('newer')],
+    ])('keeps filter results out of a pinned-only list when %s', async (_, trigger) => {
+        clearMemoizedListResponses()
+        logic = sessionRecordingsPlaylistLogic({
+            logicKey: 'pinned-only',
+            pinnedRecordings: [aRecording],
+            onlyPinned: true,
+        })
+        const unmount = logic.mount()
+        try {
+            await expectLogic(logic, trigger).toFinishAllListeners()
+            expect(logic.values.otherRecordings).toEqual([])
+        } finally {
+            unmount()
+        }
     })
 
     describe('loading older pages of only live recordings', () => {
@@ -223,7 +271,6 @@ describe('sessionRecordingsPlaylistLogic', () => {
             })
             clearMemoizedListResponses()
             featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.REPLAY_WATCH_LAYOUT]: 'compact' })
             logic = sessionRecordingsPlaylistLogic({ logicKey: `live-pages-${requests}`, watchLayout })
             logic.mount()
             await expectLogic(logic).toDispatchActions(['loadSessionRecordingsSuccess'])
@@ -417,7 +464,6 @@ describe('sessionRecordingsPlaylistLogic', () => {
             it.each([
                 ['console_error_count', 'DESC', [100, 50]],
                 ['console_error_count', 'ASC', [50, 100]],
-                ['surfacing_score', 'DESC', [50, 100]],
             ] as const)('orders the pinned recordings by %s %s', async (order, order_direction, expected) => {
                 logic = sessionRecordingsPlaylistLogic({
                     logicKey: 'pinned-ordering',
@@ -2834,17 +2880,6 @@ describe('sessionRecordingsPlaylistLogic', () => {
     })
 
     describe('convertUniversalFiltersToRecordingsQuery', () => {
-        it('filters to scored recommendations while keeping recency ordering', () => {
-            const result = convertUniversalFiltersToRecordingsQuery({
-                ...DEFAULT_RECORDING_FILTERS,
-                recommended_only: true,
-            })
-
-            expect(result.order).toBe('start_time')
-            expect(result.order_direction).toBe('DESC')
-            expect(result.recommended_only).toBe(true)
-        })
-
         it('passes the visited_page filter as a recording property', () => {
             const result = convertUniversalFiltersToRecordingsQuery({
                 ...DEFAULT_RECORDING_FILTERS,
@@ -2938,36 +2973,17 @@ describe('sessionRecordingsPlaylistLogic', () => {
         })
     })
 
-    describe('recommended filter experiment', () => {
-        const recommendedFilters: RecordingUniversalFilters = {
-            ...DEFAULT_RECORDING_FILTERS,
-            recommended_only: true,
-        }
-
-        it('keeps the recommended filter for the test variant', () => {
-            expect(
-                getEffectiveRecordingFilters(recommendedFilters, {
-                    [FEATURE_FLAGS.REPLAY_RECOMMENDED_RECORDINGS_FILTER_EXPERIMENT]: 'test',
-                })
-            ).toBe(recommendedFilters)
-        })
-
-        it.each([undefined, 'control'])('disables a persisted recommended filter for the %s variant', (variant) => {
-            expect(
-                getEffectiveRecordingFilters(recommendedFilters, {
-                    [FEATURE_FLAGS.REPLAY_RECOMMENDED_RECORDINGS_FILTER_EXPERIMENT]: variant,
-                })
-            ).toEqual({ ...recommendedFilters, recommended_only: false })
-        })
-
+    describe('event match scope flag', () => {
         it.each([
             [true, 'recording'],
             [false, undefined],
-        ])('with the event match scope flag %s a persisted recording scope becomes %s', (flagOn, expected) => {
-            const scopedFilters: RecordingUniversalFilters = { ...recommendedFilters, event_match_scope: 'recording' }
+        ])('with the flag %s a persisted recording scope becomes %s', (flagOn, expected) => {
+            const scopedFilters: RecordingUniversalFilters = {
+                ...DEFAULT_RECORDING_FILTERS,
+                event_match_scope: 'recording',
+            }
             expect(
                 getEffectiveRecordingFilters(scopedFilters, {
-                    [FEATURE_FLAGS.REPLAY_RECOMMENDED_RECORDINGS_FILTER_EXPERIMENT]: 'test',
                     [FEATURE_FLAGS.REPLAY_EVENT_MATCH_SCOPE]: flagOn,
                 }).event_match_scope
             ).toBe(expected)
@@ -2986,41 +3002,6 @@ describe('sessionRecordingsPlaylistLogic', () => {
             await expectLogic(logic, () => {
                 featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.REPLAY_EVENT_MATCH_SCOPE]: enabled })
             }).toDispatchActions(['loadSessionRecordings', 'loadSessionRecordingsSuccess'])
-        })
-
-        it('clears a persisted recommended filter for the control variant', async () => {
-            featureFlagLogic.actions.setFeatureFlags([], {
-                [FEATURE_FLAGS.REPLAY_RECOMMENDED_RECORDINGS_FILTER_EXPERIMENT]: 'control',
-            })
-            logic = sessionRecordingsPlaylistLogic({
-                logicKey: 'persisted-recommended-filter',
-                filters: recommendedFilters,
-            })
-
-            await expectLogic(logic, () => {
-                logic.mount()
-            })
-                .toDispatchActions(['setFilters'])
-                .toMatchValues({ filters: { ...recommendedFilters, recommended_only: false } })
-        })
-
-        it.each([
-            ['test', true],
-            ['control', false],
-        ])('waits for a delayed %s variant before cleaning persisted state', async (variant, expected) => {
-            logic = sessionRecordingsPlaylistLogic({
-                logicKey: `delayed-${variant}-recommended-filter`,
-                filters: recommendedFilters,
-            })
-            logic.mount()
-
-            expect(logic.values.filters.recommended_only).toBe(true)
-
-            await expectLogic(logic, () => {
-                featureFlagLogic.actions.setFeatureFlags([], {
-                    [FEATURE_FLAGS.REPLAY_RECOMMENDED_RECORDINGS_FILTER_EXPERIMENT]: variant,
-                })
-            }).toMatchValues({ filters: { ...recommendedFilters, recommended_only: expected } })
         })
     })
 
@@ -3142,22 +3123,21 @@ describe('sessionRecordingsPlaylistLogic', () => {
             localStorage.clear()
         })
 
-        it('returns filter_test_accounts as false when localStorage is empty', () => {
-            const result = getDefaultFilters()
-            expect(result.filter_test_accounts).toBe(false)
-        })
-
-        it('returns filter_test_accounts as true when localStorage has default_filter_test_accounts set to true', () => {
-            localStorage.setItem('default_filter_test_accounts', 'true')
-            const result = getDefaultFilters()
-            expect(result.filter_test_accounts).toBe(true)
-        })
-
-        it('returns filter_test_accounts as false when localStorage has default_filter_test_accounts set to false', () => {
-            localStorage.setItem('default_filter_test_accounts', 'false')
-            const result = getDefaultFilters()
-            expect(result.filter_test_accounts).toBe(false)
-        })
+        it.each([
+            { stored: null, teamDefault: false, expected: false },
+            { stored: null, teamDefault: true, expected: true },
+            { stored: 'true', teamDefault: false, expected: true },
+            { stored: 'false', teamDefault: true, expected: false },
+        ])(
+            'returns filter_test_accounts $expected when localStorage has $stored and the team default is $teamDefault',
+            ({ stored, teamDefault, expected }) => {
+                initKeaTests(true, { ...MOCK_DEFAULT_TEAM, test_account_filters_default_checked: teamDefault })
+                if (stored !== null) {
+                    localStorage.setItem('default_filter_test_accounts', stored)
+                }
+                expect(getDefaultFilters().filter_test_accounts).toBe(expected)
+            }
+        )
 
         it('returns date_from as -30d for person recordings', () => {
             const result = getDefaultFilters('person-uuid')
@@ -3193,12 +3173,6 @@ describe('sessionRecordingsPlaylistLogic', () => {
 
         describe('preferred sort', () => {
             it.each<[string, () => void, string, string]>([
-                [
-                    'an explicitly chosen relevance sort is kept',
-                    () => preferredRecordingsSortStorage.set({ order: 'surfacing_score', order_direction: 'DESC' }),
-                    'surfacing_score',
-                    'DESC',
-                ],
                 [
                     'the chosen direction is kept',
                     () => preferredRecordingsSortStorage.set({ order: 'start_time', order_direction: 'ASC' }),

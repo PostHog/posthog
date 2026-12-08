@@ -20,7 +20,7 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 from products.warehouse_sources.sources.workday._config import WorkdaySourceConfig
-from products.warehouse_sources.sources.workday.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.workday.settings import ENDPOINTS, INCREMENTAL_FIELDS, SHOULD_SYNC_DEFAULT
 from products.warehouse_sources.sources.workday.workday import (
     HOST_NOT_ALLOWED_ERROR,
     TOKEN_ERROR,
@@ -34,9 +34,10 @@ from products.warehouse_sources.sources.workday.workday import (
 class WorkdaySource(ResumableSource[WorkdaySourceConfig, WorkdayResumeConfig]):
     codebase_detection = detect(env=("^WORKDAY_",))
 
-    # Workday versions each REST service separately. The Staffing service carries all but one
-    # of the endpoints below, so its version is what a source pins; the Common service that
-    # serves `workers` is fixed at the `/ccx/api/v1` path.
+    # Workday versions each REST service separately. The Staffing service carries most of the
+    # endpoints below, so its version is what a source pins. The Common service that serves
+    # `workers` and the per-worker tables is fixed at the `/ccx/api/v1` path, and Time Tracking
+    # has its own version in `settings.py`.
     supported_versions = ("v7",)
     default_version = "v7"
     api_docs_url = "https://community.workday.com/sites/default/files/file-hosting/restapi/index.html"
@@ -62,7 +63,7 @@ class WorkdaySource(ResumableSource[WorkdaySourceConfig, WorkdayResumeConfig]):
             releaseStatus=ReleaseStatus.BETA,
             caption="""Pull your Workday HCM data into the PostHog Data warehouse over the Workday REST API.
 
-Register an API client for integrations in Workday (**Register API Client for Integrations**) with the `staffing` scope, then paste its client ID, client secret and refresh token below.
+Register an API client for integrations in Workday (**Register API Client for Integrations**) with the `staffing` scope, then paste its client ID, client secret and refresh token below. To sync time blocks, also add the `Time Tracking` scope. To sync pay slips, also add the `Core Payroll` scope. To sync worker organizations or supervisory organization members, also add the `Organizations and Roles` scope. To sync time off entries, also add the `Time Off and Leave` scope. To sync service dates, the security group of the API client also needs access to the `Worker Data: Service Dates` domain.
 
 Your hostname and tenant are the first two parts of your Workday URL — for `https://wd2-impl-services1.workday.com/acme_pt1`, the hostname is `wd2-impl-services1.workday.com` and the tenant is `acme_pt1`.""",
             iconPath="/static/services/workday.png",
@@ -138,7 +139,7 @@ Your hostname and tenant are the first two parts of your Workday URL — for `ht
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, should_sync_default=SHOULD_SYNC_DEFAULT)
 
     def validate_credentials(
         self,

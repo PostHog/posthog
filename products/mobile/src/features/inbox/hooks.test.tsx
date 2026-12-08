@@ -15,6 +15,7 @@ import { snoozeKey } from '../snooze/snoozeEntries'
 import { useSnoozeStore } from '../snooze/snoozeStore'
 
 import { useInboxItems, useMarkReadOnOpen, useSetReportRead } from './hooks'
+import { useInboxHasUnread } from './useInboxUnread'
 
 jest.mock('@react-native-async-storage/async-storage', () =>
     require('@react-native-async-storage/async-storage/jest/async-storage-mock')
@@ -263,15 +264,81 @@ describe('inbox hooks', () => {
             <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
         )
         const screen = renderHook(() => useInboxItems(), { wrapper })
+        const savedRead = (): boolean | undefined =>
+            queryClient.getQueryData<SavedInbox>(inboxCacheKey(scope))?.items[0]?.read
         await waitFor(() => expect(screen.result.current.data?.[0]?.read).toBe(true))
         await waitFor(() => expect(answerRead).toBeDefined())
+        expect(savedRead()).toBeUndefined()
         await act(async () => answerRead?.(jsonResponse({ states: { r1: false } })))
         await waitFor(() => expect(screen.result.current.data?.[0]?.read).toBe(false))
+        await waitFor(() => expect(savedRead()).toBe(false))
         globalThis.fetch = jest.fn(async () => jsonResponse({}, 404)) as typeof fetch
         await act(async () => {
             await queryClient.refetchQueries({ queryKey: key })
         })
         await waitFor(() => expect(screen.result.current.data?.[0]?.read).toBe(true))
+        expect(savedRead()).toBe(false)
+    })
+
+    test('preserves saved unread reports when opening a report cancels the first read-state fetch', async () => {
+        const reports = [reportFixture({ id: 'r1' }), reportFixture({ id: 'r2' })]
+        const reads: ((response: Response) => void)[] = []
+        globalThis.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+            if (new URL(url).pathname.endsWith('/read_state/')) {
+                const body = JSON.parse(String(init?.body))
+                if ('read' in body) return jsonResponse({ states: { r1: true } })
+                return new Promise<Response>((resolve) => reads.push(resolve))
+            }
+            return jsonResponse({ count: 2, next: null, results: reports })
+        }) as typeof fetch
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
+        const savedKey = inboxCacheKey(scopeOf())
+        const saved: SavedInbox = {
+            items: inboxFromReports(reports).map((item) => ({ ...item, read: false })),
+            signalCounts: {},
+            sourceUpdatedAt: 1,
+        }
+        queryClient.setQueryData(savedKey, saved)
+        const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        )
+        const screen = renderHook(
+            ({ opened }: { opened: string | undefined }) => {
+                const inbox = useInboxItems()
+                useMarkReadOnOpen(opened)
+                return { inbox, hasUnread: useInboxHasUnread() }
+            },
+            { wrapper, initialProps: { opened: undefined as string | undefined } }
+        )
+        try {
+            await waitFor(() => expect(reads).toHaveLength(1))
+            screen.rerender({ opened: 'r1' })
+            await waitFor(() =>
+                expect(queryClient.getQueryData(reportKeys.readStates(scopeOf(), ['r1', 'r2']))).toEqual({ r1: true })
+            )
+            await act(async () => reads[0]?.(jsonResponse({ states: { r1: false, r2: false } })))
+            expect(queryClient.getQueryData(savedKey)).toEqual(saved)
+            expect(screen.result.current.hasUnread).toBe(true)
+            let refreshing!: Promise<void>
+            act(() => {
+                refreshing = queryClient.refetchQueries({ queryKey: reportKeys.readStatesAll(scopeOf()) })
+            })
+            await waitFor(() => expect(reads).toHaveLength(2))
+            await act(async () => {
+                reads[1]?.(jsonResponse({ states: { r1: true, r2: false } }))
+                await refreshing
+            })
+            await waitFor(() =>
+                expect(queryClient.getQueryData<SavedInbox>(savedKey)?.items.map((item) => item.read)).toEqual([
+                    true,
+                    false,
+                ])
+            )
+            expect(screen.result.current.hasUnread).toBe(true)
+        } finally {
+            screen.unmount()
+            queryClient.clear()
+        }
     })
 
     test('polls every thirty seconds only while focused and foregrounded', async () => {
@@ -457,7 +524,10 @@ describe('inbox hooks', () => {
             await waitFor(() => expect(result.current.data).toHaveLength(INBOX_PAGE_SIZE))
             expect(result.current.hasMore).toBe(true)
             await waitFor(() => expect(queryClient.getQueryData<SavedInbox>(inboxCacheKey(scopeOf()))).toBeDefined())
-            const firstCapture = queryClient.getQueryData<SavedInbox>(inboxCacheKey(scopeOf()))?.sourceUpdatedAt
+            const snapshot = queryClient.getQueryData<SavedInbox>(inboxCacheKey(scopeOf()))
+            expect(result.current.data?.[0]?.description).toBe(firstPage[0]?.summary_lead)
+            expect(snapshot?.items[0]).not.toHaveProperty('description')
+            const firstCapture = snapshot?.sourceUpdatedAt
             now += 60_000
             act(() => result.current.loadMore())
             await waitFor(() => expect(result.current.loadMoreFailed).toBe(true))
@@ -482,6 +552,7 @@ describe('inbox hooks', () => {
 
     test('loads every page by itself for a sort and orders the items across pages', async () => {
         const offsets: string[] = []
+        const rankingIds: (string | null)[] = []
         const firstPage = Array.from({ length: INBOX_PAGE_SIZE }, (_, index) =>
             reportFixture({ id: `r${index}`, created_at: new Date(Date.UTC(2026, 9, 1, index)).toISOString() })
         )
@@ -492,13 +563,20 @@ describe('inbox hooks', () => {
             }
             const offset = searchParams.get('offset') ?? ''
             offsets.push(offset)
+            rankingIds.push(searchParams.get('ranking_id'))
             return jsonResponse(
                 offset === '0'
-                    ? { count: INBOX_PAGE_SIZE + 1, next: 'https://app.example.com/next', results: firstPage }
+                    ? {
+                          count: INBOX_PAGE_SIZE + 1,
+                          next: 'https://app.example.com/next',
+                          results: firstPage,
+                          ranking_id: 'first-ranking',
+                      }
                     : {
                           count: INBOX_PAGE_SIZE + 1,
                           next: null,
                           results: [reportFixture({ id: 'last', created_at: '2026-10-02T00:00:00Z' })],
+                          ranking_id: 'rebuilt-ranking',
                       }
             )
         }) as unknown as typeof fetch
@@ -513,6 +591,7 @@ describe('inbox hooks', () => {
 
         await waitFor(() => expect(result.current.data).toHaveLength(INBOX_PAGE_SIZE + 1))
         expect(offsets).toEqual(['0', String(INBOX_PAGE_SIZE)])
+        expect(rankingIds).toEqual([null, 'first-ranking'])
         expect(result.current.isLoadingMore).toBe(false)
         expect(result.current.data?.map((item) => item.id).slice(0, 3)).toEqual(['last', 'r19', 'r18'])
         expect(result.current.data?.at(-1)?.id).toBe('r0')

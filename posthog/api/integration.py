@@ -4,7 +4,7 @@ import json
 import time
 from collections.abc import Callable
 from typing import Any, NoReturn, cast
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from django import forms
@@ -15,6 +15,7 @@ from django.http import HttpResponse
 from django.shortcuts import redirect
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from django.utils.http import url_has_allowed_host_and_scheme
 
 import requests
 import structlog
@@ -55,6 +56,10 @@ from posthog.api.github_callback.types import (
     github_app_install_url,
     is_valid_github_installation_id,
 )
+from posthog.api.integration_domain_serializers import (
+    DomainConnectApplyUrlRequestSerializer,
+    DomainConnectApplyUrlResponseSerializer,
+)
 from posthog.api.integration_email_status_serializers import (
     EmailDomainConnectCheckQuerySerializer,
     EmailDomainConnectCheckSerializer,
@@ -76,7 +81,15 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import ErrorResponseSerializer, action
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.dns_hosts import lookup_dns_host
-from posthog.domain_connect import discover_domain_connect, extract_root_domain_and_host, get_available_providers
+from posthog.domain_connect import (
+    DomainConnectSigningKeyMissing,
+    discover_domain_connect,
+    extract_root_domain_and_host,
+    generate_apply_url,
+    get_available_providers,
+    resolve_email_context,
+    resolve_proxy_context,
+)
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.event_usage import report_user_action
@@ -89,7 +102,7 @@ from posthog.integrations import (
     IntegrationRecord,
     IntegrationUsage,
 )
-from posthog.models import OrganizationMembership, User
+from posthog.models import OrganizationMembership, ProxyRecord, User
 from posthog.models.github_integration_base import GitHubIntegrationBase
 from posthog.models.integration import (
     ANTHROPIC_DEFAULT_INTEGRATION_ID_PREFIX,
@@ -112,6 +125,7 @@ from posthog.models.integration import (
     AWSRedshiftRoleBasedIntegration,
     AWSS3Integration,
     AWSS3RoleBasedIntegration,
+    AWSWarehouseSourcesRoleBasedIntegration,
     AzureBlobIntegration,
     AzureBlobIntegrationError,
     ClickUpIntegration,
@@ -123,6 +137,7 @@ from posthog.models.integration import (
     GitHubIntegrationError,
     GitLabIntegration,
     GitLabIntegrationError,
+    GitLabOverwriteNotAllowed,
     GoogleAdsIntegration,
     GoogleCloudIntegration,
     GoogleCloudServiceAccountIntegration,
@@ -131,6 +146,8 @@ from posthog.models.integration import (
     JiraIntegration,
     LinearIntegration,
     LinkedInAdsIntegration,
+    MotherDuckIntegration,
+    MotherDuckIntegrationError,
     OauthIntegration,
     PostgreSQLIntegration,
     ReconnectRequired,
@@ -144,6 +161,7 @@ from posthog.models.integration import (
     resolve_aliased_oauth_kind,
 )
 from posthog.models.integration.auth_types import default_auth_type
+from posthog.models.integration.email import EmailDomainCheckThrottled
 from posthog.models.integration.github_audit import GitHubAudit
 from posthog.models.integration.stripe import stripe_signing_secret
 from posthog.models.integration.twitter_ads import TwitterAdsIntegration
@@ -156,18 +174,19 @@ from posthog.permissions import (
     TeamMemberLightManagementPermission,
     TeamMemberStrictManagementPermission,
     TimeSensitiveActionPermission,
+    get_authenticator_scopes,
     is_service_auth,
 )
-from posthog.ph_client import feature_enabled_or_false
-from posthog.rate_limit import GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
+from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
+from posthog.token_bucket import Budget, consume_or_local
 from posthog.utils import absolute_uri, is_relative_url
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.slack_app.backend.services.slack_auth import SLACK_AUTH_FAILURE_CODES
 from products.tasks.backend.facade.api import get_in_progress_runs_for_github_integration
 from products.tasks.backend.facade.contracts import InProgressGithubRunsDTO
-from products.workflows.backend.facade.api import lookup_existing_email_tools
+from products.workflows.backend.facade.api import lookup_existing_email_tools, lookup_existing_email_tools_when_answered
 from products.workflows.backend.facade.contracts import EmailProviderUnavailableError
 from products.workflows.backend.facade.enums import EmailDomainSetupMethod
 
@@ -191,6 +210,14 @@ class EmailProviderUnavailable(APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_code = "email_provider_unavailable"
     default_detail = "Couldn't reach the email provider to check this domain. Try again in a moment."
+
+
+# email/verify and Domain Connect setup ask SES to verify the domain inside the request. The default throttles skip the
+# browser, so these budgets cap it there too. The per-domain one keeps one sender from using up the project's budget.
+EMAIL_DOMAIN_VERIFY_BUDGET = Budget(burst=30, per_hour=300)
+EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET = Budget(burst=10, per_hour=60)
+# Each worker's own limit while Redis is down, no faster than the per-domain budget.
+EMAIL_DOMAIN_VERIFY_FALLBACK_BUDGET = Budget(burst=3, per_hour=60)
 
 
 class SlackIntegrationInactiveError(APIException):
@@ -295,6 +322,16 @@ def _verify_stripe_install_signature(state: str, user_id: str, account_id: str, 
         return False
 
 
+OAUTH_STATE_COOKIE_MAX_AGE = 60 * 5
+# pinned: cookie name prefix — integrationsLogic.ts builds the same name to verify the callback.
+OAUTH_STATE_COOKIE_PREFIX = "ph_oauth_state_"
+OAUTH_STATE_COOKIE_KEY_LENGTH = 16
+
+
+def oauth_state_cookie_name(token: str) -> str:
+    return f"{OAUTH_STATE_COOKIE_PREFIX}{token[:OAUTH_STATE_COOKIE_KEY_LENGTH]}"
+
+
 # Keep in sync with INTEGRATION_TOKEN_REFRESH_FAILED_ERROR_CODE in frontend/src/lib/api-error.ts, which
 # keeps this expected failure out of error tracking.
 INTEGRATION_TOKEN_REFRESH_FAILED_ERROR_CODE = "integration_token_refresh_failed"
@@ -339,6 +376,7 @@ _USAGE_TYPE_LABELS: dict[str, str] = {
     "workflow": "active workflows",
     "hog_function": "enabled data pipelines",
     "batch_export": "batch exports",
+    "knowledge_source": "business knowledge sources",
 }
 
 
@@ -361,14 +399,22 @@ def _integration_in_use_error(usages: list[IntegrationUsage]) -> ValidationError
     )
 
 
+# Internal pipeline tasks carry a step marker, such as "[sandbox_prompt:signals_scout:<skill>] ...", in their title.
+_SANDBOX_PROMPT_TASK_TITLE_PREFIX = "[sandbox_prompt:"
+_SIGNALS_SCOUT_TASK_TITLE_PREFIX = "[sandbox_prompt:signals_scout:"
+
+
 def _github_disconnect_blocked_message(live_runs: InProgressGithubRunsDTO, team_id: int) -> str:
     # Link one task so that the user can find what blocks the disconnect, and count the rest.
     if live_runs.oldest_task_id is None:
         runs = f"{live_runs.count} in-progress background agent run{'s' if live_runs.count != 1 else ''}"
     else:
         task_url = absolute_uri(f"/project/{team_id}/ai?task={live_runs.oldest_task_id}")
-        if live_runs.oldest_task_title:
-            runs = f'the in-progress background agent task "{live_runs.oldest_task_title}" ({task_url})'
+        title = live_runs.oldest_task_title or ""
+        if title.startswith(_SIGNALS_SCOUT_TASK_TITLE_PREFIX):
+            runs = f"an in-progress signals scout run ({task_url})"
+        elif title and not title.startswith(_SANDBOX_PROMPT_TASK_TITLE_PREFIX):
+            runs = f'the in-progress background agent task "{title}" ({task_url})'
         else:
             runs = f"an in-progress background agent task ({task_url})"
         others = live_runs.count - 1
@@ -381,11 +427,33 @@ def _github_disconnect_blocked_message(live_runs: InProgressGithubRunsDTO, team_
     )
 
 
+class NativeEmailProvider(models.TextChoices):
+    SES = "ses", "Amazon SES"
+    MAILDEV = "maildev", "Maildev (local development only)"
+
+
 class NativeEmailIntegrationSerializer(serializers.Serializer):
-    email = serializers.EmailField()
-    name = serializers.CharField()
-    provider = serializers.ChoiceField(choices=["ses", "maildev"] if settings.DEBUG else ["ses"])
-    mail_from_subdomain = serializers.CharField(required=False, allow_blank=True)
+    email = serializers.EmailField(
+        help_text=(
+            "Sender address, for example `hello@mail.example.com`. Its domain is the sending domain that needs "
+            "DNS records. Free and disposable mailbox domains such as gmail.com are rejected. "
+            "Cannot be changed after creation; send the current address when updating."
+        )
+    )
+    name = serializers.CharField(help_text="Sender display name recipients see in their inbox, for example `Acme`.")
+    provider = serializers.ChoiceField(
+        choices=NativeEmailProvider.choices,
+        help_text="Sending provider. Always `ses`. `maildev` is only accepted in local development.",
+    )
+    mail_from_subdomain = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text=(
+            "Subdomain of the sending domain used as the custom MAIL FROM (bounce) domain. "
+            "`feedback` gives `feedback.mail.example.com`. Defaults to `feedback`. "
+            "Pick another value if that subdomain already has MX records."
+        ),
+    )
     reply_to = serializers.EmailField(
         required=False,
         allow_blank=True,
@@ -400,6 +468,20 @@ class NativeEmailIntegrationSerializer(serializers.Serializer):
 
     def validate_email(self, value: str) -> str:
         return value.lower()
+
+    def validate_provider(self, value: str) -> str:
+        if value == NativeEmailProvider.MAILDEV and not settings.DEBUG:
+            raise serializers.ValidationError(f'"{value}" is not a valid choice.', code="invalid_choice")
+        return value
+
+
+class EmailSenderUpdateRequestSerializer(serializers.Serializer):
+    config = NativeEmailIntegrationSerializer(
+        help_text=(
+            "The full sender config. Only `name`, `mail_from_subdomain` and `reply_to` change; "
+            "`email` must stay the same."
+        )
+    )
 
 
 class GitHubRepoSerializer(serializers.Serializer):
@@ -990,6 +1072,11 @@ class IntegrationSerializer(serializers.Serializer):
             return None
         return LinearIntegration(obj).authorized_before_webhooks()
 
+    def validate_config(self, value: Any) -> Any:
+        if value is not None and not isinstance(value, dict):
+            raise ValidationError("Config must be a JSON object.")
+        return value
+
     def validate_kind(self, value: str) -> str:
         if value == IntegrationKind.SLACK_POSTHOG_CODE.value:
             raise ValidationError("This integration kind is deprecated and can no longer be created.")
@@ -1144,8 +1231,17 @@ class IntegrationSerializer(serializers.Serializer):
 
             try:
                 instance = GitLabIntegration.create_integration(
-                    hostname, project_id, project_access_token, team_id, request.user
+                    hostname,
+                    project_id,
+                    project_access_token,
+                    team_id,
+                    request.user,
+                    can_overwrite=github_callback_state.has_team_management_access(
+                        request.user, self.context["get_team"]()
+                    ),
                 )
+            except GitLabOverwriteNotAllowed:
+                raise PermissionDenied("Editing an existing integration requires project admin access.")
             except GitLabIntegrationError as e:
                 raise ValidationError(str(e))
             return instance
@@ -1242,6 +1338,19 @@ class IntegrationSerializer(serializers.Serializer):
                 raise ValidationError(str(e))
             return instance
 
+        elif validated_data["kind"] == "motherduck":
+            config = validated_data.get("config", {})
+            try:
+                instance = MotherDuckIntegration.integration_from_config(
+                    team_id=team_id,
+                    name=config.get("name"),
+                    access_token=config.get("access_token"),
+                    created_by=request.user,
+                )
+            except MotherDuckIntegrationError as e:
+                raise ValidationError(str(e))
+            return instance
+
         elif validated_data["kind"] == "google-cloud-service-account":
             config = validated_data.get("config", {})
             service_account_email = config.get("service_account_email")
@@ -1333,6 +1442,27 @@ class IntegrationSerializer(serializers.Serializer):
                 raise ValidationError(str(e))
             return instance
 
+        elif validated_data["kind"] == "aws-warehouse-sources":
+            config = validated_data.get("config", {})
+
+            for key in ("team_id", "created_by", "organization_id"):
+                _ = config.pop(key, None)
+
+            get_organization = self.context.get("get_organization")
+            if get_organization is None:
+                raise ValidationError("Organization context is missing")
+
+            try:
+                instance = AWSWarehouseSourcesRoleBasedIntegration.integration_from_config(
+                    team_id=team_id,
+                    created_by=request.user,
+                    organization_id=str(get_organization().id),
+                    **config,
+                )
+            except IntegrationError as e:
+                raise ValidationError(str(e))
+            return instance
+
         elif validated_data["kind"] == "aws-redshift":
             config = validated_data.get("config", {})
 
@@ -1407,6 +1537,12 @@ class IntegrationSerializer(serializers.Serializer):
             )
 
         elif validated_data["kind"] in OauthIntegration.supported_kinds:
+            config = validated_data.get("config")
+            if not config or not isinstance(config, dict):
+                raise ValidationError({"config": "Config must be provided."})
+            if not isinstance(config.get("code"), str) or not config["code"]:
+                raise ValidationError({"config": "OAuth authorization code must be provided."})
+
             # Stripe marketplace installs redirect to /integrations/stripe/callback without
             # a PostHog-minted CSRF state token — Stripe drives the OAuth flow itself.
             # Stripe's Connect-OAuth flow (used by stripe_api_access_type: oauth) does not
@@ -1414,7 +1550,6 @@ class IntegrationSerializer(serializers.Serializer):
             # Stripe Apps install-link OAuth. If a signature is present we verify it; if
             # absent we fall through to the conflict guard for defense-in-depth.
             if validated_data["kind"] == "stripe":
-                config = validated_data["config"]
                 stripe_user_id = config.get("stripe_user_id")
                 state = config.get("state")
                 if stripe_user_id and not state:
@@ -1468,7 +1603,7 @@ class IntegrationSerializer(serializers.Serializer):
 
             try:
                 instance = OauthIntegration.integration_from_oauth_response(
-                    validated_data["kind"], team_id, request.user, validated_data["config"]
+                    validated_data["kind"], team_id, request.user, config
                 )
             except NotImplementedError:
                 raise ValidationError("Kind not configured")
@@ -1655,6 +1790,14 @@ class PersonalConnectionRecentAuthPermission(BasePermission):
         return True
 
 
+def _points_back_to_posthog(url: str) -> bool:
+    try:
+        scheme = urlsplit(url).scheme
+    except ValueError:
+        return False
+    return bool(scheme) and url_has_allowed_host_and_scheme(url, allowed_hosts={urlsplit(settings.SITE_URL).netloc})
+
+
 _GITHUB_LINKING_ACTIONS = frozenset(
     {"github_available_installations", "github_link_existing", "github_oauth_authorize"}
 )
@@ -1714,6 +1857,7 @@ class IntegrationViewSet(
         "anthropic_managed_agent_environments",
         "anthropic_managed_agent_vaults",
         "email_status",
+        "domain_connect_check",
     ]
     scope_object_write_actions = [
         "create",
@@ -1729,6 +1873,8 @@ class IntegrationViewSet(
         # Side-effecting POST (emails admins) — a read-only token must not be able to trigger it.
         "request_access",
         "push_tokens",
+        "email_update",
+        "domain_connect_apply_url",
     ]
     permission_classes = [
         IntegrationManagementPermission,
@@ -1841,6 +1987,8 @@ class IntegrationViewSet(
             return [GitHubRepositoryRefreshThrottle(), *super().get_throttles()]
         if self.action == "push_tokens":
             return [PushTokenImportThrottle(), *super().get_throttles()]
+        if self.action == "create" and self.request.data.get("kind") == "email":
+            return [EmailSenderCreateThrottle(), *super().get_throttles()]
         return super().get_throttles()
 
     def perform_destroy(self, instance: IntegrationRecord) -> None:
@@ -1981,8 +2129,11 @@ class IntegrationViewSet(
                     team=self.team,
                 )
                 response = redirect(auth_url)
+                # One cookie per flow, so a second connect started before the first one returns (another
+                # tab, a double click) does not overwrite the first flow's token. The callback in
+                # integrationsLogic.ts reads the cookie whose name ends with the same token prefix.
                 # nosemgrep: python.django.security.audit.secure-cookies.django-secure-set-cookie (OAuth state, short-lived, needed for cross-site redirect)
-                response.set_cookie("ph_oauth_state", token, max_age=60 * 5)
+                response.set_cookie(oauth_state_cookie_name(token), token, max_age=OAUTH_STATE_COOKIE_MAX_AGE)
 
                 return response
             except NotImplementedError:
@@ -2348,9 +2499,14 @@ class IntegrationViewSet(
         customer_id = request.query_params.get("customerId")
         parent_id = request.query_params.get("parentId")
 
-        conversion_actions = google_ads.list_google_ads_conversion_actions(customer_id, parent_id)
+        try:
+            search_stream = google_ads.list_google_ads_conversion_actions(customer_id, parent_id)
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as error:
+            # Still captured although the user gets a 400: it is the only signal that retries were not enough.
+            capture_exception(error)
+            raise ValidationError("Google Ads did not respond in time. Try again.") from error
 
-        if not conversion_actions or "results" not in conversion_actions[0]:
+        if not search_stream or "results" not in search_stream[0]:
             return Response({"conversionActions": []})
 
         conversion_actions = [
@@ -2359,7 +2515,7 @@ class IntegrationViewSet(
                 "name": conversionAction["conversionAction"]["name"],
                 "resourceName": conversionAction["conversionAction"]["resourceName"],
             }
-            for conversionAction in google_ads.list_google_ads_conversion_actions(customer_id, parent_id)[0]["results"]
+            for conversionAction in search_stream[0]["results"]
         ]
 
         return Response({"conversionActions": conversion_actions})
@@ -2410,7 +2566,7 @@ class IntegrationViewSet(
                 "name": account["name"],
                 "reference": account["reference"],
             }
-            for account in linkedin_ads.list_linkedin_ads_accounts()["elements"]
+            for account in linkedin_ads.list_linkedin_ads_accounts().get("elements", [])
         ]
 
         return Response({"adAccounts": accounts})
@@ -3051,19 +3207,20 @@ class IntegrationViewSet(
 
     @extend_schema(
         request=None,
-        responses={200: EmailDomainVerificationSerializer},
+        responses={
+            200: EmailDomainVerificationSerializer,
+            429: OpenApiResponse(description="The project checked its sending domains too many times."),
+        },
         summary="Verify an email sending domain",
         description="Ask SES to check the domain's DNS records again. When SES has verified the domain, mark "
         "the domain's senders as verified so they can send. Call it once email/status reports status verified.",
     )
     @action(methods=["POST"], detail=True, url_path="email/verify")
-    def email_verify(self, request, **kwargs):
-        instance = self.get_object()
-        if instance.kind != "email":
-            raise ValidationError("email/verify is only supported for email integrations")
-        email = EmailIntegration(instance)
+    def email_verify(self, request: Request, **kwargs: Any) -> Response:
+        email = self._get_email_integration()
+        self._consume_email_verify_budget(email.integration.config.get("domain", ""))
         verification_result = email.verify(
-            on_domain_verified=lambda: self._report_email_domain_verified(request, instance)
+            on_domain_verified=lambda: self._report_email_domain_verified(request, email.integration)
         )
         return Response(verification_result)
 
@@ -3071,6 +3228,10 @@ class IntegrationViewSet(
         query_serializer=EmailDomainStatusQuerySerializer,
         responses={
             200: EmailDomainStatusSerializer,
+            429: OpenApiResponse(
+                description="The project checked its sending domains too many times and no earlier result is "
+                "recorded. Poll again after Retry-After."
+            ),
             503: OpenApiResponse(
                 description="The email provider could not be reached. The error code is email_provider_unavailable. "
                 "Nothing changed, so poll again."
@@ -3082,30 +3243,23 @@ class IntegrationViewSet(
     )
     @action(methods=["GET"], detail=True, url_path="email/status")
     def email_status(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        if not any(
-            feature_enabled_or_false(
-                flag,
-                str(cast(User, request.user).distinct_id),
-                groups={"organization": str(self.team.organization_id), "project": str(self.team.uuid)},
-                group_properties={
-                    "organization": {"id": str(self.team.organization_id)},
-                    "project": {"id": str(self.team.uuid)},
-                },
-                send_feature_flag_events=False,
-            )
-            for flag in ("workflows-email-domain-wizard", "workflows-email-domain-agent-setup")
-        ):
-            raise NotFound()
         instance = self.get_object()
         if instance.kind != "email":
             raise ValidationError("email/status is only supported for email integrations")
         try:
-            report = EmailIntegration(instance).status(
-                refresh=request.validated_query_data["refresh"],
-            )
+            report = EmailIntegration(instance).status(refresh=request.validated_query_data["refresh"])
         except EmailProviderUnavailableError as error:
             raise EmailProviderUnavailable() from error
         return Response(EmailDomainStatusSerializer(report).data)
+
+    def _consume_email_verify_budget(self, domain: str) -> None:
+        for key, budget in (
+            (f"email_domain_verify_domain_rate:{self.team_id}:{domain}", EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET),
+            (f"email_domain_verify_rate:{self.team_id}", EMAIL_DOMAIN_VERIFY_BUDGET),
+        ):
+            decision = consume_or_local(key, budget, fallback=EMAIL_DOMAIN_VERIFY_FALLBACK_BUDGET)
+            if not decision.allowed:
+                raise EmailDomainCheckThrottled(decision.retry_after)
 
     def _report_email_domain_verified(self, request: Request, instance: IntegrationRecord) -> None:
         report_user_action(
@@ -3114,9 +3268,22 @@ class IntegrationViewSet(
             {
                 "method": self._email_domain_setup_method(request, instance),
                 "seconds_since_created": int((timezone.now() - instance.created_at).total_seconds()),
+                "previous_email_providers": self._previous_email_providers(instance),
             },
             team=self.team,
+            organization=self.team.organization,
         )
+
+    # The domain is already verified when this runs, so a failed lookup must not fail the request.
+    @staticmethod
+    def _previous_email_providers(instance: IntegrationRecord) -> list[str] | None:
+        try:
+            return lookup_existing_email_tools_when_answered(
+                extract_root_domain_and_host(instance.config["domain"]).root_domain
+            )
+        except Exception as e:
+            capture_exception(e)
+            return None
 
     @staticmethod
     def _email_domain_setup_method(request: Request, instance: IntegrationRecord) -> str:
@@ -3124,21 +3291,25 @@ class IntegrationViewSet(
             return "agent"
         return instance.config.get("setup_method", "manual")
 
-    @extend_schema(responses={200: IntegrationSerializer})
+    @validated_request(
+        EmailSenderUpdateRequestSerializer,
+        responses={200: IntegrationSerializer},
+        summary="Update an email sender",
+    )
     @action(methods=["PATCH"], detail=True, url_path="email")
-    def email_update(self, request, **kwargs) -> Response:
+    def email_update(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        email = self._get_email_integration()
+        config = request.validated_data["config"]
+        scoped = get_authenticator_scopes(request.successful_authenticator) is not None
+        email.reject_address_change(config["email"])
+        email.update_native_integration(config, email.integration.team_id, keep_shared_mail_from=scoped)
+        return Response(IntegrationSerializer(email.integration).data)
+
+    def _get_email_integration(self) -> EmailIntegration:
         instance = self.get_object()
         if instance.kind != "email":
-            raise ValidationError("Only email integrations can be updated here")
-        config = request.data.get("config", {})
-
-        serializer = NativeEmailIntegrationSerializer(data=config)
-        serializer.is_valid(raise_exception=True)
-
-        email = EmailIntegration(instance)
-        email.update_native_integration(serializer.validated_data, instance.team_id)
-
-        return Response(IntegrationSerializer(email.integration).data)
+            raise ValidationError("This endpoint is only supported for email integrations")
+        return EmailIntegration(instance)
 
     @validated_request(
         query_serializer=EmailDomainConnectCheckQuerySerializer,
@@ -3164,35 +3335,36 @@ class IntegrationViewSet(
             }
         )
 
+    @validated_request(
+        DomainConnectApplyUrlRequestSerializer,
+        responses={
+            200: DomainConnectApplyUrlResponseSerializer,
+            429: OpenApiResponse(description="The project checked its sending domains too many times."),
+        },
+        summary="Generate a Domain Connect apply URL",
+        description=(
+            "Build the signed URL that sends a person to their DNS host to approve the records for an email "
+            "sending domain or a reverse proxy domain."
+        ),
+    )
     # nosemgrep: api-path-underscore -- shipped public API path, a rename breaks clients
     @action(methods=["POST"], detail=False, url_path="domain-connect/apply-url")
-    def domain_connect_apply_url(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        """Unified endpoint for generating Domain Connect apply URLs.
-
-        Accepts a context ("email" or "proxy") and the relevant resource ID.
-        The backend resolves the domain, template variables, and service ID
-        based on context, then builds the signed apply URL.
-        """
-        from posthog.domain_connect import (
-            DOMAIN_CONNECT_PROVIDERS,
-            DomainConnectSigningKeyMissing,
-            generate_apply_url,
-            resolve_email_context,
-            resolve_proxy_context,
-        )
-
-        context = request.data.get("context")
-        redirect_uri = request.data.get("redirect_uri")
-        provider_endpoint = request.data.get("provider_endpoint")
-
-        if provider_endpoint and provider_endpoint not in DOMAIN_CONNECT_PROVIDERS:
-            raise ValidationError("Unsupported provider endpoint")
+    def domain_connect_apply_url(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        data = request.validated_data
+        context = data["context"]
+        redirect_uri = data.get("redirect_uri")
+        if get_authenticator_scopes(request.successful_authenticator) is not None:
+            self._check_scoped_domain_connect_request(context, redirect_uri)
+        provider_endpoint = data.get("provider_endpoint")
 
         if context == "email":
-            integration_id = request.data.get("integration_id")
-            if not integration_id:
-                raise ValidationError("integration_id is required for email context")
+            integration_id = data["integration_id"]
             try:
+                # Checked like email/verify, before the budget, so a request that can't edit the sender spends none.
+                sender = IntegrationManager.email.credentials.get(self.team_id, integration_id)
+                self.check_object_permissions(request, sender)
+                # Resolving the context runs the same SES verify as email/verify, so it spends the same budget.
+                self._consume_email_verify_budget(sender.config.get("domain", ""))
                 resolved = resolve_email_context(
                     integration_id,
                     self.team_id,
@@ -3205,14 +3377,13 @@ class IntegrationViewSet(
                 raise ValidationError(
                     "Validation error resolving email context. Please try again later or contact support."
                 )
-
-        elif context == "proxy":
-            proxy_record_id = request.data.get("proxy_record_id")
-            if not proxy_record_id:
-                raise ValidationError("proxy_record_id is required for proxy context")
+        else:
+            proxy_record_id = data["proxy_record_id"]
             organization = self.organization
             try:
-                resolved = resolve_proxy_context(proxy_record_id, str(organization.id))
+                resolved = resolve_proxy_context(str(proxy_record_id), str(organization.id))
+            except ProxyRecord.DoesNotExist:
+                raise NotFound("No reverse proxy record with this proxy_record_id exists in this organization.")
             except ValueError as e:
                 capture_exception(
                     e, {"proxy_record_id": proxy_record_id, "organization_id": organization.id, "context": context}
@@ -3220,8 +3391,6 @@ class IntegrationViewSet(
                 raise ValidationError(
                     "Validation error resolving proxy context. Please try again later or contact support."
                 )
-        else:
-            raise ValidationError("context must be 'email' or 'proxy'")
 
         try:
             url = generate_apply_url(
@@ -3255,7 +3424,7 @@ class IntegrationViewSet(
             )
             raise ValidationError("Error generating apply URL. Please try again later or contact support.")
 
-        if context == "email" and integration_id:
+        if context == "email":
             self._record_email_setup_method(integration_id, "auto")
         return Response({"url": url})
 
@@ -3263,6 +3432,13 @@ class IntegrationViewSet(
         IntegrationManager.email.credentials.update(
             self.team_id, integration_id, config_patch={"setup_method": setup_method}
         )
+
+    @staticmethod
+    def _check_scoped_domain_connect_request(context: str, redirect_uri: str | None) -> None:
+        if context != "email":
+            raise PermissionDenied("Scoped credentials only support email Domain Connect.")
+        if redirect_uri and not _points_back_to_posthog(redirect_uri):
+            raise ValidationError("redirect_uri must point back to PostHog.")
 
     # Defined last: a method named `list` shadows the builtin for the annotations of every method
     # declared after it in this class body.

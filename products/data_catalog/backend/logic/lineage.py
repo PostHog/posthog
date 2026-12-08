@@ -16,6 +16,7 @@ from products.data_modeling.backend.facade.api import delete_metric_node, mark_m
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
 
 from ..facade.enums import HOGQL_DEFINITION_KIND, MARKDOWN_DEFINITION_KIND
+from ..metrics import DatabaseBuildTrigger
 from ..models.metric import Metric
 from .validation import definition_nodes, table_names_as_written
 
@@ -43,25 +44,25 @@ def has_executable_definition(metric: Metric) -> bool:
     return metric.definition is not None and metric.definition_kind != MARKDOWN_DEFINITION_KIND
 
 
-def _referenced_names(metric: Metric) -> list[str]:
+def _referenced_names(metric: Metric, database: Database | None) -> list[str]:
     """What the metric reads, by the names its own definition uses.
 
-    ``referenced_table_names`` is collected after the query is resolved, and resolution replaces a
-    non-materialized view with its body, so the view's name is not in there. Every other definition
-    kind records direct references already, so it keeps using the field.
+    ``referenced_table_names`` also holds the tables that a non-materialized view's body reads,
+    because the denied-table filter needs them. Lineage needs only the names the definition uses.
+    Every other definition kind records direct references already, so it keeps using the field.
     """
     if metric.definition_kind == HOGQL_DEFINITION_KIND and metric.definition:
-        return table_names_as_written(metric.definition)
+        return table_names_as_written(metric.definition, team=metric.team, database=database)
     return metric.referenced_table_names or []
 
 
-def dependency_names(metric: Metric) -> list[str]:
+def dependency_names(metric: Metric, database: Database | None = None) -> list[str]:
     """The tables and views a metric reads, as lineage dependency names.
 
     Catalog metadata tables under `system.` are dropped: they describe the catalog rather than
     feeding the metric, and they have no node.
     """
-    names = {name for name in _referenced_names(metric) if not name.startswith(SYSTEM_TABLE_PREFIX)}
+    names = {name for name in _referenced_names(metric, database) if not name.startswith(SYSTEM_TABLE_PREFIX)}
     if next(definition_nodes(metric.definition, EVENT_SOURCE_KINDS), None) is not None:
         names.add(EVENTS_TABLE_NAME)
     return sorted(names)
@@ -87,6 +88,7 @@ def sync_metric_lineage(metric: Metric, database: Database | None = None) -> Lin
                 team=metric.team,
                 bypass_warehouse_access_control=True,
                 allowed_system_tables=DATA_MODELING_ALLOWED_SYSTEM_TABLES,
+                trigger=DatabaseBuildTrigger.METRIC_LINEAGE,
             )
         with team_scope(metric.team_id), transaction.atomic():
             current = Metric.objects.for_team(metric.team_id).select_for_update().filter(pk=metric.pk).first()
@@ -94,7 +96,7 @@ def sync_metric_lineage(metric: Metric, database: Database | None = None) -> Lin
                 delete_metric_node(metric.team, metric.id)
                 return LineageSyncOutcome.REMOVED
             unresolved = sync_metric_to_dag(
-                metric.team, current.id, current.name, dependency_names(current), database=database
+                metric.team, current.id, current.name, dependency_names(current, database), database=database
             )
         return LineageSyncOutcome.UNRESOLVED if unresolved else LineageSyncOutcome.SYNCED
     except Exception as error:

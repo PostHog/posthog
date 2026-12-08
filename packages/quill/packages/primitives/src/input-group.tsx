@@ -1,9 +1,10 @@
+import './input-group.css'
+
 import { NumberField } from '@base-ui/react/number-field'
 import { cva, type VariantProps } from 'class-variance-authority'
 import * as React from 'react'
 
 import { Button } from './button'
-import './input-group.css'
 import { Input } from './input'
 import { cn } from './lib/utils'
 import { Textarea } from './textarea'
@@ -62,7 +63,9 @@ const InputGroupAddon = React.forwardRef<
             data-align={align}
             className={cn(inputGroupAddonVariants({ align }), className)}
             onClick={(e) => {
-                if ((e.target as HTMLElement).closest('button')) {
+                // React bubbles clicks from a portaled popup opened here, such as an emoji picker, so ignore anything
+                // outside the addon's own DOM or the click would pull focus out of that popup.
+                if (!e.currentTarget.contains(e.target as Node) || (e.target as HTMLElement).closest('button')) {
                     return
                 }
                 // A rich text editor is a contenteditable, not an input, but it is the group's control all the same.
@@ -125,6 +128,8 @@ type InputGroupInputProps = Omit<React.ComponentProps<'input'>, 'size' | 'placeh
      * the input an `aria-label` too.
      */
     placeholder?: React.ReactNode
+    /** Disables the field and says why in a tooltip. Takes the place of `disabled` while set. */
+    disabledReason?: React.ReactNode
 }
 
 // The input always sits in the field, whatever the placeholder is, so changing the placeholder never
@@ -154,7 +159,12 @@ const InputGroupInput = React.forwardRef<HTMLInputElement, InputGroupInputProps>
 )
 InputGroupInput.displayName = 'InputGroupInput'
 
-const InputGroupTextarea = React.forwardRef<React.ComponentRef<typeof Textarea>, React.ComponentProps<'textarea'>>(
+type InputGroupTextareaProps = React.ComponentProps<'textarea'> & {
+    /** Disables the field and says why in a tooltip. Takes the place of `disabled` while set. */
+    disabledReason?: React.ReactNode
+}
+
+const InputGroupTextarea = React.forwardRef<React.ComponentRef<typeof Textarea>, InputGroupTextareaProps>(
     function InputGroupTextarea({ className, ...props }, ref) {
         return (
             <Textarea
@@ -191,4 +201,12 @@ const InputGroupNumberInput = React.forwardRef<React.ComponentRef<typeof NumberF
     }
 )
 
-export { InputGroup, InputGroupAddon, InputGroupButton, InputGroupText, InputGroupInput, InputGroupNumberInput, InputGroupTextarea }
+export {
+    InputGroup,
+    InputGroupAddon,
+    InputGroupButton,
+    InputGroupText,
+    InputGroupInput,
+    InputGroupNumberInput,
+    InputGroupTextarea,
+}

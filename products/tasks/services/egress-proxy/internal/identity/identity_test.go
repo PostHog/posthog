@@ -88,7 +88,7 @@ func (f *fixture) config(keys map[string]*rsa.PublicKey) identity.Config {
 		Issuer: "https://issuer.example.com", Keys: keys, MaxLifetime: 5 * time.Minute,
 		LookupTimeout: time.Minute, ClockSkew: f.clockSkew,
 		Now: func() time.Time { return f.now },
-		Lookup: func(context.Context, string) (identity.Registration, error) {
+		Lookup: func(context.Context, identity.LookupRequest) (identity.Registration, error) {
 			if f.afterLookup != nil {
 				f.afterLookup()
 			}
@@ -269,7 +269,7 @@ func TestAuthorize(t *testing.T) {
 			v := f.verifier(t, map[string]*rsa.PublicKey{"current": &key.PublicKey})
 			got, err := v.Authorize(f.request)
 			if tc.allowed {
-				if err != nil || got != f.registration {
+				if err != nil || got.Registration != f.registration {
 					t.Fatalf("Authorize() = %#v, %v; want registered run", got, err)
 				}
 			} else {
@@ -277,7 +277,7 @@ func TestAuthorize(t *testing.T) {
 				if wantError == nil {
 					wantError = identity.ErrUnauthorized
 				}
-				if !errors.Is(err, wantError) || got != (identity.Registration{}) {
+				if !errors.Is(err, wantError) || got != (identity.Authorization{}) {
 					t.Fatalf("Authorize() = %#v, %v; want no authority and %v", got, err, wantError)
 				}
 			}
@@ -312,7 +312,7 @@ func TestAuthorizeLookupDeadline(t *testing.T) {
 				f.sign(t)
 				config := f.config(map[string]*rsa.PublicKey{"current": &key.PublicKey})
 				config.LookupTimeout = 2 * time.Second
-				config.Lookup = func(ctx context.Context, _ string) (identity.Registration, error) {
+				config.Lookup = func(ctx context.Context, _ identity.LookupRequest) (identity.Registration, error) {
 					if tc.cancelDuringLookup {
 						cancel()
 					}
@@ -325,13 +325,56 @@ func TestAuthorizeLookupDeadline(t *testing.T) {
 				}
 				start := time.Now()
 				got, err := verifier.Authorize(f.request)
-				if !errors.Is(err, identity.ErrUnavailable) || got != (identity.Registration{}) {
+				if !errors.Is(err, identity.ErrUnavailable) || got != (identity.Authorization{}) {
 					t.Fatalf("Authorize() = %#v, %v; want no authority and unavailable", got, err)
 				}
 				if elapsed := time.Since(start); elapsed != tc.wantDuration {
 					t.Fatalf("virtual lookup duration = %v, want %v", elapsed, tc.wantDuration)
 				}
 			})
+		})
+	}
+}
+
+func TestAuthorizeLookupScope(t *testing.T) {
+	key, foreignKey, certificate := signingKey(t), signingKey(t), relayCertificate(t)
+	for _, tc := range []struct {
+		name   string
+		change func(*fixture)
+	}{
+		{name: "verified identity"},
+		{name: "invalid signature", change: func(f *fixture) { f.key = foreignKey }},
+		{name: "missing team", change: func(f *fixture) { f.claims.TeamID = 0 }},
+		{name: "unbound relay", change: func(f *fixture) { f.claims.RelayKeySHA256 = "another-key" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, key, certificate)
+			if tc.change != nil {
+				tc.change(f)
+			}
+			f.sign(t)
+			want := identity.LookupRequest{TeamID: f.registration.TeamID, RunID: f.registration.RunID, ExecutionID: f.registration.ExecutionID}
+			var received []identity.LookupRequest
+			config := f.config(map[string]*rsa.PublicKey{"current": &key.PublicKey})
+			config.Lookup = func(_ context.Context, lookup identity.LookupRequest) (identity.Registration, error) {
+				received = append(received, lookup)
+				if lookup != want {
+					return identity.Registration{}, identity.ErrUnauthorized
+				}
+				return f.registration, nil
+			}
+			verifier, err := identity.New(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := verifier.Authorize(f.request)
+			if tc.change == nil {
+				if err != nil || got.Registration != f.registration || len(received) != 1 || received[0] != want {
+					t.Fatalf("Authorize() = %v, %v; lookup received %v", got, err, received)
+				}
+			} else if !errors.Is(err, identity.ErrUnauthorized) || got != (identity.Authorization{}) || len(received) != 0 {
+				t.Fatalf("unverified identity reached lookup: registration=%v error=%v lookups=%v", got, err, received)
+			}
 		})
 	}
 }
@@ -375,7 +418,12 @@ func TestAuthorizeRechecksTimeAfterLookup(t *testing.T) {
 
 func TestSigningKeyRotation(t *testing.T) {
 	current, previous, certificate := signingKey(t), signingKey(t), relayCertificate(t)
-	keys := map[string]*rsa.PublicKey{"current": &current.PublicKey, "previous": &previous.PublicKey}
+	keys, err := identity.ParseKeyBundle(keyBundle(t, map[string]string{
+		"current": publicKeyPEM(t, &current.PublicKey), "previous": publicKeyPEM(t, &previous.PublicKey),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := newFixture(t, previous, certificate)
 	f.kid = "previous"
 	f.sign(t)
@@ -385,5 +433,36 @@ func TestSigningKeyRotation(t *testing.T) {
 	delete(keys, "previous")
 	if _, err := f.verifier(t, keys).Authorize(f.request); !errors.Is(err, identity.ErrUnauthorized) {
 		t.Fatalf("retired signing key accepted: %v", err)
+	}
+}
+
+func TestAuthorizationExpiry(t *testing.T) {
+	key := signingKey(t)
+	for _, tc := range []struct {
+		name                      string
+		leaf, issuer, alternative time.Duration
+		want                      time.Duration
+	}{
+		{"capability", time.Hour, time.Hour, 0, time.Minute},
+		{"relay certificate", 20 * time.Second, time.Hour, 0, 20 * time.Second},
+		{"issuer certificate", time.Hour, 10 * time.Second, 0, 10 * time.Second},
+		{"alternative chain", time.Hour, 10 * time.Second, 30 * time.Second, 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certificate := relayCertificate(t)
+			f := newFixture(t, key, certificate)
+			certificate.NotAfter = f.now.Add(tc.leaf)
+			issuer := &x509.Certificate{NotBefore: f.now.Add(-time.Hour), NotAfter: f.now.Add(tc.issuer)}
+			f.request.TLS.VerifiedChains = [][]*x509.Certificate{{certificate, issuer}}
+			if tc.alternative > 0 {
+				alternative := &x509.Certificate{NotBefore: issuer.NotBefore, NotAfter: f.now.Add(tc.alternative)}
+				f.request.TLS.VerifiedChains = append(f.request.TLS.VerifiedChains, []*x509.Certificate{certificate, alternative})
+			}
+			f.sign(t)
+			got, err := f.verifier(t, map[string]*rsa.PublicKey{"current": &key.PublicKey}).Authorize(f.request)
+			if err != nil || !got.ExpiresAt.Equal(f.now.Add(tc.want)) {
+				t.Fatalf("authorization expires at %v, error %v; want %v", got.ExpiresAt, err, f.now.Add(tc.want))
+			}
+		})
 	}
 }

@@ -438,7 +438,6 @@ const getIconUrl = (id: string, slug: string | undefined) => {
 
 const HIDDEN_DESTINATIONS = [
     // duplicate destinations
-    'segment-actions-accoil-analytics',
     'segment-actions-snap-conversions',
     'segment-hubspot-cloud',
     'segment-june-actions',
@@ -463,6 +462,7 @@ const HIDDEN_DESTINATIONS = [
     'segment-actions-acoustic-campaign',
 
     // broken destinations
+    'segment-actions-accoil-analytics',
     'segment-actions-apolloio',
     'segment-actions-toplyne-cloud',
     'segment-actions-heap-cloud',

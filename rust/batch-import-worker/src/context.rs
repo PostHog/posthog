@@ -53,6 +53,8 @@ impl AppContext {
             encryption_keys: config
                 .encryption_keys
                 .split(",")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .collect(),
             identify_cache,

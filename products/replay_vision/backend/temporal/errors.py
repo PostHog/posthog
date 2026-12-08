@@ -2,7 +2,7 @@ from enum import StrEnum
 
 from temporalio.exceptions import ApplicationError
 
-from products.replay_vision.backend.error_kinds import FailureKind, IneligibleSessionKind
+from products.replay_vision.backend.error_kinds import ConsentKind, FailureKind, IneligibleSessionKind
 
 __all__ = [
     "INELIGIBLE_SESSION_ERROR_TYPE",
@@ -21,6 +21,8 @@ INELIGIBLE_SESSION_ERROR_TYPE = "IneligibleSession"
 SCANNER_FAILURE_ERROR_TYPE = "ScannerFailure"
 # Always retryable: the create activity's backoff spreads contenders that Postgres would otherwise queue.
 SCANNER_ADMISSION_BUSY_ERROR_TYPE = "ScannerAdmissionBusy"
+# Retryable: the read that found the org unsynced asked billing to sync it, which usually lands within seconds.
+BILLING_SYNC_PENDING_ERROR_TYPE = "BillingSyncPending"
 
 
 class _KindedApplicationError(ApplicationError):
@@ -49,14 +51,8 @@ class ScannerFailureError(_KindedApplicationError):
         super().__init__(message, kind=kind, type=SCANNER_FAILURE_ERROR_TYPE, non_retryable=not kind.is_retryable)
 
 
-class _ConsentKind(StrEnum):
-    # Kept out of IneligibleSessionKind on purpose: this is a policy abort, not a session-eligibility reason,
-    # so it stays off the DB `error_reason` help text / OpenAPI taxonomy. Surfaced as INELIGIBLE all the same.
-    NO_AI_CONSENT = "no_ai_consent"
-
-
 class ConsentWithdrawnError(_KindedApplicationError):
     """Org AI data-processing consent was withdrawn before an egress step. Surfaced as INELIGIBLE, never retried."""
 
     def __init__(self, message: str) -> None:
-        super().__init__(message, kind=_ConsentKind.NO_AI_CONSENT, type=INELIGIBLE_SESSION_ERROR_TYPE)
+        super().__init__(message, kind=ConsentKind.NO_AI_CONSENT, type=INELIGIBLE_SESSION_ERROR_TYPE)

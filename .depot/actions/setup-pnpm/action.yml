@@ -1,6 +1,9 @@
+# Depot mirror of .github/actions/setup-pnpm. Only the Node tool cache restore differs. It sets
+# timeout-minutes, which GitHub Actions rejects in a composite step.
 name: Set up pnpm and Node
 description: |
     Puts pnpm and the `.nvmrc` Node on PATH. Installs nothing.
+    Turns off Turborepo and Next.js telemetry for the rest of the job.
 
     Pre-seeds the Node tool cache (`node-toolcache-<os>-<arch>-<version>`,
     master-gated save) so setup-node makes no GitHub API calls on a hit.
@@ -19,16 +22,31 @@ inputs:
             the shared per-repo GITHUB_TOKEN core bucket.
         required: false
         default: ${{ github.token }}
+    cache:
+        description: |
+            'false' skips the Node tool cache, so setup-node downloads Node. Any job on master can
+            write that cache, so a release build that must not trust other jobs turns it off.
+        required: false
+        default: 'true'
 
 runs:
     using: composite
     steps:
+        # Turbo and Next.js send telemetry from CI unless these are set, and GITHUB_ENV carries them to every later step.
+        - name: Disable build tool telemetry
+          shell: bash
+          run: |
+              {
+                  echo "TURBO_TELEMETRY_DISABLED=1"
+                  echo "NEXT_TELEMETRY_DISABLED=1"
+              } >> "$GITHUB_ENV"
+
         # The action fetches pnpm from registry.npmjs.org on every job. npm's
         # default fetch-timeout is 5 minutes, so one stalled connection costs
         # longer than several jobs' whole timeout-minutes budget. Cap a single
         # attempt well above a healthy fetch and retry instead of waiting.
         - name: Install pnpm
-          uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+          uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
           env:
               NPM_CONFIG_FETCH_TIMEOUT: 45000
               NPM_CONFIG_FETCH_RETRIES: 2
@@ -43,8 +61,8 @@ runs:
 
         - name: Fix node-gyp permissions
           shell: bash
-          # Depot CI's restored pnpm store can land node-gyp's gyp_main.py without +x.
-          # Locate it across pnpm/action-setup layouts and never fail if it is absent.
+          # A restored pnpm store can hold node-gyp's gyp_main.py without the execute bit. The find
+          # covers every pnpm/action-setup layout and never fails when the file is absent.
           run: find ~/setup-pnpm -name gyp_main.py -path '*/node-gyp/*' -exec chmod +x {} + 2>/dev/null || true
 
         - name: Resolve Node version
@@ -68,26 +86,26 @@ runs:
         # runner images don't ship the .nvmrc version.
         - name: Restore Node tool cache
           id: node-toolcache
-          if: steps.node-version.outputs.version != ''
-          # GitHub Actions rejects timeout-minutes in a composite step, so only this mirror bounds the restore.
+          if: inputs.cache == 'true' && steps.node-version.outputs.version != ''
           timeout-minutes: 2
           continue-on-error: true
-          uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+          uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               path: ${{ runner.tool_cache }}/node/${{ steps.node-version.outputs.version }}
               key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ steps.node-version.outputs.version }}
 
         - name: Set up Node.js
-          uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+          uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
           with:
               node-version-file: ${{ inputs.node-version-file }}
               token: ${{ inputs.token }}
 
         # Save only on the default branch: caches written on a PR ref are scoped to
         # that ref alone, evict the shared master entry, and help only that one PR.
+        # `depot ci run` (event `api`) runs a local patch on the master ref, so it must not save.
         - name: Save Node tool cache
-          if: github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.node-version.outputs.version != '' && steps.node-toolcache.outputs.cache-hit != 'true'
-          uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+          if: inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.node-version.outputs.version != '' && steps.node-toolcache.outputs.cache-hit != 'true'
+          uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               path: ${{ runner.tool_cache }}/node/${{ steps.node-version.outputs.version }}
               key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ steps.node-version.outputs.version }}

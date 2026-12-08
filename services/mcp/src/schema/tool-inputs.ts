@@ -4,12 +4,170 @@ import {
     AiObservabilityOfflineExperimentsUploadCreateBody,
     aiObservabilityOfflineExperimentsUploadCreateBodyItemsMax,
     aiObservabilityOfflineExperimentsUploadCreateBodyResultsMax,
+    LlmPromptsListQueryParams,
 } from '../generated/ai_observability/api'
 import { BillingUsageRetrieveQueryParams } from '../generated/billing/api'
 import { FeatureFlagsPartialUpdateBody, FeatureFlagsPartialUpdateParams } from '../generated/feature_flags/api'
+import {
+    IntegrationsDomainConnectApplyUrlCreateBody,
+    IntegrationsEmailPartialUpdateBody,
+} from '../generated/integrations/api'
+import { platformAlertsCreateBodyOneSourceConfigOneFiltersPropertiesMax as MAX_ERROR_TRACKING_ALERT_FILTERS } from '../generated/platform_alerts/api'
+import { HogFlowsActionsEmailPartialUpdateBody } from '../generated/workflows/api'
 // Relative (not `@/`) imports: this module is loaded by the tsx schema-generation
 // script, and both modules are pure constants/functions — no `.md` imports to choke on.
 import { castStringToInt, normalizeParamAliases } from '../tools/cast-helpers'
+import { HogQLFilters } from './query'
+
+const MAX_ERROR_TRACKING_ALERT_SOURCE_CONFIG_BYTES = 32 * 1024
+
+export const ErrorTrackingPlatformAlertSourceKindSchema = z.literal('error_tracking').default('error_tracking')
+const ErrorTrackingPlatformAlertSourceConfigSchema = z
+    .strictObject({
+        condition: z.strictObject({
+            triggers: z
+                .array(z.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                .min(1)
+                .max(3)
+                .describe('Issue changes to notify about. Spiking and resolution notifications are not supported.'),
+        }),
+        filters: z
+            .strictObject({
+                properties: z
+                    .array(z.record(z.string(), z.unknown()))
+                    .max(MAX_ERROR_TRACKING_ALERT_FILTERS)
+                    .default([])
+                    .describe(
+                        'Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.'
+                    ),
+            })
+            .optional(),
+    })
+    .refine(
+        (config) =>
+            new TextEncoder().encode(JSON.stringify(config)).byteLength <= MAX_ERROR_TRACKING_ALERT_SOURCE_CONFIG_BYTES,
+        'Alert configuration must be at most 32768 bytes. Use fewer filters or shorter values.'
+    )
+    .describe(
+        'Issue changes and filters to watch, with at most 20 property filters and 32768 UTF-8 bytes. On update this replaces the whole source_config, so retain every setting you need.'
+    )
+const ErrorTrackingPlatformAlertSettings = {
+    source_kind: ErrorTrackingPlatformAlertSourceKindSchema,
+    name: z.string().trim().min(1).max(255).describe('A descriptive name for this Error tracking alert.'),
+    enabled: z
+        .boolean()
+        .optional()
+        .describe('Set true to enable the alert, or false to pause it. New alerts default to enabled.'),
+    source_config: ErrorTrackingPlatformAlertSourceConfigSchema,
+    cooldown_minutes: z
+        .number()
+        .int()
+        .min(0)
+        .max(2147483647)
+        .optional()
+        .describe('Minimum minutes between notifications for the same issue. 0 means no cooldown.'),
+}
+const ErrorTrackingPlatformAlertIdSchema = z
+    .string()
+    .uuid()
+    .describe(
+        'Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID.'
+    )
+
+export const ErrorTrackingPlatformAlertCreateInputSchema = z.object({
+    ...ErrorTrackingPlatformAlertSettings,
+    grouping: z
+        .object({
+            mode: z.literal('by_result_labels'),
+            keys: z.array(z.literal('issue_id')).length(1),
+        })
+        .default({ mode: 'by_result_labels', keys: ['issue_id'] })
+        .describe('Always group by issue_id so each issue has its own notification state.'),
+})
+
+export const ErrorTrackingPlatformAlertUpdateInputSchema = z.object({
+    id: ErrorTrackingPlatformAlertIdSchema,
+    ...ErrorTrackingPlatformAlertSettings,
+    name: ErrorTrackingPlatformAlertSettings.name.optional(),
+    source_config: ErrorTrackingPlatformAlertSourceConfigSchema.optional(),
+})
+
+export const ErrorTrackingPlatformAlertIdInputSchema = z.object({ id: ErrorTrackingPlatformAlertIdSchema })
+
+export const ErrorTrackingPlatformAlertDestinationCreateSchema = z
+    .object({
+        id: ErrorTrackingPlatformAlertIdSchema,
+        type: z
+            .enum(['slack', 'teams', 'discord', 'webhook'])
+            .describe(
+                'Notification destination. Email, in-app, PagerDuty, and incident.io are not supported by this tool.'
+            ),
+        slack_workspace_id: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe('For Slack: the integration ID from integrations-list.'),
+        slack_channel_id: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('For Slack: the channel ID from integrations-channels-retrieve.'),
+        slack_channel_name: z.string().optional().describe('Optional Slack channel name, without the # prefix.'),
+        webhook_url: z
+            .url()
+            .refine((value) => {
+                try {
+                    const url = new URL(value)
+                    return url.protocol === 'https:' && !url.username && !url.password
+                } catch {
+                    return false
+                }
+            }, 'Use an https URL without a username or password.')
+            .optional()
+            .describe(
+                'For Teams, Discord, or webhook: the URL supplied by the user. It can contain credentials; do not echo it in summaries.'
+            ),
+    })
+    .superRefine((data, ctx) => {
+        if (data.type === 'slack') {
+            if (!data.slack_workspace_id || !data.slack_channel_id) {
+                ctx.addIssue({
+                    code: 'custom',
+                    message: 'A Slack destination needs slack_workspace_id and slack_channel_id.',
+                })
+            }
+            if (data.webhook_url) {
+                ctx.addIssue({
+                    code: 'custom',
+                    path: ['webhook_url'],
+                    message: 'Slack uses a workspace and channel, not a webhook URL.',
+                })
+            }
+        } else {
+            if (!data.webhook_url) {
+                ctx.addIssue({
+                    code: 'custom',
+                    path: ['webhook_url'],
+                    message: 'This destination needs a webhook URL.',
+                })
+            }
+            if (data.slack_workspace_id || data.slack_channel_id || data.slack_channel_name) {
+                ctx.addIssue({ code: 'custom', message: 'Slack fields apply only to Slack destinations.' })
+            }
+        }
+    })
+
+export const ErrorTrackingPlatformAlertDestinationDeleteSchema = z.object({
+    id: ErrorTrackingPlatformAlertIdSchema,
+    destination_ids: z
+        .array(z.string().uuid())
+        .min(1)
+        .max(100)
+        .describe(
+            'Destination IDs from error-tracking-platform-alerts-destinations-list. These are not configuration IDs.'
+        ),
+})
 
 export const CanvasStateReadLimitSchema = z.number().int().min(1).max(100).default(20)
 export const CanvasStateKeysOnlySchema = z.boolean().default(true)
@@ -131,9 +289,29 @@ export const ExternalDataJobsBeforeSchema = z
     .string()
     .describe('ISO timestamp — only return jobs created before this date (e.g. "2025-12-31T23:59:59Z").')
 
+// Agents often send one comma-separated string ("users,orders") instead of a list. The preprocess splits it,
+// and the advertised JSON schema still shows the array.
 export const ExternalDataJobsSchemasSchema = z
-    .array(z.string())
+    .preprocess(
+        (value) =>
+            typeof value === 'string'
+                ? value
+                      .split(',')
+                      .map((name) => name.trim())
+                      .filter((name) => name !== '')
+                : value,
+        z.array(z.string())
+    )
     .describe('Filter jobs by table schema names (e.g. ["users", "orders"]). Only returns jobs for these tables.')
+
+export const EXTERNAL_DATA_JOBS_MAX_LIMIT = 100
+
+export const ExternalDataJobsLimitSchema = z
+    .preprocess(castStringToInt, z.number().int().min(1).max(EXTERNAL_DATA_JOBS_MAX_LIMIT))
+    .describe(
+        `Maximum number of jobs to return, from 1 to ${EXTERNAL_DATA_JOBS_MAX_LIMIT} (default 20). Jobs are newest first. ` +
+            'To get older jobs, pass the returned `next_before` as `before`.'
+    )
 
 export const BillingTeamIdsSchema = z
     .array(z.number().int().positive())
@@ -142,10 +320,32 @@ export const BillingTeamIdsSchema = z
         'Project IDs to filter by, e.g. `[1,2]`. Omit for every project this request can see: all organization projects for full billing access, or the member-visible and token-scoped projects for member read-only access.'
     )
 
+const billingUsageTypesDescription = BillingUsageRetrieveQueryParams().shape.usage_types.description!
+// The Django help text is the only source of the valid values, so read the enum from it.
+const BILLING_USAGE_TYPES = billingUsageTypesDescription.match(/Valid values: ([^.]+)\./)![1]!.split(', ') as [
+    string,
+    ...string[],
+]
+
 export const BillingUsageTypesSchema = z
-    .array(z.string().min(1))
+    .array(z.enum(BILLING_USAGE_TYPES))
     .nullish()
-    .describe(BillingUsageRetrieveQueryParams().shape.usage_types.description!.replace('JSON-encoded array', 'Array'))
+    .describe(billingUsageTypesDescription.replace('JSON-encoded array', 'Array'))
+
+const EmailSenderConfigFields = IntegrationsEmailPartialUpdateBody().shape.config.unwrap()
+
+export const EmailSenderConfigSchema = EmailSenderConfigFields.omit({ setup_method: true })
+    .extend({
+        email: z.string().describe(EmailSenderConfigFields.shape.email.description!),
+        reply_to: z.string().optional().describe(EmailSenderConfigFields.shape.reply_to.description!),
+        provider: z.literal('ses').default('ses').describe('Sending provider. Always `ses`.'),
+    })
+    .describe('Email sender config.')
+
+export const DomainConnectSenderIdSchema = IntegrationsDomainConnectApplyUrlCreateBody()
+    .shape.integration_id.unwrap()
+    .unwrap()
+    .describe('ID of the email sender integration, the `id` from integrations-email-create or integrations-list.')
 
 export const BillingSpendBreakdownsSchema = z
     .array(z.enum(['type', 'team']))
@@ -365,6 +565,10 @@ export const PromptListInputSchema = z.object({
         .describe(
             "Controls how much prompt content is included in list results. 'full' includes the full prompt, 'preview' includes a short prompt_preview, and 'none' omits prompt content entirely."
         ),
+    // Without these, the parsed params drop limit and offset before the request, so an
+    // agent could never read past the first page of prompts.
+    limit: LlmPromptsListQueryParams().shape.limit,
+    offset: LlmPromptsListQueryParams().shape.offset,
 })
 
 export const FeedbackSubmitSchema = z
@@ -855,12 +1059,14 @@ export const PropertyDefinitionUpdateSchema = z.object({
 
 const PathCleaningAliasField = z
     .string()
+    .max(1000)
     .describe(
         'The replacement for the matched path, e.g. "/users/<id>/profile". Default to angle-bracket placeholders (<id>, <uuid>, <slug>) by convention. An empty string is valid: it deletes the matched text (e.g. to strip a "?page=N" fragment). The alias can also reference a regex capture group with ClickHouse replaceRegexpAll syntax ("\\1" to "\\9" for a group, "\\0" for the whole match), but a rule with capture groups is roughly 3x more expensive per row, so only use one when it collapses several near-identical rules into one.'
     )
 const PathCleaningRegexField = z
     .string()
     .min(1)
+    .max(1000)
     .describe(
         'A re2 pattern matched against the path, e.g. "/users/\\\\d+/profile". No need to escape "/". Anchor with ^ / $ when you mean it.'
     )
@@ -924,15 +1130,14 @@ export const PathCleaningRulesUpdateSchema = z.object({
             ])
         )
         .min(1)
+        .max(50)
         .describe('Ordered list of edits to apply to the current path cleaning rules, in sequence.'),
     sample_paths: z
-        // Bounded (count + length) so a pathological user-supplied regex can't burn unbounded
-        // CPU backtracking over the preview. A handful of representative paths is the point.
         .array(z.string().max(2048))
         .max(25)
         .optional()
         .describe(
-            'Optional real paths (e.g. "/users/123/profile") to preview against, up to 25. The response shows how the resulting rule set rewrites each one. Approximate (JS regex, not re2) — use execute-sql with replaceRegexpAll to confirm edge cases.'
+            'Optional real paths (e.g. "/users/123/profile") to preview against, up to 25. The response shows how the current and resulting rule sets rewrite each one, computed in ClickHouse with replaceRegexpAll exactly as path cleaning runs. The preview needs the query:read scope.'
         ),
     confirm: z
         .boolean()
@@ -1059,6 +1264,21 @@ const WarehouseSyncAlertGroupingSchema = z
             .describe(
                 'One key that matches the alert. source_id for source_kind=warehouse_source with group_by=source (the default), schema_id for group_by=schema, destination_id for source_kind=warehouse_destination.'
             ),
+        max_instances: z
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .optional()
+            .describe(
+                'Most groups the alert tracks at once, from 1 to 100. Defaults to 100. Groups past it are not tracked, and the last message says how many were left out.'
+            ),
+        on_overflow: z
+            .literal('degrade_visible')
+            .optional()
+            .describe(
+                'What happens to groups past max_instances. degrade_visible, the only mode, names how many were left out.'
+            ),
     })
     .describe(
         'How the alert splits into groups, each of which fires and resolves on its own. Replaces the stored grouping as a whole.'
@@ -1167,6 +1387,27 @@ export const DebugMcpUiAppsSchema = z.object({
 // PostHog AI tools
 export const ExecuteSQLSchema = z.object({
     query: z.string().min(1).describe('The final SQL query to be executed.'),
+    // The backend validates the full filter union; narrowing it here can strip group or cohort metadata.
+    filters: z
+        .looseObject({
+            dateRange: z
+                .looseObject({
+                    ...HogQLFilters.shape.dateRange.unwrap().shape,
+                    explicitDate: z.boolean().nullish(),
+                })
+                .nullish(),
+            properties: z
+                .array(z.record(z.string(), z.unknown()))
+                .nullish()
+                .describe(
+                    'Complete property-filter objects from the editor, including type, key, operator, value, and group_type_index for group filters. Preserve all fields and boolean values; the backend validates each filter.'
+                ),
+            filterTestAccounts: z.boolean().nullish(),
+        })
+        .nullish()
+        .describe(
+            'Structured filters applied through SQL filter placeholders. When working in the SQL editor, copy current_query_node.source.filters here and preserve {filters} in each relevant source scan. Keep dateRange, properties, and filterTestAccounts unless the user asks to change them. Pass an empty object to clear filters. Not supported with sendRawQuery.'
+        ),
     context: z
         .string()
         .optional()
@@ -1178,7 +1419,7 @@ export const ExecuteSQLSchema = z.object({
         .optional()
         .default(true)
         .describe(
-            'Whether to truncate large blob/JSON values in results. Defaults to true. Set to false when you need full untruncated results (e.g., for dumping to a file).'
+            'Whether to shorten long values and cap the result at a preview. Defaults to true. Set to false when you need every row and full values (e.g., for dumping to a file).'
         ),
     connectionId: z
         .string()
@@ -1596,7 +1837,7 @@ export const EmailTemplateDesignPatchSchema = z.strictObject({
 export const WorkflowActionEmailPatchSchema = z
     .object({
         id: z.string().describe('The workflow (HogFlow) id.'),
-        action_id: z.string().describe('Id of the function_email step whose email to edit.'),
+        action_id: z.string().describe('Id of the function_email or email_sandbox step whose email to edit.'),
         operations: z
             .array(EmailDesignPatchOperationSchema)
             .min(1)
@@ -1611,8 +1852,9 @@ export const WorkflowActionEmailPatchSchema = z
             .optional()
             .describe(
                 "Partial email fields deep-merged into the step's email (a null leaf deletes the key): subject, " +
-                    'preheader, text, to, from, replyTo, cc, bcc. The design is edited via operations, and html is ' +
-                    'always re-rendered from it.'
+                    'preheader, text, to, from, replyTo, cc, bcc. A PostHog test sender step (type email_sandbox) takes only ' +
+                    'subject, preheader, text and to. The design is edited via operations, and html is always ' +
+                    're-rendered from it.'
             ),
         base_updated_at: z
             .string()
@@ -1621,12 +1863,14 @@ export const WorkflowActionEmailPatchSchema = z
                 'Optimistic concurrency: the updated_at (or draft_updated_at) last loaded. If the stored workflow ' +
                     'is newer, the patch is rejected with 409 instead of clobbering a concurrent edit.'
             ),
+        sender: HogFlowsActionsEmailPartialUpdateBody().shape.sender,
+        drop_own_sender_settings: HogFlowsActionsEmailPartialUpdateBody().shape.drop_own_sender_settings,
     })
     .superRefine((data, ctx) => {
-        if (!data.operations?.length && !data.email_patch) {
+        if (!data.operations?.length && !data.email_patch && !data.sender) {
             ctx.addIssue({
                 code: 'custom',
-                message: 'Provide operations and/or email_patch.',
+                message: 'Provide operations, email_patch, or sender.',
             })
         }
     })
@@ -1652,7 +1896,9 @@ export const UpdateFeatureFlagFiltersSchema = FeatureFlagUpdateFilters.extend({
         .describe(FeatureFlagUpdateFilters.shape.groups.description!),
 }).describe(
     'Full release-condition object. It replaces the stored filters, so read the flag first and send every ' +
-        'condition you want to keep. The tool description covers condition_id and group targeting.'
+        'condition you want to keep. The tool description covers condition_id and group targeting. If a save ' +
+        "is refused because a cohort has an event-based condition, has realtime off or isn't ready, follow " +
+        '`cohorts-set-realtime`.'
 )
 
 // Rules stay opaque: the server's v2 validator is the only schema, and its field errors name the path to fix.
@@ -1730,4 +1976,64 @@ export const ScannerUpdateRecordingsFilterSchema = ScannerRecordingsFilterFields
 
 export const ScannerEstimateRecordingsFilterSchema = ScannerRecordingsFilterFields.optional().describe(
     'Which recordings to count, as a `RecordingsQuery`. Omit every filter to count every recording. The date range is ignored, because the estimate counts a recent window (`window_days` in the response) and scales it to 30 days.'
+)
+
+// Mirrors `AnyScannerConfig` in products/replay_vision/backend/api/schema_fields.py, strict so no variant strips another's keys.
+const ScannerConfigPrompt = z.string().min(1).max(20000).describe('What the scanner looks for, in plain language.')
+const ScannerSummaryLength = z.enum(['short', 'medium', 'long']).optional().describe('How long the summary runs.')
+
+const ScannerConfigFields = z.union([
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        experiment_id: z.number().int().min(1).describe('The experiment the scanner watches.'),
+        variants: z.array(z.string()).min(1).nullish().describe('Variant keys to watch; null watches every variant.'),
+        balance_variants: z
+            .boolean()
+            .optional()
+            .describe('Sample each watched variant about evenly instead of in proportion to its rollout.'),
+        start_on_launch: z
+            .boolean()
+            .optional()
+            .describe('Save disabled on a draft experiment and turn on when it launches.'),
+        length: ScannerSummaryLength,
+    }),
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        scale: z
+            .strictObject({
+                min: z.number().describe('Lowest score; must be below `max`.'),
+                max: z.number().describe('Highest score.'),
+                label: z.string().nullish().describe('What the score measures, e.g. `buying intent`.'),
+            })
+            .describe('The range scores fall in.'),
+    }),
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        tags: z
+            .array(z.string().max(100))
+            .min(1)
+            .max(100)
+            .describe('The categories to pick from, unique after slugifying.'),
+        multi_label: z.boolean().optional().describe('Allow more than one category per session. Defaults to true.'),
+        allow_freeform_tags: z
+            .boolean()
+            .optional()
+            .describe('Let the model add its own tags alongside the fixed categories.'),
+    }),
+    z.strictObject({ prompt: ScannerConfigPrompt, length: ScannerSummaryLength }),
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        allow_inconclusive: z
+            .boolean()
+            .optional()
+            .describe("Let the model answer `inconclusive` when the session can't settle the question."),
+    }),
+])
+
+export const ScannerConfigInputSchema = ScannerConfigFields.describe(
+    'Type-specific configuration, shaped by `scanner_type`: monitors take `prompt` and optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`. Unknown keys are rejected.'
+)
+
+export const ScannerUpdateConfigInputSchema = ScannerConfigFields.optional().describe(
+    "The configuration that replaces the scanner's current one, shaped by its `scanner_type`. It is not merged, so send every key you want to keep."
 )

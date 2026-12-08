@@ -21,13 +21,14 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 from products.warehouse_sources.sources.tenjin._config import TenjinSourceConfig
-from products.warehouse_sources.sources.tenjin.settings import DESCRIPTIONS, ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.tenjin.settings import CAMPAIGNS, DESCRIPTIONS, ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.tenjin.tenjin import (
     REJECTED_REQUEST_MESSAGE,
     TenjinCredentialsError,
     TenjinResumeConfig,
     TenjinRetryableError,
     tenjin_source,
+    validate_campaigns_access,
     validate_credentials as validate_tenjin_credentials,
 )
 
@@ -59,7 +60,7 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             "401 Client Error: Unauthorized for url: https://api.tenjin.com": "Tenjin rejected your access token. Generate a new token under Automate > API Access Tokens in the Tenjin dashboard and reconnect.",
-            "403 Client Error: Forbidden for url: https://api.tenjin.com": "Tenjin denied access. Check that your access token is valid and has the Reporting Metrics API permission.",
+            "403 Client Error: Forbidden for url: https://api.tenjin.com": "Tenjin denied access. Check that your access token is valid and has the Reporting Metrics API permission. The campaigns table also needs the Campaign Management API permission.",
             # A 400 means the report request itself is invalid (unknown metric or group_by). The
             # request shape is fixed per table, so retrying it identically can never succeed.
             REJECTED_REQUEST_MESSAGE: None,
@@ -91,7 +92,10 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
         try:
             # validate_credentials returns True or raises — it never returns False — so an
             # unexpected status surfaces its real cause instead of a conflated credential error.
-            validate_tenjin_credentials(config.api_key)
+            if schema_name == CAMPAIGNS:
+                validate_campaigns_access(config.api_key)
+            else:
+                validate_tenjin_credentials(config.api_key)
             return True, None
         except TenjinCredentialsError as e:
             return False, str(e)
@@ -101,6 +105,24 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
                 False,
                 "Could not reach Tenjin to validate credentials. This may be a temporary rate-limit or network issue. Please try again.",
             )
+
+    def get_endpoint_permissions(
+        self,
+        config: TenjinSourceConfig,
+        team_id: int,
+        endpoints: list[str],
+        api_version: str | None = None,
+    ) -> dict[str, str | None]:
+        permissions: dict[str, str | None] = dict.fromkeys(endpoints)
+        if CAMPAIGNS in endpoints:
+            try:
+                validate_campaigns_access(config.api_key)
+            except TenjinCredentialsError as e:
+                permissions[CAMPAIGNS] = str(e)
+            except (TenjinRetryableError, requests.RequestException):
+                # A throttle or network blip is not a missing permission.
+                pass
+        return permissions
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[TenjinResumeConfig]:
         return ResumableSourceManager[TenjinResumeConfig](inputs, TenjinResumeConfig)
@@ -131,12 +153,12 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
             label="Tenjin",
             caption="""Enter your Tenjin API access token to pull daily user-acquisition spend, ad revenue, and SKAdNetwork reports into the PostHog Data warehouse.
 
-Generate a token in the Tenjin dashboard under Automate > API Access Tokens. The token must have the Reporting Metrics API permission.
+Generate a token in the Tenjin dashboard under Automate > API Access Tokens. The token must have the Reporting Metrics API permission. The campaigns table also needs the Campaign Management API permission.
 
-Tenjin's Reporting Metrics API returns metrics aggregated per day, so these tables are daily time series rather than user-level events.""",
+Tenjin's Reporting Metrics API returns metrics aggregated per day, so the report tables are daily time series rather than user-level events.""",
             iconPath="/static/services/tenjin.png",
             docsUrl="https://posthog.com/docs/cdp/sources/tenjin",
-            releaseStatus=ReleaseStatus.BETA,
+            releaseStatus=ReleaseStatus.GA,
             keywords=["mobile attribution", "user acquisition", "mmp"],
             fields=cast(
                 list[FieldType],

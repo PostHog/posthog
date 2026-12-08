@@ -7,10 +7,10 @@ from structlog.types import FilteringBoundLogger
 from tenacity import RetryCallState, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
 from products.warehouse_sources.sources.deepsource.queries import (
+    ACCOUNT_CONNECTION_QUERIES,
     ANALYSIS_RUN_CHECKS_QUERY,
     CONNECTION_QUERIES,
     PER_REPOSITORY_QUERIES,
-    REPOSITORIES_QUERY,
     REPOSITORY_NAMES_QUERY,
     ROOT_CONNECTION_QUERIES,
     VALIDATE_QUERY,
@@ -176,7 +176,10 @@ def _iter_connection(
             logger.warning(f"DeepSource: {parent_field} not found, skipping", variables=variables)
             return
 
-        connection = parent.get(connection_field) or {}
+        connection: Any = parent
+        for key in connection_field.split("."):
+            connection = connection.get(key) if isinstance(connection, dict) else None
+        connection = connection or {}
         nodes = [edge["node"] for edge in connection.get("edges") or [] if edge and edge.get("node")]
         page_info = connection.get("pageInfo") or {}
         has_next_page = bool(page_info.get("hasNextPage"))
@@ -214,34 +217,55 @@ def _account_variables(account_login: str, vcs_provider: str) -> dict[str, Any]:
     return {"login": account_login, "vcsProvider": vcs_provider}
 
 
-def _repositories_rows(
+def _account_connection_rows(
     session: requests.Session,
     account_login: str,
     vcs_provider: str,
+    endpoint: str,
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[DeepsourceResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
+    """Walk one Relay connection on the configured account (repositories, members, coverage, ...)."""
+    connection_field = DEEPSOURCE_ENDPOINTS[endpoint].account_connection_field
+    assert connection_field is not None
+    build_row = _ACCOUNT_ROW_BUILDERS.get(endpoint, _identity_row)
+
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     start_cursor = resume.cursor if resume else None
     if start_cursor:
-        logger.debug("DeepSource: resuming repositories from saved cursor")
+        logger.debug(f"DeepSource: resuming {endpoint} from saved cursor")
 
     variables = {**_account_variables(account_login, vcs_provider), "pageSize": DEEPSOURCE_DEFAULT_PAGE_SIZE}
     for _parent, nodes, end_cursor, has_next_page in _iter_connection(
         session,
-        REPOSITORIES_QUERY,
+        ACCOUNT_CONNECTION_QUERIES[endpoint],
         variables,
         "account",
-        "repositories",
+        connection_field,
         logger,
         start_cursor=start_cursor,
         missing_parent_error=_account_not_found_error(account_login, vcs_provider),
     ):
-        if nodes:
-            yield nodes
-        # Checkpoint points at the next page; on resume the walk continues from there.
+        # Checkpoint points at the next page; staged before the yield so it commits with this page.
         if has_next_page:
             resumable_source_manager.save_state(DeepsourceResumeConfig(cursor=end_cursor))
+        if nodes:
+            yield [build_row(node) for node in nodes]
+
+
+def _unwrap_single_values(node: dict[str, Any]) -> dict[str, Any]:
+    # The docs type every CodeCoverageReportRepository field as a list ([ID]!, [Float], ...)
+    # though each holds one value per repository; keep scalars so `id` works as a key.
+    return {key: value[0] if isinstance(value, list) and len(value) == 1 else value for key, value in node.items()}
+
+
+def _identity_row(node: dict[str, Any]) -> dict[str, Any]:
+    return node
+
+
+_ACCOUNT_ROW_BUILDERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "code_coverage": _unwrap_single_values,
+}
 
 
 def _account_not_found_error(account_login: str, vcs_provider: str) -> str:
@@ -406,7 +430,7 @@ def _fan_out_connection_rows(
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[DeepsourceResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
-    """Paginated per-repository fan-out (analysis runs, pull requests, issues, occurrences)."""
+    """Paginated per-repository fan-out (analysis runs, pull requests, issues, targets, ignore rules)."""
     query = CONNECTION_QUERIES[endpoint]
     endpoint_config = DEEPSOURCE_ENDPOINTS[endpoint]
     connection_field = endpoint_config.connection_field
@@ -535,8 +559,10 @@ def deepsource_source(
     def get_rows() -> Iterator[list[dict[str, Any]]]:
         session = _make_session(api_token)
         try:
-            if endpoint == "repositories":
-                yield from _repositories_rows(session, account_login, vcs_provider, logger, resumable_source_manager)
+            if endpoint_config.account_connection_field:
+                yield from _account_connection_rows(
+                    session, account_login, vcs_provider, endpoint, logger, resumable_source_manager
+                )
             elif endpoint_config.root_connection_field:
                 yield from _root_connection_rows(session, endpoint, logger, resumable_source_manager)
             elif endpoint_config.per_repository_object:

@@ -79,6 +79,8 @@ class _Translation:
         if attribute is None and node.get("type") in (None, "attribute") and "field" in node:
             attribute = node
         if attribute is None:
+            attribute = _current_attribute(node)
+        if attribute is None:
             self.untranslated.append(describe_rule(node))
             return []
         if attribute is not node and attribute.get("inverse"):
@@ -98,6 +100,50 @@ class _Translation:
             self.untranslated.append(description)
             return []
         return [_with_set_value(item) for item in filters]
+
+
+def _current_attribute(node: dict[str, Any]) -> dict[str, Any] | None:
+    """The attribute check in an `attribute_change` rule, which is how Customer.io stores "attribute is X".
+
+    Its `to` filter is the check on the current value, and its `from` filter repeats it, inverted. A rule with any
+    other filters, a time window or a count above one is a rule this can't read as a plain attribute check.
+    """
+    event = node.get("event")
+    if not isinstance(event, dict) or event.get("type") != "attribute_change":
+        return None
+    field = event.get("name")
+    filters = event.get("filters")
+    leaves = filters.get("and") if isinstance(filters, dict) else None
+    if not isinstance(field, str) or not field or not isinstance(leaves, list):
+        return None
+    if node.get("within") not in (0, None) or node.get("times") not in (1, None):
+        return None
+    to = [leaf for leaf in leaves if isinstance(leaf, dict) and leaf.get("field") == "to"]
+    # Without the mirrored `from` it may be a change rule, so both must be there.
+    if len(to) != 1 or len(leaves) != 2:
+        return None
+
+    def check(leaf: dict[str, Any]) -> tuple[Any, ...]:
+        return (leaf.get("operator"), leaf.get("value"), leaf.get("value2"))
+
+    for leaf in leaves:
+        if leaf is to[0]:
+            continue
+        mirrors_to = (
+            isinstance(leaf, dict)
+            and leaf.get("field") == "from"
+            and check(leaf) == check(to[0])
+            and bool(leaf.get("inverse")) != bool(to[0].get("inverse"))
+        )
+        if not mirrors_to:
+            return None
+    return {
+        "field": field,
+        "operator": to[0].get("operator"),
+        "value": to[0].get("value"),
+        "value2": to[0].get("value2"),
+        "inverse": bool(to[0].get("inverse")),
+    }
 
 
 def describe_rule(node: dict[str, Any]) -> str:

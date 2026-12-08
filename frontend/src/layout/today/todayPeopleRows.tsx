@@ -28,10 +28,10 @@ import { AccessControlResourceType, FileSystemIconColor } from '~/types'
 import { todayShellLogic } from './todayShellLogic'
 
 // pinned: persisted section ids and the `section` property of `people section toggled`.
-export type TodayPeopleSection = 'recents' | 'groups' | 'customer-analytics'
+export type TodayPeopleSection = 'pinned' | 'recents' | 'groups' | 'customer-analytics'
 
 /** A titled section under Recents. A row with no section sits on top of the pane. */
-export type TodayPeopleRowSection = Exclude<TodayPeopleSection, 'recents'>
+export type TodayPeopleRowSection = Exclude<TodayPeopleSection, 'pinned' | 'recents'>
 
 export const TODAY_PEOPLE_ROW_SECTION_LABELS: Record<TodayPeopleRowSection, string> = {
     groups: 'Groups',
@@ -103,7 +103,10 @@ export const TODAY_PEOPLE_ROWS = {
         },
         section: 'customer-analytics',
         href: () => urls.customerAnalyticsTasks(),
-        enabled: withCustomerAnalytics(FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS),
+        enabled: withCustomerAnalytics(
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS
+        ),
     },
     persons: {
         label: 'Persons',
@@ -115,8 +118,6 @@ export const TODAY_PEOPLE_ROWS = {
         paths: () => [urls.persons(), '/person'],
         enabled: always,
     },
-    // With customer-analytics-csp this is the Customer analytics accounts page. Without it, `peopleSidebarRows`
-    // points it at the account group type.
     accounts: {
         label: 'Accounts',
         icon: <IconBuilding />,
@@ -195,7 +196,10 @@ export const TODAY_PEOPLE_ROWS = {
         },
         section: 'customer-analytics',
         href: () => urls.customerAnalyticsFeatureRequests(),
-        enabled: withCustomerAnalytics(FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS),
+        enabled: withCustomerAnalytics(
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+            FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS
+        ),
     },
     configure: {
         label: 'Configure',

@@ -20,6 +20,7 @@ import { uuid } from 'lib/utils/dom'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { dataNodeCollectionLogic } from '~/queries/nodes/DataNode/dataNodeCollectionLogic'
+import type { CollectionNodeLoadMeta } from '~/queries/nodes/DataNode/dataNodeCollectionLogic'
 
 import { webAnalyticsAchievementsRecordVisit } from 'products/web_analytics/frontend/generated/api'
 
@@ -52,10 +53,10 @@ export interface webAnalyticsLoadTimeLogicActions {
     } // dataNodeCollectionLogic
     collectionNodeLoadDataSuccess: (
         id: string,
-        meta?: import('~/queries/nodes/DataNode/dataNodeCollectionLogic').CollectionNodeLoadMeta | undefined
+        meta?: CollectionNodeLoadMeta | undefined
     ) => {
         id: string
-        meta: import('~/queries/nodes/DataNode/dataNodeCollectionLogic').CollectionNodeLoadMeta | undefined
+        meta: CollectionNodeLoadMeta | undefined
     } // dataNodeCollectionLogic
     endPageVisit: () => {
         value: true
@@ -151,20 +152,25 @@ export const webAnalyticsLoadTimeLogic = kea<webAnalyticsLoadTimeLogicType>([
         collectionNodeLoadDataSuccess: sharedListeners.maybeCaptureLoaded,
         collectionNodeLoadDataFailure: sharedListeners.maybeCaptureLoaded,
         recordVisit: async () => {
-            if (
-                cache.recordedVisitThisSession ||
-                !isWebAnalyticsAchievementsEnabled(values.featureFlags, values.achievementsOptOut)
-            ) {
+            if (cache.recordedVisitThisSession) {
                 return
             }
             const projectId = values.currentProjectId
             if (projectId === undefined || projectId === null) {
                 return
             }
+            const achievementsEnabled = isWebAnalyticsAchievementsEnabled(
+                values.featureFlags,
+                values.achievementsOptOut
+            )
             cache.recordedVisitThisSession = true
             try {
-                await webAnalyticsAchievementsRecordVisit(String(projectId))
-                webAnalyticsAchievementsLogic.findMounted()?.actions.loadAchievements()
+                await webAnalyticsAchievementsRecordVisit(String(projectId), {
+                    recompute_achievements: achievementsEnabled,
+                })
+                if (achievementsEnabled) {
+                    webAnalyticsAchievementsLogic.findMounted()?.actions.loadAchievements()
+                }
             } catch {
                 cache.recordedVisitThisSession = false
             }

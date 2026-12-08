@@ -10,12 +10,6 @@ set -euo pipefail
 # Pass the merge base, not the base branch tip. A branch tip that moved on since the
 # fork point makes its own story changes look like this branch's.
 #
-# AFFECTED_FILES_JSON (optional) is a JSON array of story files that the diff affects
-# without changing them, from the story selection job. A component change can make an
-# existing story unstable, and the changed story files alone never show that. Those
-# files run twice in chromium and only warn, because a story that was already unstable
-# on master would otherwise block an unrelated PR.
-#
 # Example:
 #   .github/scripts/verify-storybook-new-stories.sh "$(git merge-base origin/master HEAD)" 3
 
@@ -26,10 +20,6 @@ fi
 
 BASE_SHA="$1"
 REPEAT_COUNT="${2:-3}"
-# Bound the warn-only phase so it fits the job time budget next to the blocking phase.
-MAX_AFFECTED_FILES=10
-AFFECTED_PHASE_SECONDS=900
-
 if ! [[ "$REPEAT_COUNT" =~ ^[0-9]+$ ]] || [ "$REPEAT_COUNT" -lt 1 ]; then
     echo "Error: repeat_count must be a positive integer" >&2
     exit 1
@@ -66,29 +56,8 @@ while IFS= read -r story_file; do
     fi
 done <<< "$changed_story_files"
 
-declare -a affected_to_check=()
-affected_skipped=0
-if [ -n "${AFFECTED_FILES_JSON:-}" ]; then
-    affected_list_path=$(mktemp)
-    node -e 'for (const file of JSON.parse(process.env.AFFECTED_FILES_JSON)) process.stdout.write(`${file}\n`)' > "$affected_list_path"
-    while IFS= read -r story_file; do
-        [ -n "$story_file" ] || continue
-        [ -f "$story_file" ] || continue
-        is_served_story_file "$story_file" || continue
-        if printf '%s\n' "${stories_to_verify[@]}" | grep -qxF -- "$story_file"; then
-            continue
-        fi
-        if [ "${#affected_to_check[@]}" -ge "$MAX_AFFECTED_FILES" ]; then
-            affected_skipped=$((affected_skipped + 1))
-            continue
-        fi
-        affected_to_check+=("$story_file")
-    done < "$affected_list_path"
-    rm "$affected_list_path"
-fi
-
-if [ ${#stories_to_verify[@]} -eq 0 ] && [ ${#affected_to_check[@]} -eq 0 ]; then
-    echo "No changed or affected story files to verify"
+if [ ${#stories_to_verify[@]} -eq 0 ]; then
+    echo "No changed story files to verify"
     exit 0
 fi
 
@@ -108,9 +77,8 @@ set_patterns() {
 }
 
 # Returns non-zero when the run fails, so callers decide whether that blocks.
-# An optional fourth argument stops the run after that many seconds, with exit code 124.
 run_stories() {
-    local browser="$1" run_name="$2" snapshot_flag="$3" time_limit="${4:-0}"
+    local browser="$1" run_name="$2" snapshot_flag="$3"
     echo "=== $run_name ==="
 
     # Run test-storybook directly (tests a pre-built storybook dist served over http-server).
@@ -119,17 +87,14 @@ run_stories() {
     # the main runner's testMatch doesn't cover. Those are verified by their own
     # CI, so finding no matching tests here is not a failure.
     # Keep STORYBOOK_SKIP_TAGS in sync with the visual-regression shards in ci-storybook.yml.
-    # timeout with a duration of 0 never stops the command.
     local status=0
     STORYBOOK_SKIP_TAGS="test-skip,test-skip-${browser}" \
-        timeout --kill-after=30 "$time_limit" pnpm --filter=@posthog/storybook exec test-storybook \
+        pnpm --filter=@posthog/storybook exec test-storybook \
         "$snapshot_flag" --no-index-json --maxWorkers=1 \
         --browsers "$browser" \
         -- "${pattern_args[@]}" --passWithNoTests 2>&1 | tee "/tmp/storybook-verify-${run_name}.log" || status=$?
     if [ "$status" -eq 0 ]; then
         echo "$run_name passed"
-    elif [ "$status" -eq 124 ]; then
-        echo "$run_name stopped after ${time_limit}s"
     else
         echo "$run_name failed"
     fi
@@ -141,7 +106,8 @@ declare -a failed_runs=()
 
 if [ ${#stories_to_verify[@]} -gt 0 ]; then
     # Scale repeats down for large story sets so the job fits its time budget
-    # (runs are sequential with --maxWorkers=1). Small PRs keep full verification;
+    # (every run is single-worker, and only the repeats overlap). Small PRs keep full
+    # verification;
     # mass refactors degrade to fewer passes instead of timing out.
     file_count=${#stories_to_verify[@]}
     if [ "$file_count" -gt 30 ] && [ "$REPEAT_COUNT" -gt 1 ]; then
@@ -152,7 +118,7 @@ if [ ${#stories_to_verify[@]} -gt 0 ]; then
         REPEAT_COUNT=2
     fi
 
-    echo "Verifying $file_count changed file(s): $REPEAT_COUNT chromium run(s), then 1 webkit run:"
+    echo "Verifying $file_count changed file(s): 1 chromium baseline run, $((REPEAT_COUNT - 1)) concurrent chromium repeat(s), and 1 concurrent webkit run:"
     printf "  %s\n" "${stories_to_verify[@]}"
     set_patterns "${stories_to_verify[@]}"
     echo ""
@@ -160,56 +126,65 @@ if [ ${#stories_to_verify[@]} -gt 0 ]; then
     echo ""
 
     # Each run does a full snapshot comparison. If any run fails, the story is flaky.
-    for run in $(seq 1 "$REPEAT_COUNT"); do
-        # First run: --updateSnapshot to create baselines for new stories.
-        # Subsequent runs: --ci to verify the snapshot is stable.
-        if [ "$run" -eq 1 ]; then
-            snapshot_flag="--updateSnapshot"
-        else
-            snapshot_flag="--ci"
-        fi
-        run_stories chromium "chromium-run-$run" "$snapshot_flag" || failed_runs+=("chromium-run-$run")
-    done
+    #
+    # Concurrency: every run below is single-worker (`--maxWorkers=1`), so running two at
+    # once uses a second core instead of waiting for the first. They used to run one after
+    # another, which made the job's wall the sum of four passes. On run 45907972522 (two
+    # changed story files) the passes took 46s for the baseline, 313s and 315s for the two
+    # `--ci` repeats and 14s for webkit: 688s of test time where the wall only needed to be
+    # the longest pass. Two orderings matter and are kept:
+    #   - chromium run 1 writes the baselines (`--updateSnapshot`), so it still finishes
+    #     before the `--ci` repeats that compare against them.
+    #   - the webkit pass writes its own `--webkit`-suffixed snapshots (`customSnapshotIdentifier`
+    #     in common/storybook/.storybook/test-runner.ts) and shares no file with chromium,
+    #     so it overlaps both.
+    # A backgrounded run writes its own log through the tee in run_stories and the log is
+    # printed after its wait, so the job log keeps one block of jest output per pass rather
+    # than two interleaved streams.
+    declare -a BACKGROUND_PIDS=()
 
-    # PR matrices render chromium only. --updateSnapshot stops a missing baseline from failing this run.
-    run_stories webkit webkit-run --updateSnapshot || failed_runs+=("webkit-run")
-fi
+    start_run() { # browser, run_name, snapshot_flag
+        run_stories "$1" "$2" "$3" > /dev/null 2>&1 &
+        BACKGROUND_PIDS+=("$!:$2")
+    }
 
-if [ ${#affected_to_check[@]} -gt 0 ]; then
-    echo "Checking ${#affected_to_check[@]} affected story file(s) the PR did not change: 2 chromium runs, warn only:"
-    printf "  %s\n" "${affected_to_check[@]}"
-    if [ "$affected_skipped" -gt 0 ]; then
-        echo "NOTE: $affected_skipped more affected story file(s) skipped to fit the job time budget"
-    fi
-    set_patterns "${affected_to_check[@]}"
-    echo ""
-
-    # The first run writes the pictures the second run compares against. A failure in
-    # the first run is a render error, which the visual-regression shards already report.
-    # Both runs share one time budget. A run that hits it ends the phase without a verdict.
-    phase_start=$SECONDS
-    affected_status=0
-    run_stories chromium affected-run-1 --updateSnapshot "$AFFECTED_PHASE_SECONDS" || affected_status=$?
-    if [ "$affected_status" -eq 0 ]; then
-        remaining=$((AFFECTED_PHASE_SECONDS - (SECONDS - phase_start)))
-        if [ "$remaining" -lt 1 ]; then
-            affected_status=124
-        else
-            run_stories chromium affected-run-2 --ci "$remaining" || affected_status=$?
-            if [ "$affected_status" -ne 0 ] && [ "$affected_status" -ne 124 ]; then
-                message="A story affected by this PR rendered two different pictures in two runs. The story file is unchanged, so this may be an existing flake on master. The affected-run-2 log in this job names the story."
-                echo "::warning title=Unstable story affected by this PR::$message"
-                {
-                    echo "### Unstable story affected by this PR"
-                    echo ""
-                    echo "$message"
-                } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    collect_runs() {
+        local entry pid name status
+        for entry in "${BACKGROUND_PIDS[@]}"; do
+            pid="${entry%%:*}"
+            name="${entry#*:}"
+            status=0
+            wait "$pid" || status=$?
+            # Printed after the wait so a failure's diff output is in the log, in run order.
+            echo "=== $name ==="
+            cat "/tmp/storybook-verify-${name}.log" 2>/dev/null || true
+            if [ "$status" -ne 0 ]; then
+                echo "$name failed"
+                failed_runs+=("$name")
+            else
+                echo "$name passed"
             fi
-        fi
+            echo ""
+        done
+    }
+
+    # webkit first, so it overlaps both the baseline run and the chromium repeats.
+    # PR matrices render chromium only, so this pass exists for the webkit shards that
+    # run nightly; `--updateSnapshot` stops a missing baseline from failing it.
+    start_run webkit webkit-run --updateSnapshot
+
+    # First run writes baselines for new stories (`--updateSnapshot`).
+    run_stories chromium chromium-run-1 --updateSnapshot || failed_runs+=("chromium-run-1")
+
+    # Repeats verify the snapshot is stable (`--ci`). They read the baselines the first
+    # run just wrote and write nothing themselves, so they can run at the same time.
+    if [ "$REPEAT_COUNT" -gt 1 ]; then
+        for run in $(seq 2 "$REPEAT_COUNT"); do
+            start_run chromium "chromium-run-$run" --ci
+        done
     fi
-    if [ "$affected_status" -eq 124 ]; then
-        echo "::notice title=Affected stories not fully checked::The check of unchanged affected stories stopped at its ${AFFECTED_PHASE_SECONDS}s budget."
-    fi
+
+    collect_runs
 fi
 
 if [ "${#failed_runs[@]}" -gt 0 ]; then

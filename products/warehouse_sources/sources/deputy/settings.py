@@ -23,21 +23,30 @@ class DeputyEndpointConfig:
 # Every Resource API object carries `Created` and `Modified`, and QUERY can filter and sort on
 # `Modified`, so every table supports incremental sync.
 DEPUTY_ENDPOINTS: dict[str, DeputyEndpointConfig] = {
+    "comments": DeputyEndpointConfig(resource="Comment"),
     "companies": DeputyEndpointConfig(resource="Company"),
     "contacts": DeputyEndpointConfig(resource="Contact"),
     "employee_agreements": DeputyEndpointConfig(resource="EmployeeAgreement"),
     "employee_availability": DeputyEndpointConfig(resource="EmployeeAvailability"),
     "employee_roles": DeputyEndpointConfig(resource="EmployeeRole"),
     "employees": DeputyEndpointConfig(resource="Employee"),
+    "employment_contracts": DeputyEndpointConfig(resource="EmploymentContract"),
     "events": DeputyEndpointConfig(resource="Event"),
     "journals": DeputyEndpointConfig(resource="Journal"),
     "leave": DeputyEndpointConfig(resource="Leave"),
+    "leave_accruals": DeputyEndpointConfig(resource="LeaveAccrual"),
     "memos": DeputyEndpointConfig(resource="Memo"),
     "operational_units": DeputyEndpointConfig(resource="OperationalUnit"),
+    "pay_rules": DeputyEndpointConfig(resource="PayRules"),
+    "roster_open": DeputyEndpointConfig(resource="RosterOpen"),
     "rosters": DeputyEndpointConfig(resource="Roster"),
+    "sales_data": DeputyEndpointConfig(resource="SalesData"),
     "tasks": DeputyEndpointConfig(resource="Task"),
+    "teams": DeputyEndpointConfig(resource="Team"),
     "timesheet_pay_returns": DeputyEndpointConfig(resource="TimesheetPayReturn"),
     "timesheets": DeputyEndpointConfig(resource="Timesheet"),
+    "training_modules": DeputyEndpointConfig(resource="TrainingModule"),
+    "training_records": DeputyEndpointConfig(resource="TrainingRecord"),
 }
 
 ENDPOINTS = tuple(DEPUTY_ENDPOINTS)

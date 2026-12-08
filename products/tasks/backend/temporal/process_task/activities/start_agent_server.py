@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from django.conf import settings
 from django.db import connection, transaction
@@ -25,8 +26,10 @@ from posthog.temporal.common.utils import asyncify, retry_on_db_connection_drop
 from posthog.temporal.oauth import PosthogMcpScopes
 
 from products.mcp_store.backend.facade.contracts import UnmountedInstallation
-from products.tasks.backend.constants import SUBSCRIPTION_PLAN_NAMES
+from products.tasks.backend.agent_run_policy import task_agent_run_policy
+from products.tasks.backend.constants import DEV_STACK_IMAGE_NAME, SUBSCRIPTION_PLAN_NAMES
 from products.tasks.backend.exceptions import (
+    AgentStartupActionRequiredError,
     OAuthTokenError,
     ProcessTaskError,
     ProcessTaskFatalError,
@@ -34,6 +37,7 @@ from products.tasks.backend.exceptions import (
     SandboxExecutionError,
     SandboxMissingRepositoryError,
 )
+from products.tasks.backend.logic.services.agentsh import enforced_egress_domains
 from products.tasks.backend.logic.services.connection_token import (
     create_codex_subscription_run_token,
     create_sandbox_event_ingest_token,
@@ -49,7 +53,10 @@ from products.tasks.backend.logic.services.sandbox import (
     get_sandbox_class_for_sandbox_id,
     sandbox_repo_path,
 )
-from products.tasks.backend.logic.services.startup_failure import AgentServerStartupError
+from products.tasks.backend.logic.services.startup_failure import (
+    AgentServerStartupError,
+    startup_failure_needs_user_action,
+)
 from products.tasks.backend.logic.stream.redis_stream import release_task_run_milestone_claims
 from products.tasks.backend.models import Task, TaskRun
 from products.tasks.backend.redis import run_uses_dedicated_stream
@@ -69,7 +76,9 @@ from products.tasks.backend.temporal.observability import (
     log_activity_execution,
     log_with_activity_context,
 )
+from products.tasks.backend.temporal.process_task.ai_gateway_token import resolve_sandbox_ai_product
 from products.tasks.backend.temporal.process_task.organization import guard_organization_execution
+from products.tasks.backend.temporal.process_task.report_context_checkout import prepare_report_context_checkout
 from products.tasks.backend.temporal.process_task.utils import (
     McpServerConfig,
     format_allowed_domains_for_log,
@@ -82,6 +91,7 @@ from products.tasks.backend.temporal.process_task.utils import (
     loop_mcp_installation_allowlist,
     mark_sandbox_mcp_session,
     mcp_exclude_tools_for_task,
+    posthog_code_keeps_bundled_skills,
     unmounted_mcp_installations_log_fields,
     unmounted_mcp_installations_notice,
 )
@@ -388,12 +398,30 @@ class _LaunchParams:
     task_run_session_token: str | None = field(repr=False)
     codex_run_token: str | None = field(repr=False)
     event_ingest_url: str | None
+    run_policy: str
+
+
+def _launch_run_policy(task: Task, run_id: str, run_state: dict[str, Any] | None) -> str:
+    profile = task.stored_profile
+    # The agent splits a Signals product by the run's stage itself, so it needs the product before that split.
+    billing_product = resolve_sandbox_ai_product(
+        task.origin_product,
+        None,
+        internal=task.internal,
+        billing_product=(run_state or {}).get("billing_product"),
+        profile_billing_product=profile.billing_product if profile else None,
+    )
+    policy = asdict(task_agent_run_policy(task, run_state))
+    return json.dumps({**policy, "billing_product": billing_product, "run_id": run_id}, separators=(",", ":"))
 
 
 def _agentsh_domains_for(ctx: TaskProcessingContext) -> list[str] | None:
     if ctx.agentsh_domain_allowlist is not None:
         return list(ctx.agentsh_domain_allowlist)
-    return ctx.allowed_domains
+    if ctx.allowed_domains is None:
+        return None
+    infrastructure = enforced_egress_domains(shared_infrastructure=ctx.shared_infrastructure_egress)
+    return list(dict.fromkeys([*ctx.allowed_domains, *infrastructure]))
 
 
 def _network_enforcement_observation(ctx: TaskProcessingContext) -> str:
@@ -463,7 +491,9 @@ def _join_protected_base_branch_lookup(
         executor.shutdown(wait=False)
 
 
-def _prepare_launch(ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbox_id: str) -> _LaunchParams:
+def _prepare_launch(
+    ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbox_id: str, sandbox: SandboxBase
+) -> _LaunchParams:
     protected_base_branch_lookup = _start_protected_base_branch_lookup(ctx)
     task = retry_on_db_connection_drop(lambda: Task.objects.select_related("created_by", "team").get(id=ctx.task_id))
     try:
@@ -494,6 +524,12 @@ def _prepare_launch(ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbo
             {"task_id": ctx.task_id, "run_id": ctx.run_id},
             cause=TaskRun.DoesNotExist(f"TaskRun {ctx.run_id} not found"),
         )
+    prepare_report_context_checkout(
+        sandbox,
+        task,
+        ctx.repositories,
+        routed_git_reads=ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads") is True,
+    )
     release_task_run_milestone_claims(ctx.run_id, run_uses_dedicated_stream(task_run.state))
     task_run_session_token: str | None = None
     if event_stream_ingest_enabled or task.runtime == Task.Runtime.PI:
@@ -524,8 +560,9 @@ def _prepare_launch(ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbo
         task_id=str(ctx.task_id),
         origin_product=task.origin_product,
         exclude_tools=mcp_exclude_tools_for_task(task, ctx.state),
+        bundled_skills=posthog_code_keeps_bundled_skills(task_run),
     )
-    include_personal = include_personal_mcp_for_task(task)
+    include_personal = include_personal_mcp_for_task(task, ctx.state)
     user_mcp = get_user_mcp_server_configs(
         token=access_token,
         team_id=ctx.team_id,
@@ -598,6 +635,7 @@ def _prepare_launch(ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbo
         task_run_session_token=task_run_session_token,
         codex_run_token=codex_run_token,
         event_ingest_url=event_ingest_url,
+        run_policy=_launch_run_policy(task, str(ctx.run_id), task_run.state),
     )
 
 
@@ -614,6 +652,7 @@ def _record_agent_startup_attempt(ctx: TaskProcessingContext, runtime: str) -> N
         },
         remove_keys=["startup_failure", "startup_completed_at", "startup_provider"],
     )
+    TaskRun.objects.filter(id=ctx.run_id, team_id=ctx.team_id).update(agent_status=TaskRun.AgentStatus.STARTING)
 
 
 def _record_agent_startup_success(ctx: TaskProcessingContext) -> None:
@@ -630,6 +669,9 @@ def _record_agent_startup_success(ctx: TaskProcessingContext) -> None:
             run.error_message = None
             update_fields.append("error_message")
         run.save(update_fields=update_fields)
+        TaskRun.objects.filter(id=ctx.run_id, team_id=ctx.team_id, agent_status=TaskRun.AgentStatus.STARTING).update(
+            agent_status=TaskRun.AgentStatus.READY
+        )
 
 
 def _invoke_start_agent_server(
@@ -680,6 +722,7 @@ def _invoke_start_agent_server(
             sandbox_runtime=sandbox_runtime_label(ctx.use_modal_vm_sandbox)
             if isinstance(sandbox, ModalSandbox)
             else None,
+            run_policy=params.run_policy,
         )
         return health_duration_ms if isinstance(health_duration_ms, int) else None
 
@@ -740,6 +783,10 @@ def _spawn_post_ready_diagnostics(
 ) -> None:
     def _run() -> None:
         try:
+            _restore_native_git_stat_checks(ctx, sandbox)
+        except Exception:
+            logger.warning("restore_native_git_stat_checks_failed", run_id=ctx.run_id, exc_info=True)
+        try:
             if agentsh_domains is not None:
                 emit_agent_log(ctx.run_id, "debug", "agentsh policy initialized successfully")
                 _emit_agentsh_log_tail(ctx, sandbox)
@@ -753,6 +800,17 @@ def _spawn_post_ready_diagnostics(
                 pass
 
     threading.Thread(target=_run, name=f"post-ready-diag-{ctx.run_id}", daemon=True).start()
+
+
+def _restore_native_git_stat_checks(ctx: TaskProcessingContext, sandbox: SandboxBase) -> None:
+    if not ctx.baked_repo_clone_enabled or ctx.custom_image_name != DEV_STACK_IMAGE_NAME or not ctx.repositories:
+        return
+    unset_commands = [
+        f"git -C {shlex.quote(sandbox_repo_path(repository))} config --unset {setting}"
+        for repository in ctx.repositories
+        for setting in ("core.checkStat", "core.trustctime")
+    ]
+    sandbox.execute("; ".join([*unset_commands, "true"]), timeout_seconds=30)
 
 
 def _record_boot_total(input: StartAgentServerInput) -> int | None:
@@ -817,12 +875,12 @@ def _record_agent_startup_failure(ctx: TaskProcessingContext, sandbox_id: str, e
                 if error.startup_failure.provider == "codex"
                 else CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE
             )
-        raise ProcessTaskFatalError(
-            message,
-            {"run_id": ctx.run_id, "sandbox_id": sandbox_id},
-            error,
-            capture=False,
-        ) from error
+        context = {"run_id": ctx.run_id, "sandbox_id": sandbox_id}
+        if startup_failure_needs_user_action(
+            error.startup_failure, claude_own_subscription=ctx.claude_model_access == "own-subscription"
+        ):
+            raise AgentStartupActionRequiredError(message, context, error) from error
+        raise ProcessTaskFatalError(message, context, error, capture=False) from error
 
 
 @activity.defn
@@ -864,7 +922,7 @@ def start_agent_server(input: StartAgentServerInput) -> StartAgentServerOutput:
         with StepTimer(
             "agent_server_prepare", boot_path=input.boot_path, origin_product=ctx.origin_product, runtime=runtime
         ) as prepare_timer:
-            params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id)
+            params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id, sandbox)
 
         with StepTimer(
             "agent_server_ready", boot_path=input.boot_path, origin_product=ctx.origin_product, runtime=runtime
@@ -1004,7 +1062,7 @@ def launch_agent_server(input: StartAgentServerInput) -> StartAgentServerOutput:
         with StepTimer(
             "agent_server_prepare", boot_path=input.boot_path, origin_product=ctx.origin_product, runtime=runtime
         ) as prepare_timer:
-            params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id)
+            params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id, sandbox)
 
         with StepTimer(
             "agent_server_launch", boot_path=input.boot_path, origin_product=ctx.origin_product, runtime=runtime
@@ -1113,7 +1171,7 @@ def await_agent_server_ready(input: StartAgentServerInput) -> StartAgentServerOu
                         origin_product=ctx.origin_product,
                         runtime=runtime,
                     ) as prepare_timer:
-                        params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id)
+                        params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id, sandbox)
                     prepare_ms = prepare_timer.elapsed_ms
                     with StepTimer(
                         "agent_server_invoke",

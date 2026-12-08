@@ -11,7 +11,9 @@ import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 const DataWarehouseSourceConnectLinkSchema = () => {
     const ExternalDataSourcesConnectLinkRetrieveQueryParams =
         orvalSchemas.ExternalDataSourcesConnectLinkRetrieveQueryParams()
-    return ExternalDataSourcesConnectLinkRetrieveQueryParams.extend({ source_type: ExternalDataSourceTypeSchema })
+    return ExternalDataSourcesConnectLinkRetrieveQueryParams.omit({ return_to: true }).extend({
+        source_type: ExternalDataSourceTypeSchema,
+    })
 }
 
 const dataWarehouseSourceConnectLink = (): ToolBase<
@@ -63,6 +65,7 @@ const dataWarehouseSourceSetup = (): ToolBase<
         if (params.direct_query_enabled !== undefined) {
             body['direct_query_enabled'] = params.direct_query_enabled
         }
+        body['created_via'] = 'mcp'
         const result = await context.api.request<Schemas.SourceSetupResponse>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/external_data_sources/setup/`,
@@ -227,7 +230,14 @@ const externalDataSchemasIncrementalFieldsCreate = (): ToolBase<
 
 const ExternalDataSchemasListSchema = () => {
     const ExternalDataSchemasListQueryParams = orvalSchemas.ExternalDataSchemasListQueryParams()
-    return ExternalDataSchemasListQueryParams
+    return ExternalDataSchemasListQueryParams.extend({
+        compact: ExternalDataSchemasListQueryParams.shape['compact']
+            .default(true)
+            .optional()
+            .describe(
+                'Return one short health row per table (id, name, source_id, should_sync, live_query_enabled, sync_type, status, last_synced_at, last_checked_at, latest_error cut to 500 characters). Defaults to true. Set to false for the full sync configuration of each table.'
+            ),
+    })
 }
 
 const externalDataSchemasList = (): ToolBase<
@@ -242,6 +252,7 @@ const externalDataSchemasList = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/external_data_schemas/`,
             query: {
+                compact: params.compact,
                 limit: params.limit,
                 offset: params.offset,
                 search: params.search,
@@ -283,6 +294,9 @@ const externalDataSchemasPartialUpdate = (): ToolBase<
         const body: Record<string, unknown> = {}
         if (params.should_sync !== undefined) {
             body['should_sync'] = params.should_sync
+        }
+        if (params.live_query_enabled !== undefined) {
+            body['live_query_enabled'] = params.live_query_enabled
         }
         if (params.sync_type !== undefined) {
             body['sync_type'] = params.sync_type
@@ -399,6 +413,47 @@ const externalDataSchemasRetrieve = (): ToolBase<
         const result = await context.api.request<Schemas.ExternalDataSchema>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/external_data_schemas/${encodeURIComponent(String(params.id))}/`,
+        })
+        return result
+    },
+})
+
+const ExternalDataSourcesAddTableSchema = () => {
+    const ExternalDataSourcesAddTableCreateBody = orvalSchemas.ExternalDataSourcesAddTableCreateBody()
+    const ExternalDataSourcesAddTableCreateParams = orvalSchemas.ExternalDataSourcesAddTableCreateParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['source_id', 'sourceId'] }),
+        ExternalDataSourcesAddTableCreateParams.omit({ project_id: true }).extend(
+            ExternalDataSourcesAddTableCreateBody.shape
+        )
+    )
+}
+
+const externalDataSourcesAddTable = (): ToolBase<
+    ReturnType<typeof ExternalDataSourcesAddTableSchema>,
+    Schemas.ExternalDataSchema
+> => ({
+    name: 'external-data-sources-add-table',
+    schema: ExternalDataSourcesAddTableSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ExternalDataSourcesAddTableSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.name !== undefined) {
+            body['name'] = params.name
+        }
+        if (params.path !== undefined) {
+            body['path'] = params.path
+        }
+        if (params.file_format !== undefined) {
+            body['file_format'] = params.file_format
+        }
+        if (params.csv_allow_double_quotes !== undefined) {
+            body['csv_allow_double_quotes'] = params.csv_allow_double_quotes
+        }
+        const result = await context.api.request<Schemas.ExternalDataSchema>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/external_data_sources/${encodeURIComponent(String(params.id))}/add_table/`,
+            body,
         })
         return result
     },
@@ -840,7 +895,14 @@ const externalDataSourcesEnableCdcCreate = (): ToolBase<
 
 const ExternalDataSourcesListSchema = () => {
     const ExternalDataSourcesListQueryParams = orvalSchemas.ExternalDataSourcesListQueryParams()
-    return ExternalDataSourcesListQueryParams
+    return ExternalDataSourcesListQueryParams.extend({
+        compact: ExternalDataSourcesListQueryParams.shape['compact']
+            .default(true)
+            .optional()
+            .describe(
+                'Return source health only: status, latest_error, last_run_at and one summary row per table. Defaults to true. Set to false for connection settings and full source configuration.'
+            ),
+    })
 }
 
 const externalDataSourcesList = (): ToolBase<
@@ -855,6 +917,8 @@ const externalDataSourcesList = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/external_data_sources/`,
             query: {
+                compact: params.compact,
+                include_schemas: params.include_schemas,
                 limit: params.limit,
                 offset: params.offset,
                 search: params.search,
@@ -1052,9 +1116,19 @@ const externalDataSourcesResumeCdcCreate = (): ToolBase<
 
 const ExternalDataSourcesRetrieveSchema = () => {
     const ExternalDataSourcesRetrieveParams = orvalSchemas.ExternalDataSourcesRetrieveParams()
+    const ExternalDataSourcesRetrieveQueryParams = orvalSchemas.ExternalDataSourcesRetrieveQueryParams()
     return z.preprocess(
         normalizeParamAliases({ id: ['source_id', 'sourceId'] }),
         ExternalDataSourcesRetrieveParams.omit({ project_id: true })
+            .extend(ExternalDataSourcesRetrieveQueryParams.shape)
+            .extend({
+                compact: ExternalDataSourcesRetrieveQueryParams.shape['compact']
+                    .default(true)
+                    .optional()
+                    .describe(
+                        'Return source health only: status, latest_error, last_run_at and one summary row per table. Defaults to true. Set to false for connection settings and the full sync configuration of each table.'
+                    ),
+            })
     )
 }
 
@@ -1069,6 +1143,10 @@ const externalDataSourcesRetrieve = (): ToolBase<
         const result = await context.api.request<Schemas.ExternalDataSourceSerializers>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/external_data_sources/${encodeURIComponent(String(params.id))}/`,
+            query: {
+                compact: params.compact,
+                include_schemas: params.include_schemas,
+            },
         })
         const filtered = omitResponseFields(result, [
             'schemas.*.table.columns',
@@ -1579,6 +1657,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'external-data-schemas-reload': externalDataSchemasReload,
     'external-data-schemas-resync': externalDataSchemasResync,
     'external-data-schemas-retrieve': externalDataSchemasRetrieve,
+    'external-data-sources-add-table': externalDataSourcesAddTable,
     'external-data-sources-bulk-update-schemas': externalDataSourcesBulkUpdateSchemas,
     'external-data-sources-cdc-status-retrieve': externalDataSourcesCdcStatusRetrieve,
     'external-data-sources-check-cdc-prerequisites-create': externalDataSourcesCheckCdcPrerequisitesCreate,

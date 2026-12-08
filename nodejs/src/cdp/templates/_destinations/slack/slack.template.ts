@@ -21,8 +21,18 @@ if (not empty(inputs.attachments)) {
   body['attachments'] := inputs.attachments;
 }
 
+// chat.update edits the message where it already is, so it takes the ts of that message and no thread_ts.
+// The message also keeps the bot name and icon it was posted with, because chat.update can't change them.
+let is_update := not empty(inputs.update_ts);
+
+if (is_update) {
+  body['ts'] := inputs.update_ts;
+  // chat.update keeps the old attachments when the field is missing, so send an empty list to clear them.
+  body['attachments'] := inputs.attachments ?? [];
+}
+
 // Slack rejects an empty thread_ts, so only send it when there is one to reply under.
-if (not empty(inputs.thread_ts)) {
+if (not is_update and not empty(inputs.thread_ts)) {
   body['thread_ts'] := inputs.thread_ts;
 }
 
@@ -32,15 +42,15 @@ if (not empty(inputs.thread_ts)) {
 let granted := replaceAll(inputs.slack_workspace.scope ?? '', ' ', '');
 let can_customize := empty(granted) or has(splitByString(',', granted), 'chat:write.customize');
 
-if (can_customize and not empty(inputs.icon_emoji)) {
+if (not is_update and can_customize and not empty(inputs.icon_emoji)) {
   body['icon_emoji'] := inputs.icon_emoji;
 }
 
-if (can_customize and not empty(inputs.username)) {
+if (not is_update and can_customize and not empty(inputs.username)) {
   body['username'] := inputs.username;
 }
 
-let res := fetch('https://slack.com/api/chat.postMessage', {
+let res := fetch(is_update ? 'https://slack.com/api/chat.update' : 'https://slack.com/api/chat.postMessage', {
   'body': body,
   'method': 'POST',
   'headers': {
@@ -50,19 +60,13 @@ let res := fetch('https://slack.com/api/chat.postMessage', {
 });
 
 if (res.status != 200 or res.body.ok == false) {
-  throw Error(f'Failed to post message to Slack: {res.status}: {res.body}');
+  let verb := is_update ? 'update' : 'post';
+  throw Error(f'Failed to {verb} message to Slack: {res.status}: {res.body}');
 }
 
 return {'channel': res.body.channel, 'ts': res.body.ts};
 `.trim(),
     inputs_schema: [
-        {
-            key: 'attachments',
-            type: 'json',
-            label: 'Attachments',
-            description: 'Optional Slack attachments for grouped message content.',
-            required: false,
-        },
         {
             key: 'slack_workspace',
             type: 'integration',
@@ -160,6 +164,23 @@ return {'channel': res.body.channel, 'ts': res.body.ts};
             secret: false,
             required: false,
             hidden: false,
+        },
+        {
+            key: 'update_ts',
+            type: 'string',
+            label: 'Update message',
+            description:
+                'Timestamp of a message to edit instead of posting a new one. The message gets the blocks, text and attachments of this step. The channel must be the ID of the channel the message is in, and the PostHog app can only edit messages it posted. To edit a message that an earlier Slack step posted, add an output variable named slack_ts with result path ts to that step, then use {variables.slack_ts}. Leave this empty to post a new message.',
+            secret: false,
+            required: false,
+            hidden: false,
+        },
+        {
+            key: 'attachments',
+            type: 'json',
+            label: 'Attachments',
+            description: 'Optional Slack attachments for grouped message content.',
+            required: false,
         },
     ],
 }

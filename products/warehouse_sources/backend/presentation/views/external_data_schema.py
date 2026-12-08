@@ -1,6 +1,7 @@
 import uuid
 import datetime as dt
-from collections.abc import Callable, Iterable
+import functools
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Optional, cast
 
 from django.db import transaction
@@ -8,9 +9,10 @@ from django.db import transaction
 import structlog
 import temporalio
 from asgiref.sync import async_to_sync
-from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
+from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field, extend_schema_view
 from rest_framework import filters, serializers, status, viewsets
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -27,6 +29,8 @@ from posthog.utils import str_to_bool
 from products.access_control.backend.facade.api import InvalidObjectAccessControlError
 from products.access_control.backend.facade.user_access_control import access_level_satisfied_for_resource
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
+from products.data_modeling.backend.facade import api as data_modeling_api
+from products.data_modeling.backend.facade.contracts import ViewCadenceSnapshot
 from products.data_warehouse.backend.facade.api import (
     cancel_external_data_workflow,
     create_and_register_webhook,
@@ -34,6 +38,7 @@ from products.data_warehouse.backend.facade.api import (
     get_direct_query_engine,
     get_or_create_webhook_hog_function,
     get_postgres_source_location,
+    get_webhook_url,
     is_any_external_data_schema_paused,
     pause_external_data_schedule,
     reconcile_webhook_events,
@@ -43,8 +48,9 @@ from products.data_warehouse.backend.facade.api import (
     unpause_external_data_schedule,
     update_external_job_status,
 )
-from products.warehouse_sources.backend.facade.api import schema_needs_webhook, sources_missing_webhook
+from products.warehouse_sources.backend.facade.api import route_table_on_enabled_webhook, webhook_issues
 from products.warehouse_sources.backend.facade.column_sensitivity import classify_column_sensitivity
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor, get_executor
 from products.warehouse_sources.backend.facade.contracts import (
     HISTORY_ACCESS_RULES_NOT_ALLOWED_MESSAGE,
     ConfigValueError,
@@ -70,6 +76,7 @@ from products.warehouse_sources.backend.facade.models import (
     discovered_schema_finder,
     is_pinned_schema,
     mark_schema_running_unless_halted,
+    request_manual_runs,
     resolve_destinations,
     resolve_sync_type,
     self_managed_table_ref,
@@ -102,6 +109,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     hand_reset_to_capture,
     hand_reset_to_capture_if_sync_running,
     history_columns,
+    history_destinations_refusal,
     history_naming_unless_taken,
     history_table_name,
     incremental_history_naming_unless_taken,
@@ -133,7 +141,9 @@ from products.warehouse_sources.backend.facade.source_management import (
 from products.warehouse_sources.backend.facade.types import (
     IncrementalFieldType,
     IncrementalSyncBlockedReason,
+    SourceKey,
     WarehouseColumnSensitivity,
+    WebhookIssue,
 )
 from products.warehouse_sources.backend.presentation.history_tracking import (
     report_history_change,
@@ -192,7 +202,9 @@ def source_syncs_on_demand(source_type: str) -> bool:
 
 
 PINNED_TABLE_IDS_CONTEXT_KEY = "pinned_table_ids"
-WEBHOOK_MISSING_BY_SOURCE_CONTEXT_KEY = "webhook_missing_by_source"
+WEBHOOK_ISSUES_CONTEXT_KEY = "webhook_issues"
+WEBHOOK_EVENT_RECONCILES_CONTEXT_KEY = "webhook_event_reconciles"
+VIEW_CADENCE_SNAPSHOTS_CONTEXT_KEY = "view_cadence_snapshots"
 
 
 def pinned_table_ids(schemas: Iterable[ExternalDataSchema], team_id: int) -> dict[uuid.UUID, uuid.UUID]:
@@ -219,18 +231,36 @@ def pinned_table_ids(schemas: Iterable[ExternalDataSchema], team_id: int) -> dic
     return {schema_id: table_id for schema_id, table_id in pins.items() if table_id in live}
 
 
-def webhook_not_registered(schema: ExternalDataSchema, context: dict[str, Any]) -> bool:
-    """Whether the schema syncs by webhook but its source has no enabled webhook.
+def _enabled_webhook_table_names(schema: ExternalDataSchema) -> list[str]:
+    """Every enabled webhook-sync table of the schema's source.
 
-    A list fills `WEBHOOK_MISSING_BY_SOURCE_CONTEXT_KEY` up front with `sources_missing_webhook`. Without it,
-    the first schema of each source looks the source up and keeps the answer for the rest.
+    A provider's event sync takes the full set it should subscribe to; some replace the subscription
+    with it, so passing only the table just enabled would drop the events of the others.
     """
-    if not schema_needs_webhook(schema):
-        return False
-    missing_by_source: dict[uuid.UUID, bool] = context.setdefault(WEBHOOK_MISSING_BY_SOURCE_CONTEXT_KEY, {})
-    if schema.source_id not in missing_by_source:
-        missing_by_source.update(sources_missing_webhook(schema.team_id, [schema]))
-    return missing_by_source[schema.source_id]
+    return list(
+        ExternalDataSchema.objects.filter(
+            team_id=schema.team_id,
+            source_id=schema.source_id,
+            deleted=False,
+            should_sync=True,
+            sync_type=ExternalDataSchema.SyncType.WEBHOOK,
+        )
+        .order_by("name")
+        .values_list("name", flat=True)
+    )
+
+
+def webhook_not_registered(schema: ExternalDataSchema, context: dict[str, Any]) -> bool:
+    """Whether the schema syncs by webhook but its source has no enabled webhook. Kept for API compatibility."""
+    return webhook_issue(schema, context) == WebhookIssue.NOT_REGISTERED
+
+
+def webhook_issue(schema: ExternalDataSchema, context: dict[str, Any]) -> WebhookIssue | None:
+    """A list fills `WEBHOOK_ISSUES_CONTEXT_KEY` up front with `webhook_issues`; otherwise each schema looks itself up."""
+    issues: dict[uuid.UUID, WebhookIssue | None] = context.setdefault(WEBHOOK_ISSUES_CONTEXT_KEY, {})
+    if schema.id not in issues:
+        issues.update(webhook_issues(schema.team_id, [schema]))
+    return issues[schema.id]
 
 
 def linked_table_id(schema: ExternalDataSchema, context: dict[str, Any]) -> uuid.UUID | None:
@@ -268,23 +298,87 @@ def _discovery_error_response(source_impl: AnySource, error: Exception) -> Respo
     return Response(status=status.HTTP_400_BAD_REQUEST, data={"message": error_text})
 
 
-def describe_pinned_schema(source_impl: AnySource, config: Config, schema: ExternalDataSchema) -> SourceSchema | None:
+def describe_pinned(
+    executor: ConnectorExecutor, source_type: SourceKey, config: Config, schema: ExternalDataSchema
+) -> SourceSchema | None:
     """The source's own description of a pinned schema, or None when the schema isn't pinned or the
     source can't describe it. The source also checks that the credentials can read the schema's data."""
     if not is_pinned_schema(schema):
         return None
-    return source_impl.describe_pinned_schema(config, schema.team_id, schema.name, schema.schema_metadata or {})
+    return executor.describe_schema(source_type, config, schema.team_id, schema.name, schema.schema_metadata or {})
 
 
 def discover_existing_schema(
-    source_impl: AnySource, config: Config, schema: ExternalDataSchema, api_version: str | None
+    executor: ConnectorExecutor,
+    source_type: SourceKey,
+    config: Config,
+    schema: ExternalDataSchema,
+    api_version: str | None,
 ) -> list[SourceSchema]:
     """What the source reports for one stored schema. Discovery can't report a pinned schema, so the
     source describes a pinned schema from its stored definition when it can."""
-    pinned = describe_pinned_schema(source_impl, config, schema)
+    pinned = describe_pinned(executor, source_type, config, schema)
     if pinned is not None:
         return [pinned]
-    return source_impl.get_schemas(config, schema.team_id, names=[schema.name], api_version=api_version)
+    return executor.discover_schemas(source_type, config, schema.team_id, names=[schema.name], api_version=api_version)
+
+
+def xmin_unavailable_errors(
+    source: ExternalDataSource, schemas: Sequence[ExternalDataSchema], api_version: str | None
+) -> dict[str, str | None]:
+    """Why each schema can't move to xmin replication, or None when it can, keyed by schema id.
+
+    One discovery call covers every unpinned table, so a bulk switch connects to the source once,
+    not once per table. A failed discovery gets its own message, so a connection problem is not
+    reported as a table without xmin.
+    """
+
+    def unavailable(schema: ExternalDataSchema) -> str:
+        return (
+            f"xmin replication is not available for table '{schema.name}'. "
+            "It requires a Postgres heap table or materialized view on PostgreSQL 13+."
+        )
+
+    def check_failed(schema: ExternalDataSchema, reason: str) -> str:
+        return f"Couldn't check whether {schema.name} supports xmin replication. {reason}"
+
+    try:
+        source_inputs = SourceInputsStore.load(source)
+    except UnreadableSourceInputsError:
+        return {str(schema.id): check_failed(schema, UNREADABLE_SOURCE_CONFIG_ERROR) for schema in schemas}
+    if not source_inputs:
+        return {str(schema.id): unavailable(schema) for schema in schemas}
+    try:
+        source_type = known_source_key(source.source_type)
+        source_impl = SourceRegistry.get_source(source_type)
+        config = source_impl.parse_config(source_inputs)
+    except Exception:
+        return {str(schema.id): unavailable(schema) for schema in schemas}
+
+    executor = get_executor(source.team_id)
+    discovered: list[SourceSchema] = []
+    try:
+        unpinned_names: list[str] = []
+        for schema in schemas:
+            pinned = describe_pinned(executor, source_type, config, schema)
+            if pinned is None:
+                unpinned_names.append(schema.name)
+            else:
+                discovered.append(pinned)
+        if unpinned_names:
+            discovered.extend(
+                executor.discover_schemas(
+                    source_type, config, source.team_id, names=unpinned_names, api_version=api_version
+                )
+            )
+    except Exception as e:
+        message, is_expected_source_error = source_helpers._classify_refresh_schemas_error(source_impl, e)
+        if not is_expected_source_error:
+            capture_exception(e, {"source_type": source.source_type, "source_id": str(source.id)})
+        return {str(schema.id): check_failed(schema, f"{message} Try again.") for schema in schemas}
+
+    xmin_table_names = {discovered_schema.name for discovered_schema in discovered if discovered_schema.supports_xmin}
+    return {str(schema.id): None if schema.name in xmin_table_names else unavailable(schema) for schema in schemas}
 
 
 def source_row_filter_columns(source_type: str, schema_name: str) -> tuple[Any, ...] | None:
@@ -299,6 +393,26 @@ def source_row_filter_columns(source_type: str, schema_name: str) -> tuple[Any, 
         capture_exception(e)
         return None
     return source.row_filter_columns_for_schema(schema_name)
+
+
+@functools.cache
+def _resync_history_limits(source_type: str) -> dict[str, int]:
+    # The credential-free catalog is defined in code, so one read per source type holds for the process.
+    try:
+        source = SourceRegistry.get_source(source_type)
+    except Exception as e:
+        capture_exception(e)
+        return {}
+    return {
+        table["name"]: table["resync_history_limit_days"]
+        for table in source.get_documented_tables()
+        if table.get("resync_history_limit_days") is not None
+    }
+
+
+def source_resync_history_limit_days(source_type: str, schema_name: str) -> int | None:
+    """How many days of history a resync of this schema re-imports, or None when it restores everything."""
+    return _resync_history_limits(source_type).get(schema_name)
 
 
 def source_requires_exact_column_metadata(source_type: str) -> bool:
@@ -376,6 +490,8 @@ def _apply_incremental_history_mode(
             )
         _refuse_a_legacy_history_table(instance)
         _refuse_ineligible_incremental_history(payload)
+        if refusal := history_destinations_refusal(instance.team_id, instance.id, history_only=mode == "cdc_only"):
+            raise ValidationError(refusal)
         payload[INCREMENTAL_HISTORY_KEY] = True
     payload["cdc_table_mode"] = mode
     if instance.table is None or not _cdc_table_mode_change_needs_resnapshot(
@@ -497,6 +613,27 @@ def _trigger_schema_sync(instance: ExternalDataSchema) -> None:
         sync_external_data_job_workflow(instance, create=True, should_sync=instance.should_sync)
 
 
+def _sync_now_for_shorter_cadence(instance: ExternalDataSchema) -> None:
+    """Start a sync after the user shortened the cadence, with the same guards as a manual sync.
+
+    The new cadence is already saved and scheduled, so a failed start, including a failed Temporal
+    connection, is logged and does not fail the request. The next scheduled run then syncs the table.
+
+    The status is not set to Running here. A run in failure backoff exits before it creates a job,
+    so only the job-creation activity knows that a sync started.
+    """
+    if manual_sync_refusal(instance.source) is not None or is_any_external_data_schema_paused(instance.team_id):
+        return
+    try:
+        trigger_external_data_workflow(instance)
+    except Exception as e:
+        logger.exception(
+            "Could not start a sync after the sync frequency got shorter",
+            schema_id=str(instance.id),
+            exc_info=e,
+        )
+
+
 def resync_schema(instance: ExternalDataSchema) -> Response:
     refusal = manual_sync_refusal(instance.source)
     if refusal is not None:
@@ -611,6 +748,53 @@ def unsupported_row_filter_reason(*, is_direct_query: bool, is_cdc: bool) -> str
             "replicated without these predicates, so filtered rows would still sync."
         )
     return None
+
+
+def live_query_unavailable_reason(
+    *,
+    source_serves_live_queries: bool,
+    engine_supports_live_tables: bool,
+    has_row_filters: bool,
+    has_masked_columns: bool,
+    has_column_metadata: bool,
+) -> str | None:
+    """Why a table can't be made queryable live without syncing it, or None when it can.
+
+    A live query reads the upstream table directly, so it can't apply the row filters or masks a
+    sync would. The live table is built from the stored column metadata, so it needs some.
+    """
+    if not source_serves_live_queries:
+        return "Live queries are only available on synced sources that have live queries turned on."
+    if not engine_supports_live_tables:
+        return "Unsynced tables can't be queried live on this type of source yet."
+    if has_row_filters:
+        return "Tables with row filters can't be queried live, because a live query reads every row."
+    if has_masked_columns:
+        return "Tables with masked columns can't be queried live, because a live query reads the original values."
+    if not has_column_metadata:
+        return 'This table has no column information yet. Run "Pull new schemas" on the source, then try again.'
+    return None
+
+
+def schema_live_query_unavailable_reason(
+    schema: ExternalDataSchema, *, row_filters: object, masked_columns: object
+) -> str | None:
+    # Function-local: these modules pull the direct-SQL drivers and engine helpers.
+    from posthog.hogql.direct_sql.capability import is_direct_capable  # noqa: PLC0415
+
+    from products.data_warehouse.backend.facade.direct_query import LIVE_TABLE_ENGINES  # noqa: PLC0415
+
+    source = schema.source
+    metadata = schema.schema_metadata
+    return live_query_unavailable_reason(
+        source_serves_live_queries=(
+            source.access_method == ExternalDataSource.AccessMethod.WAREHOUSE and is_direct_capable(source)
+        ),
+        engine_supports_live_tables=source.direct_engine in LIVE_TABLE_ENGINES,
+        has_row_filters=bool(row_filters),
+        has_masked_columns=bool(masked_columns),
+        has_column_metadata=isinstance(metadata, dict) and bool(metadata.get("columns")),
+    )
 
 
 def _apply_primary_key_columns(
@@ -931,6 +1115,19 @@ class RowFilterColumnSerializer(serializers.Serializer):
     )
 
 
+LAST_CHECKED_AT_HELP_TEXT = (
+    "When the last successful sync of the source started, including runs that found no new rows. Use this, "
+    "not `last_synced_at`, to judge whether a table is stale: `last_synced_at` can stay put while every "
+    "run succeeds because the source has nothing new. Null until the first successful sync."
+)
+
+
+def last_checked_at_field() -> serializers.DateTimeField:
+    return serializers.DateTimeField(
+        source="last_check_started_at", read_only=True, allow_null=True, help_text=LAST_CHECKED_AT_HELP_TEXT
+    )
+
+
 class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers.ModelSerializer):
     """A schema of an external data source: its sync configuration and the warehouse table it syncs into."""
 
@@ -949,6 +1146,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     )
     incremental = serializers.SerializerMethodField(read_only=True)
     status = serializers.SerializerMethodField(read_only=True)
+    live_query_unavailable_reason = serializers.SerializerMethodField(
+        help_text="Why this table can't be made queryable live without syncing it, or null when it can.",
+    )
     sync_type = serializers.ChoiceField(
         choices=ExternalDataSchema.SyncType.choices,
         required=False,
@@ -1037,12 +1237,23 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "or fails for another reason, not when an update lands."
         ),
     )
+    last_checked_at = last_checked_at_field()
     webhook_not_registered = serializers.SerializerMethodField(
         read_only=True,
         help_text=(
             "Whether this table uses webhook sync, but its source has no enabled webhook. Such a table "
             "gets no webhook updates. Each sync polls the source API instead, which is slower and can read "
             "the whole table. Set up the webhook on the source, or change `sync_type`."
+        ),
+    )
+    webhook_issue = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "Why this webhook-sync table gets no webhook rows, or null when nothing stops them. `not_registered`: the "
+            "source has no enabled webhook. `missing_inputs`: the webhook lacks a required setting such as its signing "
+            "secret, so it drops every delivery. `not_routed`: the webhook has no route for this table, so it drops "
+            "the table's events. Fix the last two from the source's webhook setup (`external-data-sources-webhook-info"
+            "-retrieve` lists the missing inputs; creating the webhook again adds the route)."
         ),
     )
     enabled_columns = serializers.ListField(
@@ -1086,6 +1297,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "any column in `available_columns` with any operator, which is the case for SQL sources. "
             "A list means the source can filter on these columns only; an empty list means this "
             "schema accepts no row filter."
+        ),
+    )
+    resync_history_limit_days = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "How many days back a resync of this schema re-imports, or `null` when a resync restores all "
+            "the history the source has. A resync deletes the table first, so rows older than this "
+            "window are lost."
         ),
     )
     api_version = serializers.CharField(
@@ -1161,7 +1380,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "table",
             "table_id",
             "should_sync",
+            "live_query_enabled",
+            "live_query_unavailable_reason",
             "last_synced_at",
+            "last_checked_at",
             "latest_error",
             "incremental",
             "status",
@@ -1181,10 +1403,12 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "copy_access_rules_to_history",
             "incremental_sync_blocked",
             "webhook_not_registered",
+            "webhook_issue",
             "enabled_columns",
             "masked_columns",
             "row_filters",
             "row_filter_columns",
+            "resync_history_limit_days",
             "available_columns",
             "source_column_metadata_available",
             "history_table_name",
@@ -1203,14 +1427,18 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "table",
             "table_id",
             "last_synced_at",
+            "last_checked_at",
             "latest_error",
             "status",
             "pending_self_managed_table",
+            "live_query_unavailable_reason",
             "incremental_sync_blocked",
             "webhook_not_registered",
+            "webhook_issue",
             "next_full_refresh_at",
             "description",
             "row_filter_columns",
+            "resync_history_limit_days",
             "available_columns",
             "source_column_metadata_available",
             "history_table_name",
@@ -1285,6 +1513,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 "id": {"type": "string"},
                 "source_type": {"type": "string"},
                 "access_method": {"type": "string"},
+                "direct_query_enabled": {"type": "boolean"},
                 "supports_column_selection": {"type": "boolean"},
                 "supports_row_filters": {"type": "boolean"},
                 "requires_exact_column_metadata": {"type": "boolean"},
@@ -1292,6 +1521,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 "api_version": {"type": "string", "nullable": True},
                 "supported_api_versions": {"type": "array", "items": {"type": "string"}},
                 "file_name": {"type": "string", "nullable": True},
+                "supports_table_discovery": {"type": "boolean"},
             },
         }
     )
@@ -1321,6 +1551,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "source_type": source.source_type,
             # The schema page hides sync-history UI for direct-query sources, which have no jobs.
             "access_method": source.access_method,
+            # The schema page offers the live query switch only on a synced source that also serves live queries.
+            "direct_query_enabled": source.direct_query_enabled,
             "supports_column_selection": source_supports_column_selection(source.source_type),
             "supports_row_filters": source_supports_row_filters(source.source_type),
             "requires_exact_column_metadata": source_requires_exact_column_metadata(source.source_type),
@@ -1328,6 +1560,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "api_version": source_api_version,
             "supported_api_versions": supported_api_versions,
             "file_name": file_name,
+            # A source rooted at a whole bucket refuses schema discovery, so the schema page hides "Pull new schemas".
+            "supports_table_discovery": not source.is_self_managed_migration,
         }
 
     def get_user_access_level(self, schema: ExternalDataSchema) -> str | None:  # type: ignore[override]  # narrows the mixin's Model — DRF always dispatches with this serializer's instance
@@ -1348,6 +1582,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             for column in columns
         ]
 
+    @extend_schema_field(serializers.IntegerField(allow_null=True))
+    def get_resync_history_limit_days(self, schema: ExternalDataSchema) -> int | None:
+        return source_resync_history_limit_days(schema.source.source_type, schema.name)
+
     @extend_schema_field(ExternalDataSourceApiVersionDeprecationSerializer(allow_null=True))
     def get_api_version_deprecation(self, schema: ExternalDataSchema) -> dict[str, Any] | None:
         # Only the schema-level override is judged here; a deprecated source pin surfaces on the
@@ -1358,6 +1596,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         instance = cast(Optional[ExternalDataSchema], self.instance)
+        if instance is not None and attrs.get("should_sync") is True and not instance.should_sync:
+            self._validate_sync_enablement(instance)
+
         override = attrs["api_version"] if "api_version" in attrs else (instance.api_version if instance else None)
         if override:
             sync_type = attrs.get("sync_type", instance.sync_type if instance else None)
@@ -1389,6 +1630,29 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     )
         return attrs
 
+    def _validate_sync_enablement(self, instance: ExternalDataSchema) -> None:
+        source = instance.source
+        try:
+            source_impl = SourceRegistry.get_source(source.source_type)
+        except ValueError:
+            return
+
+        try:
+            sync_config_error = source_impl.validate_sync_config(
+                lambda: source_impl.parse_config(SourceInputsStore.load(source)),
+                lambda name: name == instance.name,
+            )
+        except UnreadableSourceInputsError as error:
+            raise ValidationError({"should_sync": UNREADABLE_SOURCE_CONFIG_ERROR}) from error
+        if sync_config_error:
+            raise ValidationError({"should_sync": sync_config_error})
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_live_query_unavailable_reason(self, schema: ExternalDataSchema) -> str | None:
+        return schema_live_query_unavailable_reason(
+            schema, row_filters=schema.row_filters, masked_columns=schema.masked_columns
+        )
+
     def get_status(self, schema: ExternalDataSchema) -> str | None:
         return schema_display_status(schema)
 
@@ -1403,6 +1667,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     @extend_schema_field(serializers.BooleanField())
     def get_webhook_not_registered(self, schema: ExternalDataSchema) -> bool:
         return webhook_not_registered(schema, self.context)
+
+    @extend_schema_field(serializers.ChoiceField(choices=WebhookIssue.choices, allow_null=True))
+    def get_webhook_issue(self, schema: ExternalDataSchema) -> WebhookIssue | None:
+        return webhook_issue(schema, self.context)
 
     @extend_schema_field(serializers.UUIDField(allow_null=True))
     def get_table_id(self, schema: ExternalDataSchema) -> uuid.UUID | None:
@@ -1493,6 +1761,15 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         removed = [key for key in original_sync_type_config if key not in intended]
         with transaction.atomic():
             locked = ExternalDataSchema.objects.select_for_update().get(pk=instance.pk)
+            if (
+                validated_data.get("live_query_enabled") is True
+                and not locked.live_query_enabled
+                and locked.table_id != instance.table_id
+            ):
+                # The table changed after the request was checked, e.g. a concurrent data delete took its access rules.
+                raise ValidationError(
+                    {"live_query_enabled": "This table changed while saving. Reload the page and try again."}
+                )
             merged = locked.sync_type_config or {}
             merged.update(changed)
             for key in removed:
@@ -1514,6 +1791,19 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # Each scheduled run of such a table would bill the same rows again.
         if validated_data.get("should_sync") is True and source_syncs_on_demand(instance.source.source_type):
             raise ValidationError({"should_sync": ON_DEMAND_SYNC_ERROR})
+
+        if validated_data.get("live_query_enabled") is True and not instance.live_query_enabled:
+            if reason := schema_live_query_unavailable_reason(
+                instance,
+                row_filters=validated_data.get("row_filters", instance.row_filters),
+                masked_columns=validated_data.get("masked_columns", instance.masked_columns),
+            ):
+                raise ValidationError({"live_query_enabled": reason})
+        elif instance.live_query_enabled and (
+            validated_data.get("row_filters") or validated_data.get("masked_columns")
+        ):
+            # A live query can't apply row filters or masks, so the table leaves live queries instead of keeping a hidden flag.
+            validated_data["live_query_enabled"] = False
 
         # Capture the previous cdc_table_mode before any mutation so the post-save hook below can decide
         # whether the change adds a new physical write target (and therefore needs a re-snapshot).
@@ -1590,6 +1880,20 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     else set()
                 )
                 if known:
+                    # Discovery keeps a stored column that left the source when dropping it would empty the
+                    # selection, and the column picker sends it back unseen. Drop it here, but never save an
+                    # empty selection, which would read every column.
+                    stored = set(instance.enabled_columns or [])
+                    stale = [c for c in enabled_columns if c not in known and c in stored]
+                    if stale:
+                        enabled_columns = [c for c in enabled_columns if c not in stale]
+                        if not enabled_columns:
+                            raise ValidationError(
+                                f"These columns no longer exist in the source: {', '.join(sorted(stale))}. "
+                                "Select at least one column to sync."
+                            )
+                        validated_data["enabled_columns"] = enabled_columns
+                        enabled_columns_changed = enabled_columns != instance.enabled_columns
                     unknown = [c for c in enabled_columns if c not in known]
                     if unknown:
                         raise ValidationError(
@@ -1660,11 +1964,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if sync_type == ExternalDataSchema.SyncType.XMIN:
             if not SourceRegistry.get_source(instance.source.source_type).supports_xmin:
                 raise ValidationError("xmin replication is only available for Postgres sources.")
-            if not self._xmin_available_for_schema(instance):
-                raise ValidationError(
-                    f"xmin replication is not available for table '{instance.name}'. "
-                    "It requires a Postgres heap table or materialized view on PostgreSQL 13+."
-                )
+            if self.xmin_check_applies():
+                xmin_error = self._xmin_unavailable_error_cached(instance)
+                if xmin_error is not None:
+                    raise ValidationError(xmin_error)
 
         # A webhook-mode table that no webhook event feeds never receives a row (e.g. Stripe
         # BalanceTransaction), so a request must not move a table into that state.
@@ -1678,7 +1981,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if self._webhook_only_check_applies():
             if self._is_webhook_only_schema_cached(instance):
                 raise ValidationError(
-                    f"{instance.name} can only be synced via webhooks — pick the Webhook sync method."
+                    f"{instance.name} can only be synced via webhooks. Pick the Webhook sync method for it."
                 )
 
         # Only update sync_type if it was explicitly provided in the request
@@ -1966,11 +2269,17 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         ):
             sync_frequency = FLOOR_SYNC_FREQUENCY
 
+        sync_frequency_shortened = False
         if sync_frequency:
             sync_frequency_interval = sync_frequency_to_sync_frequency_interval(sync_frequency)
 
             if sync_frequency_interval != instance.sync_frequency_interval:
                 was_sync_frequency_updated = True
+                sync_frequency_shortened = (
+                    sync_frequency_interval is not None
+                    and instance.sync_frequency_interval is not None
+                    and sync_frequency_interval < instance.sync_frequency_interval
+                )
                 validated_data["sync_frequency_interval"] = sync_frequency_interval
                 instance.sync_frequency_interval = sync_frequency_interval
 
@@ -2203,6 +2512,20 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             # Cleared whatever this request loaded, because a stop can commit after the load.
             validated_data["auto_disabled_at"] = None
 
+        source_floor_may_change = was_sync_frequency_updated or (
+            should_sync is not None and should_sync != instance.should_sync
+        )
+        batch_view_cadences: list[ViewCadenceSnapshot] | None = self.context.get(VIEW_CADENCE_SNAPSHOTS_CONTEXT_KEY)
+        view_cadences_before = (
+            data_modeling_api.snapshot_view_cadences_for_table(
+                instance.team_id,
+                instance.table_id,
+                skip_dag_ids=[dag_id for snapshot in batch_view_cadences or [] for dag_id in snapshot.cadences_by_dag],
+            )
+            if source_floor_may_change
+            else None
+        )
+
         # Persist under a row lock, replaying only the sync_type_config keys this request changed
         # so a concurrent CDC extract activity's writes aren't reverted by the full-instance save.
         updated_instance = self._save_merging_sync_type_config(
@@ -2248,6 +2571,19 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
 
                 self._run_temporal_side_effect(cancel_running_import)
                 import_cancelled = True
+
+        # A refresh, a mask rebuild, a CDC re-snapshot or an API version change in the same request already
+        # decides when the table syncs next, so a shorter cadence does not start a second sync.
+        sync_now_for_shorter_cadence = sync_frequency_shortened and not (
+            trigger_refresh
+            or masked_columns_changed
+            or api_version_changed
+            or (
+                is_cdc
+                and "cdc_table_mode" in data
+                and _cdc_table_mode_change_needs_resnapshot(previous_cdc_table_mode, data.get("cdc_table_mode"))
+            )
+        )
 
         if source.supports_scheduled_sync and (
             should_sync is not None
@@ -2307,16 +2643,28 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                         sync_external_data_job_workflow(
                             updated_instance, create=False, should_sync=should_sync_value and not reset_pending
                         )
+                        # The re-issued schedule first fires at the next slot of the new cadence, so without
+                        # a trigger a user who shortens the cadence waits up to a full new interval.
+                        if sync_now_for_shorter_cadence and should_sync_value and not reset_pending:
+                            _sync_now_for_shorter_cadence(updated_instance)
 
             self._run_temporal_side_effect(update_schedule)
 
+        if view_cadences_before is not None and batch_view_cadences is not None:
+            batch_view_cadences.append(view_cadences_before)
+        elif view_cadences_before is not None:
+            data_modeling_api.reschedule_views_if_cadence_changed(updated_instance.team_id, [view_cadences_before])
+
         if trigger_refresh:
+            request_manual_runs([updated_instance.id], updated_instance.team_id)
             self._run_temporal_side_effect(
                 lambda: trigger_external_data_workflow(updated_instance, buffer_one=import_cancelled)
             )
 
         if sync_type == ExternalDataSchema.SyncType.WEBHOOK:
             self._maybe_create_webhook(updated_instance)
+        elif should_sync is True and updated_instance.sync_type == ExternalDataSchema.SyncType.WEBHOOK:
+            self._route_enabled_webhook_table(updated_instance)
 
         # Sync CDC extraction schedule after any CDC schema change
         if is_cdc or leaving_cdc:
@@ -2461,10 +2809,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             source_impl = SourceRegistry.get_source(source_type)
         except Exception:
             return False
+        # Only a webhook source reports webhook-only tables, so other sources skip the discovery call.
+        if not isinstance(source_impl, WebhookSource):
+            return False
         try:
             config = source_impl.parse_config(source_inputs)
             source_schemas = discover_existing_schema(
-                source_impl,
+                get_executor(schema.team_id),
+                source_type,
                 config,
                 schema,
                 api_version=source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl)),
@@ -2473,30 +2825,30 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             return False
         return any(s.name == schema.name and s.webhook_only for s in source_schemas)
 
-    def _xmin_available_for_schema(self, schema: ExternalDataSchema) -> bool:
-        """True when the source advertises xmin support for this table (Postgres heap table or
-        materialized view, PG13+). Runs discovery so a raw PATCH can't enable xmin on a table that
-        has no physical `xmin` (plain views, foreign tables, partitioned parents)."""
-        source = schema.source
-        try:
-            source_inputs = SourceInputsStore.load(source)
-        except UnreadableSourceInputsError:
-            return False
-        if not source_inputs:
-            return False
-        try:
-            source_type = known_source_key(source.source_type)
-            source_impl = SourceRegistry.get_source(source_type)
-            config = source_impl.parse_config(source_inputs)
-            source_schemas = discover_existing_schema(
-                source_impl,
-                config,
-                schema,
-                api_version=source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl)),
-            )
-        except Exception:
-            return False
-        return any(s.name == schema.name and s.supports_xmin for s in source_schemas)
+    def xmin_check_applies(self) -> bool:
+        # A table already on xmin passed this check when it switched, and the frontend re-sends the
+        # current sync_type on every save, so only a switch to xmin runs discovery.
+        data = self.initial_data if isinstance(self.initial_data, dict) else {}
+        return (
+            data.get("sync_type") == ExternalDataSchema.SyncType.XMIN
+            and self.instance is not None
+            and self.instance.sync_type != ExternalDataSchema.SyncType.XMIN
+        )
+
+    def xmin_probe_api_version(self, schema: ExternalDataSchema) -> str | None:
+        source_impl = SourceRegistry.get_source(known_source_key(schema.source.source_type))
+        return source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl))
+
+    def seed_xmin_check(self, xmin_error: str | None) -> None:
+        """Pre-fill the xmin result when the caller already checked the table in a batch, so
+        update() doesn't run discovery again inside its transaction."""
+        self.__dict__["_xmin_unavailable_error_result"] = xmin_error
+
+    def _xmin_unavailable_error_cached(self, schema: ExternalDataSchema) -> str | None:
+        if "_xmin_unavailable_error_result" not in self.__dict__:
+            errors = xmin_unavailable_errors(schema.source, [schema], self.xmin_probe_api_version(schema))
+            self.__dict__["_xmin_unavailable_error_result"] = errors[str(schema.id)]
+        return self.__dict__["_xmin_unavailable_error_result"]
 
     def _webhook_support_error(self, schema: ExternalDataSchema) -> str | None:
         """Why this table can't move to webhook sync, or None when the source advertises webhook
@@ -2511,7 +2863,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if not source_inputs:
             return unsupported
         try:
-            source_impl = SourceRegistry.get_source(source.source_type)
+            source_type = known_source_key(source.source_type)
+            source_impl = SourceRegistry.get_source(source_type)
         except Exception:
             return unsupported
         if not isinstance(source_impl, WebhookSource):
@@ -2519,7 +2872,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         try:
             config = source_impl.parse_config(source_inputs)
             source_schemas = discover_existing_schema(
-                source_impl,
+                get_executor(schema.team_id),
+                source_type,
                 config,
                 schema,
                 api_version=source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl)),
@@ -2534,9 +2888,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         return unsupported
 
     def warm_webhook_only_check(self, instance: ExternalDataSchema) -> None:
-        """Pre-run the webhook validations that reach the external source, caching the results.
+        """Pre-run the webhook and xmin validations that reach the external source, caching the results.
 
-        `_is_webhook_only_schema` and `_webhook_support_error` call the source's `get_schemas`,
+        `_is_webhook_only_schema`, `_webhook_support_error` and the xmin check call the source's `get_schemas`,
         which is a network round-trip (e.g. Google Ads OAuth refresh + field query). update() runs these
         same checks, but bulk_update_schemas wraps each update() in a transaction — making the call there
         held the DB connection idle-in-transaction long enough for the server to close it ("the
@@ -2548,6 +2902,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             self._is_webhook_only_schema_cached(instance)
         if self._webhook_support_check_applies():
             self._webhook_support_error_cached(instance)
+        if self.xmin_check_applies() and SourceRegistry.get_source(instance.source.source_type).supports_xmin:
+            self._xmin_unavailable_error_cached(instance)
 
     def seed_webhook_only_check(self, webhook_only: bool) -> None:
         """Pre-fill the webhook-only cache when the caller already discovered this table (e.g.
@@ -2581,6 +2937,54 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             self.__dict__["_webhook_support_error_result"] = self._webhook_support_error(schema)
         return self.__dict__["_webhook_support_error_result"]
 
+    def _route_enabled_webhook_table(self, schema: ExternalDataSchema) -> None:
+        """Add the route of a table that already syncs by webhook to its source's webhook.
+
+        Enabling such a table sends only `should_sync`, and without its route the webhook drops the table's
+        events. Without a webhook the table reports `not_registered`, and enabling it must not register one.
+        """
+        source = schema.source
+        try:
+            source_impl = SourceRegistry.get_source(known_source_key(source.source_type))
+        except ValueError:
+            return
+        if not isinstance(source_impl, WebhookSource):
+            return
+        hog_function_id = route_table_on_enabled_webhook(
+            schema.team_id, schema.source_id, source_impl.webhook_mapping_key(schema.name), schema.id
+        )
+        if hog_function_id is None:
+            return
+
+        # A bulk request shares one map, so the first reconciliation of a source covers every table the
+        # request enabled there and the rest find nothing left to do.
+        pending: dict[uuid.UUID, list[str]] | None = self.context.get(WEBHOOK_EVENT_RECONCILES_CONTEXT_KEY)
+        if pending is not None:
+            pending.setdefault(schema.source_id, []).append(schema.name)
+
+        def reconcile() -> None:
+            if pending is not None and pending.pop(schema.source_id, None) is None:
+                return
+            names = _enabled_webhook_table_names(schema)
+            if not names:
+                return
+            # Non-fatal: the route is already saved, and data flows once the provider sends the events.
+            try:
+                config = source_impl.parse_config(SourceInputsStore.load(source))
+                result = source_impl.sync_webhook_events(
+                    config,
+                    get_webhook_url(hog_function_id),
+                    schema.team_id,
+                    names,
+                    api_version=source_impl.resolve_api_version(source.api_version),
+                )
+                if not result.success:
+                    logger.warning("Failed to reconcile webhook events on schema enable", error=result.error)
+            except Exception as e:
+                logger.warning("Error reconciling webhook events on schema enable", error=str(e))
+
+        self._run_temporal_side_effect(reconcile)
+
     def _maybe_create_webhook(self, schema: ExternalDataSchema) -> None:
         source = schema.source
         source_inputs = SourceInputsStore.load(source)
@@ -2604,7 +3008,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # Source pin only: webhook-sync schemas cannot carry a schema-level override (validate()
         # rejects it), so there is no per-schema precedence to honor here.
         effective_api_version = source_impl.resolve_api_version(source.api_version)
-        source_schemas = source_impl.get_schemas(config, schema.team_id, api_version=effective_api_version)
+        source_schemas = get_executor(schema.team_id).discover_schemas(
+            source_type, config, schema.team_id, api_version=effective_api_version
+        )
         webhook_source_schemas = {s.name for s in source_schemas if s.supports_webhooks}
 
         if schema.name not in webhook_source_schemas:
@@ -2648,7 +3054,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                             config,
                             hog_fn_result,
                             schema.team_id,
-                            [schema.name],
+                            _enabled_webhook_table_names(schema),
                             api_version=effective_api_version,
                         )
                         if not reconcile_result.success:
@@ -2773,6 +3179,7 @@ class ExternalDataSchemaListSerializer(serializers.ModelSerializer):
     sync_frequency = serializers.SerializerMethodField(
         read_only=True, help_text="How often this table is scheduled to sync, or null if no interval is set."
     )
+    last_checked_at = last_checked_at_field()
 
     class Meta:
         model = ExternalDataSchema
@@ -2784,6 +3191,7 @@ class ExternalDataSchemaListSerializer(serializers.ModelSerializer):
             "status",
             "sync_type",
             "last_synced_at",
+            "last_checked_at",
             "sync_frequency",
             "latest_error",
             "table",
@@ -2835,6 +3243,98 @@ class ExternalDataSchemaListSerializer(serializers.ModelSerializer):
         return ret
 
 
+COMPACT_ERROR_MAX_LENGTH = 500
+ERROR_REDACTION_VALUES_BY_SOURCE_CONTEXT_KEY = "error_redaction_values_by_source"
+
+
+def truncate_error(message: str | None, max_length: int = COMPACT_ERROR_MAX_LENGTH) -> str | None:
+    if message is None or len(message) <= max_length:
+        return message
+    return f"{message[:max_length]}… [truncated, {len(message)} characters]"
+
+
+class ExternalDataSchemaSummarySerializer(serializers.ModelSerializer):
+    """One summary row per table, for the compact source responses that agents read.
+
+    It reads only stored schema columns, so it adds no query per row. The error is redacted, then truncated.
+    """
+
+    status = serializers.SerializerMethodField(read_only=True, help_text="Current sync status for this table.")
+    last_checked_at = last_checked_at_field()
+    latest_error = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            f"The latest sync error with secrets redacted, cut to {COMPACT_ERROR_MAX_LENGTH} characters. "
+            "Null when the last sync did not fail."
+        ),
+    )
+
+    class Meta:
+        model = ExternalDataSchema
+        fields = ["id", "name", "should_sync", "status", "last_synced_at", "last_checked_at", "latest_error"]
+        read_only_fields = fields
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_status(self, schema: ExternalDataSchema) -> str | None:
+        return schema_display_status(schema)
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_latest_error(self, schema: ExternalDataSchema) -> str | None:
+        if not schema.latest_error:
+            return schema.latest_error
+        by_source: dict[uuid.UUID, frozenset[str]] = self.context.get(ERROR_REDACTION_VALUES_BY_SOURCE_CONTEXT_KEY, {})
+        secret_values = by_source.get(schema.source_id)
+        if secret_values is not None:
+            redacted = source_helpers.redact_error_message(schema.latest_error, secret_values)
+        else:
+            redacted = redact_schema_error(schema, self.context)
+        return truncate_error(redacted)
+
+
+class ExternalDataSchemaCompactSerializer(ExternalDataSchemaSummarySerializer):
+    """The compact row of the schemas list: the summary row plus the source it belongs to and its sync type."""
+
+    class Meta(ExternalDataSchemaSummarySerializer.Meta):
+        fields = [
+            "id",
+            "name",
+            "source_id",
+            "should_sync",
+            "live_query_enabled",
+            "sync_type",
+            "status",
+            "last_synced_at",
+            "last_checked_at",
+            "latest_error",
+        ]
+        read_only_fields = fields
+
+
+def error_redaction_values_by_source(schemas: Iterable[ExternalDataSchema]) -> dict[uuid.UUID, frozenset[str]]:
+    """The secret values of each source that has a failed table, read with one inputs query for all of them."""
+    sources = {schema.source_id: schema.source for schema in schemas if schema.latest_error}
+    if not sources:
+        return {}
+    inputs = SourceInputsStore.load_many(sources.values())
+    # A source left out of `inputs` falls back to the per-schema lookup, which handles unreadable inputs.
+    return {
+        source_id: source_helpers.get_error_redaction_values(source, inputs[source_id])
+        for source_id, source in sources.items()
+        if source_id in inputs
+    }
+
+
+class ExternalDataSchemaListQuerySerializer(serializers.Serializer):
+    compact = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Return one short row per table (id, name, source_id, should_sync, sync_type, status, last_synced_at, "
+            "last_checked_at and a truncated latest_error) instead of the full sync configuration. Use it to check table health."
+        ),
+    )
+
+
 class SimpleExternalDataSchemaSerializer(serializers.ModelSerializer):
     class Meta:
         model = ExternalDataSchema
@@ -2877,7 +3377,11 @@ class WarehouseTableAccessPermission(AccessControlPermission):
         return True
 
 
+_LOCAL_ONLY_SCHEMA_ACTIONS = frozenset({"cancel", "delete_history_table"})
+
+
 @extend_schema(extensions={"x-product": "warehouse_sources"})
+@extend_schema_view(list=extend_schema(parameters=[ExternalDataSchemaListQuerySerializer]))
 class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     scope_object = "external_data_source"
     permission_classes = [WarehouseTableAccessPermission]
@@ -2901,6 +3405,21 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     search_fields = ["name"]
     ordering = "-created_at"
 
+    def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
+        # `destinations` reads on GET and writes on PATCH; the action lists can only pick one.
+        if self.action == "destinations" and request.method == "GET":
+            return ["external_data_source:read"]
+        return None
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        # Every change to a schema of a paused source type is refused, so no action can reach its source.
+        # Cancelling a run and deleting the history table stay available because they do not connect to it.
+        if request.method in SAFE_METHODS or "pk" not in kwargs or self.action in _LOCAL_ONLY_SCHEMA_ACTIONS:
+            return
+        # The normal lookup, so a missing or restricted schema still answers 404 or 403.
+        source_helpers.refuse_if_source_type_paused(self.team_id, self.get_object().source.source_type)
+
     def check_object_permissions(self, request: Request, obj: Any) -> None:
         super().check_object_permissions(request, obj)
         if request.method not in ("GET", "HEAD", "OPTIONS") and isinstance(obj, ExternalDataSchema):
@@ -2922,19 +3441,45 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         # otherwise route POST here, whose serializer create path skips the api_version guards.
         raise MethodNotAllowed("POST")
 
+    def _is_compact_list(self) -> bool:
+        if getattr(self, "action", None) != "list" or getattr(self, "swagger_fake_view", False):
+            return False
+        cached: bool | None = getattr(self, "_compact_list", None)
+        if cached is None:
+            query = ExternalDataSchemaListQuerySerializer(data=self.request.query_params)
+            query.is_valid(raise_exception=True)
+            cached = bool(query.validated_data["compact"])
+            self._compact_list = cached
+        return cached
+
+    def get_serializer_class(self) -> type[serializers.BaseSerializer]:
+        if self._is_compact_list():
+            return ExternalDataSchemaCompactSerializer
+        return super().get_serializer_class()
+
     def get_serializer(self, *args: Any, **kwargs: Any) -> serializers.BaseSerializer:
         if "context" not in kwargs:
             kwargs["context"] = self.get_serializer_context()
         if kwargs.get("many") and args:
             context = kwargs["context"]
-            context[PINNED_TABLE_IDS_CONTEXT_KEY] = pinned_table_ids(args[0], self.team_id)
-            context[WEBHOOK_MISSING_BY_SOURCE_CONTEXT_KEY] = sources_missing_webhook(self.team_id, args[0])
+            if self._is_compact_list():
+                schemas = list(args[0])
+                args = (schemas, *args[1:])
+                context[ERROR_REDACTION_VALUES_BY_SOURCE_CONTEXT_KEY] = error_redaction_values_by_source(schemas)
+            else:
+                context[PINNED_TABLE_IDS_CONTEXT_KEY] = pinned_table_ids(args[0], self.team_id)
+                context[WEBHOOK_ISSUES_CONTEXT_KEY] = webhook_issues(self.team_id, args[0])
         serializer_class = self.get_serializer_class()
         return serializer_class(*args, **kwargs)
 
     def get_serializer_context(self) -> dict[str, Any]:
         context = super().get_serializer_context()
         if getattr(self, "swagger_fake_view", False):
+            return context
+        if self._is_compact_list():
+            # The compact row reads no columns, so it skips building the HogQL database.
+            return context
+        if self.action == "logs":
             return context
         context["database"] = Database.create_for(team_id=self.team_id, user=cast(User, self.request.user))
         # Only the single-schema retrieve embeds the parent-source summary (see ExternalDataSchemaSerializer.get_source).
@@ -3097,6 +3642,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 data={"message": "Monthly sync limit reached. Please increase your billing limit to resume syncing."},
             )
 
+        request_manual_runs([instance.id], instance.team_id)
         try:
             _trigger_schema_sync(instance)
         except temporalio.service.RPCError as e:
@@ -3358,6 +3904,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         source_type_key = known_source_key(source.source_type)
 
         new_source = SourceRegistry.get_source(source_type_key)
+        executor = get_executor(self.team_id)
         try:
             config = new_source.parse_config(source_inputs)
         except (UndecryptedConfigError, ConfigValueError):
@@ -3368,15 +3915,15 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             # Discovery can't report a pinned schema, and a source-wide check can fail where the sync
             # works, for example when the key can't list the bucket root. The source checks access to
             # the schema's own data instead.
-            pinned_schema = describe_pinned_schema(new_source, config, instance)
+            pinned_schema = describe_pinned(executor, source_type_key, config, instance)
         except Exception as e:
             return _discovery_error_response(new_source, e)
         if pinned_schema is not None:
             schemas = [pinned_schema]
         else:
             try:
-                credentials_valid, credentials_error = new_source.validate_credentials(
-                    config, self.team_id, instance.name, api_version=effective_api_version
+                credentials_valid, credentials_error = executor.validate(
+                    source_type_key, config, self.team_id, schema_name=instance.name, api_version=effective_api_version
                 )
             except Exception as e:
                 credentials_valid, credentials_error = source_helpers._credentials_validation_failed(
@@ -3394,8 +3941,8 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 else None
             )
             try:
-                schemas = new_source.get_schemas(
-                    config, self.team_id, names=[instance.name], api_version=effective_api_version
+                schemas = executor.discover_schemas(
+                    source_type_key, config, self.team_id, names=[instance.name], api_version=effective_api_version
                 )
                 # A stored resource id can outlive the stored name after an upstream rename. Discover every
                 # schema only when the name lookup misses that id, so an unrenamed schema keeps the cheap
@@ -3406,8 +3953,8 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                         (found.schema_metadata or {}).get(SCHEMA_RESOURCE_ID_METADATA_KEY) if found else None
                     )
                     if str(found_resource_id) != str(stored_resource_id):
-                        schemas = new_source.get_schemas(
-                            config, self.team_id, names=None, api_version=effective_api_version
+                        schemas = executor.discover_schemas(
+                            source_type_key, config, self.team_id, names=None, api_version=effective_api_version
                         )
             except Exception as e:
                 return _discovery_error_response(new_source, e)
@@ -3450,6 +3997,13 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             "xmin_available": xmin_available,
             "incremental_history_available": is_incremental_history_enabled_for_team(self.team)
             and source_impl.supports_incremental_history,
+            # The form shows these on the history options, so a choice the next sync would refuse isn't offered.
+            "incremental_history_unavailable_reason": history_destinations_refusal(
+                instance.team_id, instance.id, history_only=False
+            ),
+            "history_only_unavailable_reason": history_destinations_refusal(
+                instance.team_id, instance.id, history_only=True
+            ),
             "full_refresh_available": not schema.webhook_only,
             "supports_webhooks": schema.supports_webhooks,
             "webhook_only": schema.webhook_only,

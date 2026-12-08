@@ -4,12 +4,20 @@ from enum import StrEnum
 class DocsRequestSource(StrEnum):
     REPO_MERGE = "repo_merge"
     COMMAND_TAG = "command_tag"
+    DOCS_FEEDBACK = "docs_feedback"
 
 
 class DocsChangeKind(StrEnum):
     UPDATE = "update"
     CREATE = "create"
     REMOVE = "remove"
+    REVIEW_EXISTING = "review_existing_docs"
+
+
+class CriterionEffect(StrEnum):
+    BLOCKS = "blocks"
+    SUPPORTS = "supports"
+    NEUTRAL = "neutral"
 
 
 class MergeCheckFailure(StrEnum):
@@ -18,3 +26,5 @@ class MergeCheckFailure(StrEnum):
     NO_DOCS_GITHUB = "no_docs_github"
     JUDGE_CLIENT_UNAVAILABLE = "judge_client_unavailable"
     RETRIES_EXHAUSTED = "retries_exhausted"
+    PULL_REQUEST_NOT_MERGED = "pull_request_not_merged"
+    CHECK_CAPPED = "check_capped"

@@ -29,13 +29,13 @@ import {
     experimentsSessionContextsCreate,
     experimentsSessionEventDeltasCreate,
 } from 'products/experiments/frontend/generated/api'
-import { visionScannersList } from 'products/replay_vision/frontend/generated/api'
-
 import {
     FUNNEL_DATA_WAREHOUSE_COMPLETION_REASON,
     FUNNEL_SERVER_SIDE_COMPLETION_REASON,
     RETENTION_UNLINKABLE_REASON,
-} from '../utils'
+} from 'products/experiments/frontend/utils'
+import { visionScannersList } from 'products/replay_vision/frontend/generated/api'
+
 import { viewRecordingsLinkabilityLogic } from '../viewRecordingsLinkabilityLogic'
 import {
     type ExperimentRecordingsNarrowingAction,
@@ -2186,14 +2186,14 @@ describe('experimentReplayTabLogic', () => {
                     name: 'Checkout confusion',
                     scanner_type: 'classifier',
                     enabled: true,
-                    observations_this_month: 50,
+                    observations_this_period: 50,
                 },
                 {
                     id: 's2',
                     name: 'Rage clicks',
                     scanner_type: 'summarizer',
                     enabled: false,
-                    observations_this_month: 3,
+                    observations_this_period: 3,
                 },
                 {
                     id: 's3',
@@ -2201,7 +2201,7 @@ describe('experimentReplayTabLogic', () => {
                     scanner_type: 'experiment',
                     enabled: false,
                     scanner_config: { experiment_id: 42, start_on_launch: true },
-                    observations_this_month: 0,
+                    observations_this_period: 0,
                 },
             ],
         })
@@ -2218,21 +2218,21 @@ describe('experimentReplayTabLogic', () => {
                         id: 's1',
                         name: 'Checkout confusion',
                         scannerType: 'classifier',
-                        observationsThisMonth: 50,
+                        observationsThisPeriod: 50,
                         startsAtLaunch: false,
                     },
                     {
                         id: 's2',
                         name: 'Rage clicks',
                         scannerType: 'summarizer',
-                        observationsThisMonth: 3,
+                        observationsThisPeriod: 3,
                         startsAtLaunch: false,
                     },
                     {
                         id: 's3',
                         name: 'Checkout redesign (#42)',
                         scannerType: 'experiment',
-                        observationsThisMonth: 0,
+                        observationsThisPeriod: 0,
                         startsAtLaunch: true,
                     },
                 ],

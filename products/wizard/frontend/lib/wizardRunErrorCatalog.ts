@@ -95,6 +95,12 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
         description: 'The Wizard could not detect a supported framework in this workspace.',
         resolution: 'Select the repository that contains your project root, then run the program again.',
     },
+    PHW_DETECT_INCOMPLETE: {
+        title: 'The repository is too large to check in full',
+        description:
+            'The setup agent could not look at every app in this repository, so it cannot tell whether there is one to set up.',
+        resolution: 'Run the program again. If it still fails, contact PostHog support.',
+    },
     PHW_DETECT_UNSUPPORTED_VERSION: {
         title: 'The framework version is not supported',
         description: 'The detected framework version is older than the Wizard supports.',
@@ -179,9 +185,9 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
         resolution: 'Wait a few minutes, then run the program again.',
     },
     PHW_AGENT_API_ERROR: {
-        title: 'The setup agent lost access to a required service',
-        description: 'An API request failed while the program was running.',
-        resolution: 'Wait a few minutes, then run the program again.',
+        title: 'The connection to the AI service dropped',
+        description: 'The setup agent lost its connection to the AI service while the program was running.',
+        resolution: 'Run the program again.',
     },
     PHW_AGENT_YARA_VIOLATION: {
         title: 'A security check stopped the run',
@@ -211,6 +217,18 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
         title: 'The setup plan is invalid',
         description: 'The agent could not create a safe plan for the selected program.',
     },
+    // Wizards before PHW_GATEWAY_RUN_LIMIT also send this code for the weekly run limit.
+    PHW_GATEWAY_MINT_REFUSED: {
+        title: 'The setup agent was not allowed to run',
+        description:
+            "PostHog refused the setup agent's AI access. The account's weekly Wizard run limit is the usual cause.",
+        resolution: 'Try again later. If it keeps failing, contact PostHog support.',
+    },
+    PHW_GATEWAY_RUN_LIMIT: {
+        title: 'This account has used its Wizard runs for the week',
+        description: 'PostHog limits how many Wizard runs an account can start each week.',
+        resolution: 'Try again next week.',
+    },
     PHW_SETTINGS_UNFIXABLE_CONFLICT: {
         title: 'A local settings conflict cannot be fixed automatically',
         description: 'A managed or read-only Claude setting conflicts with the Wizard.',
@@ -219,6 +237,11 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
     PHW_INTERNAL_UNHANDLED: {
         title: 'The Wizard encountered an unexpected error',
         description: 'The program stopped because of an error that the Wizard did not recognize.',
+        resolution: 'Run the program again. If it still fails, contact PostHog support.',
+    },
+    timeout: {
+        title: 'The Wizard run timed out',
+        description: 'The run did not finish in time, so PostHog stopped it.',
         resolution: 'Run the program again. If it still fails, contact PostHog support.',
     },
 }

@@ -1,17 +1,50 @@
 # Report completion and late PR attachments
 
+## Monitoring a pull request
+
+`POST /api/projects/{project_id}/signals/monitor_pr/` and the `inbox-monitor-pr` MCP tool accept a GitHub `pr_url` and an optional team-visible `note` (up to 4,000 characters) to steer what the research agent measures; without a note, the agent chooses the key impact metric from the code change and available project data. The PR must come from a branch in a repository registered with the project's GitHub integrations (fork PRs are refused), and an already-merged PR must fall within the 90-day monitoring horizon. The project needs AI data processing approval and the `signals-monitor-pr`, `signals-report-monitoring`, and `signals-report-metrics` flags. The caller needs Inbox and task write access plus analytics read scopes.
+
+The endpoint returns an accepted report while a read-only sandbox (restricted to GitHub and sandbox service hosts) starts on the repository's default branch and researches the server-fetched PR diff on the canonical project team. Like initial signal-driven report research, the linked research task run carries no prior check-query context and is readable to project members with task read access. Both the report's claim and reviewer assignment belong to the initiating user, regardless of who authored the PR, and research persists only the structured metric and check definitions (the optional note is per-attempt steering context for the research task, not stored as a report artefact). Repeating the request for that user, project, and PR returns the same report; deleted, failed, or unmeasured (`pending_input` or restored `potential` without checks) PR research reports can be started again within the daily per-user, per-PR, and project report limits. While initial repository discovery is still syncing or if dispatch fails, the API returns a retryable 503 (preserving GitHub 429 `Retry-After` delays when rate-limited).
+
+Research validates that the initiating user can read the selected metric query before creating one primary metric and a monitoring check. An already-merged PR enters Monitoring from its verified merge timestamp. An open or draft PR remains Ready until it merges, using the existing GitHub webhook and linked-PR state refresh lifecycle. A PR closed without merging follows the existing dismissal path. When research cannot identify a direct metric without guessing a weak proxy, the report waits for input and records an initiator-restricted guidance note naming candidate events; the report detail offers an inline prompt to re-run research with guidance or retry a failed attempt within the 90-day merge window. Failed research remains visible as Failed on both the report and its linked task run. Neither case silently resolves on merge. The existing check horizon and monitoring execution rules apply.
+
+On the Self-driving **Monitoring** tab, a collapsible right-side **Pull requests** panel (gated by `signals-monitor-pr`) lists up to 50 recent PRs authored by the caller’s personal connected GitHub account across repositories registered with the project’s GitHub installations, newest-created first. Client-side filters narrow the list by monitoring state (`All`, `Unmonitored`, `Monitored`) and GitHub PR state (`Any state`, `Open`, `Merged`), where Monitored includes research and waiting for merge on the caller’s own request. Each row links directly to GitHub; open and merged unmonitored PRs start monitoring in one click, monitored PRs link straight to their report (or offer retry when research failed or awaits instrumentation), and closed unmerged or expired (>90-day) PRs disable Monitor and Retry.
+
+## Report completion
+
+Implementations started in the app send each pull request link to the report's saved Slack notification threads when task output or an opened GitHub webhook records the PR. Each output callback queues one batch of at most 50 valid PR URLs. A new report thread or report merge also queues existing implementation PRs after commit. Delivery follows implementation associations after report merges and excludes deleted reports. Delivery runs on a worker after commit, with bounded Slack timeouts and retries with backoff for transient failures. Rate-limit retries honor Slack's Retry-After header. Tasks with a Slack conversation mapping for the PR's run keep their existing notification path for that destination. Saved-thread delivery reserves only that run's primary PR for the mapped sender. Secondary PR links also reach the mapped destination. Both senders record successful delivery by Slack destination and PR URL, so a follow-up run does not cause an older batch to repeat a message. A mapping from an earlier run does not suppress an app rerun's notification. Mapped PR cards accept HTTPS GitHub PR URLs from the task's repositories or HTTPS GitLab merge request URLs from its connected project. GitLab repository comparisons ignore case. When a task starts without a repository, the sender verifies its PR through the run's authenticated GitHub connection. Each report thread records the PR URLs it receives, so retries skip successful sends. Personal channels require a saved reviewer with current project and Inbox access. Shared personal channels remain eligible while at least one saved reviewer has access. Direct messages require a saved PostHog recipient or linked Slack account with that access, plus Slack eligibility. Legacy channel threads without saved recipient scope receive updates only when they match the configured project channel or identify a scout report. The assignment side-effect gate applies to enrolled reports. Saved integrations can belong to another environment in the report's project. Disconnected workspaces do not receive updates. Report messages without a saved destination or an identifiable DM recipient cannot receive these updates.
+
 The inbox includes Closed reports in All statuses. The Closed filter appears when the project has closed reports, or when it is selected.
 
 Research completion activities update a report only while its locked status is `IN_PROGRESS`. The failure activity also handles `CANDIDATE` reports when admission fails before research starts. Status changes made during research, including archive, snooze, close, and resolve, remain in effect. Retries preserve completed transitions, including a return to `CANDIDATE` when new signals require more research.
 
 Monitoring reports show an eye icon below their priority in the inbox list, aligned with the repository and source metadata. The Monitoring option in the statuses dropdown appears when the current project has monitoring reports across any inbox scope, or when it is already selected. It filters by `status=monitoring`, which returns an empty result when monitoring is disabled. The report list API's `view=monitoring` returns the same reports. Review and merge continues to show reports with an open implementation PR.
 
+A move from Monitoring to Resolved or Closed sets `monitoring_ended_at`, including resolving an archived Monitoring report. Archiving only pauses Monitoring and leaves it unset, and reopening clears it with `monitoring_started_at`. The list API's `view=monitoring_recent` returns the Monitoring reports plus the resolved and closed reports whose Monitoring ended in the last 14 days. Each of those carries a `monitoring_outcome`: `resolved` when every check passed, `resolved_by_assessment` when a report-level assessment decided, `resolved_manually` when a person resolved it, `resolved_unverified` when every check was cancelled, or `closed`. `follow_up` is the report grouping placed that attempt's `monitoring_unresolved` signal in. Their `monitoring_summary.checks` lists each check's final state. The `connected` list parameter keeps the reports the user claimed (`assigned`) or is a suggested reviewer on (`suggested_reviewer`), whichever matches.
+
 A report completes after all linked implementation PRs are closed or merged.
 At least one merged PR completes implementation: applicable follow-up checks enter Monitoring when enabled; otherwise the report resolves directly. All closed PRs without a merge suppress it.
 
 PR-driven resolutions emit `signal_report_status_changed` with `resolution_reason=pr_merged`, including when attaching an already-merged PR completes a report. `dismissal_reason` remains reserved for feedback supplied with the transition. Outcome queries should prefer `resolution_reason` and fall back to `dismissal_reason`; a missing reason alone does not imply that no PR merged.
 
+A PR-driven transition keeps `actor_kind=system` and credits one person in `actor_user_uuid` and `actor_distinct_id`: the person who claimed the report, else the person who attached the PR, else the org member whose linked GitHub account merged the PR, else the creator of the PR's task. `actor_user_source` names which one applied, and the event is sent with that person's `distinct_id`. The merger is credited only when the login maps to an active member of the organization whose linked GitHub account has the merger's GitHub id. A link that carries no id, such as the login of the person who connected the team's GitHub integration, does not count. A `task_creator` credit can name the reviewer an auto-started task ran as, so a count of people who acted should leave that source out.
+
+A Monitoring attempt saves the person who completed the implementation. When verification moves the report to Resolved or Closed, that transition keeps `actor_kind=system` and credits the saved person. A restarted attempt keeps the person of the attempt it replaces.
+
 PR-driven dismissals emit `dismissal_cause=pr_closed_without_merge` when all linked implementation PRs are closed without a merge. This also covers reconciliation after attaching an already-closed PR. Dismissal queries should prefer `dismissal_cause` and fall back to `dismissal_reason`, which remains the caller's feedback. The cause identifies automatic reconciliation, not who closed the PR or why they closed it.
+
+The project's `auto_close_inactive_reports_after_days` setting holds a number of days, and 0 turns it off.
+With the setting on, an hourly sweep dismisses a Ready or Pending input report that had no activity for that many days.
+Activity is a new signal or research pass, a new or edited work-log entry other than a ranking rescore, a person's view or feedback, or a GitHub commit, review, state event or conversation comment on a linked PR.
+A comment from a bot does not count, because CI and review bots comment on every push.
+The sweep skips reports that a person wrote.
+The dismissal carries the reason `inactive` and emits `dismissal_cause=inactive`.
+It closes the open PRs that PostHog opened for the report on its own, with a comment that names the setting.
+A PR from work that a person claimed stays open, also when a task that the person started opened it.
+These closes use the batch GitHub lane and retry up to five times, and a retry does not comment twice.
+A step closed this way does not roll up into its plan, so the plan stays open.
+A person can restore the report, and a later matching signal starts a new report linked to it.
+A project that never chose has the setting on only when the project was created on or after 2026-12-01.
 
 Web and Desktop use the same report action and run-state rules from `@posthog/agent-contracts/signal-report-state`.
 A person can resolve Ready, Pending input, Failed, Closed, and Monitoring reports.
@@ -56,7 +89,8 @@ Suppressed reports remain suppressed when another PR is attached.
 A report merged into another report cannot be restored, resolved, or marked Monitoring from the archive; act on the surviving report instead.
 
 A report that is `part_of` another report is a step in a plan, and the plan completes from its steps.
-When every live step of a plan is closed, the plan takes their verdict: resolved if at least one step resolved, suppressed if they all were.
+When every live step of a plan is finished, the plan takes their verdict: resolved if at least one step is resolved or Closed, suppressed if they all were.
+A Closed step counts as finished work, because its pull request landed and nothing moves it again. The step keeps its own Closed outcome.
 A plan with any step still open is left alone, and a deleted step counts neither way.
 Reopening a step does not reopen a completed plan.
 Deleting a step also checks the plan again.
@@ -66,6 +100,7 @@ It continues through an already closed plan to check that plan's parent.
 An archived step never undoes a resolved plan.
 The roll-up runs on the step's own status change, so a merged PR, a manual resolve, a bulk state change, and an MCP state write all reach it.
 A `part_of` link written on a step that already closed runs the check as well, because that write changes no status.
+`manage.py repair_plan_rollups` runs the check again from every Closed step, for plans left open before Closed steps counted. It is safe to rerun.
 It continues up a plan of plans, and skips a plan that is waiting on a replacement.
 It also skips a plan that carries its own open, draft, or unknown PR, because that plan's own work decides its status.
 
@@ -161,7 +196,7 @@ Final results feed report-level aggregation for the current frozen attempt. A su
 
 Each sufficient final verdict updates its check row and publishes its explanation immediately, even while other members are waiting or the report needs assessment. Repeated aggregation does not duplicate these entries.
 
-The **Closed** report state (`closed`) means an implementation attempt ended without proving resolution. It is distinct from processing failure and from Resolved. It preserves the original Monitoring timestamp and attempt evidence. Closed reports remain readable, manually resolvable, reopenable, and archivable, but have no dedicated section in the inbox UI. Restoring an archived Closed report returns it to Closed. A Closed child does not count as successful completion of its parent plan, and child updates do not overwrite a parent's Closed outcome.
+The **Closed** report state (`closed`) means an implementation attempt ended without proving resolution. It is distinct from processing failure and from Resolved. It preserves the original Monitoring timestamp and attempt evidence. Closed reports remain readable, manually resolvable, reopenable, and archivable, but have no dedicated section in the inbox UI. Restoring an archived Closed report returns it to Closed. A Closed child counts as finished work for its parent plan, so a plan whose steps are all finished resolves (see the plan roll-up above). Child updates do not overwrite a parent's Closed outcome.
 
 Closed reports still count as acted-on work for scout engagement and organization adoption. A new matching signal follows the existing recurrence path into a fresh linked report; the Closed attempt stays unchanged and supplies context for that report's research. That context preserves the unproven Closed outcome rather than describing the attempt as fixed. Closed reports are excluded from unclaimed-work selection, and child rollup preserves an archived parent's saved Closed outcome.
 
@@ -261,6 +296,11 @@ With `signals-research-reviewer-selection` enabled, project context, report evid
 
 With `signals-default-owner-fallback` enabled, a report that still has no reviewers when its inbox notification settles goes to a default owner. It runs only where Self-driving cannot read the team's code, meaning no GitHub installation, none that still reaches a repository, or none healthy enough to use. Where a repository is in reach, commit history names a relevant reviewer often enough that a report with no reviewers is left unassigned instead. The candidates are, in order: the configured owners of the scout that authored the report, then whoever enabled or created that scout, the person who activated Self-driving, the people who enabled a signal source, and finally the organization's owner and admins. Each candidate must be an active member with project access when the fallback runs. The entry carries `is_default_owner` and shows as "Default owner". It never selects the autostart task identity. The fallback does not run on a report whose reviewers a person already edited, on a report that already had a default owner, or on a report that its scout keeps out of the inbox. When a person removes a default owner, no scout correction note is sent and the reviewer-corrections profile does not show the removal.
 
+## Writing-style prompt variants
+
+Scout report authoring, report research, and automatic implementation prompts can render writing instructions from a resolved scout experiment. Define the text for each named section in the experiment registry. A section uses its standard instruction when the assignment has no override. An empty override omits that instruction. Every exposed arm renders its selected instruction near the end so control and treatment share the cached prefix.
+Report research and automatic implementation resolve the project's arms themselves, under the `pipeline:report-research` and `pipeline:implementation` audiences in place of a skill name. So a fleet-wide experiment reaches them, and an experiment limited to named scouts does not. They send no exposure: only a scout run counts a project as exposed.
+
 ## Repository selection
 
 For reports built from GitHub issues, the issue repository is a default when it is an eligible candidate.
@@ -277,16 +317,48 @@ A confirmed public source does not restrict destination visibility, so an unavai
 The restricted candidate list governs both the prompt and validation of the agent's result.
 A single permitted repository is selected without running the agent, and re-research reuses a stored non-null repository selection.
 
+A person can change the report's repository with `PUT /api/projects/:id/signals/reports/:report_id/repository/`.
+The repository must be one the project's own GitHub installation reaches and that is not archived.
+The change appends an attributed `repo_selection` artefact, so the work log keeps the earlier selection.
+The new row keeps the earlier row's `research_context`.
+It keeps the earlier `autostart_eligible` only when that row named a repository, and is otherwise not autostart eligible, so it changes where work goes without granting or withdrawing an automatic pull request.
+Explicitly selecting the agent's current repository pins it to the person. Repeating the same human choice adds no row.
+
+A person can change the report's actionability, its already-addressed value, or both with `PUT /api/projects/:id/signals/reports/:report_id/actionability/`.
+The change appends an attributed `actionability_judgment` artefact that keeps the value the request omits, and later research runs keep it.
+A new actionability moves a `ready` or `pending_input` report: `requires_human_input` to `pending_input`, and `immediately_actionable` or `not_actionable` to `ready`.
+A report in any other status keeps its status, and a change to already addressed alone moves no report.
+The change does not re-evaluate autostart, so it does not open a pull request by itself.
+Setting the current values adds no row.
+
+The report detail response returns each decision (repository, priority, actionability, already addressed) under `decisions`, with the stored reason and who set it.
+
 The shared repository selection prompt also asks the agent to check other sources in the supplied context before choosing a repository.
 For information from a private repository or another explicitly private source, it prefers a relevant private candidate and returns no repository if none is suitable or its visibility cannot be confirmed.
 Each candidate carries a private, public, or unknown label from the cached GitHub repository list, so the agent does not query GitHub for visibility.
 These broader context checks remain prompt guidance; the source-repository restriction does not validate selections made outside the shared selector.
 
-### GitHub-optional pilot
+The first repository lookup is provisional. Research can keep that repository or verify another one from the report evidence and the project’s connected repositories. An unresolved lookup starts discovery without a checkout. The server checks project access, source visibility and prior repository corrections before accepting a target. An eligible implementation uses the verified repository directly. If research left the target unresolved or provisional, the implementation selector uses the finished report to choose one. An explicit human selection takes precedence.
 
-The boolean `self-driving-github-optional` flag targets the canonical project group (project UUID, with its numeric `id` as a group property). It defaults to off, including in development.
+The implementation sandbox checks out the selected PR target as its working repository. If the first lookup picked a different repository and both are still eligible, the sandbox also fetches the provisional repository into `/tmp/posthog-self-driving-provisional` with read-only access. Losing access to this optional checkout leaves the PR target in place. If both stages picked the same repository, one checkout serves both purposes.
+
+### GitHub-optional research access
+
+The `self-driving-github-optional` flag targets the canonical project group (project UUID, with its numeric `id` as a group property). It defaults to off, including in development.
+The flag runs as a multivariate experiment. Only the `test` variant, or `true` from a boolean flag, enables the pilot. `control` and any other variant keep GitHub required.
+The first onboarding entry of a project without GitHub code access captures `$experiment_exposure` for the canonical project. A project that already reaches a repository at entry is not exposed, because the `test` arm changes nothing for it.
 
 Pilot activation stores `activation_mode: github_optional` in the existing onboarding draft and completes through the existing activation API. It leaves `autostart_enabled` false regardless of pricing flags. Completed pilot activation also admits the project to scout discovery and dispatch while the flag is enabled, respecting fleet exclusions, withheld skills, permissions, and budgets. Fleet admission uses loaded local flag definitions and retries admission on later ticks when definitions are unavailable. Enabling the flag alone never creates scouts or enables sources. Already-active projects keep their settings.
+
+Quick setup activates an eligible project in pilot mode whether or not GitHub is connected.
+The guided steps use pilot mode only while GitHub is not connected.
+Their final step then keeps Connect GitHub as the main action and offers Activate without GitHub as the secondary one.
+Activate without GitHub opens a dialog that shows why Self-driving asks for GitHub access and offers to connect GitHub, and the project activates only after the person confirms there.
+Turning on automatic implementation in that step keeps GitHub required, because pull requests need it and the pilot mode leaves implementation off.
+A project that connects GitHub there activates through the standard path, so a draft saved before the connection does not keep the pilot mode.
+A guided pilot draft keeps `setup_mode: guided`: it does not need the general scout and starts no recommendations job.
+
+When an active, GitHub-optional project disconnects its last usable GitHub integration, the reports feed asks whether to continue using project data. New research and scout runs pause until a project editor confirms or usable GitHub access returns. Confirmation applies to that disconnect across the project’s environments. Existing reports stay readable and automatic implementation still requires live repository access. A temporary outage alone does not open a confirmation. Projects that were already running without GitHub continue normally.
 
 An explicit `guaranteed_team_ids: []` in the `signals-scout` payload drains pilot teams too, blocking both scheduled and manual scout runs.
 
@@ -324,9 +396,17 @@ It also reads relevant notes, older activity logs when available, and `reviewer:
 Corrections apply only to the affected area. Research does not save its own choices as reviewer memory.
 Research and scouts check each candidate against the affected behavior or entity.
 For code reports, they inspect specific ownership rules and substantive implementation or review work.
-Broad directory activity, commit counts, mechanical changes, and team roster order alone do not establish responsibility.
+When no exact owner is known, scouts route to a best match: first a project member with a substantive change to the affected file, then a member of the team that owns the path or product. When two or three members have comparable best-match evidence, scouts name each of them, strongest first.
+The saved reason identifies this as a best match and names the signal.
+A best-match reviewer receives the report, but autostart never runs as that reviewer.
+For teams in the reviewer-selection trial, autostart never runs as any reviewer a scout picked. It uses the team fallback runner instead.
+Broad directory activity, commit counts, mechanical changes, and team roster order alone do not establish responsibility or qualify for the fallback.
 Each reason names the affected behavior and cites its source. Responsibility and review expertise are distinct reasons to include someone.
-Recipients are ordered by relevance, with at most three. Agents can return fewer recipients or none when evidence is insufficient.
+Recipients are ordered by relevance, with at most three. The first recipient is the person most responsible for the affected work and meets the full evidence bar.
+When two or three valid people would want to know about a report, research and scouts name them all, because a report that reaches more than one person is more likely to be seen.
+An additional recipient needs a concrete, current reason to want to know, which is a lower bar than ownership: a recent substantive change to or review of the affected file or component, membership of the owning team with recent activity in that area, ownership of a directly affected entity, or a human correction that routed similar work to them.
+An old change with no current activity does not qualify, and nobody is added only to reach a number.
+Scouts return none only when no relevant signal exists or human corrections exclude every candidate.
 
 A missing, malformed, or entirely ineligible decision retains valid existing recipients and records a failed selection.
 An explicit empty decision clears automatic recipients while preserving pins and confirmed lists.
@@ -418,7 +498,7 @@ Self-removal alone does not establish an ownership change or a global exclusion.
 Agents must not turn their own repeated selections into ownership evidence.
 
 Compare selection before and after prompt changes with the same saved inputs and model.
-The invented cases in `products/signals/backend/report_generation/fixtures/reviewer_selection_cases.json` cover specific ownership, team members, weak evidence, multiple roles, and scoped corrections.
+The invented cases in `products/signals/backend/report_generation/fixtures/reviewer_selection_cases.json` cover specific ownership, team members, weak evidence, multiple roles, additional recipients on the lower bar, and scoped corrections.
 The cases with and without feedback differ only in the available correction. An unrelated correction must not change the selection.
 Check both the selected people and the sources cited in their reasons. Do not expose expected results to the model.
 A comparison with supplied evidence tests selection judgment, not whether an agent can find that evidence through tools.
@@ -450,6 +530,20 @@ A human-authored snapshot alone does not prove approval of the complete list.
 Incomplete history stops automatic changes until a person confirms the current list through the API.
 
 ### Write contract
+
+Reviewer attribution records who wrote the artefact and does not grant permission to start implementation.
+Each reviewer version carries separate, server-owned implementation authorization.
+Research, custom-agent, and scout workers authorize automatic selection of an eligible reviewer, subject to the existing autonomy and repository checks.
+Stack layers inherit the parent reviewer version, authorization, and reviewer corrections.
+After creation, each layer keeps its own reviewer state. Later plan edits do not replace an existing layer's reviewers or corrections.
+Reports filed by a person and their stack layers require an explicit implementation request.
+Reviewer API writes authorize only the authenticated caller, even when the write is attributed to a task.
+Sandbox API writes do not grant permission to start implementation.
+An ineligible caller never falls back to a named reviewer or another member.
+Startup reads the authorization and reviewer content from the same version, including on deferred retries.
+Unchanged automatic proposals preserve the current version's authorization.
+Research and scout proposals that retain an existing reviewer also preserve that authorization when they add reviewers or update their evidence.
+Older reviewer versions without authorization pause until a person authorizes a reviewer edit or explicitly requests implementation.
 
 Automatic callers read `reviewer_assignment.state` from the report detail response before selection.
 This is the only API response that includes correction state.
@@ -648,6 +742,7 @@ Triage warns before a verdict closes an open implementation PR.
 New failed reports consume a daily inbox slot when they first become visible.
 Existing failed reports without a visibility timestamp remain historical backlog; they do not consume the rollout day's slots.
 Signal admission checks the daily report limit before billable processing. Accepted signals finish buffering, report generation, and automatic implementation even if the limit is reached meanwhile. This can take the day's count above the configured limit; new work remains blocked. The configured limit, visibility-based count, and project-local day boundary are unchanged.
+Provider 400 errors containing `specified API usage limits` in the signal safety filter skip activity retries. The buffer carries the failed signals into a fresh run and pauses for 15 minutes before trying again, so the pause does not consume the previous run's one-hour timeout. Safe signals in the same batch still proceed to grouping. Before each safety-filter attempt, the buffer drops the entire batch if its oldest signal has waited more than seven days, including newer signals in that batch. Each signal retains its first buffer arrival time across retries and fresh runs; signals from older workflow histories start aging when the buffer first records that time. Expired signals increment `signals_dropped_total` with stage `buffer` and reason `expired`. Other failures keep their existing retry behavior. Processing resumes on the next retry after the provider limit is raised or resets; a lower error count alone does not confirm recovery.
 The desktop eligibility change must ship separately after this backend transition is deployed.
 A suppressed report can resolve if its prior status was `ready`, `pending_input`, `failed`, or `resolved`.
 
@@ -701,6 +796,10 @@ When a report has a linked task run, the View task button opens it in the PostHo
 The button fits its label, including when it appears below the Solution section.
 
 Trial-funded background runs require the PostHog AI gateway.
+The free trial does not add an enabled-scout count limit or pause scouts when it starts.
+Scouts keep the standard project count limit, and setup permits up to five selections.
+Trial spend and report limits still apply.
+Eligible free-trial scout runs use GPT-5.6 Luna on the Flex queue.
 Pi scouts, including the first-report DeepSeek arm, use the scoped gateway path and retain trial spend accounting.
 They cannot start without a scoped gateway token; a transient mint failure retries provisioning without falling back to unaccounted execution.
 Pi runs outside scouts and own-subscription model access are refused before a run is created, with instructions to choose Claude Code or Codex with PostHog model access.
@@ -725,3 +824,19 @@ A Temporal workflow marked `Completed` can have returned a failed or skipped sco
 The onboarding UI reads the latest scout run, so a restart replaces the failed state with progress and then the new result.
 Reload a page that still shows the previous failure once after restarting; terminal states stop polling.
 While the new investigation is pending or running, the page polls every ten seconds and refreshes the report list when a report appears.
+
+Repository discovery grants read access to at most 500 eligible repositories, prioritizing the report’s source repositories. When discovery can read private code, automatic implementation can target only confirmed-private repositories. When a public destination is possible, both research and the implementation selector receive code-read access only to confirmed-public repositories. The MCP repository cache also exposes README contents and file paths. A private or unverified repository among the connected candidates or cached entries restricts automatic implementation to confirmed-private destinations. Research and implementation recheck this scope before saving a target.
+
+When research splits a change into multiple PRs, it can select an eligible repository for each child report. Each implementation uses its child's verified target. A child whose target is unclear or no longer eligible waits while independent children can proceed. A repository explicitly selected by a person still applies to the plan. Across repositories, a dependent PR uses its own repository's base branch after its dependency opens a PR.
+
+### Access recovery
+
+Self-driving keeps the newest 500 incoming signals per environment for up to 48 hours while required GitHub access is unavailable or a project is waiting for a disconnect decision. The buffer holds signals before safety filtering and report grouping. One buffer per environment stores batches in arrival order, checks access every 15 minutes while paused, and checks each signal’s age, consent, and source before releasing it. Overflow evicts the oldest arrivals. After reconnect, live intake can proceed while recovery releases up to 20 held signals per minute in arrival order, subject to the current credit quota and daily report limit. Freshness follows the source observation time when available and otherwise the first intake time. Retries preserve that time. A parent-project disconnect also pauses its environments and scout fleet. Disconnecting an installation owned only by a child environment pauses that environment, and reconnection is verified against the environment that owned the installation.
+
+Automatic source catch-up looks back at most 48 hours at first sync or after a long gap. For finalized Search Console data, that window starts three days after the search date, when the warehouse source can first import the row. Sources with shorter lookbacks keep them. Current-state snapshots describe what the source reports now. An older error or support ticket can qualify when an occurrence or message is recent. Eligible report research already waiting for GitHub can resume within 48 hours of its first blocker, with only evidence still inside the window. Every 15 minutes, Celery Beat checks for candidates paused by a temporary GitHub outage so research can restart even when no new signal or webhook arrives. Repeated checks never extend that deadline. Manual reruns and ordinary future attempts use the current policy.
+
+Replay Vision dates a finding by when it occurred in the recording, including when a backfill scans an older session. If the cached recording metadata has expired, Vision uses the recording start saved on the observation and the finding’s offset. It falls back to the observation’s creation time only when both sources lack the recording start. Vision counts a finding as emitted when Self-driving accepts its signal.
+
+GitHub reconnection and verified installation-access webhooks queue recovery after the connection changes commit. Celery restarts eligible research in the environments that granted the installation. Recovery checks organization AI consent again before processing stored signals. Transient access and queue failures use bounded retries with exponential backoff. Reconnection never enables automatic implementation or changes the selected target.
+
+The existing completion event continues to count research attempts. `signal_research_blocked` and `signal_research_fallback` retain visibility into work that may never publish; these events count observations, so use distinct report IDs for report cohorts. Unknown reasons remain unknown rather than inferred from explanation text. Saved insights are unchanged.

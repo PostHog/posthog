@@ -1,16 +1,23 @@
 import { useActions, useValues } from 'kea'
+import type { MouseEvent } from 'react'
 
+import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
+import { useOpenTraceDialog } from 'products/tracing/frontend/components/TraceDialog/useOpenTraceDialog'
+
 import { SaveToDatasetButton } from '../../../datasets/SaveToDatasetButton'
 import { TraceSplitView } from '../components/TraceSplitView'
+import { isOverlayOpen } from '../shouldCloseOnEscape'
+import { traceDistributedTraceLogic } from '../traceDistributedTraceLogic'
 import { traceFeedbackLogic } from '../traceFeedbackLogic'
 import { traceMessagesOpeningLogic } from '../traceMessagesOpeningLogic'
 import { traceSearchLogic } from '../traceSearchLogic'
+import { traceViewHostLogic } from '../traceViewHostLogic'
 import { traceViewLogic } from '../traceViewLogic'
 import { traceViewModelLogic } from '../traceViewModelLogic'
-import { TraceViewKey } from '../types'
+import { StepDirection, TraceViewKey } from '../types'
 
 export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey): JSX.Element | null {
     const { trace, evaluationResults, evaluationResultsFailed, evalOutcomes, stepLabels, createdAt } = useValues(
@@ -26,29 +33,73 @@ export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey)
         canViewInThread,
         selectedStepFeedback,
         matchStepCount,
+        treeRevealCount,
     } = useValues(viewModel)
-    const { selectNode, prefetchNode, setDetailTab, viewInThread, showFeedback } = useActions(viewModel)
+    const { selectNode, stepNode, prefetchNode, setDetailTab, viewInThread, showFeedback } = useActions(viewModel)
     const { stepFeedback } = useValues(traceFeedbackLogic({ traceId, timestampHint }))
     const { matchingNodeIds, highlightQuery } = useValues(traceSearchLogic({ traceId, timestampHint }))
     const { messagesOpening } = useValues(traceMessagesOpeningLogic)
     const { setMessagesOpening } = useActions(traceMessagesOpeningLogic)
     const { featureFlags } = useValues(featureFlagLogic)
+    const { canStepTraces } = useValues(traceViewHostLogic({ hostId }))
+    const { stepLinks } = useValues(traceDistributedTraceLogic({ traceId, timestampHint }))
+    const openTraceDialog = useOpenTraceDialog()
+
+    // A dropdown or modal opened from the step belongs to that step, so a key never moves the selection under one.
+    const stepUnlessOverlayOpen = (direction: StepDirection): void => {
+        if (!isOverlayOpen()) {
+            stepNode(direction, 'shortcut')
+        }
+    }
+    useShortcut({
+        name: 'TraceViewPreviousStep',
+        keybind: [['k']],
+        intent: 'Previous step',
+        interaction: 'function',
+        callback: () => stepUnlessOverlayOpen('previous'),
+        disabled: !trace,
+    })
+    useShortcut({
+        name: 'TraceViewNextStep',
+        keybind: [['j']],
+        intent: 'Next step',
+        interaction: 'function',
+        callback: () => stepUnlessOverlayOpen('next'),
+        disabled: !trace,
+    })
 
     if (!trace) {
         return null
     }
     const datasetsEnabled = !!featureFlags[FEATURE_FLAGS.LLM_ANALYTICS_DATASETS]
+    const stepLink = stepLinks.get(selectedNodeId)
+    const distributedTraceAction = stepLink
+        ? {
+              traceId: stepLink.traceId,
+              spanId: stepLink.spanId,
+              'data-attr': 'trace-view-step-open-distributed-trace',
+              onOpen: (event: MouseEvent) =>
+                  openTraceDialog(
+                      event,
+                      { traceId: stepLink.traceId, spanId: stepLink.spanId },
+                      { entryPoint: 'ai_trace_step' }
+                  ),
+          }
+        : null
     return (
         <TraceSplitView
             tree={trace.tree}
             selectedNodeId={selectedNodeId}
             onSelectNode={selectNode}
+            onStepNode={(step) => stepNode(step, 'arrow')}
             onPrefetchNode={prefetchNode}
             evalOutcomes={evalOutcomes}
             stepFeedback={stepFeedback}
             matchingNodeIds={matchingNodeIds}
             highlightQuery={highlightQuery}
             matchStepCount={matchStepCount}
+            treeRevealCount={treeRevealCount}
+            showTraceKeys={canStepTraces}
             detail={
                 selectedTreeNode
                     ? {
@@ -64,6 +115,7 @@ export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey)
                           onViewInThread: canViewInThread ? viewInThread : null,
                           messagesOpening,
                           onMessagesOpeningChange: setMessagesOpening,
+                          distributedTraceAction,
                           actions:
                               datasetsEnabled && createdAt ? (
                                   <SaveToDatasetButton

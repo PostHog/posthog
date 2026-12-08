@@ -2,6 +2,8 @@ import pytest
 from unittest import mock
 
 from products.warehouse_sources.sources.rollbar._config import RollbarSourceConfig
+from products.warehouse_sources.sources.rollbar.canonical_descriptions import CANONICAL_DESCRIPTIONS
+from products.warehouse_sources.sources.rollbar.settings import ENDPOINTS
 from products.warehouse_sources.sources.rollbar.source import RollbarSource
 
 
@@ -40,3 +42,7 @@ class TestRollbarSource:
         assert is_valid is expected_valid
         assert error_message == expected_message
         mock_validate.assert_called_once_with(self.config.access_token)
+
+    def test_every_endpoint_is_documented_for_semantic_enrichment(self):
+        # A table with no canonical entry silently falls back to LLM-derived descriptions.
+        assert set(CANONICAL_DESCRIPTIONS) == set(ENDPOINTS)

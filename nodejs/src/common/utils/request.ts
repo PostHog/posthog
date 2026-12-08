@@ -15,6 +15,7 @@ import {
     RequestInfo,
     RequestInit,
     Response,
+    buildConnector,
     request,
     errors as undiciErrors,
     fetch as undiciFetch,
@@ -22,9 +23,10 @@ import {
 import { URL } from 'url'
 
 import { getExternalRequestConfig } from '~/common/config'
-import { buildIntegerMatcherWithPercentage } from '~/common/config/matchers'
+import { buildIntegerMatcher, buildIntegerMatcherWithPercentage } from '~/common/config/matchers'
 
 import { ColdStartGate } from './cold-start-gate'
+import { installedConnectionRateLimiter } from './connection-rate-limiter'
 import { isProdEnv } from './env-utils'
 import { fetchAttribution } from './fetch-attribution'
 import { parseJSON } from './json-parse'
@@ -171,6 +173,15 @@ export class ResolutionError extends Error {
     constructor(message: string) {
         super(message)
         this.name = 'ResolutionError'
+    }
+}
+
+export class ConnectionRateLimitError extends Error {
+    constructor(address: string) {
+        super(
+            `PostHog opened too many new connections to ${address} in a short time, so this request did not start. This usually means the destination is timing out or closing connections.`
+        )
+        this.name = 'ConnectionRateLimitError'
     }
 }
 
@@ -349,9 +360,95 @@ async function staticLookupAsync(hostname: string): Promise<LookupAddress[]> {
     return validAddrinfo
 }
 
+const connectionRateLimitedCounter = new Counter({
+    name: 'node_request_connection_rate_limited_total',
+    help: 'New third-party connections over the limit for their destination IP address, by whether the limit rejected them',
+    labelNames: ['enforced'],
+})
+
+const connectionRateLimitLogged = new LRUCache<string, true>({ max: 1_000, ttl: 60_000 })
+
+// Native IPv6 skips the NAT gateway and returns null. IPv4-mapped IPv6 opens an IPv4 connection, so it counts as IPv4.
+function natAddress({ address, family }: LookupAddress): string | null {
+    if (family === 4) {
+        return address
+    }
+    if (!ipaddr.IPv6.isValid(address)) {
+        return null
+    }
+    const parsed = ipaddr.IPv6.parse(address)
+    return parsed.isIPv4MappedAddress() ? parsed.toIPv4Address().toString() : null
+}
+
+const exemptTeamMatcher = buildIntegerMatcher(requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS, false)
+
+// Only a new connection resolves its hostname, so kept-alive requests never take a token. The socket may dial every
+// address it gets, so each IPv4 address takes one.
+async function admitNewConnection(
+    hostname: string,
+    addresses: LookupAddress[],
+    needsEvery = false
+): Promise<LookupAddress[]> {
+    const connectionRateLimiter = installedConnectionRateLimiter()
+    const teamId = fetchAttribution.getStore()?.teamId
+    if (!connectionRateLimiter || (typeof teamId === 'number' && exemptTeamMatcher(teamId))) {
+        return addresses
+    }
+    // The socket dials every entry, so a repeated address would open one connection per copy for one token.
+    const seen = new Set<string>()
+    const unique = addresses.filter((answer) => {
+        const key = natAddress(answer) ?? answer.address
+        if (seen.has(key)) {
+            return false
+        }
+        seen.add(key)
+        return true
+    })
+    const natAddresses = unique.map(natAddress)
+    const limited = natAddresses.filter((address): address is string => address !== null)
+    if (limited.length === 0) {
+        return unique
+    }
+    // Each team has its own budget per address, so one team cannot use up the connections of another.
+    const keys = limited.map((address) => (teamId === undefined ? address : `${teamId}:${address}`))
+    const hasToken = await connectionRateLimiter.tryTake(keys)
+    const admitted = new Set(limited.filter((_, index) => hasToken[index] !== false))
+    const enforced = requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED
+    const address = limited.find((candidate) => !admitted.has(candidate))
+    if (address !== undefined) {
+        connectionRateLimitedCounter.inc({ enforced: String(enforced) })
+        if (!connectionRateLimitLogged.has(address)) {
+            connectionRateLimitLogged.set(address, true)
+            logger.warn('[request] New connections to a destination IP address are over the limit', {
+                hostname,
+                address,
+                enforced,
+                ...fetchAttribution.getStore(),
+            })
+        }
+    }
+    if (!enforced) {
+        return unique
+    }
+    const kept = unique.filter((_, index) => {
+        const address = natAddresses[index]
+        return address === null || admitted.has(address)
+    })
+    if (kept.length === 0 || (needsEvery && kept.length < unique.length)) {
+        if (needsEvery) {
+            await connectionRateLimiter.tryTake(
+                keys.filter((_, index) => hasToken[index] === true),
+                -1
+            )
+        }
+        throw new ConnectionRateLimitError(address ?? limited[0])
+    }
+    return kept
+}
+
 export const httpStaticLookup: net.LookupFunction = async (hostname, _options, cb) => {
     try {
-        const addrinfo = await staticLookupAsync(hostname)
+        const addrinfo = await admitNewConnection(hostname, await staticLookupAsync(hostname))
         cb(null, addrinfo)
     } catch (err) {
         cb(err as Error, '', 4)
@@ -429,8 +526,8 @@ type SecureRoute = 'proxy' | 'direct'
 const routeOf = (useProxy: boolean): SecureRoute => (useProxy ? 'proxy' : 'direct')
 
 // A proxied request goes through a CONNECT tunnel. The proxy handles SSRF blocking (private IP rejection) at the
-// network level, so we skip the DNS lookup (httpStaticLookup) which would be redundant. NOTE: undici's ProxyAgent
-// does not read NO_PROXY, so a carve-out set in the environment does not apply here.
+// network level, so we skip httpStaticLookup and look up the name only to key the connection limit. NOTE: undici's
+// ProxyAgent does not read NO_PROXY, so a carve-out set in the environment does not apply here.
 function makeSecureDispatcher({
     useProxy,
     allowH2,
@@ -458,17 +555,106 @@ function makeSecureDispatcher({
             // undici ignores the abort signal of a request until the request has a connection. So the proxy client needs its own limit on the wait for a CONNECT answer. This limit is the connect timeout of the direct route.
             clientFactory: (origin, options) =>
                 new Pool(origin, { ...options, headersTimeout: requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS }),
+            factory: (origin, options: Agent.Options) =>
+                new Pool(origin, { ...options, connect: admittingTunnel(options.connect as buildConnector.connector) }),
         })
     }
     return new Agent({
         keepAliveTimeout: keepAliveTimeoutMs,
         connections,
         allowH2,
-        connect: {
-            lookup: httpStaticLookup,
-            timeout: requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS,
-        },
+        connect: admittingConnector(allowH2),
     })
+}
+
+// undici builds this same connector from an options object. A function lets the limit see connections to an IP
+// address in the URL: Node does not call the lookup function for those, so httpStaticLookup never sees them.
+function admittingConnector(allowH2: boolean): buildConnector.connector {
+    const connect = buildConnector({
+        allowH2,
+        lookup: httpStaticLookup,
+        timeout: requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS,
+    })
+    return (options, callback) => {
+        const literal = options.hostname.replace(/^\[(.*)\]$/, '$1')
+        const family = net.isIP(literal)
+        if (family === 0) {
+            connect(options, callback)
+            return
+        }
+        admitNewConnection(literal, [{ address: literal, family }]).then(
+            () => connect(options, callback),
+            (error) => callback(error as Error, null)
+        )
+    }
+}
+
+// A lookup past the deadline keeps one of libuv's few DNS threads, so above this many a tunnel skips the lookup.
+const MAX_STALLED_TUNNEL_LOOKUPS = 64
+let stalledTunnelLookups = 0
+
+// undici starts no timer and ignores the abort signal before CONNECT, so admission carries the connect timeout itself.
+// Enforced, a tunnel with no decision fails as a stalled direct connection does. The proxy picks which address it
+// dials, so an enforced tunnel needs every address admitted.
+function admittingTunnel(connect: buildConnector.connector): buildConnector.connector {
+    return (options, callback) => {
+        if (!installedConnectionRateLimiter()) {
+            connect(options, callback)
+            return
+        }
+        const proceed = (decided: boolean): void => {
+            if (decided || !requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED) {
+                connect(options, callback)
+            } else {
+                callback(new undiciErrors.ConnectTimeoutError(), null)
+            }
+        }
+        const literal = options.hostname.replace(/^\[(.*)\]$/, '$1')
+        const family = net.isIP(literal)
+        if (family === 0 && stalledTunnelLookups >= MAX_STALLED_TUNNEL_LOOKUPS) {
+            // undici's pool would re-enter this connector from a synchronous callback.
+            queueMicrotask(() => proceed(false))
+            return
+        }
+        let settled = false
+        let expired = false
+        let timer: NodeJS.Timeout | undefined
+        // undici reads a connect timeout of 0 as no timeout.
+        const deadline = new Promise<boolean>((resolve) => {
+            if (requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS <= 0) {
+                return
+            }
+            timer = setTimeout(() => {
+                expired = true
+                if (!settled) {
+                    stalledTunnelLookups++
+                }
+                resolve(false)
+            }, requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS)
+        })
+        const lookup =
+            family === 0 ? staticLookupAsync(options.hostname) : Promise.resolve([{ address: literal, family }])
+        const admitted = lookup
+            .finally(() => {
+                settled = true
+                if (expired) {
+                    stalledTunnelLookups--
+                }
+            })
+            .then(
+                async (addresses) => {
+                    // Only an enforced tunnel failed at the deadline; a counting tunnel opened and still owes its token.
+                    if (!expired || !requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED) {
+                        await admitNewConnection(options.hostname, addresses, true)
+                    }
+                    return true
+                },
+                () => true
+            )
+        Promise.race([admitted, deadline])
+            .finally(() => clearTimeout(timer))
+            .then(proceed, (error) => callback(error as Error, null))
+    }
 }
 
 const sharedSecureAgent = makeSecureDispatcher({ useProxy: false, allowH2: false })

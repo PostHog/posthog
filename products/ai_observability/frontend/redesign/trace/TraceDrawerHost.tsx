@@ -3,11 +3,12 @@ import { useRef } from 'react'
 
 import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
 import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
-import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
+import { resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 
 import { panelLayoutLogic } from '~/layout/panel-layout/panelLayoutLogic'
 
 import { DetailPanel, isDetailPanelFullWidth } from '../shared/components/DetailPanel'
+import { swappingDrawerResizerProps } from '../shared/swappingDrawerResizer'
 import { TraceDrawerToolbar } from './components/TraceDrawerToolbar'
 import { isOverlayOpen } from './shouldCloseOnEscape'
 import { TRACE_DRAWER_LISTS, TraceDrawerListId } from './traceDrawerLists'
@@ -16,23 +17,21 @@ import { TraceViewHost } from './TraceViewHost'
 
 export interface TraceDrawerHostProps {
     listId: TraceDrawerListId
+    back?: { label: string; onBack: () => void }
+    /** The container of the drawer this one swaps in place with, so both hand the shared width logic the same element. */
+    swapContainerRef?: React.RefObject<HTMLDivElement>
 }
 
-export function TraceDrawerHost({ listId }: TraceDrawerHostProps): JSX.Element | null {
+export function TraceDrawerHost({ listId, back, swapContainerRef }: TraceDrawerHostProps): JSX.Element | null {
     const logic = traceDrawerLogic({ listId })
-    const { hostId, isEnabled, openRef, position, previousTrace, nextTrace, fullPageHref } = useValues(logic)
+    const { hostId, openRef, openLabel, position, canStepPrevious, nextTrace, fullPageHref } = useValues(logic)
     const { stepTo, close } = useActions(logic)
     const showNavigation = TRACE_DRAWER_LISTS[listId].showNavigation !== false
     const { mainContentRect } = useValues(panelLayoutLogic)
 
-    const containerRef = useRef<HTMLDivElement>(null)
-    const resizerProps: ResizerLogicProps = {
-        containerRef,
-        logicKey: 'trace-drawer',
-        placement: 'left',
-        persistent: true,
-        minSize: 480,
-    }
+    const ownContainerRef = useRef<HTMLDivElement>(null)
+    const containerRef = swapContainerRef ?? ownContainerRef
+    const resizerProps = swappingDrawerResizerProps(containerRef)
     const { desiredSize } = useValues(resizerLogic(resizerProps))
 
     // Stepping unmounts the trace view, and with it any modal opened from it, so a key never steps under an open overlay.
@@ -47,7 +46,7 @@ export function TraceDrawerHost({ listId }: TraceDrawerHostProps): JSX.Element |
         intent: 'Previous trace',
         interaction: 'function',
         callback: () => stepUnlessOverlayOpen('previous'),
-        disabled: !previousTrace,
+        disabled: !canStepPrevious,
     })
     useShortcut({
         name: 'TraceDrawerNext',
@@ -58,7 +57,7 @@ export function TraceDrawerHost({ listId }: TraceDrawerHostProps): JSX.Element |
         disabled: !nextTrace,
     })
 
-    if (!isEnabled || !openRef || !fullPageHref || !mainContentRect) {
+    if (!openRef || !fullPageHref || !mainContentRect) {
         return null
     }
 
@@ -74,11 +73,13 @@ export function TraceDrawerHost({ listId }: TraceDrawerHostProps): JSX.Element |
                 <TraceDrawerToolbar
                     showNavigation={showNavigation}
                     position={position}
-                    onPrevious={previousTrace ? () => stepTo('previous') : null}
+                    label={openLabel}
+                    onPrevious={canStepPrevious ? () => stepTo('previous') : null}
                     onNext={nextTrace ? () => stepTo('next') : null}
                     fullPageHref={fullPageHref}
                     fullPageInNewTab={TRACE_DRAWER_LISTS[listId].fullPageInNewTab}
                     onClose={close}
+                    back={back}
                 />
             }
         >

@@ -73,7 +73,7 @@ actually bound — fix that before continuing.
 > **Modal sandboxes:** this single Caddy tunnel is enough for Slack. Modal sandboxes
 > reach PostHog over the public URL and work fine through Caddy, so you do **not** need a
 > separate `:8000` tunnel for the Slack flow. If you're _also_ testing Modal sandboxes,
-> keep your existing `gateway` (3308) and `mcp` (8787) tunnels — they're independent of
+> keep your existing AI gateway (8080) and `mcp` (8787) tunnels, which are independent of
 > this one. See the [sandbox guide](./sandboxes-setup-guide.md#tunnel-gateway-api-and-mcp).
 
 ## Step 2 — create the Slack app
@@ -112,6 +112,8 @@ oauth_config:
       - reactions:write
       - users:read
       - users:read.email
+      - usergroups:read
+      - emoji:read
     user:
       - openid
       - email
@@ -130,6 +132,8 @@ oauth_config:
       - mpim:read
       - users:read
       - users:read.email
+      - channels:read
+      - channels:history
     user_optional:
       - search:read.private
       - search:read.im
@@ -158,19 +162,27 @@ Django must be up at that moment.
 > otherwise) and the coding agent doesn't use it.
 
 > The `app_home` block + `app_home_opened` bot event power the App Home tab. With the
-> `slack-app-onboarding` flag on, the same event, an install, a reinstall, a `team_join` and a person's first `@PostHog` mention start the
+> `slack-app-onboarding` flag on for the person, the same event, an install, a reinstall, a `team_join` and a person's first `@PostHog` mention start the
 > `slack-app-onboarding` Temporal workflow, which posts a person's onboarding thread in the PostHog DM
 > once. It needs the Temporal worker running. The thread checks each step again before it shows it,
 > so a person who already linked their account or chose a model sees that step as already set.
+> The onboarding and work focus flags decide for the PostHog user linked to the Slack account,
+> so a rule on `email` targets one tester once they linked. Before the link they fall back to the workspace.
 > To see the thread again in a dev workspace, clear the `onboarding` field of your row in
 > `slack_app_slacksettings`. That also lets the work focus DM run again the next time you link your account. With
-> the `slack-app-daily-work-focus` flag on, that first work focus DM also turns on a daily one. To run it without
+> the `slack-app-daily-focus-agent` flag on and a working Slack MCP for your Slack account, linking starts an agent that reads your Slack through that Slack MCP and sends the first work focus DM, which also turns on a daily one.
+> With the flag off or without a Slack MCP, no work focus DM is sent at all.
+> The agent runs in a task sandbox, so it needs the Temporal worker and the tasks stack. To run it without
 > waiting for the next workday, set `next_run_at` on your row in `slack_app_slackdailyfocus` to a past time. The
-> `slack-app-daily-focus-sweep` schedule picks it up within 15 minutes. The
-> Sign in with Slack (OpenID Connect) flow needs `user` scopes `openid` + `email` + `profile` and
-> the second redirect URL (`/complete/slack-link/`). With the `slack-app-link-search-scopes` flag on, the
-> link asks for the `search:read.*` and `users:read*` user scopes at `oauth.v2.authorize` instead, so the
-> manifest must declare them first. Slack refuses an authorize request for an undeclared scope. Drop those if you don't want either feature
+> `slack-app-daily-focus-sweep` schedule picks it up within 15 minutes. With the
+> `slack-app-daily-focus-posthog-context` flag on as well, the agent also reads your PostHog activity summary and the
+> feature flags you own, and can offer to check a partial rollout or clean up a flag rolled out to everyone. The
+> account link needs the second redirect URL (`/complete/slack-link/`). It asks for the `search:read.*` and
+> `users:read*` user scopes at `oauth.v2.authorize`, so the manifest must declare them first. Slack refuses an
+> authorize request for an undeclared scope. When the Slack MCP is available to the team in the MCP store, the link
+> asks for exactly the Slack MCP template's scopes instead, and the same token connects the person's Slack MCP.
+> The token must hold nothing outside the template's scopes. A person who clears an optional private search scope on the consent screen is still connected, without that search.
+> Drop those if you don't want either feature
 > locally. Neither is behind a feature flag: the App Home tab renders for every install, and the
 > identity link appears only when the install holds the `users:read` and `users:read.email` scopes.
 
@@ -199,7 +211,7 @@ PR activity, and people. Linked accounts also contains the ChatGPT plan connecti
 Task links include the Slack thread, the web task, and the pull request when available.
 
 > The `canvases:read` user scope lets the Slack MCP connection read canvases that the authorizing user can access.
-> The `search:read.private`, `search:read.im`, and `search:read.mpim` user scopes let the dev Slack MCP connection search private channels, DMs, and group DMs.
+> The `search:read.private`, `search:read.im`, and `search:read.mpim` user scopes let the Slack MCP connection search private channels, DMs, and group DMs.
 > The `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:history`, and `mpim:read` user scopes let it list and read the private channels, DMs, and group DMs the authorizing user is a member of. Existing connections keep their old scopes until the person disconnects and connects again.
 
 > `reaction_added` + `reactions:read` power thumbs-reaction feedback on agent replies. Without
@@ -214,8 +226,8 @@ Task links include the Slack thread, the web task, and the pull request when ava
 
 PostHog Desktop reuses the regular Slack notifications app, so set the standard
 `SLACK_APP_*` credentials in `.env` and restart the `django` +
-`temporal-django-worker` processes so it reloads. These are dynamic settings
-seeded from the env on boot (`posthog/settings/dynamic_settings.py`):
+`temporal-django-worker` processes so it reloads. These are Django settings
+read from the env on boot (`posthog/settings/integrations.py`):
 
 ```bash
 SLACK_APP_CLIENT_ID=<client id>
@@ -233,14 +245,6 @@ curl -sS https://<you>-posthog.ngrok.dev/_preflight | jq '.slack_service'
 `SITE_URL` must point at your tunnel for the OAuth step (Step 5), or the redirect goes to
 `https://localhost:8010/...` and the browser fails with an SSL error. Put it in `.env.local` so
 it is available every time you run `hogli start`.
-
-> **A tunnel `SITE_URL` breaks local sandbox agents.** It reaches the sandbox as
-> `POSTHOG_API_URL`, and `getCloudTaskGatewayUrl` maps only `localhost` and
-> `host.docker.internal` to the local LLM gateway on 3308. Every other host falls through to
-> the production gateway, where a local run token does not authenticate. The agent starts, sends
-> its first prompt, and hangs until its inactivity window ends, with nothing in any log. Set
-> `SANDBOX_LLM_GATEWAY_URL=http://host.docker.internal:3308` alongside the tunnel `SITE_URL`, or
-> keep `SITE_URL` on localhost and hand-write the integration row (Step 5).
 
 > There's also an `NGROK_URL` env var that `redirect_uri()` checks before `SITE_URL` in DEBUG —
 > it would override just the OAuth redirect and leave `SITE_URL` alone. We used `SITE_URL` and
@@ -314,47 +318,6 @@ when the repo-discovery agent has to choose among repos (a no-repo prompt skips 
 
 Follow-ups — reply in-thread with another `@mention` — are forwarded to the running sandbox and
 should react 👀 → 🦔 (or ❌ if the sandbox is gone). Expected from the code; not verified in our run.
-
-## Use a development Slack app from production Desktop
-
-This setup lets selected projects connect to Slack through the MCP store with a development Slack app.
-It does not move bot events to production or change the production Slack app's credentials.
-
-1. Add `https://us.posthog.com/api/mcp_store/oauth_redirect/` to the development app's OAuth redirect URLs for US production.
-   Keep its existing dev redirect URLs and event callbacks.
-   For another region, use that region's PostHog origin instead.
-2. Provision the existing development app's client ID and client secret as the `SLACK_DEV_APP_CLIENT_ID` and `SLACK_DEV_APP_CLIENT_SECRET` instance settings in the target region.
-   Do not replace `SLACK_APP_CLIENT_ID`, `SLACK_APP_CLIENT_SECRET`, or `SLACK_APP_SIGNING_SECRET`.
-3. Set `MCP_STORE_SLACK_DEV_ALLOWED_TEAM_IDS` to a comma-separated list of permitted project IDs in that region's server configuration.
-   The default is empty, which blocks access.
-   Use `*` to permit all projects in the region, for example on the dev region where every user is internal.
-   Do not use `*` in a production region.
-   Apply the same configuration to the web processes and workers.
-   Production deployments must also add these variables to `posthog/charts` and provision their values through `posthog/secrets`.
-   Adding the settings in this repository does not configure production.
-4. Enable the `mcp-slack-dev` feature flag for PostHog users.
-   Target users whose email ends with `@posthog.com`.
-   Use that email condition, not a cohort or an early access list.
-   The check evaluates the flag locally and treats targeting it cannot resolve as off.
-   For local testing, add `mcp-slack-dev` to `POSTHOG_FEATURE_FLAGS_FORCE_ENABLED` and restart Django.
-5. Run `python manage.py sync_mcp_server_templates` in that environment.
-   The existing Slack MCP entry becomes **Slack via PostHog (dev)** and uses the separate credentials.
-   It activates only after the shared-client probe passes.
-   Existing Slack MCP installations block a change of OAuth app; do not disconnect them without their owners' approval.
-6. In an allowed project, connect **Slack via PostHog (dev)** from the MCP store, finish Slack authorization, and confirm that a channel search returns results and an accessible canvas can be read.
-   Confirm that another project cannot list or authorize this entry.
-
-Reconnect an installation that was authorized before a new reviewed scope was synced. Existing OAuth tokens do not gain the new scope automatically.
-
-The connection keeps the catalog's reviewed MCP scopes; it does not request all scopes available to the bot.
-The project restriction applies to authorization, token exchange, token refresh, and upstream requests.
-Removing a project from the allowlist blocks its existing connection, even before catalog sync runs.
-
-To retire this setup, empty the allowlist and run catalog sync to deactivate the entry.
-Disconnect the development-app MCP installations, then run catalog sync again to restore the `slack_app` credential source.
-Remove the separate development credentials and the added production redirect URL if nothing else uses them.
-After the production catalog suspension is removed, run catalog sync and reconnect through the production app.
-Tokens from the development app cannot be transferred to the production app.
 
 ## Debugging
 

@@ -219,8 +219,82 @@ _SNAPSHOT_KEY_BUILDERS: dict[str, Callable[[dict[str, Any]], str]] = {
     "audit_events": _audit_event_key,
 }
 
+# These endpoints document the `{"code": ..., "data": ...}` envelope, so a bare body is an error.
+_ENVELOPED_SNAPSHOTS = frozenset({"cluster_sizing_recommendations", "budgets", "cost_forecasts"})
+
+# Webhook URLs are credentials that can post to the customer's Slack or Teams channels.
+_BUDGET_ACTION_SECRET_KEYS = frozenset({"slackWebhooks", "msTeamsWebhooks"})
+
+
+def _cluster_sizing_rows(data: Any) -> list[dict[str, Any]]:
+    # Recommendations come as an object keyed by cluster id.
+    if not isinstance(data, dict):
+        return []
+    return [{**item, "key": key} for key, item in data.items() if isinstance(item, dict)]
+
+
+def _budget_rows(data: Any) -> list[dict[str, Any]]:
+    if not isinstance(data, list):
+        return []
+    rows = []
+    for budget in data:
+        if not isinstance(budget, dict):
+            continue
+        actions = budget.get("actions")
+        if isinstance(actions, list):
+            budget = {
+                **budget,
+                "actions": [
+                    {k: v for k, v in action.items() if k not in _BUDGET_ACTION_SECRET_KEYS}
+                    if isinstance(action, dict)
+                    else action
+                    for action in actions
+                ],
+            }
+        rows.append(budget)
+    return rows
+
+
+def _forecast_rows(dataset: str, data: Any) -> list[dict[str, Any]]:
+    """Flatten a forecast (keyed by `<model>/<aggregate>`, with prediction series keyed by name) into one row per day."""
+    rows: list[dict[str, Any]] = []
+    if not isinstance(data, dict):
+        return rows
+    for forecast_key, forecast in data.items():
+        if not isinstance(forecast, dict):
+            continue
+        predictions = forecast.get("predictions")
+        if not isinstance(predictions, dict):
+            continue
+        summary = {k: v for k, v in forecast.items() if k != "predictions"}
+        for name, series in predictions.items():
+            if not isinstance(series, list):
+                continue
+            for prediction in series:
+                if not isinstance(prediction, dict):
+                    continue
+                window = prediction.get("window")
+                if not isinstance(window, dict) or not window.get("start"):
+                    continue
+                rows.append(
+                    {
+                        **summary,
+                        **prediction,
+                        "dataset": dataset,
+                        "key": f"{forecast_key}/{name}",
+                        "name": name,
+                        "window_start": window["start"],
+                        "window_end": window.get("end"),
+                    }
+                )
+    return rows
+
 
 def _snapshot_rows(endpoint: str, data: Any) -> list[dict[str, Any]]:
+    if endpoint == "cluster_sizing_recommendations":
+        return _cluster_sizing_rows(data)
+    if endpoint == "budgets":
+        return _budget_rows(data)
     # Request sizing documents a bare list, and its topline variant wraps the list
     # in `Recommendations`, so both shapes are accepted.
     if isinstance(data, dict):
@@ -268,8 +342,8 @@ def get_rows(
         wait=wait_exponential_jitter(initial=2, max=90),
         reraise=True,
     )
-    def call(params: dict[str, str]) -> Any:
-        response = session.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
+    def call(params: dict[str, str], request_url: str = url) -> Any:
+        response = session.get(request_url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
 
         if response.status_code == 429 or response.status_code >= 500:
             raise KubecostRetryableError(f"Kubecost API error (retryable): status={response.status_code}")
@@ -280,8 +354,19 @@ def get_rows(
 
         return response.json()
 
+    if config.forecast_datasets:
+        for dataset in config.forecast_datasets:
+            body = call(dict(config.params), request_url=f"{url}/{dataset}")
+            rows = _forecast_rows(dataset, _unwrap_response(body, allow_bare=False))
+            if rows:
+                yield rows
+            else:
+                resumable_source_manager.safe_point()
+        return
+
     if config.snapshot_primary_keys is not None:
-        rows = _snapshot_rows(endpoint, _unwrap_response(call(dict(config.params)), allow_bare=True))
+        allow_bare = endpoint not in _ENVELOPED_SNAPSHOTS
+        rows = _snapshot_rows(endpoint, _unwrap_response(call(dict(config.params)), allow_bare=allow_bare))
         if rows:
             yield rows
         return

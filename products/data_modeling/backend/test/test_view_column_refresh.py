@@ -1,17 +1,24 @@
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
+from django.db import OperationalError
+
 from parameterized import parameterized
 
 from posthog.schema import RevenueAnalyticsEventItem
 
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.errors import QueryError
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.query import execute_hogql_query
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.data_modeling.backend.logic import view_column_refresh
 from products.data_modeling.backend.logic.saved_query_dag_sync import sync_saved_query_to_dag
 from products.data_modeling.backend.logic.view_column_refresh import refresh_view_columns
@@ -54,6 +61,25 @@ class TestViewColumnRefresh(ClickhouseTestMixin, BaseTest):
         for view in (middle, downstream):
             view.refresh_from_db()
             assert view.column_order == ["new_id"]
+
+    def test_query_in_a_batch_sharing_scope_retries_on_a_catalog_built_after_the_refresh(self) -> None:
+        upstream = self._create_view("upstream_view", "SELECT 1 AS old_id")
+        self._create_view("downstream_view", "SELECT * FROM upstream_view")
+        self._edit_view(upstream, "SELECT 1 AS new_id")
+        access = UserAccessControl(user=self.user, team=self.team)
+
+        def run_tile(sql: str) -> list:
+            # A batch tile's runner hands the executor a catalog from the share, built before the refresh.
+            shared = Database.create_for(team=self.team, user=self.user, user_access_control=access)
+            context = HogQLContext(team_id=self.team.pk, user=self.user, database=shared, user_access_control=access)
+            return execute_hogql_query(sql, team=self.team, user=self.user, context=context).results
+
+        with sharing_databases(SharedDatabases()):
+            first = run_tile("SELECT new_id FROM downstream_view")
+            later = run_tile("SELECT * FROM downstream_view")
+            unrelated = run_tile("SELECT 1")
+
+        assert (first, later, unrelated) == ([(1,)], [(1,)], [(1,)])
 
     def test_query_retries_when_another_request_already_refreshed_the_view(self) -> None:
         upstream = self._create_view("upstream_view", "SELECT 1 AS old_id")
@@ -125,3 +151,62 @@ class TestViewColumnRefresh(ClickhouseTestMixin, BaseTest):
         assert changed == set()
         view.refresh_from_db()
         assert view.column_order == ["edited_id"]
+
+    def test_refresh_reads_an_upstream_edit_made_during_its_inference(self) -> None:
+        upstream = self._create_view("upstream_view", "SELECT 1 AS old_id")
+        downstream = self._create_view("downstream_view", "SELECT * FROM upstream_view")
+        edited_columns = {"edited_id": {"hogql": "IntegerDatabaseField", "clickhouse": "UInt8", "valid": True}}
+        infer_columns = DataWarehouseSavedQuery.get_columns
+
+        def edit_upstream_during_its_inference(view: DataWarehouseSavedQuery, **kwargs: Any) -> dict:
+            if view.pk != upstream.pk:
+                return infer_columns(view, **kwargs)
+            DataWarehouseSavedQuery.objects.filter(pk=upstream.pk).update(
+                query={"kind": "HogQLQuery", "query": "SELECT 1 AS edited_id"},
+                query_revision=uuid4(),
+                columns=edited_columns,
+                column_order=["edited_id"],
+            )
+            return {"new_id": {"hogql": "IntegerDatabaseField", "clickhouse": "UInt8", "valid": True}}
+
+        with patch.object(
+            DataWarehouseSavedQuery, "get_columns", autospec=True, side_effect=edit_upstream_during_its_inference
+        ):
+            refresh_view_columns(self.team, [upstream.id, downstream.id], self.user)
+
+        downstream.refresh_from_db()
+        assert downstream.column_order == ["edited_id"]
+
+    def test_refresh_continues_after_a_failed_database_build(self) -> None:
+        first = self._create_view("first_view", "SELECT 1 AS first_id")
+        second = self._create_view("second_view", "SELECT 2 AS second_id")
+        stale_columns = {"stale_id": {"hogql": "IntegerDatabaseField", "clickhouse": "UInt8", "valid": True}}
+        DataWarehouseSavedQuery.objects.filter(pk__in=[first.pk, second.pk]).update(
+            columns=stale_columns, column_order=["stale_id"]
+        )
+        build_database = Database.create_for
+        builds: list[int] = []
+
+        def fail_the_first_build(*args: Any, **kwargs: Any) -> Database:
+            builds.append(1)
+            if len(builds) == 1:
+                raise OperationalError("catalog read failed")
+            return build_database(*args, **kwargs)
+
+        with patch.object(Database, "create_for", side_effect=fail_the_first_build):
+            changed = refresh_view_columns(self.team, [first.id, second.id], self.user)
+
+        assert len(changed) == 1
+
+    def test_refresh_of_unchanged_views_builds_the_database_once(self) -> None:
+        views = [
+            self._create_view("upstream_view", "SELECT 1 AS id"),
+            self._create_view("middle_view", "SELECT * FROM upstream_view"),
+            self._create_view("downstream_view", "SELECT * FROM middle_view"),
+        ]
+
+        with patch.object(Database, "create_for", wraps=Database.create_for) as create_for:
+            changed = refresh_view_columns(self.team, [view.id for view in views], self.user)
+
+        assert changed == set()
+        assert create_for.call_count == 1

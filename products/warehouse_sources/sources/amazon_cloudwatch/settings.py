@@ -22,6 +22,11 @@ LOG_EVENTS_PAGE_SIZE = 10_000
 LOG_GROUPS_PAGE_SIZE = 50
 # DescribeAlarms and DescribeAlarmHistory cap at 100 records.
 ALARMS_PAGE_SIZE = 100
+# DescribeLogStreams, DescribeMetricFilters, DescribeSubscriptionFilters and ListAnomalies cap at 50.
+# ListMetrics and ListDashboards take no page size.
+LOGS_DESCRIBE_PAGE_SIZE = 50
+ANOMALY_DETECTORS_PAGE_SIZE = 100
+INSIGHT_RULES_PAGE_SIZE = 500
 # GetMetricData returns up to 100,800 datapoints per call before it needs a NextToken.
 METRIC_DATA_MAX_DATAPOINTS = 100_800
 # Log groups discovered when the user names none. Beyond this a user should list the groups.
@@ -48,6 +53,8 @@ class CloudWatchEndpointConfig:
     # `desc` makes the pipeline commit the highest timestamp only when the run completes. Log events
     # arrive per log group and datapoints per query, so neither is ordered across the run.
     sort_mode: Literal["asc", "desc"] = "asc"
+    # One request series per synced log group, the same groups log_events reads.
+    per_log_group: bool = False
 
 
 AMAZON_CLOUDWATCH_ENDPOINTS: dict[str, CloudWatchEndpointConfig] = {
@@ -68,6 +75,7 @@ AMAZON_CLOUDWATCH_ENDPOINTS: dict[str, CloudWatchEndpointConfig] = {
         partition_key="timestamp",
         partition_format="day",
         sort_mode="desc",
+        per_log_group=True,
     ),
     "alarms": CloudWatchEndpointConfig(
         name="alarms",
@@ -101,12 +109,73 @@ AMAZON_CLOUDWATCH_ENDPOINTS: dict[str, CloudWatchEndpointConfig] = {
         partition_format="day",
         sort_mode="desc",
     ),
+    "metrics": CloudWatchEndpointConfig(
+        name="metrics",
+        service=MONITORING_SERVICE,
+        operation="ListMetrics",
+        # A metric has no id: its namespace, name and dimension set identify it, so the key is a hash of them.
+        primary_key=["metric_id"],
+    ),
+    "log_streams": CloudWatchEndpointConfig(
+        name="log_streams",
+        service=LOGS_SERVICE,
+        operation="DescribeLogStreams",
+        primary_key=["log_group_name", "log_stream_name"],
+        partition_key="creation_time",
+        partition_format="month",
+        per_log_group=True,
+    ),
+    "metric_filters": CloudWatchEndpointConfig(
+        name="metric_filters",
+        service=LOGS_SERVICE,
+        operation="DescribeMetricFilters",
+        primary_key=["log_group_name", "filter_name"],
+    ),
+    "log_anomalies": CloudWatchEndpointConfig(
+        name="log_anomalies",
+        service=LOGS_SERVICE,
+        operation="ListAnomalies",
+        primary_key=["anomaly_detector_arn", "anomaly_id"],
+        partition_key="first_seen",
+        partition_format="month",
+    ),
+    "subscription_filters": CloudWatchEndpointConfig(
+        name="subscription_filters",
+        service=LOGS_SERVICE,
+        operation="DescribeSubscriptionFilters",
+        primary_key=["log_group_name", "filter_name"],
+        partition_key="creation_time",
+        partition_format="month",
+        per_log_group=True,
+    ),
+    "dashboards": CloudWatchEndpointConfig(
+        name="dashboards",
+        service=MONITORING_SERVICE,
+        operation="ListDashboards",
+        primary_key=["dashboard_name"],
+    ),
+    "anomaly_detectors": CloudWatchEndpointConfig(
+        name="anomaly_detectors",
+        service=MONITORING_SERVICE,
+        operation="DescribeAnomalyDetectors",
+        # The pinned API version returns no detector id: the metric and statistic, or the metric math
+        # expression, identify a detector, so the key is a hash of them.
+        primary_key=["detector_key"],
+    ),
+    "insight_rules": CloudWatchEndpointConfig(
+        name="insight_rules",
+        service=MONITORING_SERVICE,
+        operation="DescribeInsightRules",
+        primary_key=["name"],
+    ),
 }
 
 ENDPOINTS = tuple(AMAZON_CLOUDWATCH_ENDPOINTS.keys())
 
 # Every time-bound operation filters server-side on the event timestamp, so that is the cursor.
-# Log groups and alarms are catalogs with no time filter and stay full refresh.
+# The catalogs (log groups, log streams, metric filters, subscription filters, alarms, metrics,
+# dashboards, anomaly detectors, Contributor Insights rules, log anomalies) have no time filter and
+# stay full refresh.
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: [
         {
@@ -126,4 +195,30 @@ ENDPOINT_DESCRIPTIONS: dict[str, str] = {
     "alarms": "Metric and composite alarms with their current state, thresholds and actions.",
     "alarm_history": "State transitions, configuration updates and action executions for every alarm.",
     "metric_data": "Datapoints for the metric queries configured on the source, one row per query and timestamp.",
+    "metrics": "Metrics in the region that received data in the last two weeks, with their namespace, name and dimensions. Use it to find metrics for the metric queries.",
+    "log_streams": "Log streams in the synced log groups, with their first and last event times.",
+    "metric_filters": "Metric filters in the region, which turn matching log events into CloudWatch metrics.",
+    "log_anomalies": "Anomalies that log anomaly detectors found in the log groups.",
+    "subscription_filters": "Subscription filters on the synced log groups, with the destination each one streams log events to.",
+    "dashboards": "CloudWatch dashboards in the account, with their last modified time and size.",
+    "anomaly_detectors": "Metric anomaly detection models in the region, for single metrics and metric math expressions.",
+    "insight_rules": "Contributor Insights rules in the region, with their state and rule definition.",
 }
+
+
+# The IAM actions this source calls. A role session can use only these.
+AWS_SESSION_ACTIONS = (
+    "cloudwatch:DescribeAlarmHistory",
+    "cloudwatch:DescribeAlarms",
+    "cloudwatch:DescribeAnomalyDetectors",
+    "cloudwatch:DescribeInsightRules",
+    "cloudwatch:GetMetricData",
+    "cloudwatch:ListDashboards",
+    "cloudwatch:ListMetrics",
+    "logs:DescribeLogGroups",
+    "logs:DescribeLogStreams",
+    "logs:DescribeMetricFilters",
+    "logs:DescribeSubscriptionFilters",
+    "logs:FilterLogEvents",
+    "logs:ListAnomalies",
+)

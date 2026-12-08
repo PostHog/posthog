@@ -6,9 +6,11 @@ import base64
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from django.core.cache import cache
+from django.db import transaction
 
 import requests
 import structlog
@@ -18,6 +20,7 @@ from posthog.egress.limiter.policies import Priority
 from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.integrations.contracts import IntegrationNotFound, IntegrationPatch, IntegrationRecord, RepositoryCache
 from posthog.models.github_integration_base import (
+    GitHubInstallationUnavailableError,
     GitHubIntegrationBase,
     GitHubIntegrationError,
     _is_safe_github_repo_path,
@@ -43,7 +46,7 @@ _GITHUB_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 # crafted login out of the collaborator-permission URL path.
 GITHUB_ASSIGNEES_CACHE_TTL_SECONDS = 5 * 60
 
-_GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 
 # Upper bound on the diff text we return, to keep a pathological diff (generated/vendored
 # files) from bloating the JSON response and worker memory. ~1 MB of text.
@@ -123,6 +126,12 @@ def invalidate_github_repository_caches_for_installation(installation_id: str | 
         kind=UserIntegration.IntegrationKind.GITHUB,
         integration_id=installation_id_str,
     ).update(repository_cache_updated_at=None)
+
+
+def enqueue_github_access_recovery(installation_id: str, team_id: int | None = None) -> None:
+    from posthog.tasks.integrations import recover_github_access  # noqa: PLC0415 - integration tasks import this model
+
+    transaction.on_commit(partial(recover_github_access.delay, installation_id, team_id))
 
 
 def github_account_type(owner_type: str | None) -> str | None:
@@ -241,6 +250,7 @@ class GitHubIntegration(GitHubIntegrationBase):
                 logger.exception("github_integration: failed to report integration created")
 
         invalidate_github_repository_caches_for_installation(installation_id)
+        enqueue_github_access_recovery(installation_id, team_id)
 
         return integration
 
@@ -296,7 +306,7 @@ class GitHubIntegration(GitHubIntegrationBase):
         # Identity-blind: a fresh user OAuth token with no installation budget behind it.
         user_response = github_request(
             "GET",
-            "https://api.github.com/user",
+            "/user",
             source="integration",
             headers={"Authorization": f"Bearer {access_token}"},
             timeout=10,
@@ -340,11 +350,14 @@ class GitHubIntegration(GitHubIntegrationBase):
 
         An installation whose probe fails transiently, runs out of egress budget, or hits GitHub's
         rate limit is skipped. When no other installation covers the repository, that first error
-        is raised.
+        is raised. When every failure came from a suspended or uninstalled installation, it is raised
+        as :class:`GitHubInstallationUnavailableError`, so a caller can ask for a reconnect. Any other
+        error wins over that one, because a retry can still reach the installation that raised it.
         """
         if not _is_safe_github_repo_path(repository):
             return None
-        exhausted: Exception | None = None
+        retryable: Exception | None = None
+        unavailable: GitHubInstallationUnavailableError | None = None
         for integration in row_writes.creator_accessor("github").list(team_id):
             github = cls(integration, source=source, priority=priority)
             try:
@@ -353,12 +366,17 @@ class GitHubIntegration(GitHubIntegrationBase):
                 # A team's first installation being out of budget must not hide a later one that
                 # covers the repository. The first error is kept and raised only when none does,
                 # so a caller that has no reader still sees why.
-                exhausted = exhausted or e
+                if isinstance(e, GitHubIntegrationError) and github.installation_unavailable():
+                    unavailable = unavailable or GitHubInstallationUnavailableError(str(e), status_code=e.status_code)
+                else:
+                    retryable = retryable or e
                 continue
             if covers:
                 return github
-        if exhausted is not None:
-            raise exhausted
+        if retryable is not None:
+            raise retryable
+        if unavailable is not None:
+            raise unavailable
         return None
 
     # The repository cache of the row, read through the SDK on first use.
@@ -476,7 +494,7 @@ class GitHubIntegration(GitHubIntegrationBase):
         logins: list[str] | None = cache.get(cache_key)
         if logins is None:
             responses, complete = self._installation_authenticated_get_pages(
-                f"https://api.github.com/repos/{repo_path}/assignees",
+                f"/repos/{repo_path}/assignees",
                 endpoint="/repos/{owner}/{repo}/assignees",
                 params={"per_page": 100},
             )
@@ -522,7 +540,7 @@ class GitHubIntegration(GitHubIntegrationBase):
         passes ``expected_user_id``. A response for another account then counts as ``none``.
         """
         repo_path = repository if "/" in repository else f"{self.organization()}/{repository}"
-        if not _is_safe_github_repo_path(repo_path) or not _GITHUB_LOGIN_RE.fullmatch(username):
+        if not _is_safe_github_repo_path(repo_path) or not GITHUB_LOGIN_RE.fullmatch(username):
             raise GitHubIntegrationError(f"GitHubIntegration: unsafe collaborator lookup for {repo_path}")
 
         response = self.api_request(

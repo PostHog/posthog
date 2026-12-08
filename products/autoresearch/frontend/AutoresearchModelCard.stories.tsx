@@ -50,6 +50,9 @@ const BASE = {
 
 const LIVE_RUN: AutoresearchPipelineApi['live_training_run'] = {
     id: 'training-2',
+    task_id: null,
+    task_run_id: null,
+    task_url: null,
     iteration_budget: 8,
     experiment_count: 3,
     best_holdout_score: 0.81,
@@ -127,5 +130,17 @@ export const ConfirmedRetraining: Story = { args: { pipeline: { ...CONFIRMED, li
 
 export const AwaitingCheckNamedAsQuestion: Story = {
     args: { pipeline: { ...BASE, name: 'Who will come back next week?', target_event: '$pageview' } },
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+}
+
+export const ConfirmedNeedsAttention: Story = {
+    args: {
+        pipeline: {
+            ...CONFIRMED,
+            research_mode: 'needs_attention',
+            research_mode_source: 'agent',
+            research_mode_reason: 'file_shared stopped arriving on Feb 22.',
+        },
+    },
     parameters: { testOptions: { snapshotBrowsers: [] } },
 }

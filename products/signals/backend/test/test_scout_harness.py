@@ -6,13 +6,13 @@ import json
 import random
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -38,20 +38,26 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.models import Organization, OrganizationMembership, Team, User
-from posthog.models.scoping import team_scope
+from posthog.models.integration import Integration
+from posthog.models.scoping import team_scope, unscoped
 from posthog.models.utils import uuid7
 from posthog.ph_client import filter_scout_experiment_capture
 from posthog.sync import database_sync_to_async
+from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.signals.backend.agent_runtime import AgentRuntime
+from products.signals.backend.constants import BEST_MATCH_REASON_PREFIX
 from products.signals.backend.daily_limit import DailyReportLimitGate
+from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.models import (
     SignalReport,
     SignalReportCheck,
     SignalScoutConfig,
+    SignalScoutMessage,
     SignalScoutPendingTrigger,
     SignalScoutRun,
     SignalSpend,
+    SignalTeamConfig,
 )
 from products.signals.backend.quota import SelfDrivingQuotaGate
 from products.signals.backend.report_charts import ReportChart
@@ -60,6 +66,16 @@ from products.signals.backend.report_metrics import (
     MAX_LIVE_METRIC_QUERY_POINTS,
     MAX_LIVE_METRIC_QUERY_SERIES,
     MAX_REPORT_METRICS,
+)
+from products.signals.backend.scout_experiments import (
+    SPEND_AWARE_VARIANT,
+    SPEND_AWARENESS_EXPERIMENT,
+    ExperimentUnit,
+    ExperimentVaries,
+    ScoutExperiment,
+    ScoutExperimentAssignment,
+    ScoutExperimentResolution,
+    ScoutPromptSection,
 )
 from products.signals.backend.scout_harness import prompt as scout_prompt
 from products.signals.backend.scout_harness.derived_metadata import DERIVED_METADATA_KEY
@@ -73,14 +89,19 @@ from products.signals.backend.scout_harness.limits import (
     TRIGGERED_BY_WORKFLOW,
     failure_streak_pause_threshold,
 )
+from products.signals.backend.scout_harness.message_routes import MAX_MESSAGE_TITLE_LENGTH, MessageRoute, MessageTarget
 from products.signals.backend.scout_harness.model_selection import ScoutModel
 from products.signals.backend.scout_harness.prompt import (
     _EXTERNAL_MCP_LISTING_CAP,
     _REPORT_CHARTS,
     HARNESS_PROMPT_VERSION,
+    MEMORY_UPKEEP_SCOUT,
+    OWN_SCRATCHPAD_STALE_DAYS,
+    OWN_SPEND_WINDOW_DAYS,
     _checkout_section,
     build_run_prompt,
 )
+from products.signals.backend.scout_harness.run_spend import ScoutRunSpend
 from products.signals.backend.scout_harness.runner import (
     SIGNALS_SCOUT_FULL_NETWORK_ENV_NAME,
     SIGNALS_SCOUT_SANDBOX_ENV_NAME,
@@ -91,6 +112,9 @@ from products.signals.backend.scout_harness.runner import (
     _create_run_row,
     _failure_streak_runs_in_window,
     _inbox_reports_search_available,
+    _memory_upkeep_is_live,
+    _own_run_spend,
+    _own_scratchpad_counts,
     arun_signals_scout,
 )
 from products.signals.backend.scout_harness.skill_loader import (
@@ -102,6 +126,7 @@ from products.signals.backend.scout_harness.skill_loader import (
 )
 from products.signals.backend.scout_harness.team_limits import BackgroundBackoff
 from products.signals.backend.scout_harness.tools.runs import _build_task_url, _to_detail, _to_summary
+from products.signals.backend.scout_harness.tools.scratchpad import ScratchpadCounts
 from products.signals.backend.scout_harness.trial_launch import (
     ScoutTrialLaunchError,
     TrialContext,
@@ -138,7 +163,7 @@ async def aorganization():
         is_ai_data_processing_approved=True,
     )
     yield organization
-    await sync_to_async(organization.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(organization)
 
 
 @pytest_asyncio.fixture
@@ -153,7 +178,7 @@ async def ateam(aorganization, request: pytest.FixtureRequest):
     # `canonical=True` skips the sync DB resolution lookup (illegal from async).
     with team_scope(team.id, canonical=True):
         yield team
-    await sync_to_async(team.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(team)
 
 
 @pytest_asyncio.fixture
@@ -453,6 +478,27 @@ class TestReportChartsSection(SimpleTestCase):
         assert breakdown_column != sql_chart["chartSettings"]["xAxis"]["column"]
 
 
+_MESSAGE_ROUTES = (
+    MessageRoute(
+        key="outside-team-change",
+        when="Someone outside the team merges a significant change to our code",
+        targets=(MessageTarget(type="slack_dm", target_id="U0123ABC456"),),
+    ),
+)
+
+
+def _spend_awareness_arm(variant: str) -> ScoutExperimentResolution:
+    return ScoutExperimentResolution(
+        assignments=(
+            ScoutExperimentAssignment(flag_key=SPEND_AWARENESS_EXPERIMENT.flag_key, variant=variant, exposed=True),
+        )
+    )
+
+
+_SPEND_AWARE_ARM = _spend_awareness_arm(SPEND_AWARE_VARIANT)
+_SPEND_CONTROL_ARM = _spend_awareness_arm("control")
+
+
 class TestPromptCacheablePrefix(SimpleTestCase):
     @parameterized.expand(
         [
@@ -497,27 +543,40 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             github_read_access=github_read_access,
             business_knowledge_maintained=business_knowledge_maintained,
             project_has_governed_metrics=True,
+            memory_upkeep_is_live=True,
             write_scopes=["dashboard:write"],
             structured_output_schema={"type": "object", "properties": {"verdict": {"type": "string"}}},
+            message_routes=_MESSAGE_ROUTES,
             mcp_server_names=["Datadog (EU)"],
             repositories=["acme-co/service"],
+            own_scratchpad=ScratchpadCounts(live=41, without_expiry=29, not_updated_since_cutoff=17),
+            scout_experiments=_SPEND_AWARE_ARM,
+            own_spend=ScoutRunSpend(
+                runs=43, total_cents=Decimal("98765.4"), median_cents=Decimal("2297"), quiet_runs=31
+            ),
         )
 
         offsets = [
             prompt.index(heading)
             for heading in (
                 "# Governed metrics",
+                "# Memory upkeep",
                 "# External MCP servers",
                 "# Write access",
                 "# Your checkout",
                 "# Structured output",
+                "# Messages",
+                "# Spend",
                 "# Your run identity",
+                "# Your scratchpad",
+                "# Your spend",
             )
         ]
         # Per-team values first, the run's own identity last.
         assert offsets == sorted(offsets)
         head = prompt[: offsets[0]]
         # Every stable section, down to the closing output-format one, sits above the block.
+        assert "# Scratchpad upkeep" in head
         assert "# Output format" in head
         for value in (
             "00000000-0000-0000-0000-000000000abc",
@@ -527,8 +586,74 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             "Datadog",
             "acme-co/service",
             '"verdict"',
+            "outside-team-change",
+            "987.65",
         ):
             assert value not in head, f"{value} interpolated above the per-run block"
+
+    @parameterized.expand([("live", False), ("dry_run", True)])
+    def test_messages_section_renders_only_route_config_so_runs_of_one_config_share_it(
+        self, _name: str, dry_run: bool
+    ) -> None:
+        def messages_section(run_id: str, started_at: datetime) -> str:
+            prompt = build_run_prompt(
+                LoadedSkill(
+                    name="signals-scout-routes",
+                    version=3,
+                    body="watch",
+                    description="d",
+                    allowed_tools=["emit_report"],
+                    files=[],
+                    skill_id="skill-1",
+                    origin="custom",
+                    authors=[],
+                ),
+                run_id=run_id,
+                team_id=1,
+                started_at=started_at,
+                message_routes=_MESSAGE_ROUTES,
+                messages_dry_run=dry_run,
+                message_cap=12,
+            )
+            start = prompt.index("# Messages")
+            return prompt[start : prompt.index("# Your run identity", start)]
+
+        first = messages_section("00000000-0000-0000-0000-000000000001", datetime(2026, 5, 1, tzinfo=UTC))
+        second = messages_section("00000000-0000-0000-0000-000000000002", datetime(2026, 5, 2, tzinfo=UTC))
+
+        assert first == second
+        assert "- `outside-team-change`: Someone outside the team merges a significant change" in first
+        assert ("leave `report_id` out" in first) is dry_run
+        assert "Silence is the normal outcome" in first
+        assert "The cap is a safety limit, never a target" in first
+        assert "12 messages" not in first
+        assert f"at most {MAX_MESSAGE_TITLE_LENGTH} characters" in first
+
+    @parameterized.expand([("no_routes", (), 5), ("cap_of_zero", _MESSAGE_ROUTES, 0)])
+    def test_messages_section_is_absent_when_the_scout_cannot_send(
+        self, _name: str, routes: tuple, message_cap: int
+    ) -> None:
+        prompt = build_run_prompt(
+            LoadedSkill(
+                name="signals-scout-routes",
+                version=3,
+                body="watch",
+                description="d",
+                allowed_tools=["emit_report"],
+                files=[],
+                skill_id="skill-1",
+                origin="custom",
+                authors=[],
+            ),
+            run_id="00000000-0000-0000-0000-000000000001",
+            team_id=1,
+            started_at=datetime(2026, 5, 1, tzinfo=UTC),
+            message_routes=routes,
+            message_cap=message_cap,
+        )
+
+        assert "# Messages" not in prompt
+        assert "scout-send-message" not in prompt
 
     @parameterized.expand(
         [
@@ -563,6 +688,239 @@ class TestPromptCacheablePrefix(SimpleTestCase):
         assert ("activity-summary-search" in prompt) is rendered
         if rendered:
             assert prompt.index("# Find people who read the work") > prompt.index("# Output format")
+
+    @parameterized.expand(
+        [
+            ("counts_shown", ScratchpadCounts(live=41, without_expiry=29, not_updated_since_cutoff=17), False, True),
+            ("no_entries", ScratchpadCounts(live=0, without_expiry=0, not_updated_since_cutoff=0), False, False),
+            ("failed_check", None, False, False),
+            ("private_trial", ScratchpadCounts(live=41, without_expiry=29, not_updated_since_cutoff=17), True, False),
+        ]
+    )
+    def test_own_scratchpad_counts_render_only_for_a_scout_holding_live_entries(
+        self, _name: str, counts: ScratchpadCounts | None, is_private_trial: bool, rendered: bool
+    ) -> None:
+        prompt = build_run_prompt(
+            LoadedSkill(
+                name="signals-scout-memory-holder",
+                version=1,
+                body="watch",
+                description="d",
+                allowed_tools=[],
+                files=[],
+                skill_id="skill-1",
+                origin="canonical",
+                authors=[],
+            ),
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=1,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            own_scratchpad=counts,
+            is_private_trial=is_private_trial,
+        )
+
+        assert ("# Your scratchpad" in prompt) is rendered
+        if rendered:
+            assert "- live: 41\n- with no expiry: 29\n" in prompt
+            assert f"- not updated in the last {OWN_SCRATCHPAD_STALE_DAYS} days: 17" in prompt
+
+    @parameterized.expand(
+        [
+            ("control_custom", False, "custom", None, False, False),
+            ("on_custom_with_figures", True, "custom", "figures", False, True),
+            ("on_canonical_with_figures", True, "canonical", "figures", False, True),
+            ("on_custom_unbilled_or_too_few_runs", True, "custom", None, False, False),
+            ("on_custom_private_trial", True, "custom", "figures", True, False),
+        ]
+    )
+    def test_spend_sections_render_only_in_the_spend_aware_arm_and_figures_only_when_read(
+        self,
+        _name: str,
+        spend_aware: bool,
+        origin: str,
+        figures: str | None,
+        is_private_trial: bool,
+        figures_rendered: bool,
+    ) -> None:
+        prompt = build_run_prompt(
+            LoadedSkill(
+                name="signals-scout-spender",
+                version=1,
+                body="watch",
+                description="d",
+                allowed_tools=["emit_report", "edit_report"],
+                files=[],
+                skill_id="skill-1",
+                origin=origin,  # type: ignore[arg-type]
+                authors=[],
+            ),
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=1,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            is_private_trial=is_private_trial,
+            scout_experiments=_SPEND_AWARE_ARM if spend_aware else _SPEND_CONTROL_ARM,
+            own_spend=(
+                ScoutRunSpend(runs=42, total_cents=Decimal("1260.4"), median_cents=Decimal("28.5"), quiet_runs=35)
+                if figures
+                else None
+            ),
+        )
+
+        assert ("# Spend\n" in prompt) is spend_aware
+        # A canonical scout's skill body is synced from PostHog, so only a custom scout suggests its own changes.
+        assert ("improve:<your-skill-name>:spend" in prompt) is (spend_aware and origin == "custom")
+        assert ("# Your spend" in prompt) is figures_rendered
+        if figures_rendered:
+            assert f"in the last {OWN_SPEND_WINDOW_DAYS} days" in prompt
+            assert "- runs: 42\n- total: 1,260 credits ($12.60)\n- median per run: 28 credits ($0.28)\n" in prompt
+            assert "- runs that emitted no finding and authored or edited no report: 35" in prompt
+
+
+class TestMemoryUpkeepSkillGate(BaseTest):
+    @parameterized.expand(
+        [
+            ("team_authored_row", None, False, False),
+            ("seeded_then_edited", HARNESS_SEEDED_BY, False, False),
+            ("seeded_unedited", HARNESS_SEEDED_BY, True, True),
+        ]
+    )
+    def test_upkeep_entries_count_only_from_the_unedited_seeded_skill(
+        self, _name: str, seeded_by: str | None, hash_matches: bool, expected: bool
+    ) -> None:
+        from products.signals.backend.scout_harness.tools.scratchpad import remember
+
+        skill = LLMSkill.objects.create(
+            team=self.team,
+            name=MEMORY_UPKEEP_SCOUT,
+            description="Upkeep scout",
+            body="tidy",
+            metadata={"seeded_by": seeded_by} if seeded_by else {},
+        )
+        if seeded_by:
+            skill.metadata["canonical_hash"] = _compute_row_hash(skill, []) if hash_matches else "0" * 64
+            skill.save()
+        SignalScoutConfig.objects.unscoped().create(
+            team_id=self.team.id, skill_name=MEMORY_UPKEEP_SCOUT, status=SignalScoutConfig.Status.ACTIVE, enabled=True
+        )
+        run = SignalScoutRun.objects.create(
+            team=self.team, task_run=_make_task_run(self.team), skill_name=MEMORY_UPKEEP_SCOUT, skill_version=1
+        )
+        remember(team_id=self.team.id, key="learned:person:octocat", content="pattern", run_id=str(run.id))
+
+        with patch(
+            "products.signals.backend.scout_harness.lazy_seed.canonical_skill_names",
+            return_value=frozenset({MEMORY_UPKEEP_SCOUT}),
+        ):
+            assert _memory_upkeep_is_live(self.team) is expected
+
+
+class TestMemoryUpkeepCheck(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("memory_upkeep", "has_live_entry_created_by", lambda: _memory_upkeep_is_live(MagicMock()), False),
+            (
+                "own_scratchpad",
+                "count_live_entries_created_by",
+                lambda: _own_scratchpad_counts(MagicMock(parent_team_id=None, id=1), "signals-scout-errors"),
+                None,
+            ),
+            (
+                "own_spend",
+                "own_run_spend",
+                lambda: _own_run_spend(MagicMock(id=1), "signals-scout-errors"),
+                None,
+            ),
+        ]
+    )
+    def test_a_failed_check_resolves_to_no_section(
+        self, _name: str, query: str, check: Callable[[], object], expected: object
+    ) -> None:
+        with (
+            patch(
+                f"products.signals.backend.scout_harness.runner.{query}",
+                side_effect=RuntimeError("database unavailable"),
+            ),
+            patch("products.signals.backend.scout_harness.runner.capture_exception") as capture,
+        ):
+            assert check() is expected
+        capture.assert_called_once()
+
+
+class TestOwnScratchpadCountsQuery(BaseTest):
+    def test_the_check_reads_the_scratchpad_without_an_ambient_team_scope(self) -> None:
+        from products.signals.backend.scout_harness.tools.scratchpad import remember
+
+        run = SignalScoutRun.objects.create(
+            task_run=_make_task_run(self.team), team=self.team, skill_name="signals-scout-errors", skill_version=1
+        )
+        remember(team_id=self.team.id, key="noise:checkout", content="c", run_id=str(run.id))
+
+        # The runner calls the check from a Temporal activity, which sets no team scope.
+        with unscoped():
+            counts = _own_scratchpad_counts(self.team, "signals-scout-errors")
+
+        assert counts == ScratchpadCounts(live=1, without_expiry=1, not_updated_since_cutoff=0)
+
+
+class TestMemoryUpkeepGate(BaseTest):
+    @parameterized.expand(
+        [
+            ("enabled_with_entry", SignalScoutConfig.Status.ACTIVE, True, False, True),
+            ("warned_with_entry", SignalScoutConfig.Status.PENDING_PAUSE, True, False, True),
+            ("paused_by_user_with_entry", SignalScoutConfig.Status.PAUSED_BY_USER, True, False, False),
+            ("paused_by_system_with_entry", SignalScoutConfig.Status.PAUSED_BY_SYSTEM, True, False, False),
+            ("no_config_with_entry", None, True, False, False),
+            ("enabled_without_entry", SignalScoutConfig.Status.ACTIVE, False, False, False),
+            # Withholding a released scout stops its dispatch but leaves its config enabled.
+            ("withheld_again_with_entry", SignalScoutConfig.Status.ACTIVE, True, True, False),
+        ]
+    )
+    def test_section_is_live_only_while_the_upkeep_scout_is_enabled_and_has_written(
+        self, _name: str, status: str | None, has_entry: bool, withheld: bool, expected: bool
+    ) -> None:
+        from products.signals.backend.scout_harness.tools.scratchpad import remember
+
+        if status is not None:
+            pause_reason = (
+                SignalScoutConfig.PauseReason.NO_OUTPUT
+                if status in (SignalScoutConfig.Status.PENDING_PAUSE, SignalScoutConfig.Status.PAUSED_BY_SYSTEM)
+                else None
+            )
+            SignalScoutConfig.objects.unscoped().create(
+                team_id=self.team.id,
+                skill_name=MEMORY_UPKEEP_SCOUT,
+                status=status,
+                pause_reason=pause_reason,
+                enabled=status in SignalScoutConfig.RUNNABLE_STATUSES,
+            )
+        if has_entry:
+            run = SignalScoutRun.objects.create(
+                task_run=_make_task_run(self.team), team=self.team, skill_name=MEMORY_UPKEEP_SCOUT, skill_version=1
+            )
+            remember(team_id=self.team.id, key="learned:area:checkout", content="pattern", run_id=str(run.id))
+        skill = LLMSkill.objects.create(
+            team=self.team,
+            name=MEMORY_UPKEEP_SCOUT,
+            description="Upkeep scout",
+            body="tidy",
+            metadata={"seeded_by": HARNESS_SEEDED_BY},
+        )
+        skill.metadata["canonical_hash"] = _compute_row_hash(skill, [])
+        skill.save()
+
+        # The runner calls the check from a Temporal activity, which sets no team scope.
+        with (
+            unscoped(),
+            patch(
+                "products.signals.backend.scout_harness.runner.withheld_skills_for_team",
+                return_value={MEMORY_UPKEEP_SCOUT} if withheld else set(),
+            ),
+            patch(
+                "products.signals.backend.scout_harness.lazy_seed.canonical_skill_names",
+                return_value=frozenset({MEMORY_UPKEEP_SCOUT}),
+            ),
+        ):
+            assert _memory_upkeep_is_live(self.team) is expected
 
 
 class TestActivitySummarySearchAvailability(SimpleTestCase):
@@ -1263,6 +1621,8 @@ class TestWriteAccessPromptSection(SimpleTestCase):
         assert "notes on Customer analytics accounts" in note_granted
         assert "Account notes carry your name" in note_granted
         assert "context-core" in note_granted
+        assert "Feature requests are a shared backlog" not in granted
+        assert "Feature requests are a shared backlog" in _prompt(write_scopes=["feature_request:write"])
         assert "Ticket messages: private notes only" not in granted
         assert "Ticket messages: private notes only" in _prompt(write_scopes=["ticket:write"])
         # A scout run cannot create a canvas, so the canvas grant has to steer it at an existing one.
@@ -1357,6 +1717,7 @@ class TestPromptBuilder(BaseTest):
         # and the decision to spend a run validating it belongs to the scout, not the harness.
         assert "Follow up on your own past work" in prompt
         assert "followup:<your-skill-name>:<entity>" in prompt
+        assert "`key_prefix=followup:<your-skill-name>:`" in prompt
         assert "You decide when a run becomes a validation run" in prompt
         # Recency lens references the started_at anchor.
         assert "Recency lens" in prompt
@@ -1446,11 +1807,18 @@ class TestPromptBuilder(BaseTest):
             "team_id": self.team.id,
             "started_at": datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
             "github_read_access": True,
+            "repositories": ["PostHog/posthog"],
+            "activity_summary_search_available": True,
         }
         strict = build_run_prompt(loaded, **kwargs, strict_reviewer_selection=True)
         legacy = build_run_prompt(loaded, **kwargs)
 
         assert "No code evidence? Route to the most plausible owner." in strict
+        assert "Use a best match when exact ownership is unknown." in strict
+        assert f"`{BEST_MATCH_REASON_PREFIX}" in strict
+        assert "Return an empty list only when no relevant signal exists at all" in strict
+        assert "git log -S'<symbol-or-literal>'" in strict
+        assert 'use `mode: "building"` or the matching `product` filter' in strict
         assert "it is a route, not only evidence" in strict
         assert "Inspect relevant work." in strict
         assert "Always try to set it." not in strict
@@ -1464,18 +1832,47 @@ class TestPromptBuilder(BaseTest):
 
     @parameterized.expand(
         [
-            ("signal_channel", []),
-            ("report_channel", ["emit_report", "edit_report"]),
+            (
+                f"{section}_{channel}",
+                allowed_tools,
+                check,
+                heading,
+                present,
+                absent,
+            )
+            for channel, allowed_tools in (("signal_channel", []), ("report_channel", ["emit_report", "edit_report"]))
+            for section, check, heading, present, absent in (
+                (
+                    "catalog",
+                    "project_has_governed_metrics",
+                    "# Governed metrics",
+                    "data-catalog-metric-run",
+                    ["data-catalog-metric-run", "metric-list", "information_schema.metrics"],
+                ),
+                (
+                    "memory_upkeep",
+                    "memory_upkeep_is_live",
+                    "# Memory upkeep",
+                    'key_prefix="learned:area:"',
+                    ["signals-scout-dreaming", "dream:digest:", "learned:<kind>"],
+                ),
+            )
         ]
     )
-    def test_catalog_text_renders_only_for_a_project_with_governed_metrics(
-        self, name: str, allowed_tools: list[str]
+    def test_usage_gated_section_renders_only_where_its_check_passed(
+        self,
+        name: str,
+        allowed_tools: list[str],
+        check: str,
+        heading: str,
+        present: str,
+        absent: list[str],
     ) -> None:
-        skill_name = f"signals-scout-catalog-{name}"
+        skill_name = f"signals-scout-gated-{name.replace('_', '-')}"
         LLMSkill.objects.create(
             team=self.team,
             name=skill_name,
-            description="Catalog scout",
+            description="Gated scout",
             body="watch",
             allowed_tools=allowed_tools,
         )
@@ -1486,18 +1883,53 @@ class TestPromptBuilder(BaseTest):
             "started_at": datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
         }
 
-        nudged = build_run_prompt(loaded, **kwargs, project_has_governed_metrics=True)
-        assert "# Governed metrics" in nudged
-        assert "data-catalog-metric-run" in nudged
+        nudged = build_run_prompt(loaded, **{**kwargs, check: True})
+        assert heading in nudged
+        assert present in nudged
 
         for unused in (
             build_run_prompt(loaded, **kwargs),
-            build_run_prompt(loaded, **kwargs, project_has_governed_metrics=False),
+            build_run_prompt(loaded, **{**kwargs, check: False}),
         ):
-            assert "# Governed metrics" not in unused
-            assert "data-catalog-metric-run" not in unused
-            assert "metric-list" not in unused
-            assert "information_schema.metrics" not in unused
+            assert heading not in unused
+            for marker in absent:
+                assert marker not in unused
+
+    def test_memory_upkeep_section_is_not_shown_to_the_upkeep_scout_itself(self) -> None:
+        LLMSkill.objects.create(
+            team=self.team, name=MEMORY_UPKEEP_SCOUT, description="Upkeep scout", body="tidy", allowed_tools=[]
+        )
+
+        prompt = build_run_prompt(
+            load_skill_for_run(self.team, MEMORY_UPKEEP_SCOUT),
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=self.team.id,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            memory_upkeep_is_live=True,
+        )
+
+        assert "# Memory upkeep" not in prompt
+
+    @parameterized.expand([("signal_channel", [], False), ("report_channel", ["emit_report"], True)])
+    def test_memory_upkeep_person_read_renders_only_for_a_report_scout(
+        self, name: str, allowed_tools: list[str], person_read: bool
+    ) -> None:
+        skill_name = f"signals-scout-upkeep-{name.replace('_', '-')}"
+        LLMSkill.objects.create(
+            team=self.team, name=skill_name, description="d", body="watch", allowed_tools=allowed_tools
+        )
+
+        prompt = build_run_prompt(
+            load_skill_for_run(self.team, skill_name),
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=self.team.id,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            memory_upkeep_is_live=True,
+        )
+
+        assert "# Memory upkeep" in prompt
+        assert ("learned:person:<github-login>" in prompt) is person_read
+        assert "never outranks a human correction" in prompt
 
     @parameterized.expand(
         [
@@ -1616,6 +2048,12 @@ class TestPromptBuilder(BaseTest):
         assert f"at most {MAX_REPORT_METRICS} metrics" in prompt
         assert "Omit it or send null" in prompt
         assert "send `metrics: []` to clear" in prompt
+        # The inbox and Slack already show the scout and the post time, so a title or summary that
+        # opens with them pushes the finding out of the line a reader scans.
+        writing_report = prompt.split("# Writing the report")[1].split("\n# ")[0]
+        writing_summary = prompt.split("# Writing the summary")[1].split("\n# ")[0]
+        assert 'Leave out your own name, the word "digest", and the run date' in writing_report
+        assert '"Summary for <scout>"' in writing_summary
         # Signal-only sections (weak-finding schema, tagging taxonomy) are dropped
         # for a report scout — it doesn't fire `emit_signal`.
         assert "scout-emit-signal" not in prompt
@@ -1690,6 +2128,12 @@ class TestPromptBuilder(BaseTest):
         # not at "whoever owns this scout" guesswork — dropping the reference re-opens the
         # last-editor-becomes-the-assignee failure mode.
         assert ("the skill authors named in *Your run identity*" in prompt) is expect_escalation
+        # A self-improvement report has no repository, so its apply-the-change prompt is the owner's
+        # only one-click path. Without the field in this list, scouts follow the shared guidance and skip it.
+        assert ("`suggested_prompts` = one action prompt" in prompt) is expect_escalation
+        assert ("send the apply-the-change prompt described below as `suggested_prompts`" in prompt) is (
+            _name == "custom_report_scout"
+        )
         if _name == "custom_report_scout_emit_only":
             # The emit-only variant must never name the edit tool it lacks (fails closed).
             assert "scout-edit-report" not in prompt
@@ -1811,6 +2255,9 @@ class TestPromptBuilder(BaseTest):
         # rather than a skip — otherwise relapses on resolved/suppressed/failed reports are dropped.
         assert "relapse of a closed report" in prompt
         assert "Measuring report impact" in prompt
+        # The brief guidance rides in the author-time report-writing section, so an emit scout is told
+        # to write one; the edit-only variant below drops that whole section.
+        assert "one or two plain sentences that say what you found" in prompt
 
     def test_edit_only_report_scout_never_references_emit_tool(self) -> None:
         # The mirror case: an edit_report-only scout must never be told to author via
@@ -1828,6 +2275,7 @@ class TestPromptBuilder(BaseTest):
         # An edit-only scout can still rescue an unrouted report's reviewers, so the editing guidance
         # carries the in-run member lookup too — even though the standalone author-time deep-dive drops.
         assert "scout-members-list" in prompt
+        assert "recent_reviewer_corrections" in prompt
         # An edit-only scout searches the inbox to find the report to update, so it needs the same
         # dedup nuance — else the default ordering hides the most recently updated match.
         assert "ordering=-updated_at" in prompt
@@ -2155,7 +2603,7 @@ async def test_trial_runs_keep_runtime_and_state_separate_from_the_production_sc
         skill_body="scout",
         skill_origin="custom",
         allowed_tools=["emit_report"],
-        capabilities=trial_capabilities(config),
+        capabilities=await database_sync_to_async(trial_capabilities)(config),
         runtime_adapter="codex",
         model="gpt-5.6-sol",
         reasoning_effort="medium",
@@ -2527,18 +2975,19 @@ async def test_run_clones_the_scouts_pinned_repositories_when_a_token_can_be_min
 @pytest.mark.asyncio
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "emit,acting_user_resolves,expected_grant,expected_mcp_scopes",
+    "emit,acting_user_resolves,expected_grant,expected_mcp_scopes,expected_report_actions",
     [
         pytest.param(
             True,
             True,
             ["dashboard:write", "notebook:write"],
             {"preset": "signals_scout", "extra_write_scopes": ["dashboard:write", "notebook:write"]},
+            ["make_it_green"],
             id="live_run_holds_the_grant",
         ),
         # Dry run is how a person previews a scout before trusting it, so a dry run that could
         # edit dashboards would do the thing they wanted to look at first.
-        pytest.param(False, True, [], "signals_scout", id="dry_run_holds_no_grant"),
+        pytest.param(False, True, [], "signals_scout", [], id="dry_run_holds_no_grant"),
         # The grant was approved for the person the runs act as. When that identity no longer
         # resolves, the team fallback is a member who never approved it and cannot revoke it. The
         # default notebook scope was granted by the fleet rather than a person, so it stays.
@@ -2547,12 +2996,13 @@ async def test_run_clones_the_scouts_pinned_repositories_when_a_token_can_be_min
             False,
             ["notebook:write"],
             {"preset": "signals_scout", "extra_write_scopes": ["notebook:write"]},
+            [],
             id="team_fallback_holds_only_the_default_grant",
         ),
     ],
 )
 async def test_run_mints_the_scouts_granted_write_scopes_and_stamps_them_on_the_run(
-    ateam, aerrors_skill, emit, acting_user_resolves, expected_grant, expected_mcp_scopes
+    ateam, aerrors_skill, emit, acting_user_resolves, expected_grant, expected_mcp_scopes, expected_report_actions
 ):
     # The grant is what the run's token carries, so a composition that loses it leaves a scout
     # unable to do the job it was granted for, and one that passes the column through unfiltered
@@ -2566,6 +3016,8 @@ async def test_run_mints_the_scouts_granted_write_scopes_and_stamps_them_on_the_
             skill_name="signals-scout-errors",
             emit=emit,
             write_scopes=["dashboard:write", "feature_flag:write", "notebook:write"],
+            # A hand-edited stored kind outside the allowlist must not reach the stamp the endpoint reads.
+            report_actions=["make_it_green", "get_it_merged"],
         )
 
     await database_sync_to_async(_seed_config, thread_sensitive=False)()
@@ -2605,6 +3057,7 @@ async def test_run_mints_the_scouts_granted_write_scopes_and_stamps_them_on_the_
         thread_sensitive=False,
     )()
     assert metadata.get("write_scopes", []) == expected_grant
+    assert metadata.get("report_actions", []) == expected_report_actions
 
 
 @pytest.mark.asyncio
@@ -2981,10 +3434,10 @@ def test_ai_stage_tag_only_carries_canonical_scout_names(_name, skill_name, expe
                 model="claude-opus-5", runtime_adapter="claude", reasoning_effort="high", service_tier="priority"
             ),
             AgentRuntime(runtime_adapter="claude", model="claude-opus-5", reasoning_effort="high"),
-            "gpt-6-luna",
+            "gpt-5.6-luna",
             "codex",
             None,
-            None,
+            "flex",
             "active",
         ),
         (
@@ -3133,17 +3586,36 @@ async def test_run_pins_sandbox_to_resolved_scout_model(
 @pytest.mark.asyncio
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "variant,runtime,adapter,model,tier",
+    "dispatched,flag,variant,runtime,adapter,model,tier",
     [
-        ("test-sol", "acp", "codex", "gpt-6.1-sol", "priority"),
-        ("test-deepseek", "pi", None, "deepseek-ai/deepseek-v4.1-flash-1017-fast", None),
-        ("control", None, None, None, None),
-        (False, None, None, None, None),
+        ({DISPATCHED_VARIANT_KEY: "test-terra"}, RuntimeError, "test-terra", "acp", "codex", "gpt-6.1-terra", None),
+        (
+            {DISPATCHED_VARIANT_KEY: None},
+            "test-terra",
+            None,
+            "pi",
+            None,
+            "deepseek-ai/deepseek-v4.1-flash-1017-fast",
+            None,
+        ),
+        ({}, "control", "control", "pi", None, "deepseek-ai/deepseek-v4.1-flash-1017-fast", None),
+        ({}, False, None, "pi", None, "deepseek-ai/deepseek-v4.1-flash-1017-fast", None),
     ],
 )
-async def test_first_report_experiment_restarts_and_records_assignment(ateam, variant, runtime, adapter, model, tier):
+async def test_first_report_experiment_restarts_and_records_assignment(
+    ateam, dispatched, flag, variant, runtime, adapter, model, tier
+):
     Task = apps.get_model("tasks", "Task")
     TaskRun = apps.get_model("tasks", "TaskRun")
+    await database_sync_to_async(SignalTeamConfig.objects.create)(team=ateam, onboarding=dispatched)
+
+    def evaluate_flag(key, *args, **kwargs):
+        if key != "self-driving-first-report-model":
+            return None
+        if flag is RuntimeError:
+            raise RuntimeError("Flag evaluation unavailable")
+        return flag
+
     await database_sync_to_async(LLMSkill.objects.create)(
         team=ateam, name="signals-scout-first-report", description="First report", body="Investigate"
     )
@@ -3192,8 +3664,9 @@ async def test_first_report_experiment_restarts_and_records_assignment(ateam, va
         patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=start),
         patch(
             "products.signals.backend.first_report_experiment.posthoganalytics.get_feature_flag",
-            side_effect=lambda key, *args, **kwargs: variant if key == "self-driving-banger-scout" else None,
+            side_effect=evaluate_flag,
         ),
+        patch("products.signals.backend.first_report_experiment.capture_exception"),
         patch(
             "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env", return_value="env-id"
         ) as sandbox,
@@ -3206,24 +3679,17 @@ async def test_first_report_experiment_restarts_and_records_assignment(ateam, va
             team_id=ateam.id, skill_name="signals-scout-first-report", triggered_by="onboarding"
         )
         outcome = await env.run(run_signals_scout_activity, input)
-        if runtime is not None:
-            assert outcome.status == "completed"
-            first_run_id = outcome.run_id
-            replay = await env.run(run_signals_scout_activity, input)
-            assert replay.run_id == outcome.run_id
-            assert replay.task_run_id == outcome.task_run_id
-            assert replay.status == "completed"
-            env.info = replace(env.info, workflow_run_id=str(uuid4()))
-            outcome = await env.run(run_signals_scout_activity, input)
-            assert outcome.run_id != first_run_id
+        assert outcome.status == "completed"
+        first_run_id = outcome.run_id
+        replay = await env.run(run_signals_scout_activity, input)
+        assert replay.run_id == outcome.run_id
+        assert replay.task_run_id == outcome.task_run_id
+        assert replay.status == "completed"
+        env.info = replace(env.info, workflow_run_id=str(uuid4()))
+        outcome = await env.run(run_signals_scout_activity, input)
+        assert outcome.run_id != first_run_id
 
-    if runtime is None:
-        assert outcome.skip_reason == (
-            "first-report control arm" if variant == "control" else "first-report experiment disabled"
-        )
-        sandbox.assert_not_called()
-        assert not captured
-        return
+    sandbox.assert_called()
     assert outcome.status == "completed"
     context = captured["context"]
     assert captured["profile"] == FIRST_REPORT_SCOUT
@@ -3241,13 +3707,22 @@ async def test_first_report_experiment_restarts_and_records_assignment(ateam, va
     assert previous_task.idempotency_key == "first-report"
     assert previous_run.status == TaskRun.Status.FAILED
     assert run.metadata is not None
-    assert run.metadata["experiment_variant"] == variant
+    assert run.metadata.get("experiment_variant") == variant
     assert run.metadata["runtime"] == runtime
     events = {call.kwargs["event"]: call.kwargs["properties"] for call in capture.call_args_list}
-    assert events["signals_scout_run_started"]["experiment_variant"] == variant
-    assert events["signals_scout_run_finished"]["experiment_variant"] == variant
+    assert events["signals_scout_run_started"].get("experiment_variant") == variant
+    assert events["signals_scout_run_finished"].get("experiment_variant") == variant
     assert events["signals_scout_run_finished"]["first_report_outcome"] == "no_actionable_finding"
     assert events["signals_scout_run_finished"]["report_delivered"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_scout_waits_for_disconnect_confirmation(ateam: Team) -> None:
+    await SignalTeamConfig.objects.aupdate_or_create(team=ateam, defaults={"github_disconnect_id": uuid4()})
+    result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-general")
+    assert result.skip_reason == "Awaiting a project decision about continuing without GitHub"
+    assert result.run_id is None and result.task_run_id is None
 
 
 @pytest.mark.asyncio
@@ -3299,7 +3774,7 @@ async def test_first_report_concurrent_dispatch_creates_one_task(ateam: Team, sa
         patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=start),
         patch(
             "products.signals.backend.first_report_experiment.posthoganalytics.get_feature_flag",
-            side_effect=lambda key, *args, **kwargs: "test-deepseek" if key == "self-driving-banger-scout" else None,
+            side_effect=lambda key, *args, **kwargs: "control" if key == "self-driving-first-report-model" else None,
         ),
         patch("products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env", return_value="env-id"),
         patch("products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team", return_value=42),
@@ -3451,6 +3926,129 @@ async def test_successful_run_captures_run_started_event(ateam, aerrors_skill):
     assert props["task_run_id"] == str(session.task_run.id)
     config = await database_sync_to_async(SignalScoutConfig.objects.get)(team=ateam, skill_name="signals-scout-errors")
     assert props["scout_config_id"] == str(config.id)
+
+
+@pytest.mark.parametrize(
+    "flag_response,stamped",
+    [
+        ("plain", {"$feature/scout-writing-style": "plain", "experiments": {"scout-writing-style": "plain"}}),
+        (None, {}),
+    ],
+)
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_stamps_and_exposes_only_the_experiments_that_exposed_it(
+    ateam: Team, aerrors_skill: LLMSkill, flag_response: str | None, stamped: dict[str, object]
+) -> None:
+    await LLMSkill.objects.filter(pk=aerrors_skill.pk).aupdate(allowed_tools=["emit_report"])
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    start = _fake_start_invoking_hook(session, result)
+    sent_prompts: list[str] = []
+
+    async def record_prompt(*, prompt: str, **kwargs: object) -> tuple[MagicMock, object]:
+        sent_prompts.append(prompt)
+        return await start(prompt=prompt, **kwargs)
+
+    writing_style = "Use concrete examples in the report."
+    experiment = ScoutExperiment(
+        flag_key="scout-writing-style",
+        variants=("control", "plain"),
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.PROMPT_SECTION,
+        description="Report writing style",
+        prompt_sections={ScoutPromptSection.REPORT_WRITING_STYLE: {"plain": writing_style}},
+    )
+
+    with (
+        patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)),
+        patch(
+            "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag",
+            return_value=flag_response,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.MultiTurnSession.start",
+            new=record_prompt,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
+            return_value=42,
+        ),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture") as capture,
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    (prompt,) = sent_prompts
+    if stamped:
+        assert "- **Style:** write the title and summary in Simplified Technical English" not in prompt
+        assert prompt.index(writing_style) > prompt.index("# Your run identity")
+    else:
+        assert "- **Style:** write the title and summary in Simplified Technical English" in prompt
+        assert writing_style not in prompt
+
+    run = await database_sync_to_async(SignalScoutRun.objects.get)(id=run_result.run_id)
+    assert {key: (run.metadata or {}).get(key) for key in stamped} == stamped
+    assert ("experiments" in (run.metadata or {})) == bool(stamped)
+    events = {call.kwargs["event"]: call.kwargs for call in capture.call_args_list}
+    for lifecycle_event in ("signals_scout_run_started", "signals_scout_run_finished"):
+        properties = events[lifecycle_event]["properties"]
+        assert {key: properties.get(key) for key in stamped} == stamped
+        assert ("experiments" in properties) == bool(stamped)
+    exposures = [call.kwargs for call in capture.call_args_list if call.kwargs["event"] == "$experiment_exposure"]
+    if stamped:
+        assert len(exposures) == 1
+        assert exposures[0]["distinct_id"] == str(ateam.uuid)
+        assert exposures[0]["groups"]["project"] == str(ateam.uuid)
+        assert exposures[0]["properties"]["$feature_flag"] == "scout-writing-style"
+        assert exposures[0]["properties"]["$feature_flag_response"] == "plain"
+        assert exposures[0]["properties"]["run_id"] == run_result.run_id
+    else:
+        assert exposures == []
+
+
+@pytest.mark.parametrize("variant,figures_rendered", [(SPEND_AWARE_VARIANT, True), ("control", False)])
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_shows_its_own_spend_only_in_the_spend_aware_arm(
+    ateam: Team, aerrors_skill: LLMSkill, variant: str, figures_rendered: bool
+) -> None:
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    start = _fake_start_invoking_hook(session, result)
+    sent_prompts: list[str] = []
+
+    async def record_prompt(*, prompt: str, **kwargs: object) -> tuple[MagicMock, object]:
+        sent_prompts.append(prompt)
+        return await start(prompt=prompt, **kwargs)
+
+    with (
+        patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (SPEND_AWARENESS_EXPERIMENT,)),
+        patch(
+            "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag",
+            return_value=variant,
+        ),
+        patch("products.signals.backend.scout_harness.runner.scout_skill_spend_exempt", return_value=False),
+        patch(
+            "products.signals.backend.scout_harness.runner.own_run_spend",
+            return_value=ScoutRunSpend(
+                runs=42, total_cents=Decimal("1260.4"), median_cents=Decimal("28.5"), quiet_runs=35
+            ),
+        ),
+        patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=record_prompt),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch("products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team", return_value=42),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture"),
+    ):
+        await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    (prompt,) = sent_prompts
+    assert ("# Spend\n" in prompt) is figures_rendered
+    assert ("# Your spend" in prompt) is figures_rendered
 
 
 @pytest.mark.parametrize(
@@ -3691,6 +4289,58 @@ async def test_failure_streak_pauses_scout_once_and_a_success_resumes_it(ateam, 
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "case",
+    ["cancelled_with_message", "cancelled_without_message", "cancel_requested_with_message"],
+)
+async def test_stopped_run_finishes_cancelled_and_leaves_the_failure_streak(ateam, aerrors_skill, case):
+    TaskRun = apps.get_model("tasks", "TaskRun")
+    config = await database_sync_to_async(SignalScoutConfig.objects.create)(
+        team=ateam, skill_name="signals-scout-errors", consecutive_failure_count=2
+    )
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(
+        ateam, "partial close-out"
+    )
+
+    async def start(*args, before_task_dispatch=None, **kwargs):
+        await database_sync_to_async(before_task_dispatch)(session.task_run.id)
+        update: dict[str, Any]
+        if case == "cancel_requested_with_message":
+            update = {"state": {"cancel_requested_at": "2026-11-17T12:00:00+00:00"}}
+        else:
+            update = {"status": TaskRun.Status.CANCELLED}
+        await TaskRun.objects.filter(pk=session.task_run.pk).aupdate(**update)
+        if case == "cancelled_without_message":
+            raise RuntimeError("TaskRun reached terminal status=cancelled — no agent message")
+        return session, result
+
+    with (
+        patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=start),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture") as capture,
+        _stubbed_spawn_dependencies(),
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    assert run_result.status == TaskRun.Status.CANCELLED.value
+    assert run_result.task_run_id == str(session.task_run.id)
+    assert run_result.run_id is not None
+    bridge = await SignalScoutRun.objects.aget(id=run_result.run_id)
+    assert bridge.summary == ""
+    await database_sync_to_async(config.refresh_from_db)()
+    assert config.consecutive_failure_count == 2
+    assert config.status == SignalScoutConfig.Status.ACTIVE
+    finished = [c for c in capture.call_args_list if c.kwargs["event"] == "signals_scout_run_finished"]
+    assert len(finished) == 1
+    assert finished[0].kwargs["properties"]["status"] == TaskRun.Status.CANCELLED.value
+    assert finished[0].kwargs["properties"]["task_run_id"] == str(session.task_run.id)
+    if case != "cancelled_without_message":
+        session.end.assert_awaited_once()
+        assert session.end.await_args.kwargs["status"] == "cancelled"
+        session.send_followup_raw.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
 async def test_run_skipped_when_no_acting_user(ateam, aerrors_skill):
     # When no user can be resolved to act as (no active org member — `resolve_acting_user_id_for_team`
     # returns None), the run must skip rather than crash deep in _spawn_and_run and book a bogus
@@ -3737,6 +4387,61 @@ async def test_cancelled_run_captures_run_finished_event(ateam, aerrors_skill):
     assert props["status"] == TaskRun.Status.CANCELLED.value
     # Cancellation skips the DB read, so emit volume is left unknown rather than guessed.
     assert props["emitted_count"] is None
+
+
+@pytest.mark.parametrize("ending", ["completed", "failed", "cancelled"])
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_every_runner_ending_sends_the_runs_queued_messages(ateam, aerrors_skill, ending):
+    # The report a queued message points at already exists, so a failed or cancelled run sends too.
+    def seed_queued_message(config: SignalScoutConfig, run_id: Any) -> SignalScoutMessage:
+        integration = Integration.objects.create(team=ateam, kind=Integration.IntegrationKind.SLACK)
+        config.output_destinations = {
+            "slack": {"integration_id": integration.id},
+            "messages": [{"key": "big-change", "when": "w", "to": [{"type": "slack_dm", "user": "U0123ABC456"}]}],
+        }
+        config.save(update_fields=["output_destinations"])
+        run = SignalScoutRun.objects.create(
+            id=run_id,
+            team=ateam,
+            task_run=_make_task_run(ateam),
+            scout_config=config,
+            skill_name=config.skill_name,
+            skill_version=1,
+        )
+        report = SignalReport.objects.create(team=ateam, title="A finding", status=SignalReport.Status.READY)
+        return SignalScoutMessage.all_teams.create(
+            team_id=ateam.id,
+            run=run,
+            skill_name=run.skill_name,
+            report=report,
+            route_key="big-change",
+            dedupe_key="pr-1",
+            title="A message",
+            body="Body",
+        )
+
+    seeded: list[SignalScoutMessage] = []
+
+    async def fake_spawn(**kwargs):
+        seeded.append(await database_sync_to_async(seed_queued_message)(kwargs["config"], kwargs["run_id"]))
+        if ending == "failed":
+            raise RuntimeError("sandbox lost")
+        if ending == "cancelled":
+            raise asyncio.CancelledError("worker is shutting down")
+        return "ok"
+
+    with (
+        patch("products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team", return_value=42),
+        patch("products.signals.backend.scout_harness.runner._spawn_and_run", side_effect=fake_spawn),
+        patch("products.signals.backend.scout_harness.message_send.scout_send_message_enabled", return_value=True),
+        patch("products.signals.backend.scout_harness.message_send.enqueue_scout_slack_delivery"),
+        suppress(RuntimeError, asyncio.CancelledError),
+    ):
+        await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    message = await database_sync_to_async(SignalScoutMessage.all_teams.get)(pk=seeded[0].pk)
+    assert message.status == SignalScoutMessage.Status.SENT
 
 
 @pytest.mark.asyncio
@@ -4051,7 +4756,7 @@ async def test_activity_returns_completed_outcome(ateam):
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-@pytest.mark.parametrize("outcome", ["runner_skipped", "skill_missing", "started"])
+@pytest.mark.parametrize("outcome", ["runner_skipped", "skill_missing", "started", "stopped"])
 async def test_activity_puts_back_claimed_workflow_triggers_when_no_run_starts(ateam, outcome):
     def queue_fires() -> tuple[str, ...]:
         for note in ("Issue #1", "Issue #2"):
@@ -4078,15 +4783,16 @@ async def test_activity_puts_back_claimed_workflow_triggers_when_no_run_starts(a
     async def fake_arun(**_kwargs):
         if outcome == "skill_missing":
             raise SkillNotFoundError("signals-scout-errors")
+        ran = outcome in {"started", "stopped"}
         return RunResult(
-            run_id="abc" if outcome == "started" else None,
-            task_run_id="def" if outcome == "started" else None,
-            status="completed" if outcome == "started" else None,
+            run_id="abc" if ran else None,
+            task_run_id="def" if ran else None,
+            status=("cancelled" if outcome == "stopped" else "completed") if ran else None,
             last_message=None,
             runtime_s=0.0,
             skill_name="signals-scout-errors",
             skill_version=1,
-            skip_reason=None if outcome == "started" else "prior run still in progress",
+            skip_reason=None if ran else "prior run still in progress",
         )
 
     with patch("products.signals.backend.scout_harness.runner.arun_signals_scout", side_effect=fake_arun):
@@ -4095,7 +4801,7 @@ async def test_activity_puts_back_claimed_workflow_triggers_when_no_run_starts(a
             RunSignalsScoutInput(team_id=ateam.id, skill_name="signals-scout-errors", pending_trigger_ids=trigger_ids),
         )
 
-    assert await database_sync_to_async(pending)() == ([] if outcome == "started" else queued_before)
+    assert await database_sync_to_async(pending)() == ([] if outcome in {"started", "stopped"} else queued_before)
 
 
 @pytest.mark.asyncio

@@ -1,8 +1,7 @@
 {
     "name": "@posthog/products-annotations",
     "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short",
-        "backend:contract-check": "echo 'Contract files unchanged'"
+        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short"
     },
     "dependencies": {
         "@posthog/quill": "workspace:*",
@@ -18,6 +17,7 @@
         "@posthog/brand": "catalog:",
         "@posthog/icons": "catalog:",
         "@testing-library/dom": "*",
+        "@testing-library/react": "*",
         "@testing-library/user-event": "*",
         "@types/react": "*",
         "clsx": "*",

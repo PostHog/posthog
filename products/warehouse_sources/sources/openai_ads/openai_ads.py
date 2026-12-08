@@ -25,8 +25,10 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceResponse,
     SyncWindow,
+    from_epoch,
     make_tracked_session,
     rest_api_resource,
+    to_epoch,
     validate_via_probe,
 )
 
@@ -43,9 +45,13 @@ NO_ACCESS_ERROR = (
 UNREACHABLE_ERROR = (
     "Couldn't reach OpenAI Ads to validate your API key. This is usually temporary, so try again in a moment."
 )
+UNSUPPORTED_CHARACTER_ERROR = (
+    "Your OpenAI Ads API key contains an unsupported character, such as a space or a line break. Copy "
+    "the key again from the Settings tab of OpenAI Ads Manager, then reconnect."
+)
 SERVER_ERROR_MESSAGE = (
-    "OpenAI Ads had a temporary server error. This can also happen for a few minutes after you create an "
-    "API key. The next sync will try again automatically."
+    "OpenAI Ads had a server error, so this sync run did not finish. "
+    "The next sync runs on schedule, and if this keeps happening for a day, contact OpenAI Ads support."
 )
 
 # `requests` writes this prefix for every 403. The source's non-retryable 403 entry matches it.
@@ -158,6 +164,11 @@ def _headers() -> dict[str, str]:
 
 
 def validate_credentials(api_key: str) -> tuple[bool, str | None]:
+    # `requests` refuses such a key before sending anything, and the probe would read that as an
+    # unreachable API, telling the user to retry something that can never work.
+    if not api_key.isascii() or not api_key.isprintable() or any(char.isspace() for char in api_key):
+        return False, UNSUPPORTED_CHARACTER_ERROR
+
     # One cheap probe against the campaigns list confirms the key is genuine. 200 => valid.
     # 403 => a real key the API recognizes but with restricted access; accept it at create time
     # (sync-time 403s are caught by get_non_retryable_errors). 401 => bad key.
@@ -246,6 +257,21 @@ def _stable_insights_id(row: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(row_id, str):
         return row
     return {**row, "id": _INSIGHTS_ID_PLAN_SEGMENT.sub("", row_id).lstrip(":")}
+
+
+def _epoch_fields_converter(fields: tuple[str, ...]) -> Callable[[dict[str, Any]], dict[str, Any]] | None:
+    if not fields:
+        return None
+
+    def convert(row: dict[str, Any]) -> dict[str, Any]:
+        row = {**row}
+        for key in fields:
+            value = row.get(key)
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                row[key] = from_epoch(value)
+        return row
+
+    return convert
 
 
 def _make_client(api_key: str) -> RESTClient:
@@ -369,9 +395,11 @@ def openai_ads_source(
     if config.single_object:
         params: dict[str, Any] = {}
     else:
-        # An explicit stable sort prevents page-boundary skips/duplicates while paginating the
-        # full campaign list.
-        params = {"limit": LIST_PAGE_SIZE, "order": "asc"}
+        # An explicit stable sort prevents page-boundary skips/duplicates while paginating a
+        # full list.
+        params = {"limit": config.page_size, "order": "asc"}
+        if config.start_time_param is not None and db_incremental_field_last_value is not None:
+            params[config.start_time_param] = to_epoch(db_incremental_field_last_value)
 
     initial_paginator_state: Optional[dict[str, Any]] = None
     if resume is not None and resume.cursor:
@@ -385,7 +413,7 @@ def openai_ads_source(
             resumable_source_manager.save_state(OpenAIAdsResumeConfig(cursor=state["cursor"]))
 
     resource = rest_api_resource(
-        _rest_config(config, api_key, params, None),
+        _rest_config(config, api_key, params, _epoch_fields_converter(config.epoch_fields)),
         team_id,
         job_id,
         db_incremental_field_last_value,

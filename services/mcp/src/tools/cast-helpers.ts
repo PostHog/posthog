@@ -176,6 +176,20 @@ export const normalizeParamAliases = (aliasMap: Record<string, readonly string[]
  */
 const ALIAS_MAPS = new WeakMap<(input: unknown) => unknown, Record<string, readonly string[]>>()
 
+export function registerAliasPreprocess(
+    preprocess: (input: unknown) => unknown,
+    aliasMap: Record<string, readonly string[]>
+): void {
+    ALIAS_MAPS.set(preprocess, aliasMap)
+}
+
+const KEY_PRESERVING_PREPROCESSES = new WeakSet<(input: unknown) => unknown>()
+
+/** Marks a preprocess that rewrites values but never drops a sent key, so ignored-key detection still runs. */
+export function registerKeyPreservingPreprocess(preprocess: (input: unknown) => unknown): void {
+    KEY_PRESERVING_PREPROCESSES.add(preprocess)
+}
+
 /** Deeper than any tool stacks `z.preprocess` today; bounds the walk over a malformed pipe chain. */
 const MAX_PREPROCESS_DEPTH = 8
 
@@ -213,7 +227,11 @@ export function reshapesInputBeyondAliases(schema: z.ZodType): boolean {
         const input = current.in as { def?: { transform?: unknown } }
         if (current.in instanceof z.ZodTransform) {
             const transform = input.def?.transform
-            if (typeof transform !== 'function' || !ALIAS_MAPS.has(transform as (input: unknown) => unknown)) {
+            const preprocess = transform as (input: unknown) => unknown
+            if (
+                typeof transform !== 'function' ||
+                !(ALIAS_MAPS.has(preprocess) || KEY_PRESERVING_PREPROCESSES.has(preprocess))
+            ) {
                 return true
             }
         }

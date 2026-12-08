@@ -90,8 +90,9 @@ export function SidebarSearchList({
                 <AutocompleteList
                     ref={listRef}
                     className={cn(
-                        'SidebarSearchList mt-2 min-h-0 !max-h-none flex-1 overflow-y-auto !p-0 pb-6',
-                        header && 'mt-1',
+                        // Padding, not margin, so rows scroll up to the search field rather than stopping short of it.
+                        'SidebarSearchList min-h-0 !max-h-none flex-1 overflow-y-auto !p-0 !pt-2 pb-6',
+                        header && '!pt-1',
                         listClassName
                     )}
                 >

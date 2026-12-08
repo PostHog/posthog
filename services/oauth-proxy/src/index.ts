@@ -9,11 +9,13 @@
  */
 import { handleAuthorize } from '@/handlers/authorize'
 import { handleCallback } from '@/handlers/callback'
+import { EMA_SETUP_PATH, handleEmaTrustedIssuer } from '@/handlers/ema'
 import { FONT_PATHS, handleFont } from '@/handlers/fonts'
 import { handleClientManifest, handleMetadata, handleOpenIdConfiguration, handleScopes } from '@/handlers/metadata'
 import { handleIntrospect, handleJwks, handleRevoke, handleUserInfo } from '@/handlers/passthrough'
 import { handleRegister } from '@/handlers/register'
 import { handleToken } from '@/handlers/token'
+import { CALLBACK_PATH } from '@/lib/constants'
 import type { SigningKeyEnv } from '@/lib/idtoken'
 import { type Validator, errorResponse, noDuplicateParams, runValidators } from '@/lib/validation'
 
@@ -25,6 +27,7 @@ type Handler = (request: Request, kv: KVNamespace, env: Env) => Response | Promi
 
 interface Route {
     paths: string[]
+    pathPrefixes?: string[]
     method?: string
     validators?: Validator[]
     handler: Handler
@@ -76,13 +79,19 @@ const routes: Route[] = [
         handler: handleAuthorize,
     },
     {
-        paths: ['/oauth/callback'],
+        paths: [],
+        pathPrefixes: [CALLBACK_PATH],
         handler: handleCallback,
     },
     {
         paths: ['/oauth/token', '/token'],
         method: 'POST',
         handler: handleToken,
+    },
+    {
+        paths: [EMA_SETUP_PATH],
+        method: 'PUT',
+        handler: handleEmaTrustedIssuer,
     },
     {
         paths: ['/oauth/revoke'],
@@ -119,7 +128,10 @@ export default {
                 if (route.method && request.method !== route.method) {
                     continue
                 }
-                if (route.paths.some((p) => normalizePath(p) === normalized)) {
+                if (
+                    route.paths.some((p) => normalizePath(p) === normalized) ||
+                    route.pathPrefixes?.some((prefix) => normalized.startsWith(prefix))
+                ) {
                     if (route.validators) {
                         const validationError = runValidators(route.validators, request, url)
                         if (validationError) {

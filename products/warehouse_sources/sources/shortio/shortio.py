@@ -1,6 +1,8 @@
+from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
+import structlog
 from requests import Request, Response
 
 from products.warehouse_sources.sources.sdk import (
@@ -11,6 +13,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
+    format_datetime,
     frozen,
     make_tracked_session,
     rest_api_resources,
@@ -18,10 +21,28 @@ from products.warehouse_sources.sources.sdk import (
 )
 from products.warehouse_sources.sources.shortio.settings import SHORTIO_ENDPOINTS
 
+logger = structlog.get_logger(__name__)
+
 SHORTIO_BASE_URL = "https://api.short.io"
 # Cheap endpoint used to confirm an API key is genuine. The key is account-wide, so one probe
 # validates access to the domain list.
 DEFAULT_PROBE_PATH = "/api/domains"
+
+# The top endpoints rank values by clicks and default to 10 values.
+TOP_LIMIT = 100
+TOP_DIMENSIONS = ("country", "city", "browser", "os", "refhost", "social", "utm_source", "utm_medium", "utm_campaign")
+# A link has one path, so path rankings only apply to a whole domain.
+DOMAIN_TOP_DIMENSIONS = ("path", *TOP_DIMENSIONS)
+# Short.io's docs do not say when raw clicks honor the beforeDate cursor. The n8n-nodes-shortio client
+# observed that "total" ignores it and that a custom period with ISO millisecond dates honors it:
+# https://github.com/t0mer/n8n-nodes-shortio/blob/23e8f92561d44fc0eaf296d303b5ea85f8b6f5da/nodes/ShortIoTrigger/ShortIoTrigger.node.ts#L100-L104
+# So pagination asks for a custom period that starts before any Short.io domain existed.
+CLICKS_START_DATE = "2010-01-01T00:00:00.000Z"
+# Each sync reads the whole click history, so pages are large. The Airbyte Short.io connector also
+# requests 1,000 raw clicks per page.
+CLICKS_PAGE_SIZE = 1000
+# Bounds the full-history walk of one domain in one sync to about a million clicks.
+MAX_CLICK_PAGES = 1000
 
 
 def _auth_headers(api_key: str) -> dict[str, str]:
@@ -40,14 +61,50 @@ class StatisticsPaginator(SinglePagePaginator):
         request.json = {"period": "total", "tz": "UTC", "clicksChartInterval": "day"}
 
 
+# The by_interval reference documents "clickStatistics", but the live API returns "clicksStatistics".
+INTERVAL_STATISTICS_KEYS = ("clicksStatistics", "clickStatistics")
+
+
+def _invalid_interval_statistics(body: object) -> ValueError:
+    keys = (
+        sorted(key for key in body if not key.startswith("_"))[:20] if isinstance(body, dict) else type(body).__name__
+    )
+    return ValueError(
+        f"Short.io returned interval statistics in an unknown shape (body keys: {keys}). "
+        "The API response shape may have changed."
+    )
+
+
+class IntervalStatisticsPaginator(StatisticsPaginator):
+    def update_state(self, response: Response, data: list[Any] | None = None) -> None:
+        # The interval resources select the whole body, so a null or list body would sync no rows
+        # without reaching the row mapper that checks the shape.
+        if response.content.strip() and not (data and len(data) == 1 and isinstance(data[0], dict)):
+            raise _invalid_interval_statistics(response.json())
+        super().update_state(response, data)
+
+
+class TopPaginator(SinglePagePaginator):
+    def init_request(self, request: Request) -> None:
+        # Dependent resources format only the path for each parent row, so the dimension rides in
+        # the query and moves to the body here.
+        url = urlsplit(request.url)
+        query = parse_qs(url.query)
+        dimension = query.pop("column")[0]
+        request.url = urlunsplit(url._replace(query=urlencode(query, doseq=True)))
+        request.json = {"period": "total", "tz": "UTC", "column": dimension, "limit": TOP_LIMIT}
+
+
 class LastClicksPaginator(StatisticsPaginator):
     def __init__(self) -> None:
         super().__init__()
         self.before_date: str | None = None
-        self.limit = 30
+        self.limit = CLICKS_PAGE_SIZE
+        self.pages = 0
 
     def init_request(self, request: Request) -> None:
-        request.json = {"period": "total", "tz": "UTC"}
+        end_date = format_datetime(datetime.now(UTC), "iso_z_millis")
+        request.json = {"period": "custom", "startDate": CLICKS_START_DATE, "endDate": end_date, "tz": "UTC"}
         self.update_request(request)
 
     def update_state(self, response: Response, data: list[Any] | None = None) -> None:
@@ -76,7 +133,16 @@ class LastClicksPaginator(StatisticsPaginator):
             data[:] = complete_rows
             before_date = min(row["dt"] for row in data)
         self.before_date = before_date
-        self.limit = 30
+        self.limit = CLICKS_PAGE_SIZE
+        self.pages += 1
+        if self.pages >= MAX_CLICK_PAGES:
+            logger.warning(
+                "Short.io click page cap reached; older clicks skipped",
+                url=response.url,
+                pages=self.pages,
+                before_date=before_date,
+            )
+            self._has_next_page = False
 
     def _expand_page(self, data: list[Any]) -> None:
         # Bound memory use and fail instead of dropping an oversized timestamp group.
@@ -91,11 +157,14 @@ class LastClicksPaginator(StatisticsPaginator):
             request.json = {**(request.json or {}), "beforeDate": self.before_date}
 
     def get_resume_state(self) -> dict[str, Any] | None:
-        return {"before_date": self.before_date, "limit": self.limit} if self.has_next_page else None
+        if not self.has_next_page:
+            return None
+        return {"before_date": self.before_date, "limit": self.limit, "pages": self.pages}
 
     def set_resume_state(self, state: dict[str, Any]) -> None:
         self.before_date = state.get("before_date")
-        self.limit = state.get("limit", 30)
+        self.limit = state.get("limit", CLICKS_PAGE_SIZE)
+        self.pages = state.get("pages", 0)
 
 
 class LinksBatchPaginator(JSONResponseCursorPaginator):
@@ -128,39 +197,115 @@ def _click_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"domain_id": domain_id, "link_id": link_id, "clicks": clicks} for link_id, clicks in row.items()]
 
 
-def _interval_row(row: dict[str, Any]) -> dict[str, Any]:
-    row["domain_id"] = row.pop("_links_domain_id")
-    row["link_id"] = row.pop("_links_idString")
-    return row
+def _interval_points(body: dict[str, Any]) -> list[dict[str, Any]]:
+    key = next((key for key in INTERVAL_STATISTICS_KEYS if key in body), None)
+    if key is None:
+        raise _invalid_interval_statistics(body)
+    statistics = body[key]
+    if statistics is None:
+        return []
+    if isinstance(statistics, dict):
+        # Unconfirmed: no live interval response has been seen. This branch guesses the
+        # {"datasets": [{"data": [...]}]} wrapper of Short.io's other click charts. The primary key
+        # holds one series, so a second dataset fails instead of being dropped.
+        datasets = statistics.get("datasets")
+        if datasets == []:
+            return []
+        if not isinstance(datasets, list) or len(datasets) != 1 or not isinstance(datasets[0], dict):
+            raise _invalid_interval_statistics(body)
+        statistics = datasets[0].get("data")
+    if not isinstance(statistics, list) or not all(isinstance(point, dict) for point in statistics):
+        raise _invalid_interval_statistics(body)
+    return statistics
 
 
-def _last_click_row(row: dict[str, Any]) -> dict[str, Any]:
+def _link_interval_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    parent = {"domain_id": row.pop("_links_domain_id"), "link_id": row.pop("_links_idString")}
+    return [{**point, **parent} for point in _interval_points(row)]
+
+
+def _domain_interval_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    domain_id = row.pop("_domains_id")
+    return [{**point, "domain_id": domain_id} for point in _interval_points(row)]
+
+
+def _domain_stat_row(row: dict[str, Any]) -> dict[str, Any]:
     row["domain_id"] = row.pop("_domains_id")
     return row
 
 
+def _domain_top_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "domain_id": row.pop("_domains_id"),
+        "dimension": row.pop("_domains_dimension"),
+        "value": row.pop("column"),
+        **row,
+    }
+
+
+def _link_top_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "domain_id": row.pop("_links_domain_id"),
+        "link_id": row.pop("_links_idString"),
+        "dimension": row.pop("_links_dimension"),
+        "value": row.pop("column"),
+        **row,
+    }
+
+
+def _with_dimensions(row: dict[str, Any], dimensions: tuple[str, ...]) -> list[dict[str, Any]]:
+    return [{**row, "dimension": dimension} for dimension in dimensions]
+
+
+def _domain_top_parent_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    return _with_dimensions(row, DOMAIN_TOP_DIMENSIONS)
+
+
+def _link_top_parent_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    return _with_dimensions(_link_parent_row(row), TOP_DIMENSIONS)
+
+
+def _domain_resource(endpoint: str) -> EndpointResource:
+    domain_params: dict[str, Any] = {"domain_id": {"type": "resolve", "resource": "domains", "field": "id"}}
+    child_endpoint: Endpoint = {
+        "path": SHORTIO_ENDPOINTS[endpoint].path,
+        "method": "POST",
+        "params": domain_params,
+        "data_selector_required": True,
+    }
+    resource: EndpointResource = {
+        "name": endpoint,
+        "endpoint": child_endpoint,
+        "include_from_parent": ["id"],
+        "data_map": _domain_stat_row,
+    }
+    if endpoint == "last_clicks":
+        child_endpoint["paginator"] = LastClicksPaginator()
+    elif endpoint == "domain_by_interval":
+        child_endpoint.update({"paginator": IntervalStatisticsPaginator(), "data_selector": "$"})
+        resource["data_map"] = _domain_interval_rows
+    else:
+        domain_params["dimension"] = {"type": "resolve", "resource": "domains", "field": "dimension"}
+        child_endpoint["paginator"] = TopPaginator()
+        resource.update({"include_from_parent": ["id", "dimension"], "data_map": _domain_top_row})
+    return resource
+
+
 def _resources(endpoint: str) -> list[EndpointResource]:
-    resources: list[EndpointResource] = [
-        {"name": "domains", "endpoint": {"path": "/api/domains", "data_selector_required": True}}
-    ]
+    domains: EndpointResource = {
+        "name": "domains",
+        "endpoint": {"path": "/api/domains", "data_selector_required": True},
+    }
+    resources: list[EndpointResource] = [domains]
     if endpoint == "domains":
         return resources
-    if endpoint == "last_clicks":
-        resources.append(
-            {
-                "name": endpoint,
-                "endpoint": {
-                    "path": SHORTIO_ENDPOINTS[endpoint].path,
-                    "method": "POST",
-                    "params": {"domain_id": {"type": "resolve", "resource": "domains", "field": "id"}},
-                    "paginator": LastClicksPaginator(),
-                    "data_selector_required": True,
-                },
-                "include_from_parent": ["id"],
-                "data_map": _last_click_row,
-            }
-        )
+    if endpoint in ("last_clicks", "domain_by_interval", "domain_top"):
+        if endpoint == "domain_top":
+            domains["data_map"] = _domain_top_parent_rows
+        resources.append(_domain_resource(endpoint))
         return resources
+
+    link_parent_map = {"links": _link_row, "link_clicks": _link_row, "link_top": _link_top_parent_rows}
 
     resources.append(
         {
@@ -180,7 +325,7 @@ def _resources(endpoint: str) -> list[EndpointResource]:
                 ),
             },
             "include_from_parent": ["id"],
-            "data_map": _link_row if endpoint in ("links", "link_clicks") else _link_parent_row,
+            "data_map": link_parent_map.get(endpoint, _link_parent_row),
         }
     )
     if endpoint == "links":
@@ -193,7 +338,6 @@ def _resources(endpoint: str) -> list[EndpointResource]:
         "path": SHORTIO_ENDPOINTS[endpoint].path,
         "params": stats_params,
         "paginator": SinglePagePaginator(),
-        "data_selector": "$",
     }
     resource: EndpointResource = {
         "name": endpoint,
@@ -203,17 +347,23 @@ def _resources(endpoint: str) -> list[EndpointResource]:
     }
     if endpoint == "link_clicks":
         stats_params["domain_id"] = {"type": "resolve", "resource": "links", "field": "domain_id"}
+        stats_endpoint["data_selector"] = "$"
+    elif endpoint == "link_top":
+        stats_params["dimension"] = {"type": "resolve", "resource": "links", "field": "dimension"}
+        stats_endpoint.update({"method": "POST", "data_selector_required": True, "paginator": TopPaginator()})
+        resource["include_from_parent"] = ["domain_id", "idString", "dimension"]
+        resource["data_map"] = _link_top_row
     else:
         stats_endpoint.update(
             {
                 "method": "POST",
-                "data_selector": "clickStatistics",
+                "data_selector": "$",
                 "data_selector_required": True,
-                "paginator": StatisticsPaginator(),
+                "paginator": IntervalStatisticsPaginator(),
             }
         )
         resource["include_from_parent"] = ["domain_id", "idString"]
-        resource["data_map"] = _interval_row
+        resource["data_map"] = _link_interval_rows
     resources.append(resource)
     return resources
 

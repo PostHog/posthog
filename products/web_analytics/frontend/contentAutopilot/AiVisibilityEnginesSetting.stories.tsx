@@ -4,16 +4,40 @@ import { FEATURE_FLAGS } from 'lib/constants'
 
 import { mswDecorator } from '~/mocks/browser'
 
-import type { AEOEngineSettingApi } from '../generated/api.schemas'
+import type { AEOEngineSettingApi } from 'products/web_analytics/frontend/generated/api.schemas'
+
 import { AiVisibilityEnginesSetting } from './AiVisibilityEnginesSetting'
+import { EXAMPLE_ENGINE_SETTINGS } from './contentAutopilotStoryFixtures'
+
+const PROVIDER_NOTICE = 'This engine sends the full text of each checked prompt to a third-party data provider.'
 
 const ENGINES: AEOEngineSettingApi[] = [
-    { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'perplexity-web-search', mode: 'web_search', available: false, enabled: true, frequency: 'daily' },
-    { engine: 'exa-answer', mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
-    { engine: 'claude-no-search', mode: 'no_search', available: true, enabled: true, frequency: 'weekly' },
-    { engine: 'openai-no-search', mode: 'no_search', available: true, enabled: false, frequency: 'daily' },
+    ...EXAMPLE_ENGINE_SETTINGS,
+    ...[
+        'gemini-google-search',
+        'perplexity-api',
+        'chatgpt-app',
+        'gemini-app',
+        'google-ai-mode',
+        'google-ai-overview',
+    ].map(
+        (engine): AEOEngineSettingApi => ({
+            engine,
+            notice: engine === 'gemini-google-search' ? null : PROVIDER_NOTICE,
+            mode: 'web_search',
+            available: true,
+            enabled: engine !== 'google-ai-overview',
+            frequency: 'weekly',
+        })
+    ),
+    {
+        engine: 'gemini-no-search',
+        notice: null,
+        mode: 'no_search',
+        available: true,
+        enabled: false,
+        frequency: 'weekly',
+    },
 ]
 
 const meta: Meta<typeof AiVisibilityEnginesSetting> = {
@@ -35,7 +59,7 @@ const meta: Meta<typeof AiVisibilityEnginesSetting> = {
 export default meta
 
 export const Engines: StoryFn<typeof AiVisibilityEnginesSetting> = () => (
-    <div className="p-4 max-w-200">
+    <div className="p-4 max-w-200" data-quill>
         <AiVisibilityEnginesSetting />
     </div>
 )

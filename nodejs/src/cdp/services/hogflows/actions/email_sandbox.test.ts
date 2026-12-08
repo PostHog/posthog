@@ -192,7 +192,7 @@ describe('SandboxEmailActionHandler', () => {
             jobOnEmailStep('hogflow', { sandboxEmail: { outcome: 'failed', reason: 'ses_rejected' } })
         )
 
-        expect(result.error).toBe('Sandbox email was not sent: ses_rejected')
+        expect(result.error).toBe("The PostHog test sender didn't send the email: ses_rejected")
         expect(result.finished).toBe(expectedFinished)
         expect(result.invocation.state.currentAction?.id).toBe(expectedActionId)
     })
@@ -227,7 +227,7 @@ describe('SandboxEmailActionHandler', () => {
             { isTest: true },
             null,
             { status: 'failed', reason: 'sandbox_worker_unavailable' },
-            'Sandbox email was not sent: sandbox_worker_unavailable',
+            "The PostHog test sender didn't send the email: sandbox_worker_unavailable",
         ],
         [
             'a real test reports what the sandbox worker answered',
@@ -242,6 +242,13 @@ describe('SandboxEmailActionHandler', () => {
             { send: () => Promise.resolve({ status: 'failed', reason: 'send_rate_limited' }) },
             { status: 'failed', reason: 'send_rate_limited' },
             'Too many emails are being sent right now. Send the test again in a moment.',
+        ],
+        [
+            'a real test SES may have sent asks the editor to check the inbox before sending again',
+            { isTest: true },
+            { send: () => Promise.resolve({ status: 'failed', reason: 'ses_outcome_unknown' }) },
+            { status: 'failed', reason: 'ses_outcome_unknown' },
+            "The email service didn't confirm whether it sent the email, so the PostHog test sender didn't retry it. Check the recipient's inbox before you run the step again.",
         ],
     ])('runs a test inline: %s', async (_name, hogExecutorOptions, testClient, execResult, error) => {
         const mailbox = new FakeMailbox()

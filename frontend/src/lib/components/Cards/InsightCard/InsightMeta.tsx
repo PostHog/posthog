@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 import React, { useMemo, useState } from 'react'
 
-import { IconClock, IconPulse, IconThumbsDown, IconThumbsUp, IconWarning } from '@posthog/icons'
+import { IconClock, IconPulse, IconThumbsDown, IconThumbsUp } from '@posthog/icons'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { CardMeta } from 'lib/components/Cards/CardMeta'
@@ -14,7 +14,6 @@ import { QuillCardMetaRefreshButton } from 'lib/components/Cards/QuillCardMetaRe
 import type { DisplayOptionTab } from 'lib/components/ChartOptions/displayOptions'
 import { useDisplayOptions } from 'lib/components/ChartOptions/useDisplayOptions'
 import { ObjectTags } from 'lib/components/ObjectTags/ObjectTags'
-import { useQuillSurface } from 'lib/components/QuillSurface/quillSurfaceContext'
 import { captureImageLogic } from 'lib/components/Scenes/InsightOrDashboard/captureImageLogic'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
@@ -26,6 +25,7 @@ import { Link } from 'lib/lemon-ui/Link'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { accessLevelSatisfied } from 'lib/utils/accessControlUtils'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
@@ -73,8 +73,6 @@ import {
 } from 'products/alerts/frontend/logic/insightAlertsLogic'
 import type { AlertType } from 'products/alerts/frontend/types'
 import { ManageAlertsModal } from 'products/alerts/frontend/views/ManageAlertsModal'
-import { dataRetentionBannerLogic } from 'products/product_analytics/frontend/insights/dataRetention/dataRetentionBannerLogic'
-import { exceedsRetention } from 'products/product_analytics/frontend/insights/dataRetention/exceedsRetention'
 import { insightDisplayOptions } from 'products/product_analytics/frontend/insights/editor/insightDisplayOptions'
 
 import { useDashboardVisualizationOptions } from './dashboardVisualizationOptions'
@@ -229,7 +227,6 @@ function InsightMetaBody({
         })
     )
     const { samplingFactor, hasDataWarehouseSeries } = useValues(insightVizDataLogic(insightLogicProps))
-    const { retentionApplies, retentionMonths, retentionPeriodLabel } = useValues(dataRetentionBannerLogic)
     const dashboardWidgetMenusLogicProps = {
         instanceKey: insight.short_id,
         dashboardId,
@@ -258,20 +255,6 @@ function InsightMetaBody({
     // The ignore flag is surfaced by its own notice, so it alone shouldn't trigger the overrides warning.
     const hasTileOverrides = Object.keys(tileFiltersOverride ?? {}).some((key) => key !== 'ignoreDashboardFilters')
     const dateOverride = getEffectiveDateOverride(insight.filter_override_context, filtersOverride, tileFiltersOverride)
-    const showsDataRetentionWarning =
-        retentionApplies &&
-        placement !== DashboardPlacement.Public &&
-        placement !== DashboardPlacement.Export &&
-        exceedsRetention({
-            query: insight.query,
-            dateFromOverride: dateOverride.dateFromOverride,
-            resolvedDateFrom: insightData?.resolved_date_range?.date_from,
-            retentionMonths,
-        })
-    const dataRetentionWarning =
-        showsDataRetentionWarning && retentionPeriodLabel
-            ? `This insight's date range goes beyond your ${retentionPeriodLabel} data retention, so events older than that aren't included.`
-            : null
     const topHeadingProps = {
         query: insight.query,
         lastRefresh: insight.last_refresh,
@@ -314,9 +297,8 @@ function InsightMetaBody({
         ) : null
 
     const showDashboardAlertsMenuItem = isUsedAsDashboardTile && !!dashboardId && !!insight.id && canViewInsight
-    const alertSupportOptions = { metricsAlertsEnabled: !!featureFlags[FEATURE_FLAGS.METRICS] }
-    const canCreateAlertForInsight = areAlertsSupportedForInsight(query, alertSupportOptions)
-    const canCreateAnomalyAlertForInsight = areAnomalyAlertsSupportedForInsight(query, alertSupportOptions)
+    const canCreateAlertForInsight = areAlertsSupportedForInsight(query)
+    const canCreateAnomalyAlertForInsight = areAnomalyAlertsSupportedForInsight(query)
 
     const showCopyTableData = isInsightVizNode(query) && isTrendsQuery(query.source)
     const copyTableAdapter = useMemo(() => getInsightExportAdapter(insightDataRaw, query), [insightDataRaw, query])
@@ -436,9 +418,8 @@ function InsightMetaBody({
         (nextRefreshFromNow
             ? `These results are already up to date. The next refresh is available ${nextRefreshFromNow}.`
             : undefined)
-    // The always-visible "⋯" menu keeps refresh reachable on touch/keyboard. Unlike the hover
-    // icon (which hides while this tile refreshes) the menu item stays but disables.
-    const refreshMenuDisabledReason = tileRefreshing ? 'Refreshing…' : refreshDisabledReason
+    // Shared by the hover icon and the always-visible "⋯" menu, which keeps refresh reachable on touch/keyboard.
+    const refreshControlDisabledReason = tileRefreshing ? 'Refreshing…' : refreshDisabledReason
 
     // A browser capture takes whatever is on screen, so a tile captured mid-load makes a valid PNG of an
     // empty card.
@@ -449,20 +430,21 @@ function InsightMetaBody({
           : undefined
 
     // Gate the hover icon on `showEditingControls` so it doesn't appear on public/export
-    // dashboards, matching the "⋯" menu (which is already gated there).
-    const showRefreshControl = refresh && showEditingControls && !tileRefreshing
+    // dashboards, matching the "⋯" menu (which is already gated there). It stays mounted (disabled)
+    // while the tile refreshes so the title doesn't widen and shrink back.
+    const showRefreshControl = refresh && showEditingControls
     const refreshControl = !showRefreshControl ? null : showQuillCard ? (
         <QuillCardMetaRefreshButton
             onRefresh={() => refresh()}
             lastRefresh={insight.last_refresh}
-            disabledReason={refreshDisabledReason}
+            disabledReason={refreshControlDisabledReason}
             dataAttr="insight-card-refresh"
         />
     ) : (
         <CardMetaRefreshButton
             onRefresh={() => refresh()}
             lastRefresh={insight.last_refresh}
-            disabledReason={refreshDisabledReason}
+            disabledReason={refreshControlDisabledReason}
             dataAttr="insight-card-refresh"
         />
     )
@@ -546,7 +528,12 @@ function InsightMetaBody({
                           ? urls.sqlEditor({ insightShortId: short_id, dashboard: dashboardId ?? undefined })
                           : urls.insightEdit(short_id, dashboardId)
                   ),
-                  overrideWarning: getOverrideWarningPropsForButton(insight.query, filtersOverride, variablesOverride),
+                  overrideWarning: getOverrideWarningPropsForButton(
+                      insight.query,
+                      filtersOverride,
+                      variablesOverride,
+                      tileFiltersOverride
+                  ),
               }
             : null,
         rename: canEditInsight && rename ? rename : null,
@@ -630,7 +617,7 @@ function InsightMetaBody({
             disabledReason: copyImageDisabledReason,
         },
         refresh: refresh
-            ? { onRefresh: refresh, disabledReason: refreshMenuDisabledReason, lastRefresh: insight.last_refresh }
+            ? { onRefresh: refresh, disabledReason: refreshControlDisabledReason, lastRefresh: insight.last_refresh }
             : null,
     }
     const menuTooltip = canEditInsight
@@ -647,7 +634,6 @@ function InsightMetaBody({
         tags: insight.tags,
         compact: showCompactTile,
         showDescription: tile?.show_description !== false,
-        dataRetentionWarning,
         queryScanTooltip,
         warehouseSyncTooltip,
         queryScanActionable: queryScanHasActionableFinding(scanFindings),
@@ -697,6 +683,7 @@ function InsightMetaBody({
                         <QuillInsightMetaContent
                             {...metaContentProps}
                             infoPopover={<QuillCompactInfoPopover {...infoPopoverProps} />}
+                            onCopyLink={showEditingControls ? copyInsightLink : undefined}
                         />
                     }
                     menuItems={showEditingControls ? <QuillInsightCardMenuItems menu={menu} /> : null}
@@ -812,11 +799,12 @@ export interface InsightMetaContentProps {
     compact?: boolean
     showDescription?: boolean
     infoPopover?: JSX.Element | null
-    dataRetentionWarning?: string | null
     queryScanTooltip?: JSX.Element | null
     /** Whether the person can act on a finding. Without one the tile only notes that the query is slow. */
     queryScanActionable?: boolean
     warehouseSyncTooltip?: JSX.Element | null
+    /** Shows a copy link icon beside the title while the card is hovered. */
+    onCopyLink?: () => void
 }
 
 export function InsightMetaContent({
@@ -830,16 +818,10 @@ export function InsightMetaContent({
     compact,
     showDescription,
     infoPopover,
-    dataRetentionWarning,
     queryScanTooltip,
     queryScanActionable,
     warehouseSyncTooltip,
 }: InsightMetaContentProps): JSX.Element {
-    const dataRetentionIndicator = dataRetentionWarning ? (
-        <Tooltip title={dataRetentionWarning}>
-            <IconWarning className="ml-1.5 text-base shrink-0 text-warning" />
-        </Tooltip>
-    ) : null
     const queryScanIndicator = queryScanTooltip ? (
         <Tooltip title={queryScanTooltip}>
             {queryScanActionable ? (
@@ -861,7 +843,7 @@ export function InsightMetaContent({
             </LemonTag>
         </Tooltip>
     ) : null
-    const hasTitleIndicator = !!(infoPopover || dataRetentionIndicator || queryScanIndicator || warehouseSyncIndicator)
+    const hasTitleIndicator = !!(infoPopover || queryScanIndicator || warehouseSyncIndicator)
     const titleContent = (
         <>
             <span className={clsx('text-primary', hasTitleIndicator && 'truncate')}>
@@ -889,7 +871,6 @@ export function InsightMetaContent({
             ) : (
                 titleContent
             )}
-            {dataRetentionIndicator}
             {queryScanIndicator}
             {warehouseSyncIndicator}
             {infoPopover}

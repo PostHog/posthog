@@ -64,9 +64,19 @@ describe('shared-image policy and legacy projection', () => {
     ['reference', (text: string): string => text.replace('filter: dataWarehouseMetadata', 'filter: missing')],
     ['hostname', (text: string): string => text.replace(repository, `registry.example.com/${repository}:latest`)],
     ['channel-key', (text: string): string => text.replace('dw-metadata:', 'Bad_Key:')],
-    ['bootstrap-digest', (text: string): string => text.replace('filter: dataWarehouseMetadata', 'filter: dataWarehouseMetadata\n        bootstrapPolicyDigest: bad')]
+    ['bootstrap-digest', (text: string): string => text.replace('filter: dataWarehouseMetadata', 'filter: dataWarehouseMetadata\n        bootstrapPolicyDigest: bad')],
+    ['image-prototype', (text: string): string => text.replace('posthog-cloud:', '__proto__:')],
+    ['image-traversal', (text: string): string => text.replace('posthog-cloud:', '"../../outside":')],
+    ['image-uppercase', (text: string): string => text.replace('posthog-cloud:', 'UPPER/image:')],
+    ['image-hostname', (text: string): string => text.replace('posthog-cloud:', '"registry.example.com/posthog-cloud:latest":')]
   ])('rejects invalid manifest %s', (_name, change) => {
     expect(() => loadPolicy(change(fixture))).toThrow()
+  })
+
+  test.each(['posthog/node', 'constructor'])('accepts valid image repository key %s on a null-prototype map', image => {
+    const loaded = loadPolicy(fixture.replace('posthog-cloud:', `${image}:`))
+    expect(Object.getPrototypeOf(loaded.images)).toBeNull()
+    expect(Object.keys(loaded.images)).toEqual([image])
   })
 
   test.each([
@@ -98,6 +108,8 @@ describe('shared-image policy and legacy projection', () => {
   test('aliases, statuses and exclusions survive projection without changing legacy-only veto rules', () => {
     const policy = loadPolicy(fixture)
     expect(policy.filters.metadataAlias).toEqual(policy.filters.dataWarehouseMetadata)
+    const based = loadPolicy(fixture.replace('  dataWarehouseMetadata: &metadata\n', '  base: &base\n    - common/**\n  dataWarehouseMetadata: &metadata\n    - *base\n'))
+    expect(based.filters.dataWarehouseMetadata).toEqual(['common/**', ...policy.filters.dataWarehouseMetadata])
     const inline = 'legacyVeto: ["!tests/**"]\n'
     const projected = projectLegacyFilters(policy, inline)
     const files = [
@@ -112,22 +124,26 @@ describe('shared-image policy and legacy projection', () => {
     expect(actual.metadataAlias).toEqual(actual.dataWarehouseMetadata)
     expect(actual.dataWarehouse).toEqual([files[4]])
     expect(actual.legacyVeto).toEqual(files)
-    expect(() => projectLegacyFilters(policy, 'dataWarehouse: ["other/**"]')).toThrow(/duplicate policy/)
+    expect(() => projectLegacyFilters(policy, 'dataWarehouse: ["other/**"]')).toThrow('legacy filters.dataWarehouse: duplicate policy')
+    expect(() => projectLegacyFilters(policy, 'datawarehouse: ["other/**"]')).toThrow('legacy filters.dataWarehouse: duplicate policy')
+    const caseClashPolicy = loadPolicy(fixture.replace('  dataWarehouse:\n', '  datawarehouse:\n    - other/**\n  dataWarehouse:\n'))
+    expect(() => projectLegacyFilters(caseClashPolicy, '{}')).toThrow('legacy filters.dataWarehouse: duplicate policy')
+    expect(() => projectLegacyFilters(policy, 'datawarehouse: null')).toThrow(/unresolved policy reference/)
     expect(() => projectLegacyFilters(policy, 'missing: null')).toThrow(/unresolved policy reference/)
     const ordered = yaml.load(projectLegacyFilters(policy, 'before: ["a"]\ndataWarehouse: null\nafter: ["b"]')) as object
     expect(Object.keys(ordered).slice(0, 3)).toEqual(['before', 'dataWarehouse', 'after'])
     expect(new Filter(projected).match(files)).toEqual(new Filter(yaml.dump({...yaml.load(inline) as object, ...policy.filters})).match(files))
   })
 
-  test('the metadata channel filter and the broader active warehouse rule stay distinct', () => {
+  test('the metadata and data warehouse worker channel filters stay distinct', () => {
     const filter = new Filter(projectLegacyFilters(productionPolicy(), '{}'))
     const files = [
       {filename: 'products/data_modeling/backend/views.py', status: ChangeStatus.Modified},
-      {filename: 'products/warehouse_sources_queue/consumer.py', status: ChangeStatus.Modified},
+      {filename: 'products/warehouse_sources_queue/backend/core/jobs_db.py', status: ChangeStatus.Modified},
       {filename: 'Dockerfile', status: ChangeStatus.Modified}
     ]
     const result = filter.match(files)
     expect(result.dataWarehouseMetadata).toEqual([files[0], files[2]])
-    expect(result.dataWarehouse).toEqual([files[1], files[2]])
+    expect(result.dataWarehouseWorker).toEqual([files[1], files[2]])
   })
 })

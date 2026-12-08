@@ -17,6 +17,8 @@ export interface LiveControllerState<T> {
 
 export type LiveControllerEvent = 'background_stopped' | 'foreground_resumed'
 
+type LiveAppState = 'active' | 'inactive' | 'background'
+
 export type LiveStatus = 'loading' | 'live' | 'reconnecting' | 'paused'
 
 /** What the status line says. A failed read shows "Reconnecting…" over the last data until a read completes. */
@@ -39,7 +41,7 @@ export interface LiveControllerOptions<T> {
     /** One full read. Rejects only when nothing came back. */
     read: (signal: AbortSignal, previous: T | null) => Promise<LiveReadResult<T>>
     intervalMs: number
-    /** How long the app can stay in the background before reads stop, like the web's hidden-tab grace. */
+    /** How long a transient inactive state can last before reads stop. */
     graceMs: number
     maxBackoffMs: number
     /** After `afterMs` without a user action, reads come every `intervalMs` instead, to stretch the query budget. */
@@ -56,11 +58,13 @@ export interface LiveControllerOptions<T> {
 export class LiveController<T> {
     private state: LiveControllerState<T> = { data: null, updatedAt: null, paused: false, reading: false, failures: 0 }
     private visible = false
-    private foreground = true
+    private appState: LiveAppState = 'active'
     private backgroundStopped = false
-    private backgroundSince = 0
+    private inactiveSince = 0
     private disposed = false
     private timer: ReturnType<typeof setTimeout> | null = null
+    private nextReadAt: number | null = null
+    private readStartedAt: number | null = null
     private graceTimer: ReturnType<typeof setTimeout> | null = null
     private abort: AbortController | null = null
     private inFlight: Promise<void> | null = null
@@ -85,20 +89,28 @@ export class LiveController<T> {
         }
         this.visible = visible
         if (visible) {
-            this.start()
+            this.start({ waitWhileFresh: true })
         } else {
             this.stop()
         }
     }
 
-    /** The app came to the foreground or left it. Leaving stops after the grace; coming back reads at once. */
-    setForeground(active: boolean): void {
-        if (active === this.foreground || this.disposed) {
+    setAppState(state: LiveAppState): void {
+        const previous = this.appState
+        if (state === previous || this.disposed) {
             return
         }
-        this.foreground = active
-        if (!active) {
-            this.backgroundSince = Date.now()
+        this.appState = state
+        if (state === 'background') {
+            this.clearGraceTimer()
+            this.stopForBackground()
+            return
+        }
+        if (state !== 'active') {
+            if (previous !== 'active') {
+                return
+            }
+            this.inactiveSince = Date.now()
             this.graceTimer = setTimeout(() => {
                 this.graceTimer = null
                 this.stopForBackground()
@@ -106,9 +118,8 @@ export class LiveController<T> {
             return
         }
         if (this.graceTimer !== null) {
-            clearTimeout(this.graceTimer)
-            this.graceTimer = null
-            if (Date.now() - this.backgroundSince < this.options.graceMs) {
+            this.clearGraceTimer()
+            if (Date.now() - this.inactiveSince < this.options.graceMs) {
                 return
             }
             this.stopForBackground()
@@ -117,7 +128,7 @@ export class LiveController<T> {
             this.backgroundStopped = false
             if (this.running) {
                 this.options.onEvent?.('foreground_resumed')
-                this.start()
+                this.startAfterBackground()
             }
         }
     }
@@ -148,27 +159,66 @@ export class LiveController<T> {
         return this.readNow()
     }
 
+    /** A changed query must drop its old result and cancel the outstanding request even when Live is paused. */
+    resetRead(): void {
+        this.stop()
+        this.nextReadAt = null
+        this.readStartedAt = null
+        this.emptyReads = 0
+        this.update({ data: null, updatedAt: null, failures: 0 })
+        this.start()
+    }
+
     checkRecovery(): Promise<void> {
+        if (this.emptyReads > 1 && this.nextReadAt !== null && Date.now() < this.nextReadAt) {
+            return Promise.resolve()
+        }
         return this.running ? this.readNow() : Promise.resolve()
     }
 
     dispose(): void {
         this.stop()
-        if (this.graceTimer !== null) {
-            clearTimeout(this.graceTimer)
-            this.graceTimer = null
-        }
+        this.clearGraceTimer()
         this.disposed = true
     }
 
-    private start(): void {
-        if (this.running) {
-            this.activeSince = Date.now()
+    /**
+     * Starts polling. With `waitWhileFresh`, data newer than the read interval waits for the rest of that interval, so
+     * moving between Live and a screen it pushes does not send a full read on every return.
+     */
+    private start({ waitWhileFresh = false }: { waitWhileFresh?: boolean } = {}): void {
+        if (!this.running) {
+            return
+        }
+        this.activeSince = Date.now()
+        const { updatedAt, failures } = this.state
+        const age = updatedAt === null ? Number.POSITIVE_INFINITY : Date.now() - updatedAt
+        if (waitWhileFresh && failures === 0 && age < this.options.intervalMs) {
+            this.schedule(this.options.intervalMs - age)
+        } else {
             void this.readNow()
         }
     }
 
+    private startAfterBackground(): void {
+        const now = Date.now()
+        const { intervalMs } = this.options
+        const { updatedAt, failures } = this.state
+        const fresh = updatedAt !== null && now - updatedAt < intervalMs
+        const scheduledReadAt = fresh || failures > 0 ? (this.nextReadAt ?? now) : now
+        // A cancelled request may still run on the server. Rapid app switches must not start full reads back to back.
+        const next = Math.max(scheduledReadAt, this.readStartedAt === null ? now : this.readStartedAt + intervalMs)
+        if (next > now) {
+            this.schedule(next - now)
+        } else {
+            this.start()
+        }
+    }
+
     private stopForBackground(): void {
+        if (this.backgroundStopped) {
+            return
+        }
         const wasRunning = this.running
         this.backgroundStopped = true
         this.stop()
@@ -193,6 +243,8 @@ export class LiveController<T> {
             return this.inFlight
         }
         this.clearTimer()
+        this.nextReadAt = null
+        this.readStartedAt = Date.now()
         const generation = this.generation
         const controller = new AbortController()
         this.abort = controller
@@ -237,10 +289,23 @@ export class LiveController<T> {
             this.emptyReads === 0
                 ? interval
                 : Math.min(interval * 2 ** (this.emptyReads - 1), this.options.maxBackoffMs)
+        this.schedule(delay)
+    }
+
+    private schedule(delay: number): void {
+        this.clearTimer()
+        this.nextReadAt = Date.now() + delay
         this.timer = setTimeout(() => {
             this.timer = null
             void this.readNow()
         }, delay)
+    }
+
+    private clearGraceTimer(): void {
+        if (this.graceTimer !== null) {
+            clearTimeout(this.graceTimer)
+            this.graceTimer = null
+        }
     }
 
     private clearTimer(): void {

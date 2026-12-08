@@ -74,6 +74,20 @@ describe('postHogClassify', () => {
         }
     })
 
+    it.each([408, 504])('retries a %s answer, which other steps may suppress', async (status) => {
+        jest.useFakeTimers()
+        try {
+            fetchSpy.mockResolvedValue({ status, text: () => Promise.resolve('') } as requestModule.FetchResponse)
+            const invoked = invokeLive(payload)
+            await jest.runAllTimersAsync()
+            await invoked
+
+            expect(fetchSpy).toHaveBeenCalledTimes(3)
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
     it.each([
         ['a blank question', { ...payload, question: ' ' }, /Enter a question/],
         ['a long question', { ...payload, question: 'x'.repeat(2001) }, /2000 characters or fewer/],

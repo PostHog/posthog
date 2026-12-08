@@ -5,6 +5,13 @@ rules:
       owners: team-ai-observability
     - match: '/cdp/'
       owners: team-workflows
+    - match: '/capabilities.test.*'
+      owners: team-workflows
+    - match:
+          - '/cdp/consumers/cdp-cohort-membership.consumer.*'
+          - '/cdp/services/cohort-membership/'
+          - '/cdp/dev/cohort-sweep-e2e.test.*'
+      owners: team-feature-flags
     - match: '/ingestion/'
       owners: team-ingestion
     - match: '/ingestion/pipelines/sessionreplay/'
@@ -28,6 +35,7 @@ rules:
           - '/logs/transformations/benchmarks/*.test.*'
       owners: team-apm
     - match:
+          - '/common/services/quota-limiting-read-modes.test.*'
           - '/common/usage-ingestion/*.test.*'
       owners: team-billing
     - match:
@@ -44,7 +52,11 @@ rules:
           - '/common/persons/repositories/*.test.*'
           - '/common/tracing/*.test.*'
           - '/common/utils/db/*.test.*'
+          - '/common/utils/env-utils.test.*'
+          - '/common/utils/geoip.test.*'
+          - '/common/utils/posthog.test.*'
           - '/common/utils/event-ingestion-restrictions/*.test.*'
+          - '/servers/analytics-ingestion.*'
       owners: team-ingestion
     - match:
           - '/schema-check/*.test.*'
@@ -53,6 +65,9 @@ rules:
           - '/session-replay/recording-api/*.test.*'
       owners: team-replay
     - match:
+          - '/common/services/internal-capture*.test.*'
+          - '/common/utils/connection-rate-limiter.test.*'
+          - '/common/utils/scrub-url-for-logs.test.*'
           - '/common/utils/seal-intrinsics.test.*'
           - '/messaging/push-subscriptions/*.test.*'
       owners: team-workflows

@@ -21,7 +21,12 @@ from prometheus_client import Counter
 from posthog.constants import AvailableFeature
 from posthog.exceptions_capture import capture_exception
 
-from products.tasks.backend.logic.services.gateway_model_pin import DESKTOP_AGENT_MODELS, FREE_TIER_MODELS, gateway_pin
+from products.tasks.backend.logic.services.gateway_model_pin import (
+    FREE_TIER_MODELS,
+    family_listing_unavailable,
+    gateway_pin,
+    product_pin,
+)
 
 if TYPE_CHECKING:
     from posthog.models.organization import Organization
@@ -31,8 +36,7 @@ logger = logging.getLogger(__name__)
 
 POSTHOG_CODE_PRODUCT = "posthog_code"
 
-# Mirrors PRODUCTS[*].credit_bucket in services/llm-gateway/src/llm_gateway/products/config.py.
-# Both gateways refuse an exhausted bucket, and a mint checks it first so a capped or deactivated
+# The gateway refuses an exhausted bucket, and a mint checks it first so a capped or deactivated
 # org never gets a token.
 PRODUCT_CREDIT_BUCKET: dict[str, str] = {
     "posthog_ai": "ai_credits",
@@ -41,7 +45,7 @@ PRODUCT_CREDIT_BUCKET: dict[str, str] = {
     "workflows": "ai_credits",
 }
 
-# The legacy gateway's refusal for an exhausted Desktop bucket; the app matches on it.
+# The refusal for an exhausted Desktop bucket; the app matches on it.
 POSTHOG_CODE_CREDITS_EXHAUSTED_DETAIL = (
     "Your team has reached its PostHog Desktop usage limit for this billing period. "
     "See https://app.posthog.com/organization/billing for your usage and limits."
@@ -54,8 +58,8 @@ _MAX_CAP_DECIMAL_PLACES = 6
 _MIN_TTL_SECONDS = 60
 _MAX_TTL_SECONDS = 86400
 
-# One attempt on the web request path: the app falls back to the legacy gateway and retries later,
-# so a slow gateway must not hold the worker.
+# One attempt on the web request path: the app re-checks with backoff, so a slow gateway must not
+# hold the worker.
 _MINT_TIMEOUT_SECONDS = 3
 
 PosthogCodePlan = Literal["paid", "free"]
@@ -174,14 +178,20 @@ def _cap_override(raw: str, key: str, setting_name: str) -> str | None:
 
 def posthog_code_plan(team: "Team") -> PosthogCodePlan:
     """`paid` when the org is active and billing grants Desktop usage; the rule `quota_limits` reports."""
+    if settings.DEBUG:
+        return "paid"
     organization = team.organization
     if organization.is_active is not False and organization.is_feature_available(AvailableFeature.POSTHOG_CODE_USAGE):
         return "paid"
     return "free"
 
 
+def model_listing_unavailable() -> bool:
+    return family_listing_unavailable(POSTHOG_CODE_PRODUCT)
+
+
 def plan_allowed_models(plan: PosthogCodePlan) -> list[str]:
-    return list(DESKTOP_AGENT_MODELS) if plan == "paid" else list(FREE_TIER_MODELS)
+    return (product_pin(POSTHOG_CODE_PRODUCT) or []) if plan == "paid" else list(FREE_TIER_MODELS)
 
 
 def posthog_code_billing_synced(organization: "Organization") -> bool:
@@ -198,9 +208,18 @@ _PAID_TRUST_MINIMUM = 7.0
 
 
 def best_customer_trust_score(organization: "Organization") -> float:
-    """The org's best trust score across billed resources; a missing or malformed score counts as zero."""
+    """The org's best trust score across billed resources; a missing or malformed score counts as zero.
+    Credit resources do not count: billing can score them from a default spend limit with no payment behind it."""
+    from ee.billing.quota_limiting import (  # noqa: PLC0415 — keeps the quota limiting stack off the facade import path
+        GRACE_PERIOD_EXEMPT_RESOURCES,
+    )
+
+    credit_resources = {resource.value for resource in GRACE_PERIOD_EXEMPT_RESOURCES}
     scores = organization.customer_trust_scores or {}
-    return max((float(v) for v in scores.values() if isinstance(v, int | float)), default=0.0)
+    return max(
+        (float(v) for k, v in scores.items() if k not in credit_resources and isinstance(v, int | float)),
+        default=0.0,
+    )
 
 
 def posthog_code_trusted(organization: "Organization") -> bool:

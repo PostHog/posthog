@@ -4,6 +4,7 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:cr
 import pLimit from 'p-limit'
 
 import { MlKeyRequest, MlMirrorMetrics } from '~/ingestion/pipelines/sessionreplay/ml-mirror/metrics'
+import { copyToOwnMemory } from '~/ingestion/pipelines/sessionreplay/shared/buffers'
 
 import { MlKeyIdentity, wrappingContext } from './schema'
 
@@ -134,7 +135,7 @@ export class MlKeyEncryption {
         if (!key.wrapped.length) {
             return
         }
-        this.cache.set(this.cacheId(key.identity, key.wrapped), key.plaintext)
+        this.cache.set(this.cacheId(key.identity, key.wrapped), copyToOwnMemory(key.plaintext))
     }
 
     private cacheId(identity: MlKeyIdentity, wrapped: Buffer): string {
@@ -161,7 +162,7 @@ export class MlKeyEncryption {
                 if (result.Plaintext?.length !== 32) {
                     throw new Error('KMS returned an invalid ML plaintext key')
                 }
-                const plaintext = Buffer.from(result.Plaintext)
+                const plaintext = copyToOwnMemory(result.Plaintext)
                 this.cache.set(id, plaintext)
                 return plaintext
             })

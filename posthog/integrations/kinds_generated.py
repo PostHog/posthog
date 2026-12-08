@@ -22,6 +22,7 @@ class IntegrationKind(StrEnum):
     APPLE_ADS = "apple-ads"
     AWS_REDSHIFT = "aws-redshift"
     AWS_S3 = "aws-s3"
+    AWS_WAREHOUSE_SOURCES = "aws-warehouse-sources"
     AZURE_BLOB = "azure-blob"
     BING_ADS = "bing-ads"
     CLICKUP = "clickup"
@@ -34,6 +35,7 @@ class IntegrationKind(StrEnum):
     FIREBASE = "firebase"
     GITHUB = "github"
     GITLAB = "gitlab"
+    GOOGLE_ADMOB = "google-admob"
     GOOGLE_ADS = "google-ads"
     GOOGLE_ANALYTICS = "google-analytics"
     GOOGLE_CALENDAR = "google-calendar"
@@ -50,6 +52,8 @@ class IntegrationKind(StrEnum):
     LINEAR = "linear"
     LINKEDIN_ADS = "linkedin-ads"
     META_ADS = "meta-ads"
+    MOTHERDUCK = "motherduck"
+    NOTION = "notion"
     PARDOT = "pardot"
     PINTEREST_ADS = "pinterest-ads"
     POSTGRESQL = "postgresql"
@@ -99,6 +103,12 @@ class AwsS3Kind(KindAccessor):
     kind = "aws-s3"
     credentials = AuthAccessor(kind="aws-s3", auth_type=AuthType.CREDENTIALS)  # the default
     any = IntegrationReader(kinds=frozenset({"aws-s3"}))
+
+
+class AwsWarehouseSourcesKind(KindAccessor):
+    kind = "aws-warehouse-sources"
+    credentials = AuthAccessor(kind="aws-warehouse-sources", auth_type=AuthType.CREDENTIALS)  # the default
+    any = IntegrationReader(kinds=frozenset({"aws-warehouse-sources"}))
 
 
 class AzureBlobKind(KindAccessor):
@@ -176,6 +186,12 @@ class GitlabKind(KindAccessor):
     token = AuthAccessor(kind="gitlab", auth_type=AuthType.TOKEN)  # the default
     credentials = AuthAccessor(kind="gitlab", auth_type=AuthType.CREDENTIALS)
     any = IntegrationReader(kinds=frozenset({"gitlab"}))
+
+
+class GoogleAdmobKind(KindAccessor):
+    kind = "google-admob"
+    oauth = OAuthAccessor(kind="google-admob")  # the default
+    any = IntegrationReader(kinds=frozenset({"google-admob"}))
 
 
 class GoogleAdsKind(KindAccessor):
@@ -276,6 +292,19 @@ class MetaAdsKind(KindAccessor):
     kind = "meta-ads"
     oauth = OAuthAccessor(kind="meta-ads")  # the default
     any = IntegrationReader(kinds=frozenset({"meta-ads"}))
+
+
+class MotherduckKind(KindAccessor):
+    kind = "motherduck"
+    credentials = AuthAccessor(kind="motherduck", auth_type=AuthType.CREDENTIALS)  # the default
+    any = IntegrationReader(kinds=frozenset({"motherduck"}))
+
+
+class NotionKind(KindAccessor):
+    kind = "notion"
+    token = AuthAccessor(kind="notion", auth_type=AuthType.TOKEN)
+    credentials = AuthAccessor(kind="notion", auth_type=AuthType.CREDENTIALS)  # the default
+    any = IntegrationReader(kinds=frozenset({"notion"}))
 
 
 class PardotKind(KindAccessor):
@@ -399,6 +428,7 @@ class GeneratedIntegrationManager(IntegrationManagerBase):
     apple_ads = AppleAdsKind()
     aws_redshift = AwsRedshiftKind()
     aws_s3 = AwsS3Kind()
+    aws_warehouse_sources = AwsWarehouseSourcesKind()
     azure_blob = AzureBlobKind()
     bing_ads = BingAdsKind()
     clickup = ClickupKind()
@@ -411,6 +441,7 @@ class GeneratedIntegrationManager(IntegrationManagerBase):
     firebase = FirebaseKind()
     github = GithubKind()
     gitlab = GitlabKind()
+    google_admob = GoogleAdmobKind()
     google_ads = GoogleAdsKind()
     google_analytics = GoogleAnalyticsKind()
     google_calendar = GoogleCalendarKind()
@@ -427,6 +458,8 @@ class GeneratedIntegrationManager(IntegrationManagerBase):
     linear = LinearKind()
     linkedin_ads = LinkedinAdsKind()
     meta_ads = MetaAdsKind()
+    motherduck = MotherduckKind()
+    notion = NotionKind()
     pardot = PardotKind()
     pinterest_ads = PinterestAdsKind()
     postgresql = PostgresqlKind()
