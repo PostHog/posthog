@@ -538,6 +538,7 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
             ("platform_clear_without_snooze_restricted", "platform", "restricted", None, 200, False),
             ("logs_clear_without_snooze_on_broken_restricted", "logs", "restricted", None, 403, False, True),
             ("logs_clear_without_snooze_on_broken_granted", "logs", "granted", None, 200, False, True),
+            ("logs_snooze_on_broken_restricted", "logs", "restricted", 5, 403, False, True),
         ]
     )
     def test_ending_a_pipeline_log_alert_snooze_early_follows_property_access(
@@ -646,10 +647,17 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
             ("extend_restricted", "restricted", 25, 200),
             ("unmute_granted", "granted", None, 200),
             ("clear_without_mute_restricted", "restricted", None, 200, False),
+            ("unmute_under_a_longer_alert_snooze_restricted", "restricted", None, 200, True, True),
         ]
     )
     def test_ending_a_pipeline_log_alert_group_mute_early_follows_property_access(
-        self, _name: str, access: PropertyAccess, days: int | None, expected: int, muted_first: bool = True
+        self,
+        _name: str,
+        access: PropertyAccess,
+        days: int | None,
+        expected: int,
+        muted_first: bool = True,
+        alert_snoozed: bool = False,
     ) -> None:
         base = f"/api/projects/{self.team.pk}/platform_alerts/"
         with patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True):
@@ -672,6 +680,13 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
                     grouping_key=_PIPELINE,
                     until=timezone.now() + dt.timedelta(days=20 if muted_first else -1),
                 )
+            if alert_snoozed:
+                snoozed = self.client.post(
+                    f"{base}{alert_id}/snooze/",
+                    {"snooze_until": (timezone.now() + dt.timedelta(days=30)).isoformat()},
+                    format="json",
+                )
+                assert snoozed.status_code == 200, snoozed.json()
             set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
 
             response = self.client.post(
