@@ -17,8 +17,7 @@ from posthog.models.group.util import create_group
 from posthog.test.persons import create_person
 from posthog.uuidt import UUIDT
 
-from products.cohorts.backend.models.cohort import Cohort
-from products.cohorts.backend.models.util import recalculate_cohortpeople
+from products.cohorts.backend.facade.testing import calculate_cohort_people, create_cohort
 
 
 class TestJSONPropertyPushdown(BaseTest):
@@ -132,14 +131,15 @@ class TestInlineCohortPersonProperty(ClickhouseTestMixin, APIBaseTest):
         create_person(team=self.team, distinct_ids=[distinct_id], properties={"name": 'a"b'}, is_identified=True)
         _create_event(distinct_id=distinct_id, event="cohort-test", team=self.team)
 
-        cohort = Cohort.objects.create(
-            team=self.team,
+        cohort_id = create_cohort(
+            team_id=self.team.pk,
+            name="escaped quote",
             groups=[{"properties": [{"key": "name", "value": 'a"b', "type": "person"}]}],
         )
-        recalculate_cohortpeople(cohort, pending_version=0, initiating_user_id=None)
+        calculate_cohort_people(team_id=self.team.pk, cohort_id=cohort_id)
 
         response = execute_hogql_query(
-            f"SELECT count() FROM events WHERE person_id IN COHORT {cohort.pk}",
+            f"SELECT count() FROM events WHERE person_id IN COHORT {cohort_id}",
             self.team,
             modifiers=HogQLQueryModifiers(
                 inCohortVia=InCohortVia.LEFTJOIN, inlineCohortCalculation=InlineCohortCalculation.ALWAYS
