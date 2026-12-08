@@ -779,6 +779,31 @@ class TestExternalAccountAPI(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("create", "post", "/account", {"external_id": "new-1"}),
+            ("existing", "post", "/account", {"external_id": "acme-1"}),
+            ("read", "get", "/account", {"external_id": "acme-1"}),
+            ("update", "patch", "/account", {"external_id": "acme-1", "ignored_at": "2026-08-01T12:30:00Z"}),
+            ("list", "get", "/accounts", {}),
+            ("properties", "patch", "/account/custom_property_values", {"external_id": "acme-1", "properties": {}}),
+        ]
+    )
+    def test_external_account_operations_require_project_key(
+        self, _name: str, method: str, path: str, payload: dict[str, object]
+    ) -> None:
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Environment")
+        token = self._create_psak_token(scopes=["account:write"], team=environment)
+
+        response = getattr(self.client, method)(
+            f"/api/customer_analytics/external{path}", data=payload, format="json", **self._auth_headers(token)
+        )
+
+        self.assertEqual(status.HTTP_403_FORBIDDEN, response.status_code, response.json())
+        self.assertEqual(1, Account.objects.for_team(self.team.id).count())
+        self.account.refresh_from_db()
+        self.assertIsNone(self.account.ignored_at)
+
+    @parameterized.expand(
+        [
             ("unknown_key", {"favorite_color": "blue"}),
             ("wrong_type", {"email_domains": "example.com"}),
             ("not_an_object", ["cus_123"]),

@@ -199,7 +199,14 @@ def _authenticate_psak_team(request: Request, required_scope: str) -> tuple[Team
             status=status.HTTP_403_FORBIDDEN,
         )
 
-    return psak.team, None
+    team = psak.team
+    # Accounts are stored on the parent, whose admin rules an environment's key does not carry.
+    if team.parent_team_id is not None:
+        return None, Response(
+            {"error": "Use a project secret API key for the parent project."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return team, None
 
 
 class ExternalAccountAssignmentSerializer(serializers.Serializer):
@@ -355,8 +362,7 @@ class ExternalAccountView(APIView):
 
         assert team is not None
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="project_secret_api_key", http_method="post").inc()
-        # Accounts are stored on the parent, whose admin rules an environment's key does not carry.
-        return handle_account_create(request, team, allow_matching_properties=team.parent_team_id is None)
+        return handle_account_create(request, team, allow_matching_properties=True)
 
     # PATCH stays out of the generated schema. drf-spectacular renders its body as fully optional
     # although this route requires external_id, and validation failures return field-keyed errors
