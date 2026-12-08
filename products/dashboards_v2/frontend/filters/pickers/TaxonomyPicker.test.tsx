@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import type { TaxonomyItem, TaxonomyKind, TaxonomyValuesLoader } from './taxonomy'
 import { TaxonomyPicker } from './TaxonomyPicker'
@@ -24,13 +24,14 @@ const KINDS = [
     kindOf('cohort', 'Cohorts', [{ key: '1', label: 'Paying customers' }]),
 ]
 
-const loadValues: TaxonomyValuesLoader = async ({ item }) =>
+const loadValues = jest.fn<ReturnType<TaxonomyValuesLoader>, Parameters<TaxonomyValuesLoader>>(async ({ item }) =>
     item.key === '$browser'
         ? [
               { value: 'Chrome', count: 60 },
               { value: 'Safari', count: 40 },
           ]
         : []
+)
 
 let namespace = 0
 
@@ -59,14 +60,19 @@ const row = async (label: string): Promise<HTMLElement> =>
 const detailsTitle = (): string | null => document.querySelector('.TaxonomyPicker__detailsTitle')?.textContent ?? null
 
 describe('TaxonomyPicker', () => {
-    beforeEach(() => clearTaxonomyCache())
+    beforeEach(() => {
+        clearTaxonomyCache()
+        loadValues.mockClear()
+    })
 
     afterEach(cleanup)
 
     it('keeps the details on the clicked row while the pointer crosses others, and picks it on a second click', async () => {
         const { onPick } = renderPicker()
 
-        fireEvent.click(await row('OS'))
+        const os = await row('OS')
+        expect(document.querySelector('.TaxonomyPicker__details')).toBeNull()
+        fireEvent.click(os)
         for (const label of ['Browser', 'Current URL']) {
             fireEvent.mouseEnter(await row(label))
         }
@@ -80,18 +86,22 @@ describe('TaxonomyPicker', () => {
         expect(onPick.mock.calls).toEqual([[{ kind: 'cohort', item: { key: '1', label: 'Paying customers' } }]])
     })
 
-    it('picks a value from the details pane, and a loaded value that matches the search', async () => {
+    it('picks a value that matches the search before any row is clicked, and a value from the details pane', async () => {
         const { onPickValue } = renderPicker()
 
-        const values = await screen.findAllByTestId('dashboard-v2-taxonomy-value')
-        fireEvent.click(values.find((value) => value.textContent?.includes('Chrome')) as HTMLElement)
+        await waitFor(() => expect(loadValues.mock.calls.some(([{ item }]) => item.key === '$browser')).toBe(true))
+        await act(() => Promise.resolve())
         fireEvent.change(screen.getByLabelText('Search'), { target: { value: 'saf' } })
         fireEvent.click(await screen.findByTestId('dashboard-v2-taxonomy-value-option'))
+        fireEvent.change(screen.getByLabelText('Search'), { target: { value: '' } })
+        fireEvent.click(await row('Browser'))
+        const values = await screen.findAllByTestId('dashboard-v2-taxonomy-value')
+        fireEvent.click(values.find((value) => value.textContent?.includes('Chrome')) as HTMLElement)
 
         const browser = { kind: 'event', item: { key: '$browser', label: 'Browser', type: 'String' } }
         expect(onPickValue.mock.calls).toEqual([
-            [browser, 'Chrome'],
             [browser, 'Safari'],
+            [browser, 'Chrome'],
         ])
     })
 })

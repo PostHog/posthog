@@ -235,8 +235,9 @@ export function TaxonomyPicker({
         }
     }
     const items: TaxonomyPick[] = groups.flatMap((group) => group.items.map((item) => ({ kind: group.kind.id, item })))
-    const shown = split ? (building ?? selected ?? items[0]) : undefined
-    const wanted = shown ? [shown, ...(searching ? [] : items.slice(0, PRELOADED_ROWS))] : []
+    const shown = split ? (building ?? selected) : undefined
+    const preloaded = split && !searching ? items.slice(0, PRELOADED_ROWS) : []
+    const wanted = shown ? [shown, ...preloaded] : preloaded
     const values = useTaxonomyValues(split ? loadValues : undefined, namespace, wanted)
     const hits = onPickValue ? valueHits(values.loaded, search, tab === ALL ? undefined : tab) : []
     const rows: Row[] = [...hits, ...items]
@@ -574,11 +575,11 @@ export function TaxonomyPicker({
                     </div>
                 )}
             </div>
-            {variant === 'split' && (
+            {shown && (
                 <aside className="TaxonomyPicker__details" aria-live="polite">
                     {building ? (
                         renderPicked?.(building, back)
-                    ) : shown ? (
+                    ) : (
                         <Details
                             pick={shown}
                             kind={kinds.find((kind) => kind.id === shown.kind)}
@@ -588,8 +589,6 @@ export function TaxonomyPicker({
                             pickLabel={pickLabel?.(shown) ?? 'Select'}
                             onPick={() => pick(shown)}
                         />
-                    ) : (
-                        <div className="TaxonomyPicker__status">Select a property to see its values</div>
                     )}
                 </aside>
             )}

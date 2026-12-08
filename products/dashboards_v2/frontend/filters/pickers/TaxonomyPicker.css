@@ -10,7 +10,8 @@
     width: 20rem;
 }
 
-.TaxonomyPicker--split {
+/* The list keeps its own width until a property is selected, then the details pane opens beside it. */
+.TaxonomyPicker--split:has(> .TaxonomyPicker__details) {
     width: 44rem;
 }
 
@@ -340,7 +341,8 @@
     display: flex;
     gap: 0.5rem;
     align-items: center;
-    padding: 0.125rem 0.375rem;
+    min-height: 1.75rem;
+    padding: 0.25rem 0.5rem;
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
 }
