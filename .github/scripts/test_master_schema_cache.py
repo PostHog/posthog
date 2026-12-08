@@ -1,10 +1,13 @@
+import io
 import sys
+import gzip
+import zipfile
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from master_schema_cache import MasterSchemaCache
+from master_schema_cache import GitHubApi, MasterSchemaCache
 
 
 def git(repository: Path, *args: str) -> str:
@@ -186,3 +189,79 @@ runpy.run_path({str(script)!r}, run_name="__main__")
     result = subprocess.run([sys.executable, "-I", "-c", command], capture_output=True, text=True, check=True)
 
     assert result.stdout.splitlines() == [baseline]
+
+
+class FakeGitHubApi(GitHubApi):
+    def __init__(self, dumps: list[tuple[str, str, str]]) -> None:
+        super().__init__("PostHog/posthog")
+        artifacts: list[dict] = []
+        self.responses: dict[str, dict] = {
+            "actions/artifacts?name=migrated-schema&per_page=100": {"artifacts": artifacts}
+        }
+        self.archives: dict[str, bytes] = {}
+        for number, (source, event, content) in enumerate(dumps):
+            run_id = 100 + number
+            artifacts.append(
+                {
+                    "id": number,
+                    "expired": False,
+                    "created_at": f"2026-12-08T09:{59 - number:02d}:00Z",
+                    "workflow_run": {"id": run_id},
+                }
+            )
+            self.responses[f"actions/runs/{run_id}"] = {
+                "id": run_id,
+                "path": ".github/workflows/ci-backend-schema-mirror.yml",
+                "event": event,
+                "head_branch": "master",
+                "head_repository": {"id": 1},
+                "repository": {"id": 1},
+            }
+            self.responses[f"actions/runs/{run_id}/artifacts?per_page=100"] = {
+                "artifacts": [{"name": "migrated-schema"}, {"name": f"migrated-schema-mirrored-{source}"}]
+            }
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w") as zipped:
+                zipped.writestr("schema.sql.gz", gzip.compress(content.encode()))
+            self.archives[f"actions/artifacts/{number}/zip"] = archive.getvalue()
+
+    def get(self, path: str) -> dict:
+        return self.responses[path]
+
+    def download(self, path: str) -> bytes:
+        return self.archives[path]
+
+
+@pytest.mark.parametrize(
+    "newest_event,expected",
+    [
+        pytest.param("schedule", "older master dump", id="skips-dump-newer-than-checkout"),
+        pytest.param("pull_request", "older master dump", id="skips-run-outside-master-mirror"),
+    ],
+)
+def test_fetch_artifact_restores_newest_compatible_master_dump(
+    repository: Path, newest_event: str, expected: str
+) -> None:
+    older = git(repository, "rev-parse", "HEAD")
+    commit_schema_key(repository, {"posthog/migrations/0003_column.py": "column = True"})
+    checkout = git(repository, "rev-parse", "HEAD")
+    commit_schema_key(repository, {"posthog/migrations/0004_index.py": "index = True"})
+    newer = git(repository, "rev-parse", "HEAD")
+    git(repository, "checkout", "-q", checkout)
+    newest_source = newer if newest_event == "schedule" else checkout
+    github = FakeGitHubApi([(newest_source, newest_event, "newest dump"), (older, "schedule", "older master dump")])
+    dump = repository / "schema.sql.gz"
+
+    assert MasterSchemaCache(repository).fetch_master_artifact(github=github, epoch="v2", dump=dump, limit=8) is True
+    assert gzip.decompress(dump.read_bytes()).decode() == expected
+
+
+def test_fetch_artifact_leaves_no_dump_when_none_is_compatible(repository: Path) -> None:
+    older = git(repository, "rev-parse", "HEAD")
+    commit_schema_key(repository, {"uv.lock": "version = 2"})
+    dump = repository / "schema.sql.gz"
+
+    github = FakeGitHubApi([(older, "schedule", "older master dump")])
+
+    assert MasterSchemaCache(repository).fetch_master_artifact(github=github, epoch="v2", dump=dump, limit=8) is False
+    assert not dump.exists()

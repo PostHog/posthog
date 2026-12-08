@@ -135,7 +135,6 @@ jobs:
             oldest_supported: ${{ steps.read-versions.outputs.oldest_supported }}
             schema_cache_key: ${{ steps.schema-key.outputs.key }}
             schema_migrations_key: ${{ steps.schema-key.outputs.migrations_key }}
-            schema_prefix_key: ${{ steps.schema-key.outputs.prefix_key }}
             hogql_parser_changed: ${{ steps.changes.outputs.hogqlParser }}
         steps:
             # fetch-depth=1000 + blob:none mirrors ci-backend / ci-dagster so HEAD^2
@@ -415,7 +414,6 @@ jobs:
                   # so both workflows use the same schema cache keys.
                   SCHEMA_CACHE_EPOCH: v2
               run: |
-                  EXACT_SCHEMA_ONLY=false
                   if [ "$IS_PR" != "true" ]; then
                       # Pushed or dispatched commit is checked out directly: no merge commit, no base ref.
                       # The per-SHA key points at this same push's cache (saved concurrently
@@ -437,22 +435,10 @@ jobs:
                       if [ "$DB_ROUTING_BASE" != "$DB_ROUTING_HEAD" ]; then
                           echo "key=" >> $GITHUB_OUTPUT
                           REF=HEAD
-                          EXACT_SCHEMA_ONLY=true
                       else
                           echo "key=posthog-schema-master-${MERGE_BASE}" >> $GITHUB_OUTPUT
                           REF="$MERGE_BASE"
                       fi
-                  fi
-                  # Last-resort restore prefix: matches the newest saved dump of any
-                  # migration set, for the window where both exact keys miss. Gated on
-                  # checkout age (a day) because a re-run of an old run keeps its original
-                  # commit: a stale checkout can lack migrations the newest dump records,
-                  # and the migrate top-ups only apply forward, so they cannot repair a
-                  # dump that is newer than the code.
-                  # Dispatches can target arbitrary revisions, so require an exact key.
-                  HEAD_AGE_SECONDS=$(( $(date +%s) - $(git show -s --format=%ct HEAD) ))
-                  if [ "$EXACT_SCHEMA_ONLY" != "true" ] && [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] && [ "$HEAD_AGE_SECONDS" -lt 86400 ]; then
-                      echo "prefix_key=posthog-schema-mig-${SCHEMA_CACHE_EPOCH}-" >> $GITHUB_OUTPUT
                   fi
                   # Match the inputs, hash, and prefix in .depot/workflows/ci-backend.yml.
                   # The migration-set key lets refs with identical migrations share a schema
@@ -659,6 +645,7 @@ jobs:
         permissions:
             contents: read
             pull-requests: write
+            actions: read # the master schema artifact fallback
         outputs:
             # Wall-clock of the test step, for the CI-minutes-saved telemetry.
             test_seconds: ${{ steps.playwright-tests.outputs.test_seconds }}
@@ -929,10 +916,7 @@ jobs:
             - name: Restore schema cache from master
               # Both keys are produced by ci-backend on master push. Prefer the shared
               # migration-set key (stable while master's migration files are unchanged);
-              # fall back to the exact merge-base SHA key (PRs only), then to the newest
-              # dump of any migration set (not on dispatch). Right after a migration lands
-              # on master both exact keys miss until ci-backend re-dumps, and the migrate
-              # step below tops a slightly stale dump up in seconds.
+              # fall back to the exact merge-base SHA key (PRs only).
               # A missing or failed cache download falls through to a full migrate below.
               if: needs.changes.outputs.schema_migrations_key != '' || needs.changes.outputs.schema_cache_key != ''
               uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -942,7 +926,22 @@ jobs:
                   key: ${{ needs.changes.outputs.schema_migrations_key || needs.changes.outputs.schema_cache_key }}
                   restore-keys: |
                       ${{ needs.changes.outputs.schema_cache_key }}
-                      ${{ needs.changes.outputs.schema_prefix_key }}
+
+            - name: Fetch master schema artifact
+              # Both exact keys miss right after a migration lands on master, until ci-backend
+              # re-dumps. This takes the newest master dump that the checkout can migrate forward
+              # from. Depot Cache has no branch isolation, so a pull request run can write any
+              # cache key, while the mirror artifact can only come from master. A miss leaves no
+              # dump, and the migrate step below runs the full history.
+              if: steps.schema-cache.outputs.cache-matched-key == ''
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  # Keep in sync with SCHEMA_CACHE_EPOCH in .depot/workflows/ci-backend.yml.
+                  SCHEMA_CACHE_EPOCH: v2
+              run: >-
+                  python .github/scripts/master_schema_cache.py
+                  --repository . --epoch "$SCHEMA_CACHE_EPOCH"
+                  fetch-artifact --dump schema.sql.gz --github-repository "$GITHUB_REPOSITORY"
 
             - name: Prime posthog_e2e_test from cached schema
               id: prime-schema

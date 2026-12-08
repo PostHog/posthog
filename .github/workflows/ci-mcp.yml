@@ -768,16 +768,6 @@ jobs:
                   if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ -f .github/scripts/master_schema_cache.py ]; then
                       echo "snapshot_prefix_key=posthog-schema-master-" >> "$GITHUB_OUTPUT"
                   fi
-                  # Last-resort restore prefix: matches the newest saved dump of any
-                  # migration set, for the window where both exact keys miss. Gated on
-                  # checkout age (a day) because a re-run of an old run keeps its original
-                  # commit: a stale checkout can lack migrations the newest dump records,
-                  # and the migrate top-ups only apply forward, so they cannot repair a
-                  # dump that is newer than the code.
-                  HEAD_AGE_SECONDS=$(( $(date +%s) - $(git show -s --format=%ct HEAD) ))
-                  if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$HEAD_AGE_SECONDS" -lt 86400 ]; then
-                      echo "prefix_key=posthog-schema-mig-${SCHEMA_CACHE_EPOCH}-" >> "$GITHUB_OUTPUT"
-                  fi
                   # Match the inputs and hashing in .depot/workflows/ci-backend.yml to find its schema dump.
                   MIG_FILES=$(git ls-tree -r --format='%(objectname) %(path)' "$MERGE_BASE" \
                       | grep -E '/migrations/[^/]+\.py$|^[0-9a-f]+ uv\.lock$' \
@@ -799,15 +789,10 @@ jobs:
               uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
-                  # Prefer the shared content key; fall back to the exact merge-base SHA key,
-                  # then to the newest dump of any migration set. Right after a migration
-                  # lands on master both exact keys miss until ci-backend re-dumps; the
-                  # migrate step below tops a slightly stale dump up in seconds instead of
-                  # replaying the full history.
+                  # Prefer the shared content key; fall back to the exact merge-base SHA key.
                   key: ${{ steps.schema-key.outputs.migrations_key || steps.schema-key.outputs.key }}
                   restore-keys: |
                       ${{ steps.schema-key.outputs.key }}
-                      ${{ steps.schema-key.outputs.prefix_key }}
                       ${{ steps.schema-key.outputs.snapshot_prefix_key }}
 
             - name: Validate hourly fallback schema
@@ -818,6 +803,20 @@ jobs:
                   python .github/scripts/master_schema_cache.py
                   --repository . --epoch "$SCHEMA_CACHE_EPOCH"
                   validate --dump schema.sql.gz --cache-key "$CACHED_KEY"
+
+            - name: Fetch master schema artifact
+              # Both exact keys miss right after a migration lands on master, until ci-backend
+              # re-dumps. This takes the newest master dump that the checkout can migrate forward
+              # from. Depot Cache has no branch isolation, so a pull request run can write any
+              # cache key, while the mirror artifact can only come from master. A miss leaves no
+              # dump, and manage.py migrate runs from scratch.
+              if: steps.schema-key.outputs.key != '' && steps.schema-cache.outputs.cache-matched-key == ''
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: >-
+                  python .github/scripts/master_schema_cache.py
+                  --repository . --epoch "$SCHEMA_CACHE_EPOCH"
+                  fetch-artifact --dump schema.sql.gz --github-repository "$GITHUB_REPOSITORY"
 
             - name: Prime posthog from cached schema
               # No-op on cache miss; manage.py migrate below falls back to a full migrate.

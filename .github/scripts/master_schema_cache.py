@@ -1,9 +1,13 @@
+import io
 import re
 import sys
+import gzip
+import json
 import hashlib
+import zipfile
 import argparse
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +20,9 @@ NON_DJANGO_MIGRATION = re.compile(r"/(clickhouse|async_migrations)/migrations/")
 POSTGRES_IMAGE = re.compile(r"[ \t\n\v\f\r]*image:[ \t\n\v\f\r]*postgres:")
 WHITESPACE = re.compile(r"[ \t\n\v\f\r]")
 MASTER_SNAPSHOT_KEY = re.compile(r"posthog-schema-master-([0-9a-f]{40})")
+MIRROR_WORKFLOW = ".github/workflows/ci-backend-schema-mirror.yml"
+MIRRORED_DUMP_ARTIFACT = "migrated-schema"
+MIRRORED_MARKER = re.compile(r"migrated-schema-mirrored-([0-9a-f]{40})")
 SCHEMA_INPUT_PATHSPECS = ("*/migrations/*.py", "uv.lock", "docker-compose.base.yml", *sorted(DB_ROUTING_PATHS))
 
 
@@ -46,6 +53,31 @@ class GitRepository:
                 blob, path = entry.split(" ", 1)
                 files[path] = blob
         return files
+
+
+class GitHubApi:
+    def __init__(self, repository: str) -> None:
+        self.repository = repository
+
+    def get(self, path: str) -> dict:
+        return json.loads(self.download(path))
+
+    def download(self, path: str) -> bytes:
+        return subprocess.run(
+            ["gh", "api", f"repos/{self.repository}/{path}"], check=True, capture_output=True, timeout=120
+        ).stdout
+
+
+def _is_master_mirror_run(run: dict) -> bool:
+    # Only master's copy of the mirror runs on these events with head_branch master, and the mirror
+    # copies dumps of master commits only. A fork or a pull request run can upload an artifact with
+    # the same name, so the name alone proves nothing.
+    return (
+        run["path"].split("@")[0] == MIRROR_WORKFLOW
+        and run["event"] in ("schedule", "workflow_dispatch")
+        and run["head_branch"] == "master"
+        and run["head_repository"]["id"] == run["repository"]["id"]
+    )
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -143,6 +175,49 @@ class MasterSchemaCache:
         sys.stdout.write("Cached master schema is compatible; migrate will apply the missing migrations\n")
         return True
 
+    def fetch_master_artifact(self, *, github: GitHubApi, epoch: str, dump: Path, limit: int) -> bool:
+        # Depot Cache has no branch isolation, so a pull request run can save any schema cache key.
+        # The mirror's artifacts can only come from master, so this fallback restores from them.
+        try:
+            for artifact_id, source in self._mirrored_master_dumps(github, limit):
+                if self._incompatibility_reason(f"posthog-schema-master-{source}", epoch) is not None:
+                    continue
+                with zipfile.ZipFile(io.BytesIO(github.download(f"actions/artifacts/{artifact_id}/zip"))) as archive:
+                    content = archive.read("schema.sql.gz")
+                gzip.decompress(content)
+                dump.write_bytes(content)
+                sys.stdout.write(f"Restored the master schema of {source}; migrate will apply the missing migrations\n")
+                return True
+        # Any error falls back to the full migrate, which is always correct.
+        except Exception as error:
+            dump.unlink(missing_ok=True)
+            sys.stdout.write(
+                f"::notice::Master schema artifact lookup failed ({type(error).__name__}: {error}); migrate will run from scratch\n"
+            )
+            return False
+        sys.stdout.write(
+            "::notice::No mirrored master schema is compatible with this checkout; migrate will run from scratch\n"
+        )
+        return False
+
+    def _mirrored_master_dumps(self, github: GitHubApi, limit: int) -> Iterator[tuple[int, str]]:
+        artifacts = github.get(f"actions/artifacts?name={MIRRORED_DUMP_ARTIFACT}&per_page=100")["artifacts"]
+        newest_first = sorted(
+            (artifact for artifact in artifacts if not artifact["expired"]),
+            key=lambda artifact: artifact["created_at"],
+            reverse=True,
+        )
+        for artifact in newest_first[:limit]:
+            run = github.get(f"actions/runs/{artifact['workflow_run']['id']}")
+            if not _is_master_mirror_run(run):
+                continue
+            # The mirror names its marker after the master commit the dump came from, and uploads it
+            # only once the dump reached every destination.
+            run_artifacts = github.get(f"actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
+            sources = {match.group(1) for item in run_artifacts if (match := MIRRORED_MARKER.fullmatch(item["name"]))}
+            if len(sources) == 1:
+                yield artifact["id"], sources.pop()
+
     def _incompatibility_reason(self, key: str, epoch: str) -> str | None:
         match = MASTER_SNAPSHOT_KEY.fullmatch(key)
         if match is None:
@@ -181,6 +256,12 @@ def main() -> None:
     )
     ancestors.add_argument("--revision", required=True)
     ancestors.add_argument("--limit", type=int, required=True)
+    fetch = commands.add_parser(
+        "fetch-artifact", help="Download the newest mirrored master dump that HEAD can migrate forward from"
+    )
+    fetch.add_argument("--dump", type=Path, required=True)
+    fetch.add_argument("--github-repository", required=True)
+    fetch.add_argument("--limit", type=int, default=8)
     args = parser.parse_args()
 
     cache = MasterSchemaCache(args.repository)
@@ -189,6 +270,10 @@ def main() -> None:
     elif args.command == "ancestor-keys":
         for key in cache.ancestor_keys(revision=args.revision, epoch=args.epoch, limit=args.limit):
             sys.stdout.write(f"{key}\n")
+    elif args.command == "fetch-artifact":
+        cache.fetch_master_artifact(
+            github=GitHubApi(args.github_repository), epoch=args.epoch, dump=args.dump, limit=args.limit
+        )
     else:
         cache.validate(key=args.cache_key, epoch=args.epoch, dump=args.dump)
 
