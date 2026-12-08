@@ -20,6 +20,7 @@ from rest_framework.response import Response
 
 from posthog import settings
 from posthog.api import project_tags
+from posthog.api.fields import OmittableBooleanField
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.scoped_related_fields import OrgScopedPrimaryKeyRelatedField
 from posthog.api.shared import ProjectBasicSerializer, TeamBasicSerializer
@@ -280,6 +281,10 @@ class OrganizationSerializer(
     is_member_join_email_enabled = serializers.BooleanField(
         read_only=True,
         help_text="Legacy field; member-join emails are controlled per user in account notification settings.",
+    )
+    enforce_exclusive_membership = OmittableBooleanField(
+        required=False,
+        help_text="When True and the organization has member governance, its members can't belong to any other organization.",
     )
     member_notice = OrganizationMemberNoticeField(
         required=False,

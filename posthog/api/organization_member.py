@@ -39,7 +39,12 @@ from posthog.models import OrganizationMembership
 from posthog.models.user import User, UserType
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.organization_offboarding import OrganizationOffboarding
-from posthog.permissions import OrganizationAdminReadPermissions, TimeSensitiveActionPermission, extract_organization
+from posthog.permissions import (
+    OrganizationAdminReadPermissions,
+    TimeSensitiveActionPermission,
+    extract_organization,
+    get_request_reachable_organization_ids,
+)
 from posthog.utils import posthoganalytics
 
 from products.access_control.backend.facade.subject_access_control import get_project_scoped_visible_membership_ids
@@ -412,6 +417,11 @@ class OrganizationMemberViewSet(
     def in_other_organizations(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         if not self.organization.is_feature_available(AvailableFeature.MEMBER_GOVERNANCE):
             raise exceptions.PermissionDenied("Member governance is not available for this organization.")
+        if get_request_reachable_organization_ids(request) is not None:
+            # Other memberships lie outside the organizations a scoped credential may reach.
+            raise exceptions.PermissionDenied(
+                "This report isn't available to API keys or tokens limited to specific organizations."
+            )
         organization_id = self.organization.id
         users = (
             User.objects.filter(

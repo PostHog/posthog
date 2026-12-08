@@ -14,7 +14,9 @@ from social_django.models import UserSocialAuth
 from posthog.constants import AvailableFeature
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User, UserType
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.webauthn_credential import WebauthnCredential
 
 
@@ -509,12 +511,19 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
 
     @parameterized.expand(
         [
-            ("admin", OrganizationMembership.Level.ADMIN, True, status.HTTP_200_OK),
-            ("member", OrganizationMembership.Level.MEMBER, True, status.HTTP_403_FORBIDDEN),
-            ("admin_without_entitlement", OrganizationMembership.Level.ADMIN, False, status.HTTP_403_FORBIDDEN),
+            ("admin", OrganizationMembership.Level.ADMIN, True, False, status.HTTP_200_OK),
+            ("member", OrganizationMembership.Level.MEMBER, True, False, status.HTTP_403_FORBIDDEN),
+            ("admin_without_entitlement", OrganizationMembership.Level.ADMIN, False, False, status.HTTP_403_FORBIDDEN),
+            (
+                "admin_with_organization_scoped_key",
+                OrganizationMembership.Level.ADMIN,
+                True,
+                True,
+                status.HTTP_403_FORBIDDEN,
+            ),
         ]
     )
-    def test_list_members_in_other_organizations(self, _name, level, entitled, expected_status):
+    def test_list_members_in_other_organizations(self, _name, level, entitled, scoped_key, expected_status):
         self.organization_membership.level = level
         self.organization_membership.save()
         self.organization.available_product_features = (
@@ -529,10 +538,23 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         deactivated.join(organization=other_organization)
         deactivated.is_active = False
         deactivated.save()
+        if scoped_key:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=self.user,
+                label="Scoped key",
+                secure_value=hash_key_value(token),
+                scopes=["organization_member:read"],
+                scoped_organizations=[str(self.organization.id)],
+            )
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
         response = self.client.get("/api/organizations/@current/members/in_other_organizations/?limit=1")
 
         self.assertEqual(response.status_code, expected_status, response.json())
+        if scoped_key:
+            self.assertIn("limited to specific organizations", response.json()["detail"])
         if expected_status == status.HTTP_200_OK:
             first_page = response.json()
             second_page = self.client.get(first_page["next"]).json()

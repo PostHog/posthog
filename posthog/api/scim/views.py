@@ -3,6 +3,7 @@ import dataclasses
 from collections.abc import Callable
 from typing import cast
 
+from django.db import transaction
 from django.db.models import Model, Q, QuerySet
 from django.http import HttpRequest
 from django.http.response import HttpResponseBase
@@ -494,7 +495,9 @@ class SCIMUserDetailView(SCIMBaseView):
         try:
             operations = request.data.get("Operations", [])
             operations = normalize_scim_operations(operations)
-            scim_user.handle_operations(operations)
+            # The handlers open a transaction per operation, so a refused operation would otherwise leave the earlier ones committed.
+            with transaction.atomic():
+                scim_user.handle_operations(operations)
             _log_scim_activity(
                 config=config,
                 activity="scim_updated",

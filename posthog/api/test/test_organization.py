@@ -10,6 +10,7 @@ from unittest.mock import ANY, patch
 
 from django.core.cache import cache
 from django.db import connection
+from django.http import QueryDict
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -17,6 +18,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from rest_framework.fields import empty
 from rest_framework.test import APIRequestFactory
 
 from posthog.admin.admins.organization_admin import OrganizationAdminForm
@@ -2223,3 +2225,10 @@ class TestOrganizationMemberNoticeValidation(SimpleTestCase):
             resaved = OrganizationMemberNoticeSerializer(data={"message": serializer.validated_data["message"]})
             self.assertTrue(resaved.is_valid(), resaved.errors)
             self.assertEqual(resaved.validated_data["message"], serializer.validated_data["message"])
+
+
+class TestOrganizationExclusiveMembershipFormInput(SimpleTestCase):
+    def test_form_put_that_omits_exclusive_membership_leaves_it_unchanged(self):
+        field = OrganizationSerializer().fields["enforce_exclusive_membership"]
+
+        self.assertIs(field.get_value(QueryDict("name=Renamed")), empty)

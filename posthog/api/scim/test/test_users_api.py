@@ -421,7 +421,10 @@ class TestSCIMUsersAPI(APILicensedTest):
                     url,
                     data={
                         "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-                        "Operations": [{"op": "replace", "path": "active", "value": True}],
+                        "Operations": [
+                            {"op": "replace", "path": "name.givenName", "value": "Renamed"},
+                            {"op": "replace", "path": "active", "value": True},
+                        ],
                     },
                     content_type="application/scim+json",
                 )
@@ -429,6 +432,8 @@ class TestSCIMUsersAPI(APILicensedTest):
         assert response.status_code == status.HTTP_409_CONFLICT, response.json()
         assert response.json()["detail"] == EXCLUSIVE_MEMBERSHIP_CONFLICT_DETAIL
         assert not OrganizationMembership.objects.filter(user=existing_user, organization=self.organization).exists()
+        existing_user.refresh_from_db()
+        assert existing_user.first_name == "Existing"
 
     def test_existing_user_is_added_to_org(self):
         role = self.organization.roles.create(name="Default role")
