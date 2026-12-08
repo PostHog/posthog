@@ -223,6 +223,7 @@ function serviceAccountMembershipActivityDescriber(
         created: { title: 'Created a service account', verb: 'created', preposition: 'in' },
         deleted: { title: 'Removed a service account', verb: 'removed', preposition: 'from' },
         updated: { title: 'Updated a service account', verb: 'updated', preposition: 'in' },
+        restored: { title: 'Restored a service account', verb: 'restored', preposition: 'in' },
     }
     const action = actions[logItem.activity]
     if (!action) {

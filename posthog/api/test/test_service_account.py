@@ -681,6 +681,10 @@ class TestServiceAccountAPI(APIBaseTest):
         assert deleted_at
         assert self.client.delete(url).status_code == 204
         assert self.client.get(url).json()["deleted_at"] == deleted_at
+        deletions = ActivityLog.objects.filter(
+            scope="OrganizationMembership", activity="deleted", item_id=str(membership.id)
+        )
+        assert [(log.user, log.detail["context"]["user_type"]) for log in deletions] == [(self.user, "service_account")]
         assert self.client.get(self.url).json()["results"] == []
         assert [item["id"] for item in self.client.get(self.url, {"include_deleted": True}).json()["results"]] == [
             str(self.account.uuid)
@@ -695,6 +699,9 @@ class TestServiceAccountAPI(APIBaseTest):
         assert response.status_code == 200, response.json()
         assert response.json()["deleted_at"] is None
         assert response.json()["is_active"] is True
+        assert ActivityLog.objects.filter(
+            scope="OrganizationMembership", activity="restored", item_id=str(membership.id), user=self.user
+        ).exists()
         assert response.json()["user"]["email"] == self.account.email
         assert self.account.organization_memberships.get().pk == membership.pk
         assert self.client.get(history_url).json()["created_by"]["uuid"] == str(self.account.uuid)
