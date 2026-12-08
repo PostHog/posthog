@@ -271,6 +271,7 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
 
         stored = JoinCandidate.objects.for_team(self.team.pk).get()
         assert (stored.status, stored.origin, stored.created_by_id) == (after, "vendor_id", self.user.id)
+        assert first_change is not None and stored.updated_at is not None
         assert stored.updated_at > first_change
 
     @parameterized.expand([("another organization's source", False), ("a deleted source", True)])
@@ -320,6 +321,44 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
 
         assert result == {"status": status.HTTP_200_OK, "body": {"saved": 1}}
         assert JoinCandidate.objects.for_team(environment.pk).filter(source_id=source.id).count() == 1
+
+    @parameterized.expand([("parent environment only", False, 404), ("both environments", True, 200)])
+    def test_a_key_reaches_a_child_environment_source_only_with_that_environment(
+        self, _name: str, both: bool, expected: int
+    ) -> None:
+        environment = Team.objects.create(
+            organization=self.organization, project=self.project, parent_team=self.team, name="Child environment"
+        )
+        source = _source(environment, "Postgres")
+        ExternalDataSchema.objects.create(name="accounts", team_id=environment.pk, source=source)
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            label="joins",
+            secure_value=hash_key_value(key),
+            scopes=["data_catalog:write", "external_data_source:read"],
+            scoped_teams=[self.team.pk, environment.pk] if both else [self.team.pk],
+        )
+        self.client.force_authenticate(None)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.pk}/data_catalog/join_candidates/",
+            {
+                "source_id": str(source.id),
+                "candidates": [
+                    {
+                        "table_name": "accounts",
+                        "column_name": "distinct_id",
+                        "target_kind": "persons",
+                        "origin": "identify",
+                    }
+                ],
+            },
+            format="json",
+            headers={"authorization": f"Bearer {key}"},
+        )
+
+        assert response.status_code == expected, response.content
 
     @parameterized.expand(
         [
@@ -430,6 +469,29 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
             status.HTTP_200_OK,
             status.HTTP_429_TOO_MANY_REQUESTS,
         ]
+
+    def test_every_environment_route_to_a_source_shares_one_limit(self) -> None:
+        environment = Team.objects.create(
+            organization=self.organization, project=self.project, parent_team=self.team, name="Child environment"
+        )
+        source = _source(environment, "Postgres")
+        ExternalDataSchema.objects.create(name="accounts", team_id=environment.pk, source=source)
+        body = {
+            "source_id": str(source.id),
+            "candidates": [
+                {"table_name": "accounts", "column_name": "distinct_id", "target_kind": "persons", "origin": "identify"}
+            ],
+        }
+
+        with patch.object(JoinCandidatesSourceThrottle, "rate", "1/hour"):
+            statuses = [
+                self.client.post(
+                    f"/api/projects/{team_id}/data_catalog/join_candidates/", body, format="json"
+                ).status_code
+                for team_id in (self.team.pk, environment.pk)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
     def test_each_source_looks_up_only_its_own_names(self) -> None:
         other = _source(self.team, "Postgres")

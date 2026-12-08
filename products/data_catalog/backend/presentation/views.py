@@ -35,7 +35,8 @@ from posthog.api.utils import action
 from posthog.event_usage import get_request_analytics_properties, report_user_action
 from posthog.helpers.full_text_search import build_search_vector
 from posthog.models import Team, User
-from posthog.permissions import request_subject
+from posthog.models.scoping.manager import resolve_effective_team_id
+from posthog.permissions import credential_admits_team, request_subject
 from posthog.rate_limit import (
     BurstRateThrottle,
     ClickHouseBurstRateThrottle,
@@ -129,11 +130,13 @@ class JoinCandidatesSourceThrottle(SimpleRateThrottle):
     rate = "30/hour"
 
     def get_cache_key(self, request: Request, view: APIView) -> str | None:
-        # The project in the key keeps a caller from charging another project's source. The validated id gives every
+        # The project in the key keeps a caller from charging another project's source. It is the project and not the
+        # URL's environment, so every environment route to one source shares a bucket. The validated id gives every
         # spelling of it the same bucket, also a JSON integer, which the serializer accepts.
         source_id = cast(ValidatedRequest, request).validated_data["source_id"]
         team_id = PersonalApiKeyRateThrottle.safely_get_team_id_from_view(view)
-        return self.cache_format % {"scope": self.scope, "ident": f"{team_id}:{source_id}"}
+        project_id = resolve_effective_team_id(team_id) if team_id is not None else None
+        return self.cache_format % {"scope": self.scope, "ident": f"{project_id}:{source_id}"}
 
 
 class CatalogSearchFilter(SearchFilter):
@@ -812,7 +815,9 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         subject = request_subject(request)
         source_id = request.validated_data["source_id"]
         source_team_id = api.viewable_source_team_id(team_id=self.team_id, source_id=source_id, subject=subject)
-        if source_team_id is None:
+        # The route checks the key's team list against the URL's team. A source in a child environment needs that
+        # environment in the list too, because its candidates are checked and probed there.
+        if source_team_id is None or not credential_admits_team(request, source_team_id, self.team.organization_id):
             raise NotFound("This project has no live warehouse source with this id.")
         # DRF runs `throttle_classes` before the access check above, so a caller without access could use up the
         # bucket that the source's other callers share.
