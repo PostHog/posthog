@@ -1787,6 +1787,13 @@ def team_api_test_factory():
             assert res.status_code == status.HTTP_200_OK, res.json()
             self.team.refresh_from_db()
             assert self.team.session_recording_retention_period == expected_retention
+            logged = [
+                change["after"]
+                for log in ActivityLog.objects.filter(organization_id=other_org.id, team_id=self.team.id, scope="Team")
+                for change in log.detail["changes"]
+                if change["field"] == "session_recording_retention_period"
+            ]
+            assert logged == ([] if expected_retention == "5y" else [expected_retention])
 
         def test_change_organization_reconciles_current_project_of_affected_users(self):
             other_org, _ = self._create_other_org_and_team(OrganizationMembership.Level.ADMIN)

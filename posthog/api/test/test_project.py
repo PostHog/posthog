@@ -701,7 +701,7 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
             (
                 "create_unreadable_plan_longer",
                 True,
-                {"limit": "1", "unit": "year"},
+                {"limit": 1, "unit": 12},
                 "post",
                 "/api/projects/",
                 "90d",

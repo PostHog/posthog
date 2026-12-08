@@ -2300,7 +2300,29 @@ class ProjectViewSet(
 
             for team in teams:
                 team.organization_id = target_organization.id
-                session_recording_settings.lower_retention_to_entitlement(team, target_organization)
+                retention_before = team.session_recording_retention_period
+                if session_recording_settings.lower_retention_to_entitlement(team, target_organization):
+                    log_activity(
+                        organization_id=target_organization.id,
+                        team_id=team.pk,
+                        user=user,
+                        was_impersonated=was_impersonated,
+                        scope="Team",
+                        item_id=team.pk,
+                        activity="updated",
+                        detail=Detail(
+                            name=str(team.name),
+                            changes=[
+                                Change(
+                                    type="Team",
+                                    action="changed",
+                                    field="session_recording_retention_period",
+                                    before=retention_before,
+                                    after=team.session_recording_retention_period,
+                                )
+                            ],
+                        ),
+                    )
                 team.save()
 
                 log_activity(

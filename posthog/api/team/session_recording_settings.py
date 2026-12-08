@@ -285,7 +285,7 @@ def verify_session_recording_retention_entitlement(organization: Organization, v
 
     highest_retention_entitlement = retention_entitlement(organization)
     if highest_retention_entitlement is None:
-        # Self-hosted plans set no limit; on Cloud, a missing limit (say, before billing syncs) means the shortest.
+        # No readable limit: none outside Cloud; on Cloud (say, before billing syncs) the shortest period.
         if not is_cloud():
             return
         highest_retention_entitlement = VALID_RETENTION_PERIODS[0]
