@@ -35,6 +35,7 @@ from .engines.types import CaseResult, ExperimentResult, ScorerResult
 logger = logging.getLogger(__name__)
 TAG_TIMEOUT_SECONDS = 5.0
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOCAL_ONLY_OUTPUT_KEYS = ("raw_log", "turn_logs")
 
 
 @frozen
@@ -256,9 +257,11 @@ class OfflineEvalPublisher:
         omitted: list[str],
     ) -> dict[str, JSONValue]:
         output = case.output
-        if isinstance(output, dict) and "raw_log" in output:
-            output = {key: value for key, value in output.items() if key != "raw_log"}
-            omitted.append("output.raw_log")
+        if isinstance(output, dict):
+            local_only = [key for key in _LOCAL_ONLY_OUTPUT_KEYS if key in output]
+            if local_only:
+                output = {key: value for key, value in output.items() if key not in local_only}
+                omitted.extend(f"output.{key}" for key in local_only)
         fields = {
             "input": case.input,
             "output": output,
