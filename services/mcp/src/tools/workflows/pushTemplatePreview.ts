@@ -144,6 +144,7 @@ const previewPushTemplate: ConfirmedActionPreviewLoader<{ id: string }> = async 
     const channelIds = [...new Set(push?.channels ?? [])]
     const channels = await Promise.all(channelIds.map((id) => describeChannel(context, projectId, id)))
     const lines = [
+        `Project ID: ${projectId}`,
         `Template ID: ${template.id}`,
         `Name: ${show(template.name, MAX_NAME_CHARACTERS)}`,
         `Title: ${showFilled(push?.title, MAX_TITLE_CHARACTERS)}`,

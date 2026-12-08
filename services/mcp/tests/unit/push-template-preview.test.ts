@@ -109,6 +109,7 @@ describe('push template preview', () => {
 
         expect(prepared.message.split('\n')).toEqual(
             expect.arrayContaining([
+                'Project ID: 42',
                 `Template ID: ${TEMPLATE_ID}`,
                 'Name: "Order shipped"',
                 'Title: "Hi"',
