@@ -8685,11 +8685,16 @@ class TestExternalDataSource(APIBaseTest):
         # The credential probe only runs once the re-entry gate has passed.
         assert mock_validate_credentials.called == (expected_status == 200)
 
-    def _custom_oauth2_integration_source(self) -> ExternalDataSource:
+    def _custom_oauth2_integration_source(self, **auth_overrides: str) -> ExternalDataSource:
         manifest = {
             "client": {
                 "base_url": "https://api.example.com",
-                "auth": {"type": "oauth2", "client_id": "cid", "token_url": "https://auth.example.com/token"},
+                "auth": {
+                    "type": "oauth2",
+                    "client_id": "cid",
+                    "token_url": "https://auth.example.com/token",
+                    **auth_overrides,
+                },
             },
             "resources": [{"name": "users", "endpoint": {"path": "/users"}}],
         }
@@ -8709,15 +8714,26 @@ class TestExternalDataSource(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("no_reentry", "refresh_token", {}, 400),
-            ("partial_reentry", "refresh_token", {"auth_oauth2_client_secret": "cs_new"}, 400),
+            ("no_reentry", {}, {}, 400),
+            ("data_edit_with_client_secret", {}, {"auth_oauth2_client_secret": "cs_new"}, 200),
             (
-                "full_reentry",
-                "refresh_token",
+                "token_url_moved_with_client_secret_only",
+                {"token_url": "https://auth.other.example.net/token"},
+                {"auth_oauth2_client_secret": "cs_new"},
+                400,
+            ),
+            (
+                "token_url_moved_with_both_secrets",
+                {"token_url": "https://auth.other.example.net/token"},
                 {"auth_oauth2_client_secret": "cs_new", "auth_oauth2_refresh_token": "rt_new"},
                 200,
             ),
-            ("switch_to_client_credentials", "client_credentials", {"auth_oauth2_client_secret": "cs_new"}, 200),
+            (
+                "switch_to_client_credentials",
+                {"grant_type": "client_credentials"},
+                {"auth_oauth2_client_secret": "cs_new"},
+                200,
+            ),
             ("switch_to_api_key_with_its_key", None, {"auth_api_key": "sk_new"}, 200),
         ]
     )
@@ -8726,14 +8742,12 @@ class TestExternalDataSource(APIBaseTest):
         return_value=(True, None),
     )
     def test_update_custom_oauth2_row_backed_source_manifest_change_requires_full_reentry(
-        self, _name, grant_type, extra_inputs, expected_status, mock_validate_credentials
+        self, _name, auth_changes, extra_inputs, expected_status, mock_validate_credentials
     ):
-        # A row-backed OAuth2 source keeps no secret in job_inputs — the token lives in the bound
-        # CustomOAuth2Integration row and is injected at sync time. A manifest host change would still
-        # redirect the row's injected token, so the gate fires unless the editor re-enters every secret
-        # the row holds (which validation then rotates into the row) — a partial re-entry still
-        # preserves a secret the editor may not know.
-        source = self._custom_oauth2_integration_source()
+        # A row-backed OAuth2 source keeps no secret in job_inputs: the bound CustomOAuth2Integration row
+        # mints the token at sync time. A manifest edit needs the client secret re-entered, and the
+        # refresh token too when the edit moves the auth block it is sent to.
+        source = self._custom_oauth2_integration_source(grant_type="refresh_token")
         CustomOAuth2Integration.objects.for_team(self.team.pk).create(
             team=self.team,
             external_data_source=source,
@@ -8742,12 +8756,13 @@ class TestExternalDataSource(APIBaseTest):
         )
         auth = (
             {"type": "api_key", "name": "key", "location": "query"}
-            if grant_type is None
+            if auth_changes is None
             else {
                 "type": "oauth2",
                 "client_id": "cid",
                 "token_url": "https://auth.example.com/token",
-                "grant_type": grant_type,
+                "grant_type": "refresh_token",
+                **auth_changes,
             }
         )
         new_manifest = {

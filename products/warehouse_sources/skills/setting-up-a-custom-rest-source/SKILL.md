@@ -187,5 +187,6 @@ After creation, call `external-data-schemas-list` to show the user the initial s
   reconnect a source whose token broke, update it with re-entered `auth_oauth2_client_secret` /
   `auth_oauth2_refresh_token`. See the OAuth2 section of the manifest reference for the auth block fields.
 - **Updating a saved source's manifest needs its secret again.** An update whose `manifest_json` differs from the stored
-  one is rejected unless it re-sends the `auth_*` secret its auth type uses (both OAuth2 secrets for the
-  `refresh_token` grant). Ask the user for it before you send the update.
+  one is rejected unless it re-sends the `auth_*` secret its auth type uses (for OAuth2, the client secret, plus the
+  refresh token when the `client.auth` block changes on the `refresh_token` grant). Ask the user for it before you
+  send the update.

@@ -832,14 +832,20 @@ _AUTH_SECRET_FIELDS: dict[str, frozenset[str]] = {
 _OAUTH2_SECRET_FIELDS = frozenset({"auth_oauth2_client_secret", "auth_oauth2_refresh_token"})
 
 
-def _manifest_secret_fields(manifest: dict[str, Any] | None) -> frozenset[str]:
-    """The ``auth_*`` secret fields a manifest's auth sends."""
+def _manifest_auth(manifest: dict[str, Any] | None) -> dict[str, Any] | None:
     client = manifest.get("client") if manifest is not None else None
     auth = client.get("auth") if isinstance(client, dict) else None
-    auth_type = auth.get("type") if isinstance(auth, dict) else None
-    if auth_type == "oauth2":
-        # The default client_credentials grant sends no refresh token.
-        if isinstance(auth, dict) and auth.get("grant_type") == "refresh_token":
+    return auth if isinstance(auth, dict) else None
+
+
+def _secrets_to_reenter(new_manifest: dict[str, Any] | None, old_manifest: dict[str, Any] | None) -> frozenset[str]:
+    """The ``auth_*`` secret fields an edit from ``old_manifest`` to ``new_manifest`` must re-send."""
+    auth = _manifest_auth(new_manifest)
+    auth_type = auth.get("type") if auth is not None else None
+    if auth is not None and auth_type == "oauth2":
+        # The refresh token only reaches the token endpoint, so only an auth change has to re-send it.
+        # The default client_credentials grant sends none.
+        if auth.get("grant_type") == "refresh_token" and auth != _manifest_auth(old_manifest):
             return _OAUTH2_SECRET_FIELDS
         return frozenset({"auth_oauth2_client_secret"})
     return _AUTH_SECRET_FIELDS.get(auth_type, frozenset()) if isinstance(auth_type, str) else frozenset()
@@ -1054,9 +1060,10 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         if "manifest_json" not in incoming_job_inputs:
             return frozenset()
         new_manifest = _parsed_manifest(incoming_job_inputs.get("manifest_json"))
-        if new_manifest == _parsed_manifest(existing_job_inputs.get("manifest_json")):
+        old_manifest = _parsed_manifest(existing_job_inputs.get("manifest_json"))
+        if new_manifest == old_manifest:
             return frozenset()
-        return _manifest_secret_fields(new_manifest)
+        return _secrets_to_reenter(new_manifest, old_manifest)
 
     def has_preserved_row_backed_credentials(
         self, source_model: "ExternalDataSource", incoming_job_inputs: dict[str, Any]
@@ -1067,7 +1074,10 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # row's injected token, so treat the row's secrets as preserved unless the editor re-entered
         # every one the row holds (adoption on config change replaces them with the typed values).
         required_fields = (
-            _manifest_secret_fields(_parsed_manifest(incoming_job_inputs["manifest_json"]))
+            _secrets_to_reenter(
+                _parsed_manifest(incoming_job_inputs["manifest_json"]),
+                _parsed_manifest(SourceInputsStore.load(source_model).get("manifest_json")),
+            )
             if "manifest_json" in incoming_job_inputs
             else _OAUTH2_SECRET_FIELDS
         )
