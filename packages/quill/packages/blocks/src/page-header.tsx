@@ -166,16 +166,33 @@ export const PageHeaderTabRow = React.forwardRef<HTMLDivElement, React.Component
     )
 })
 
-export type PageHeaderTabsProps = Omit<React.ComponentProps<typeof Tabs>, 'orientation'>
+export type PageHeaderTabsProps = Omit<React.ComponentProps<typeof Tabs>, 'orientation'> &
+    Pick<React.ComponentProps<typeof TabsList>, 'activateOnFocus' | 'loopFocus'>
 
 export const PageHeaderTabs = React.forwardRef<HTMLDivElement, PageHeaderTabsProps>(function PageHeaderTabs(
-    { className, children, ...props },
+    {
+        className,
+        children,
+        'aria-label': ariaLabel,
+        'aria-labelledby': ariaLabelledBy,
+        activateOnFocus,
+        loopFocus,
+        ...props
+    },
     ref
 ) {
+    // The list is the tablist, so its name and keyboard options go there rather than on the root.
     return (
         <Tabs ref={ref} data-slot="page-header-tabs" className={cn('me-auto min-w-0', className)} {...props}>
             <TabsScroller>
-                <TabsList variant="line" className="h-9.5">
+                <TabsList
+                    variant="line"
+                    aria-label={ariaLabel}
+                    aria-labelledby={ariaLabelledBy}
+                    activateOnFocus={activateOnFocus}
+                    loopFocus={loopFocus}
+                    className="h-9.5"
+                >
                     {children}
                 </TabsList>
             </TabsScroller>
@@ -234,10 +251,22 @@ export interface PageHeaderActionProps extends Omit<
 
 /**
  * A tab action. It forwards its ref and props to its `Button`, so it can be the `render` of a menu or popover
- * trigger. In the narrow ⋮ menu only `label`, `icon`, `onClick`, `variant`, `disabledReason` and `data-attr` carry over.
+ * trigger. In the narrow ⋮ menu, `label`, `icon`, `onClick`, `variant`, `disabledReason`, `render` and `data-attr`
+ * carry over, and `disabled` or `loading` disables the item. Other props apply to the button only.
  */
 export const PageHeaderAction = React.forwardRef<HTMLButtonElement, PageHeaderActionProps>(function PageHeaderAction(
-    { label, icon, onClick, variant = 'outline', disabledReason, 'data-attr': dataAttr, ...props },
+    {
+        label,
+        icon,
+        onClick,
+        variant = 'outline',
+        disabled,
+        loading,
+        disabledReason,
+        render,
+        'data-attr': dataAttr,
+        ...props
+    },
     ref
 ) {
     const inMenu = React.useContext(TabActionsMenuContext)
@@ -245,7 +274,9 @@ export const PageHeaderAction = React.forwardRef<HTMLButtonElement, PageHeaderAc
         return (
             <DropdownMenuItem
                 variant={variant === 'destructive' ? 'destructive' : 'default'}
+                disabled={disabled || loading}
                 disabledReason={disabledReason}
+                render={render}
                 onClick={onClick}
                 data-attr={dataAttr}
             >
@@ -259,7 +290,10 @@ export const PageHeaderAction = React.forwardRef<HTMLButtonElement, PageHeaderAc
             ref={ref}
             size="sm"
             variant={variant}
+            disabled={disabled}
+            loading={loading}
             disabledReason={disabledReason}
+            render={render}
             onClick={onClick}
             data-attr={dataAttr}
             {...props}

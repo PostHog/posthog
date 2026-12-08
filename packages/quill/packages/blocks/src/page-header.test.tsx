@@ -1,8 +1,14 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@posthog/quill-primitives'
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+    TabsTrigger,
+} from '@posthog/quill-primitives'
 
-import { PageHeaderAction } from './page-header'
+import { PageHeader, PageHeaderAction, PageHeaderTabActions, PageHeaderTabRow, PageHeaderTabs } from './page-header'
 
 describe('PageHeader', () => {
     afterEach(cleanup)
@@ -22,5 +28,32 @@ describe('PageHeader', () => {
         })
 
         expect(await screen.findByText('By date')).toBeTruthy()
+    })
+
+    // jsdom measures the header as 0px wide, so it renders folded and the tab actions sit in the ⋮ menu.
+    it('keeps a disabled tab action disabled in the narrow menu', async () => {
+        const onClick = jest.fn()
+        render(
+            <PageHeader>
+                <PageHeaderTabRow>
+                    <PageHeaderTabs aria-label="Dashboard sections" defaultValue="overview">
+                        <TabsTrigger value="overview">Overview</TabsTrigger>
+                    </PageHeaderTabs>
+                    <PageHeaderTabActions>
+                        <PageHeaderAction label="Delete" disabled onClick={onClick} />
+                    </PageHeaderTabActions>
+                </PageHeaderTabRow>
+            </PageHeader>
+        )
+
+        expect(screen.getByRole('tablist', { name: 'Dashboard sections' })).toBeTruthy()
+        await act(async () => {
+            fireEvent.click(screen.getByLabelText('More actions'))
+        })
+        await act(async () => {
+            fireEvent.click(await screen.findByText('Delete'))
+        })
+
+        expect(onClick).not.toHaveBeenCalled()
     })
 })
