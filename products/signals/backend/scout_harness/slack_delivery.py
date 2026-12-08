@@ -123,6 +123,9 @@ DELIVERABLE_REPORT_STATUSES = frozenset((SignalReport.Status.READY, SignalReport
 MAX_SLACK_NOTE_SNAPSHOT_LEN = 6000
 
 _SCOUT_INVITE_UTM_TAGS = "utm_source=posthog&utm_campaign=scout_report&utm_medium=slack"
+# A destination where a scout posts every day would otherwise show the same reply invite under every
+# post. After one post carries it, later new posts to that destination leave it out for this long.
+_SCOUT_INVITE_INTERVAL_SECONDS = 7 * 24 * 60 * 60
 
 
 @dataclass(frozen=True)
@@ -210,6 +213,37 @@ def _scout_invite_footer(integration: IntegrationRecord, *, scout_team_id: int, 
     # already the nudge the AI gate exists to withhold.
     invite = slack_followup_invite(integration, utm_tags=_SCOUT_INVITE_UTM_TAGS, ai_enabled=True)
     return [invite] if invite is not None else []
+
+
+def _scout_invite_key(integration_id: int, channel_id: str) -> str:
+    return f"signals_scout:slack_reply_invite:{integration_id}:{channel_id}"
+
+
+def _scout_invite_due(integration_id: int, channel_id: str) -> bool:
+    """Fails open: an unreadable marker means invite, since a repeated invite beats a destination that
+    never sees one."""
+    try:
+        return not get_client().exists(_scout_invite_key(integration_id, channel_id))
+    except Exception:
+        logger.warning("signals_scout.slack_reply_invite_read_failed", channel=channel_id, exc_info=True)
+        return True
+
+
+def _mark_scout_invite_posted(integration_id: int, channel_id: str) -> None:
+    try:
+        get_client().set(_scout_invite_key(integration_id, channel_id), "1", ex=_SCOUT_INVITE_INTERVAL_SECONDS)
+    except Exception:
+        logger.warning("signals_scout.slack_reply_invite_mark_failed", channel=channel_id, exc_info=True)
+
+
+def _new_post_invite_footer(integration: IntegrationRecord, *, scout_team_id: int, channel_id: str) -> list[dict]:
+    """The invite footer for a new post, or nothing when this destination saw the invite recently.
+
+    The caller marks the destination with `_mark_scout_invite_posted` only after Slack accepts the
+    post, so a failed post does not use up the invite."""
+    if not _scout_invite_due(integration.id, channel_id):
+        return []
+    return _scout_invite_footer(integration, scout_team_id=scout_team_id, channel_id=channel_id)
 
 
 def _scout_name(run: SignalScoutRun) -> str:
@@ -325,7 +359,8 @@ def post_scout_emission_to_slack(
     channel_id = _slack_channel_id(channel)
 
     blocks, fallback = build_scout_slack_message(emission)
-    blocks.extend(_scout_invite_footer(integration, scout_team_id=emission.team_id, channel_id=channel_id))
+    invite = _new_post_invite_footer(integration, scout_team_id=emission.team_id, channel_id=channel_id)
+    blocks.extend(invite)
     slack = SlackIntegration(integration, source="signals_scout")
     client = slack.client
     try:
@@ -352,6 +387,8 @@ def post_scout_emission_to_slack(
                 error_code=error_code,
             ) from exc
         raise
+    if invite:
+        _mark_scout_invite_posted(integration.id, channel_id)
 
 
 def _shorten_markdown_blocks(blocks: list[dict]) -> list[dict]:
@@ -398,7 +435,7 @@ def _report_link_block(report: SignalReport) -> dict:
         "elements": [
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": "View report in PostHog"},
+                "text": {"type": "plain_text", "text": "View report"},
                 "url": report_url,
             }
         ],
@@ -847,10 +884,6 @@ def post_scout_report_to_slack(
     )
     slack = SlackIntegration(integration, source="signals_scout")
     client = slack.client
-    lead_blocks = [
-        *messages.lead_blocks,
-        *_scout_invite_footer(integration, scout_team_id=run.team_id, channel_id=channel_id),
-    ]
     # A full delivery of a report already in this destination updates that message in place, so an
     # edit does not post the whole report again. A note-only edit is new content and always posts.
     existing = (
@@ -866,13 +899,18 @@ def post_scout_report_to_slack(
     try:
         _ensure_dm_recipient_eligible(slack, channel_id)
         response = None
+        invite: list[dict] = []
         if existing is not None:
+            # An update in place keeps the invite the message was first posted with, so it does not
+            # appear or disappear when the report is edited.
+            if existing.has_reply_invite:
+                invite = _scout_invite_footer(integration, scout_team_id=run.team_id, channel_id=channel_id)
             try:
                 response = _post_scout_report_lead_message(
                     client,
                     channel_id=existing.channel,
                     delivery_id=delivery_id,
-                    blocks=lead_blocks,
+                    blocks=[*messages.lead_blocks, *invite],
                     fallback=messages.fallback,
                     update_ts=existing.thread_ts,
                 )
@@ -886,11 +924,17 @@ def post_scout_report_to_slack(
                 )
                 existing = None
         if response is None:
+            # A note-only update follows the report's own post, so it never repeats the invite.
+            invite = (
+                []
+                if edit_note is not None
+                else _new_post_invite_footer(integration, scout_team_id=run.team_id, channel_id=channel_id)
+            )
             response = _post_scout_report_lead_message(
                 client,
                 channel_id=channel_id,
                 delivery_id=delivery_id,
-                blocks=lead_blocks,
+                blocks=[*messages.lead_blocks, *invite],
                 fallback=messages.fallback,
             )
     except SlackApiError as exc:
@@ -916,6 +960,8 @@ def post_scout_report_to_slack(
         conversation = existing.channel
         reply_ts = existing.reply_ts
     else:
+        if invite:
+            _mark_scout_invite_posted(integration.id, channel_id)
         thread_ts = response.get("ts")
         conversation = str(response.get("channel") or channel_id)
         reply_ts = []
@@ -933,6 +979,7 @@ def post_scout_report_to_slack(
                     else SignalReportSlackThread.Kind.SCOUT_REPORT_NOTE
                 ),
                 target=channel_id if edit_note is None else None,
+                has_reply_invite=bool(invite),
             )
 
     def _record_reply_ts(posted: list[str]) -> None:
@@ -983,7 +1030,7 @@ def build_scout_message_slack_message(message: SignalScoutMessage) -> tuple[list
         buttons.append(
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": "View report in PostHog"},
+                "text": {"type": "plain_text", "text": "View report"},
                 "url": build_report_url(message.team_id, message.report_id, ReportLinkSource.SLACK_SCOUT),
             }
         )
@@ -1002,7 +1049,7 @@ def build_scout_message_slack_message(message: SignalScoutMessage) -> tuple[list
 def _view_report_button(message: SignalScoutMessage, report_id: uuid.UUID) -> dict:
     return {
         "type": "button",
-        "text": {"type": "plain_text", "text": "View report in PostHog"},
+        "text": {"type": "plain_text", "text": "View report"},
         "url": build_report_url(message.team_id, report_id, ReportLinkSource.SLACK_SCOUT),
     }
 

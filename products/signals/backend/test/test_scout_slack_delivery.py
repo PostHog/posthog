@@ -418,6 +418,135 @@ class TestScoutSlackDelivery(BaseTest):
         assert update["ts"] == "1785418710.000100"
         assert "Edited draft with a new date." in update["blocks"][2]["text"]
 
+    def _counting_slack_client(self) -> MagicMock:
+        fake_client = MagicMock()
+        fake_client.chat_postMessage.side_effect = lambda **kwargs: {
+            "ts": f"1785418710.{fake_client.chat_postMessage.call_count:06d}",
+            "channel": kwargs["channel"],
+        }
+        return fake_client
+
+    @staticmethod
+    def _has_reply_invite(blocks: list[dict]) -> bool:
+        return any(
+            block["type"] == "context" and "@PostHog" in block["elements"][0].get("text", "") for block in blocks
+        )
+
+    def test_reply_invite_goes_on_one_new_post_per_destination(self) -> None:
+        emission = self._make_emission()
+        reports = [
+            SignalReport.objects.create(
+                team=self.team, status=SignalReport.Status.READY, title=f"Report {index}", summary="Details."
+            )
+            for index in range(3)
+        ]
+        integration = Integration.objects.create(
+            team=self.team, kind=Integration.IntegrationKind.SLACK, integration_id="T_SCOUTS"
+        )
+        fake_client = self._counting_slack_client()
+
+        def deliver_report(report: SignalReport, channel: str, edit_note: str | None = None) -> list[dict]:
+            deliver_scout_slack_output.run(
+                self.team.id,
+                "report",
+                str(report.id),
+                str(emission.scout_run_id),
+                str(uuid.uuid4()),
+                integration.id,
+                channel,
+                edit_note=edit_note,
+            )
+            return fake_client.chat_postMessage.call_args.kwargs["blocks"]
+
+        def deliver_finding(channel: str) -> list[dict]:
+            post_scout_emission_to_slack(
+                emission, delivery_id=str(uuid.uuid4()), integration_id=integration.id, channel=channel
+            )
+            return fake_client.chat_postMessage.call_args.kwargs["blocks"]
+
+        with patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack_integration:
+            slack_integration.return_value.client = fake_client
+            post_with_counted_ts = fake_client.chat_postMessage.side_effect
+            fake_client.chat_postMessage.side_effect = SlackApiError(
+                message="not_in_channel", response=FakeSlackResponse({"error": "not_in_channel"})
+            )
+            with pytest.raises(ScoutSlackPermanentDeliveryError):
+                deliver_finding("CSCOUTS|#scouts")
+            fake_client.chat_postMessage.side_effect = post_with_counted_ts
+
+            note_update = deliver_report(reports[0], "CSCOUTS|#scouts", edit_note="Fresh evidence.")
+            first_report = deliver_report(reports[0], "CSCOUTS|#scouts")
+            second_report = deliver_report(reports[1], "CSCOUTS|#scouts")
+            later_finding = deliver_finding("CSCOUTS|#scouts")
+            other_channel = deliver_report(reports[2], "COTHER|#other")
+
+        # Neither the failed finding post nor the note-only update used up the invite.
+        assert [
+            self._has_reply_invite(blocks)
+            for blocks in (note_update, first_report, second_report, later_finding, other_channel)
+        ] == [False, True, False, False, True]
+        assert {
+            element["text"]["text"]
+            for blocks in (first_report, note_update, second_report)
+            for block in blocks
+            if block["type"] == "actions"
+            for element in block["elements"]
+        } == {"View report"}
+
+    @parameterized.expand(
+        [
+            ("first_post_had_the_invite", 0, False, True),
+            ("first_post_had_none", 1, False, False),
+            # Rows written before the flag existed came from posts that all carried the invite.
+            ("row_written_before_the_flag", 1, True, True),
+        ]
+    )
+    def test_report_updated_in_place_keeps_the_invite_it_was_first_posted_with(
+        self, _name: str, report_index: int, clear_stored_flag: bool, expect_invite: bool
+    ) -> None:
+        emission = self._make_emission()
+        reports = [
+            SignalReport.objects.create(
+                team=self.team, status=SignalReport.Status.READY, title=f"Report {index}", summary="First draft."
+            )
+            for index in range(2)
+        ]
+        integration = Integration.objects.create(
+            team=self.team, kind=Integration.IntegrationKind.SLACK, integration_id="T_SCOUTS"
+        )
+        fake_client = self._counting_slack_client()
+
+        def deliver(report: SignalReport) -> None:
+            deliver_scout_slack_output.run(
+                self.team.id,
+                "report",
+                str(report.id),
+                str(emission.scout_run_id),
+                str(uuid.uuid4()),
+                integration.id,
+                "CSCOUTS|#scouts",
+            )
+
+        with patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack_integration:
+            slack_integration.return_value.client = fake_client
+            for report in reports:
+                deliver(report)
+            if clear_stored_flag:
+                SignalReportSlackThread.objects.for_team(self.team.id).filter(report=reports[report_index]).update(
+                    has_reply_invite=None
+                )
+            # A lapsed invite window must not change a message that is already in the channel.
+            get_client().flushdb()
+            edited = reports[report_index]
+            edited.summary = "Edited draft."
+            edited.save()
+            deliver(edited)
+
+        assert fake_client.chat_postMessage.call_count == 2
+        update = fake_client.chat_update.call_args.kwargs
+        assert "Edited draft." in update["blocks"][2]["text"]
+        assert self._has_reply_invite(update["blocks"]) is expect_invite
+
     def test_note_only_edit_delivers_the_note_instead_of_the_report(self) -> None:
         # Without the edit_note branch a note-only edit re-posts the full report message, which is
         # byte-identical to the one already in the channel and reads as a duplicate.

@@ -277,6 +277,7 @@ class ScoutReportSlackMessage:
     channel: str
     thread_ts: str
     reply_ts: list[str]
+    has_reply_invite: bool = True
 
 
 def record_report_slack_thread(
@@ -290,6 +291,7 @@ def record_report_slack_thread(
     kind: SignalReportSlackThread.Kind,
     target: str | None = None,
     recipient_user_ids: list[int] | None = None,
+    has_reply_invite: bool | None = None,
 ) -> None:
     """Record that `thread_ts` in `channel` is a notification thread for this report."""
     try:
@@ -304,6 +306,7 @@ def record_report_slack_thread(
                 "kind": kind,
                 "target": target,
                 "recipient_user_ids": recipient_user_ids,
+                "has_reply_invite": has_reply_invite,
             },
         )
         if created:
@@ -345,7 +348,7 @@ def scout_report_slack_message(
                 **filters,
             )
             .order_by("-created_at")
-            .values_list("channel", "thread_ts", "reply_ts")
+            .values_list("channel", "thread_ts", "reply_ts", "has_reply_invite")
             .first()
         )
     except Exception:
@@ -357,8 +360,13 @@ def scout_report_slack_message(
         return None
     if row is None:
         return None
-    channel, root_ts, reply_ts = row
-    return ScoutReportSlackMessage(channel=channel, thread_ts=root_ts, reply_ts=_reply_ts_list(reply_ts))
+    channel, root_ts, reply_ts, has_reply_invite = row
+    return ScoutReportSlackMessage(
+        channel=channel,
+        thread_ts=root_ts,
+        reply_ts=_reply_ts_list(reply_ts),
+        has_reply_invite=has_reply_invite is not False,
+    )
 
 
 def record_scout_report_slack_replies(
