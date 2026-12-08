@@ -611,6 +611,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "gumroad": "token",
     "guru": "credentials",
     "gusto": "credentials",
+    "hail": "token",
     "harness": "credentials",
     "harness-ccm": "credentials",
     "harness-sei": "credentials",
